@@ -19,7 +19,7 @@ The checker assembles temporary AnTT projects from the existing
 [slide](../M7-path/slide.antt), [relocation](../M7-reloc-compose/Lib.antt),
 [increment](../M7-mir-step/Lib.antt) and [control](../M7-steps/src/Lib.antt)
 proofs. It checks them with one thread and no cache. The trace project
-admits 50 declarations, including 12 from the increment module and 11 from
+admits 62 declarations, including 12 from the increment module and 15 from
 [the comparison model](../M7-flags/).
 
 `internal` obtains a control step from the observed backward BL word via
@@ -45,21 +45,28 @@ The incoming SP must be 16-byte aligned, below 2^63, with at least
   SP, FP and the stack limit are preserved. The result agrees with
   strict MIR byte addition. The fixture's 41 gives 42.
 
-The artifact check compares MOV 41, BL and all 16 executed callee words
-and the skipped B to `_overflow` with the recorded encodings.
+The artifact check compares all 15 caller and 17 callee words, including
+both branches to `_overflow`, with the recorded encodings. `caller` decodes
+the MOVZ immediate, invokes `composed` and proves that the result is 42.
+The callee preserves aligned words above its frame. `nested` uses that
+fact to recover the outer saved FP and LR and prove that the final RET
+returns to the caller of app::main with SP and FP restored.
 For nonnegative signed addresses and SP at least 112, `guard-fails`
 covers insufficient space. `overflow-edge` proves that the branch reaches
 the handler under image slide and preserves LR. The initial stack save
-must be valid even on this edge. AnTT rejects five altered models that read
+must be valid even on this edge. AnTT rejects seven altered models that misdecode the MOVZ immediate,
+reload the outer LR from the FP slot, read
 X30 from X29's slot, restore only eight bytes of SP, overwrite the
 saved X30 with the result, shift the overflow destination by four bytes, or replace BRK with NOP.
 
 `overflow-stop` combines the failed comparison, the branch destination
 and the encoding of `BRK #0`. When supplied with the fixture, the checker
-also builds a separate ARM64 probe from the matched 17 words and breakpoint
+also builds a separate ARM64 probe from both matched functions and breakpoint
 at the original relative distance. It sets X27 to simulate a stack limit
 112 or 111 bytes below SP. The first child must return 42 and the second
-must terminate with SIGTRAP. This tests the software limit, not a page fault.
+must terminate with SIGTRAP. Entering app::main instead exercises both
+frames. It returns 42 at 208 bytes, traps in the callee at 207 and traps
+in the caller at 95. This tests the software limit, not a page fault.
 
 ## Proof boundary
 
@@ -69,6 +76,5 @@ from a general ARM64 decoder. The model uses aligned word memory with
 valid, private stack storage and no faults or interference. It summarizes
 the successful control path by its offsets, derives B.GE from the
 NZCV flags of CMP for nonnegative signed addresses and projects ADDS onto its destination. It omits
-ADDS flag effects and Darwin exception delivery. Initial X0 is supplied
-by the caller. MIR provenance, extraction, loading, execution after the
-continuation and the correspondence to hardware remain trusted.
+ADDS flag effects and Darwin exception delivery. MIR provenance, extraction, loading, execution after the
+outer return and the correspondence to hardware remain trusted.

@@ -1,4 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
+from A64Flags use test, unsigned-order
+from RattleMiniA64.A64.Instructions use Lo
+from std.Option use Option, some, none
+from std.Path use ap, ◌∙◌
 from DarwinMemory use Bytes, before, after, roundtrip, store, load
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use ltb
@@ -39,3 +43,24 @@ neighbors m base n i x k b aligned room valid other byte small =
     let left = (fits base n i aligned room valid).0 in
     let right = (fits base n k aligned room other).0 in
     (λ h. p.1 (omega (left, right)), λ h. p.2 (omega (left, right)))
+
+abbrev pub read : Bytes → ℕ → ℕ → ℕ → Option ℕ
+read m base n i = cond (test Lo i n) (some (load 8 m (address base i))) none
+
+pub read-valid : (m : Bytes) (base n i : ℕ) → i < n → n < 2 ^ 64 →
+    read m base n i ≡ some (load 8 m (address base i))
+read-valid m base n i ok bound =
+    let take : test Lo i n ≡ true = (unsigned-order i n omega bound).1 ∙ (grind) in
+    rw take refl
+
+pub read-invalid : (m : Bytes) (base n i : ℕ) → n ≤ i → i < 2 ^ 64 →
+    read m base n i ≡ none
+read-invalid m base n i bad bound =
+    let skip : test Lo i n ≡ false = (unsigned-order i n bound omega).1 ∙ (grind) in
+    rw skip refl
+
+pub read-written : (m : Bytes) (base n i x : ℕ) → i < n → n < 2 ^ 64 →
+    x < 256 ^ 8 → read (checked m base n i x) base n i ≡ some x
+read-written m base n i x ok bound small =
+    read-valid (checked m base n i x) base n i ok bound ∙
+    ap some (accepted m base n i x 0 ok small).0

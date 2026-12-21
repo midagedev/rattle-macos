@@ -8,7 +8,7 @@ case "$#" in
   1) [ "$1" = --native ] || exit 2; native=yes; : "${RATTLE_BIN:?Set an absolute compiler path}" ;;
   *) exit 2 ;;
 esac
-python3 -B M7-path/test_replay.py
+M7/ci.sh
 for suite in branches conditions distances steps writes; do
   echo "Checking $suite"
   if [ "$native" = yes ] && [ "$suite" != branches ]; then
@@ -19,7 +19,7 @@ for suite in branches conditions distances steps writes; do
 done
 (cd M7-branches; python3 -B verify.py)
 # instruction-step checks offset, frame-bytes checks frame-preservation.
-for suite in instruction-step mir-step frame-bytes memory bounds atomic reloc-compose addends flags mir-edge slots compose; do
+for suite in instruction-step frame-bytes memory atomic reloc-compose; do
   echo "Checking $suite"
   (cd "M7-$suite"; python3 -B check.py)
 done

@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 pub mod Increment
 pub mod Flags
-from Composed.Flags use ge, guard
+from Composed.Flags use ge, guard, compare
 from RelocCompose use patch-executes
 from RelocCompose.Slide use Linked
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌
 from Composed.Increment use mir, result, checked-add, encoding
 from A64Steps use State, at, execute, resume, target26
 from RattleLanguage.Options use bind
@@ -15,7 +15,7 @@ from std.Option use Option, some, none
 from std.Bool use cond, true, false
 from native.Bool use eqb, leb
 from RattleMiniA64.A64.Encoding use encode, pair_bits
-from RattleMiniA64.A64.Instructions use B, Brk, Pair, Pair64, PreIndexed, PostIndexed, X29, X30, SP, X6, X27, mov, cmp, AddSubImm, Size64, Sub, Ge, BCond, Ret
+from RattleMiniA64.A64.Instructions use MovWide, Movz, X0, B, Brk, Pair, Pair64, PreIndexed, PostIndexed, X29, X30, SP, X6, X27, mov, cmp, AddSubImm, Size64, Sub, Ge, BCond, Ret
 from std.Path use ap, refl, ◌∙◌, ◌≡◌
 
 -- The payload denotes X0 before the body and X6 after it.
@@ -116,6 +116,7 @@ pub composed : (s : State Frame) (slide : ℕ) → s.pc ≡ call-pc + slide →
     × (out.rest.sp ≡ s.rest.sp) × (out.rest.fp ≡ s.rest.fp)
     × (out.rest.limit ≡ s.rest.limit)
     × (mir (s.rest.value % 256) ≡ some (int u8 (pos out.rest.value)))
+    × ((a : ℕ) → a % 8 ≡ 0 → s.rest.sp ≤ a → out.rest.mem a ≡ s.rest.mem a)
 composed s slide base bound within aligned low room =
     let branch = internal.5 s slide base omega in
     let entered = at s (entry + slide) (continuation s) in
@@ -129,10 +130,17 @@ composed s slide base bound within aligned low room =
     let back = restore entered omega in
     let correct : last.lr ≡ s.pc + 4 = back.0 ∙ (omega) in
     (entered, out, branch, refl, omega, step, correct, correct,
-        back.2, back.1, refl, rw back.3 (checked-add adds (s.rest.value % 256) omega encoding))
+        back.2, back.1, refl, rw back.3 (checked-add adds (s.rest.value % 256) omega encoding),
+        λ a h. (outside entered a omega h aligned).1)
 
 -- In execution order, excluding the untaken overflow path and the
 -- seven instructions of Increment.sequence between MOV SP and MOV SP.
+pub outer-words :
+    (encode (AddSubImm Sub false Size64 X6 X29 80) ≡ some 0xD10143A6)
+    × (encode (B (pos 284)) ≡ some 0x14000047)
+unfolding encode
+outer-words = (refl, refl)
+
 pub frame-words :
     (encode (Pair false Pair64 X29 X30 SP PreIndexed (negsuc 15)) ≡ some 0xA9BF7BFD)
     × (encode (mov Size64 X29 SP) ≡ some 0x910003FD)
@@ -190,3 +198,61 @@ pub overflow-stop : (s : State Frame) (slide : ℕ) →
 overflow-stop s slide fits valid low bound short =
     (guard s.rest.sp s.rest.limit valid low bound ∙ (grind),
      overflow-edge s slide fits, trap-encoding)
+
+-- Project MOVZ X0,#41 before the call. The old payload is unconstrained.
+abbrev pub literal : ℕ
+literal = 0xD2800520
+
+pub mov-word : encode (MovWide Movz Size64 X0 41 0) ≡ some literal
+unfolding encode
+mov-word = refl
+
+abbrev pub prepare : State Frame → State Frame
+prepare s = record { pc = s.pc + 4; lr = s.lr;
+    rest = record { sp = s.rest.sp; fp = s.rest.fp; limit = s.rest.limit;
+        value = (literal / 32) % 65536; mem = s.rest.mem } }
+
+pub caller : (s : State Frame) (slide : ℕ) → s.pc + 4 ≡ call-pc + slide →
+    s.pc + 8 < 2 ^ 64 → s.rest.sp % 16 ≡ 0 → s.rest.sp < 2 ^ 63 →
+    s.rest.limit + 112 ≤ s.rest.sp →
+    (out : State Frame) × (trace (prepare s) ≡ some out)
+    × (out.pc ≡ s.pc + 8) × (out.lr ≡ s.pc + 8)
+    × (out.rest.sp ≡ s.rest.sp) × (out.rest.fp ≡ s.rest.fp)
+    × (out.rest.value ≡ 42)
+    × ((a : ℕ) → a % 8 ≡ 0 → s.rest.sp ≤ a → out.rest.mem a ≡ s.rest.mem a)
+caller s slide base fit aligned low room =
+    let proof = composed (prepare s) slide base omega omega aligned low room in
+    (proof.1, proof.5, omega proof.6, omega proof.7, proof.8, proof.9, grind proof.11, proof.12)
+
+-- app::main saves a separate frame above the 112-byte callee frame.
+abbrev pub setup : State Frame → State Frame
+setup s = record { pc = s.pc + 28; lr = s.lr;
+    rest = record { sp = s.rest.sp - 96; fp = s.rest.sp - 16; limit = s.rest.limit;
+        value = s.rest.value; mem = saved s } }
+
+abbrev pub finish : State Frame → State Frame
+finish t =
+    let fp = t.rest.fp in
+    let outer = put t.rest.mem (fp - 24) (t.rest.value % 256) in
+    record { pc = t.pc + 20; lr = outer (fp + 8);
+        rest = record { sp = 16 + fp; fp = outer fp; limit = t.rest.limit;
+                        value = outer (fp - 24); mem = outer } }
+
+pub nested : (s : State Frame) (slide : ℕ) → s.pc + 32 ≡ call-pc + slide →
+    s.pc + 56 < 2 ^ 64 → s.rest.sp % 16 ≡ 0 → s.rest.sp < 2 ^ 63 →
+    s.rest.limit + 208 ≤ s.rest.sp →
+    (t : State Frame) × (ge (s.rest.sp - 16 - 80) s.rest.limit ≡ true)
+    × (trace (prepare (setup s)) ≡ some t)
+    × ((finish t).pc ≡ s.pc + 56)
+    × (resume (finish t) ret ≡ some (at (finish t) s.lr s.lr))
+    × ((finish t).rest.sp ≡ s.rest.sp) × ((finish t).rest.fp ≡ s.rest.fp)
+    × ((finish t).rest.value ≡ 42)
+nested s slide base fit aligned low room =
+    let p = caller (setup s) slide omega omega omega omega omega in
+    let t = p.0 in
+    let fp = s.rest.sp - 16 in
+    let a = p.7 fp omega omega in
+    let b = p.7 (fp + 8) omega omega in
+    let lr : (finish t).lr ≡ s.lr = grind (p.5, b) in
+    (t, compare _ _ omega omega ∙ (grind), p.1, omega p.2,
+     rw lr refl, omega p.5, grind (p.5, a), grind p.6)

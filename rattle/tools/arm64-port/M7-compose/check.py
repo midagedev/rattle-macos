@@ -33,7 +33,7 @@ if len(sys.argv) == 2:
         if int(addr, 16) != start:
             raise ValueError(f"unexpected address of {name}")
     for pc, word in [(fields["handler"], fields["trap-word"]),
-                     (fields["call-pc"] - 4, 0xD2800520),
+                     (fields["call-pc"] - 4, fields["literal"]),
                      (fields["call-pc"], fields["bl"]),
                      (fields["entry"] + 44, fields["adds"]),
                      (fields["entry"] + 64, fields["ret"])]:
@@ -50,7 +50,14 @@ if len(sys.argv) == 2:
     expected = frame[:5] + [hex(fields["jump"])] + frame[5:6] + inner + frame[6:]
     if observed != tuple(int(w, 16) for w in expected):
         raise ValueError("native frame or arithmetic sequence changed")
-    print("Matched MOV 41, BL and 17 callee instructions including the overflow branch", flush=True)
+    caller_offset = fields["call-pc"] - 32 - fields["entry"]
+    caller = struct.unpack_from("<15I", code, fields["entry"] - base + caller_offset)
+    extra = re.findall(pattern, model.split("pub outer-words :")[1].split("pub frame-words :")[0])
+    expected_main = (frame[:2] + extra[:1] + frame[3:5] + extra[1:] + frame[5:6]
+                     + [hex(fields["literal"]), hex(fields["bl"])] + inner[1:4] + frame[6:])
+    if caller != tuple(int(w, 16) for w in expected_main):
+        raise ValueError("native app::main frame or continuation changed")
+    print("Matched 15 caller and 17 callee instructions and the overflow trap", flush=True)
 
 steps = here.parent / "M7-steps"
 config = json.loads((steps / "antt-project.json").read_text())
@@ -81,6 +88,8 @@ with tempfile.TemporaryDirectory() as tmp:
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
     for label, old, new, theorem in [
+        ("reload caller LR from FP", "lr = outer (fp + 8)", "lr = outer fp", "nested"),
+        ("decode MOVZ with wrong shift", "literal / 32", "literal / 64", "caller"),
         ("load X30 from the X29 slot", "lr = m (fp + 8)", "lr = m fp", "restore"),
         ("post-index SP by 8", "sp = fp + 16", "sp = fp + 8", "restore"),
         ("overwrite saved X30", "put input (fp - 32)", "put input (fp + 8)", "restore"),
@@ -100,6 +109,8 @@ if len(sys.argv) == 2:
     distance = fields["handler"] - fields["entry"]
     if not 4 * len(observed) <= distance <= 4096 or distance % 4:
         raise ValueError("unexpected overflow stub layout")
+    if not 4 * len(observed) <= caller_offset <= distance - 4 * len(caller):
+        raise ValueError("invalid caller location")
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "guard.s"
         probe = Path(tmp) / "guard"
@@ -122,7 +133,10 @@ _main:
     ret
 Lentry:
     .long {words}
-    .space {distance - 4 * len(observed)}
+    .space {caller_offset - 4 * len(observed)}
+Lcaller:
+    .long {", ".join(map(hex, caller))}
+    .space {distance - caller_offset - 4 * len(caller)}
     .long {hex(fields["trap-word"])}
 """)
         subprocess.run(["clang", "-arch", "arm64", source, "-o", probe], check=True)
@@ -131,3 +145,12 @@ Lentry:
             if status != expected_status:
                 raise ValueError(f"guard returned {status}, expected {expected_status}")
         print("Native guard returned 42 with 112 bytes and raised SIGTRAP with 111")
+
+        nested = source.read_text().replace("bl Lentry", "bl Lcaller")
+        for size, expected_status in [(208, 42), (207, -signal.SIGTRAP), (95, -signal.SIGTRAP)]:
+            source.write_text(nested.replace("mov x9, #112", f"mov x9, #{size}"))
+            subprocess.run(["clang", "-arch", "arm64", source, "-o", probe], check=True)
+            status = subprocess.run([probe], timeout=10).returncode
+            if status != expected_status:
+                raise ValueError(f"nested guard at {size} returned {status}")
+        print("Nested caller returned 42 with 208 bytes and trapped at 207 and 95")

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Trace a verified source example through two MIR paths and a native link."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,31 @@ root = here.parents[2]
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
 from relocations import verify
+
+
+def check_call_records(app, library, verdict):
+    # This fixture uses an eight-byte symbol ID and one-byte name length.
+    def record(data, name, length):
+        start = data.index(name)
+        if start < 9 or data[start-1] != len(name) or data.count(name) != 1:
+            raise ValueError(f"ambiguous MIR record for {name!r}")
+        if struct.unpack_from("<I", data, start + len(name))[0] != length:
+            raise ValueError(f"unexpected record size for {name!r}")
+        end = start + len(name) + 4 + length
+        if end > len(data) or verdict.count(data[start-9:end]) != 1 or verdict.count(name) != 1:
+            raise ValueError(f"verdict mismatch for {name!r}")
+        return data[start-9:start-1], data[start:end]
+
+    main_id, main = record(app, b"app::main", 58)
+    next_id, _ = record(library, b"mylib::next", 56)
+    if main_id == next_id or main[43:51] != next_id:
+        raise ValueError("wrong MIR call target")
+    if struct.unpack_from("<Q", main, 60)[0] != 41:
+        raise ValueError("wrong MIR argument")
+    # Check the rest of the call, independent of the crate's symbol ID.
+    if hashlib.sha256(main[:43] + bytes(8) + main[51:]).hexdigest() != (
+            "de26294fb8953e9f4206eee147e775db55c5dc4b2792c8b42b4483e70c3f86bd"):
+        raise ValueError("unexpected app::main MIR fixture")
 
 
 def trace(path):
@@ -90,9 +116,26 @@ def check(work):
     obj = work/"linked.o"
     subprocess.run([compiler, "link", "--unproved", "--crate-name", "app", "--target",
                     "aarch64-macos", "--output", obj, *objects], check=True)
+    check_artifacts(work)
+
+
+def check_artifacts(work):
+    exe, obj = work/"p", work/"linked.o"
+    proof, end = work/"p.build/prove", work/"end"
+    check_call_records((work/"app.mir").read_bytes(), (work/"mylib.mir").read_bytes(),
+                       (proof/"p.mir").read_bytes())
     before, after = trace(obj), trace(exe)
-    if before[2] != after[2]:
-        raise ValueError("internal BL changed")
+    # These spans are fully resolved by the internal linker. External shim
+    # calls are checked separately below because their words must change.
+    for name, count in [("app::main.thunk", 15), ("mylib::next.thunk", 17), ("_overflow", 1)]:
+        def words(info):
+            offset = info[3][name] - info[5]
+            if offset < 0 or offset % 4:
+                raise ValueError(f"invalid text offset for {name}")
+            return struct.unpack_from(f"<{count}I", info[4], offset)
+        if words(before) != words(after):
+            raise ValueError(f"unexpected link change in {name}")
+    print("Matched 33 resolved instruction words across linking", flush=True)
     reloc = subprocess.check_output(["otool", "-rv", obj], text=True)
     verify(reloc, before, after)
     at = int(re.search(r"^([0-9a-f]+)\s+True\s+long\s+True\s+BR26\s+False\s+_rattle_linux_call$", reloc, re.M)[1], 16)

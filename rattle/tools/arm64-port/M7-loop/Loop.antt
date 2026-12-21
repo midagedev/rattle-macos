@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Increment
+from ByteLoop.Increment use mir, result, agrees
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Syntax use ge, u8
+from RattleLanguage.Value use bool, int
+from RattleIntegers.Integer use pos
+from MirEdge use test, branch, edge
+from A64Steps use State, first
+from std.Bool use Bool, cond, true, false
+from std.Option use some
+from RattleMiniA64.A64.Instructions use cmp, Size64, X7, X6
+from RattleMiniA64.A64.Encoding use encode
+from RattleMiniA64.Code use bytes_before, emit
+from Rattle.object.specs.Code use little_endian
+from std.Path use refl, subst, ap, ◌∙◌, ◌≡◌
+from native.Bool use leb
+
+abbrev pub state : ℕ → ℕ → ℕ → State ℕ
+state pc lr x = record { pc = pc; lr = lr; rest = x }
+
+abbrev pub inc : ℕ → ℕ
+inc x = result 0xB10004C6 x
+
+abbrev pub Step : ℕ → ℕ → ℕ → ℕ → Bool → Type 0
+Step pc lr x limit again =
+    (mir x ≡ some (int u8 (pos (x + 1))))
+    × (int_binary ge u8 (pos limit) (pos (x + 1)) ≡ some (bool again))
+    × (first (state (pc + 8) lr (inc x)) (test limit (inc x)) (branch (pc + 8) pc)
+       ≡ some (state (cond again pc (pc + 12)) lr (x + 1)))
+
+pub step : (pc lr x limit : ℕ) → pc + 12 < 2 ^ 64 → x < 255 → limit < 255 →
+    Step pc lr x limit (leb (x + 1) limit)
+step pc lr x limit fit small bound =
+    let exact : inc x ≡ x + 1 = omega in
+    let next : (pc + 8 + 4) % 2 ^ 64 ≡ pc + 12 = omega in
+    let back = edge (state (pc + 8) lr (x + 1)) limit (x + 1) pc omega omega omega (omega, omega, omega) in
+    (agrees x small ∙ ap (λ z. some (int u8 (pos z))) exact, grind, rw (exact, ← next) back.1)
+
+-- n counts taken back edges. There is always one final fallthrough.
+unfoldable pub Run : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Run zero pc lr x limit = Step pc lr x limit false × (x + 1 ≡ limit + 1)
+Run (suc n) pc lr x limit = Step pc lr x limit true × Run n pc lr (x + 1) limit
+
+pub loop : (n pc lr x limit : ℕ) → pc + 12 < 2 ^ 64 → x + n ≡ limit → limit < 255 →
+    Run n pc lr x limit
+unfolding Run
+loop zero pc lr x limit fit count bound =
+    let stop : leb (x + 1) limit ≡ false = grind in
+    (subst (Step pc lr x limit) stop (step pc lr x limit fit omega bound), omega)
+loop (suc n) pc lr x limit fit count bound =
+    let more : leb (x + 1) limit ≡ true = grind in
+    (subst (Step pc lr x limit) more (step pc lr x limit fit omega bound), loop n pc lr (x + 1) limit fit omega bound)
+
+pub compare-word : encode (cmp Size64 X7 X6) ≡ some 0xEB0600FF
+unfolding encode
+compare-word = refl
+
+pub back-word : branch 8 0 ≡ 0x54FFFFCA
+unfolding bytes_before emit encode little_endian
+back-word = refl

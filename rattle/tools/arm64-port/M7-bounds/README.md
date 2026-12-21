@@ -1,8 +1,9 @@
-# M7.4 · Checked 64-bit array stores
+# M7.4 · Checked 64-bit array loads and stores
 
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` in this directory.
-Four mutations change the stride, permit address wrap, accept the first
-invalid index or replace the stored value with zero. Each must fail at
+Six mutations change the stride, permit address wrap, accept the first
+invalid index, replace the stored value with zero, reverse the load
+comparison or halve the load width. Each must fail at
 the named theorem.
 
 The [byte model](../M7-memory/) supplies little-endian loads and stores.
@@ -12,7 +13,9 @@ valid index yields an aligned address without wrap. A checked write of a
 element. An out-of-range index, including zero for an empty array, leaves
 memory unchanged in this model.
 
-This models an unsigned guard and the memory effect only. The caller must
+The read guard uses [CMP and LO](../M7-flags/) with 64-bit index and
+length. Invalid reads yield none. For valid indices, a checked read
+following a checked write returns the written value. The caller must
 establish the allocation, permissions, guard and register values. The
 proof assumes sequential, fault-free memory and leaves the relation to
 emitted instructions and the failure continuation open.

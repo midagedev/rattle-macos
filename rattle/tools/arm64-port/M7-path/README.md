@@ -11,11 +11,16 @@ The [fixture](../M4.3/crates/) calls `mylib::next(41)` from `app::main`.
 The precondition requires an input below 42 and the contract bounds the
 result by 42. The expected exact result comes from the implementation.
 
-The same run now passes its artifacts to two additional checks before
-executing the program. [M7.2](../M7-mir-step/) requires a single matching
+The check matches the app::main and mylib::next records in the replay
+and verdict MIR, including both symbol IDs. It checks the call target,
+the argument 41 and the rest of the caller record against a pinned layout.
+This is a fixture-specific check, not a verified MIR parser.
+[M7.2](../M7-mir-step/) requires a single matching
 71-byte MIR fragment in the verdict plus seven instruction words in both
 the object and executable. [M7.8](../M7-compose/) checks the successful
-call path in that executable and models stack and return-address restoration.
+call path in that executable and models both stack frames and returns.
+The object and executable must agree on all 33 resolved words in the two
+functions and the breakpoint. External calls have separate relocation checks.
 These checks pin one lowering and its layout. They leave the rest of the
 verdict and Darwin exception delivery open. The checker verifies the branch
 and breakpoint encoding, then tests both stack limits in a separate probe.

@@ -20,6 +20,8 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "src").mkdir()
     (root / "antt-project.json").write_text(json.dumps(project))
     for old, new, expected in [
+        ("cond (test Lo i n)", "cond (test Lo n i)", "read-valid"),
+        ("n) (some (load 8 m", "n) (some (load 4 m", "read-valid"),
         ("(base + 8 * i)", "(base + 4 * i)", "fits"),
         ("ℕ) → base % 8 ≡ 0 → base + 8 * n ≤ 2 ^ 64", "ℕ) → base % 8 ≡ 0 → base + 8 * n ≤ 2 ^ 64 + 16", "fits"),
         ("cond (ltb i n)", "cond (ltb i (n + 1))", "rejected"),
