@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Replay the baseline trace or compare a supplied native artifact set."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -14,6 +13,7 @@ import tempfile
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
+from boundary import verify
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--artifacts", nargs=4, type=Path, metavar=("MIR", "VERDICT", "OBJECT", "EXE"))
@@ -36,18 +36,13 @@ def extract(path):
         raise ValueError(f"unexpected mylib::next lowering in {path}")
 
 
+subprocess.run([sys.executable, "-B", here / "test_boundary.py"], check=True)
 if args.artifacts:
     mir, verdict, obj, exe = args.artifacts
-    data = mir.read_bytes()
-    start = data.index(b"mylib::next")
-    record = data[start:start+71]
-    if hashlib.sha256(record).hexdigest() != "84e19211943ec04f40711d7dcb2014840e815aec7664c0c2f6233a32b6a0f2e5":
-        raise ValueError("unexpected mylib::next MIR fixture")
-    if verdict.read_bytes().count(record) != 1:
-        raise ValueError("expected one matching fragment in verdict MIR")
+    verify(mir, verdict)
     for path in (obj, exe):
         extract(path)
-    print("Matched MIR fragment and seven native words in both artifacts", flush=True)
+    print("Matched seven native words in both artifacts", flush=True)
 
 steps = here.parent / "M7-steps"
 config = json.loads((steps / "antt-project.json").read_text())

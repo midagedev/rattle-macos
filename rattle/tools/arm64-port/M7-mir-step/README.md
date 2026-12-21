@@ -7,8 +7,10 @@ AnTT admits 12 declarations. Changing the immediate from 1 to 2 must
 fail the encoding proof.
 
 For an existing [M7-path](../M7-path/) build, supply the four artifacts
-while they are still available. The path runner normally removes temporary
-files on exit. The checker reads the binaries without executing them.
+while the work tree, all nine sibling MIR files, the verdict's
+`objects.tsv` and its referenced compiler objects are available. Use a
+trusted work tree and cache. The path runner normally removes temporary
+files on exit. The checker reads these files without executing them.
 
 ```sh
 python3 -B check.py --artifacts "$work/mylib.mir" "$work/p.build/prove/p.mir" \
@@ -36,10 +38,32 @@ python3 -B check.py --artifacts "$work/mylib.mir" "$work/p.build/prove/p.mir" \
   the argument, extract the low byte, spill and reload the input at FP−24,
   add 1, and spill and reload the result at FP−32. The artifact check
   matched all 28 bytes in both the object and signed executable.
-* The artifact check pins the digest of a 71-byte fragment beginning at
-  the symbol name in the interpreter's per-crate MIR and checks for exactly
-  one identical fragment in the verdict MIR. This detects changes to this
-  example. It does not parse the binary format or establish its meaning.
+
+## Verdict and replay boundary
+
+[The reader](boundary.py) consumes the two formats independently. The
+[verdict writer](../../../compiler/cli/rattle/src/proved.rt) serializes a
+[whole-program MirFile](../../../compiler/cli/src/mir_file.rt), including
+limits, entry ID, units and a rope of optimizer hints. The interpreter
+instead takes per-crate files containing the compiler header, versions,
+limits, a [Unit](../../../compiler/backend/codegen/src/unit.rt) and foreign
+names. This fixture expects empty versions, hints and foreign names.
+Checksums follow [Rattle's file checksum](../../../compiler/encoding/src/checksum.rt).
+All replay files and baseline object headers must agree on compiler version.
+
+The checker compares every verdict item by 64-bit ID, kind, full name and
+exact packed payload. The captured example matched all 340 verdict items
+against 28,616 replay items. It requires the reverse inclusion for app
+and mylib, which together contributed seven items. The larger library
+replay includes code outside the verdict. The checker derives the two
+[ItemIds](../../../compiler/base/src/item.rt) from their qualified names,
+requires the entry to be app::main and pins both records so that substituting
+the same changed call in both files still fails.
+
+[Negative tests](test_boundary.py) include recomputed checksums, duplicate
+IDs, changed entry and target IDs, altered limits, invalid lengths and
+trailing data. Checksums detect corruption. Authenticity of the original
+verdict and the provenance of the recorded driver arguments remain trusted.
 
 ## Remaining obligations
 
