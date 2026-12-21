@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
 """Check the local forwarding theorem and its independent negative controls."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -26,6 +27,9 @@ def check(directory, source, rejected=()):
 
 
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--assembler", type=Path, help="directory with matched assembler objects")
+    args = parser.parse_args()
     # Tripwire for drift between the model and the implementation.
     code = " ".join((HERE.parent / "M6-native/forward.rt").read_text().split())
     for guard in (
@@ -78,6 +82,15 @@ def main():
         (root / "src").mkdir()
         (root / "antt-project.json").write_text(json.dumps(project))
         check(root, SOURCE)
+        if args.assembler:
+            from sites import sites
+            certs = list(sites(args.assembler))
+            check(root, SOURCE + "\n" + "\n".join(certs))
+            # Hold the old pair fixed and flip the linked word in both
+            # the theorem statement and its attempted certificate.
+            label, *_, emitted = certs[0].splitlines()[0].split()[1:]
+            bad["bad-linked"] = certs[0].replace(label, "bad-linked").replace(
+                emitted, str(int(emitted) ^ 1))
         check(root, SOURCE + "\n" + "\n\n".join(bad.values()), bad)
 
 

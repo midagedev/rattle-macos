@@ -72,3 +72,19 @@ equivalent m r s l frame hi lo pair inside valid aligned a b fits =
     let same : delta l ≡ delta s = omega in
     let back = roundtrip 8 m (r 29 - delta s) (r (s % 32)) omega in
     rw (same, back, forwarded r (s % 32) (l % 32) a b) refl
+
+-- The second input word of the linked pair is independent of the model.
+abbrev pub linked : Bytes → Regs → ℕ → ℕ → Bytes × Regs
+linked m r s w = (store 8 m (r 29 - delta s) (r (s % 32)), execute r w)
+
+abbrev pub Site : ℕ → ℕ → ℕ → ℕ → Type 0
+Site s l f w = (m : Bytes) (r : Regs) → f ≤ r 29 → r 29 % 16 ≡ 0 →
+    r (s % 32) < 2 ^ 64 → original m r s l ≡ linked m r s w
+
+pub certify : (s l f w : ℕ) →
+    s / 1048576 ≡ 0xf81 → s / 32 % 1024 ≡ 29 →
+    (s + 0x400000) / 32 ≡ l / 32 →
+    delta s ≤ f → s % 32 < 18 → l % 32 < 18 →
+    w ≡ replacement (s % 32) (l % 32) → Site s l f w
+certify s l f w hi lo pair inside a b emitted m r valid aligned fits =
+    rw emitted (equivalent m r s l f hi lo pair inside valid aligned a b fits)
