@@ -44,6 +44,13 @@ for _ in range(8):
     reader.unit(prefix_items)
 end = reader.pos
 image = {"caller": caller, "callee": callee, "envelope": verdict[:end]}
+for line in (work/"p.build/prove/objects.tsv").read_text().splitlines():
+    if line.startswith(("crate\tapp\t", "crate\tmylib\t", "crate\tglobal\t")):
+        _, crate, directory = line.split("\t")
+        key = "lib" if crate == "mylib" else crate
+        image[key+"-file"] = (work/(crate+".mir")).read_bytes()
+        with (Path(directory)/(crate+".rto")).open("rb") as obj:
+            image[key+"-object"] = obj.readline(64)
 for field, pc, size in [("child", 0x100004010, 68), ("parent", 0x100004070, 60),
                         ("overflow", 0x1000041A0, 4)]:
     if not base <= pc <= base + len(text) - size:
@@ -83,7 +90,9 @@ pub mod Flags
 from MirStep.Flags use ge, compare
 from native.Bool use leb
 from DarwinMemory use load
-from native.List use get_or
+from Rattle.base.specs.Item use item_id, child_id
+from native.List use get_or, length
+from std.List use ◌++◌
 from RattleLemmas.Widths use w8, w32
 from std.Path use subst⁻¹, ap, ◌∙◌
 from Prim.Native.Nat use ◌≤◌
@@ -147,10 +156,51 @@ fixture-result = fixture-arg + 1
         bad = subprocess.run(bad_cmd,
                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
         missing = [label for label in mutants if f"in `{label}`" not in bad.stdout]
-        if bad.returncode != 1 or missing:
+        if bad.returncode != 1 or missing or "in `consistent-replay`" in bad.stdout:
             raise ValueError((missing, bad.stdout[-1200:]))
         print("Rejected", *mutants, flush=True)
         mutants.clear()
+
+    # Mutate the inputs to the actual replay predicate inside AnTT. This
+    # bypasses the Python checksum and fixture rejection paths entirely.
+    replay = ["envelope", "app-file", "lib-file", "global-file",
+              "app-object", "lib-object", "global-object"]
+    for label, field, i in [
+        ("object-version", "app-object", 8),
+        ("object-kind", "lib-object", 24),
+        ("mir-version", "global-file", 9),
+        ("versions-size", "app-file", 28),
+        ("limits", "lib-file", 46),
+        ("functions", "app-file", 58),
+        ("argument", "app-file", 59 + 13 + 9 + 47),
+        ("reordered-body", "app-file", 481),
+        ("declaration", "global-file", 113),
+        ("foreign-count", "lib-file", -9),
+        ("short-checksum", "app-file", -1),
+        ("extra-prefix", "envelope", len(image["envelope"])),
+    ]:
+        data = image[field]
+        if i < 0:
+            i += len(data)
+        value = [] if label == "short-checksum" else [0 if i == len(data) else data[i] ^ 1]
+        change = f"(take {i} {field} ++ [ {', '.join(map(str, value))} ] ++ drop {i+1} {field})"
+        args = " ".join(change if key == field else key for key in replay)
+        name = "bad-replay-" + label
+        mutants[name] = f"pub {name} : replay-ok {args} ≡ true\n{name} = refl"
+    # Change the entry ID consistently in the verdict header, first named
+    # item and replay unit. Only the path-derived ItemId should reject it.
+    entry = image["envelope"][4] ^ 1
+    forged = f"(take 4 envelope ++ [ {entry} ] ++ take 9 (drop 5 envelope) ++ [ {entry} ] ++ drop 15 envelope)"
+    app = f"(take 59 app-file ++ [ {entry} ] ++ drop 60 app-file)"
+    base = core.split("pub entry-matches :", 1)[0]
+    base += f"""
+pub consistent-replay : replay-ok {forged} {app} lib-file global-file app-object lib-object global-object ≡ true
+consistent-replay = refl
+"""
+    mutants["bad-entry-id"] = f"""pub bad-entry-id : linked-items {forged} {app} ≡ true
+unfolding child_id
+bad-entry-id = refl"""
+    check_mutants(base)
 
     for theorem, before, after in [
         ("literal-entry", "take 6 child", "take 5 child"),

@@ -59,13 +59,67 @@ prefix-ids blob =
     [ read_le w64 a 1, read_le w64 b 1, read_le w64 c 1, read_le w64 d 1,
       read_le w64 e 1, read_le w64 f 2, read_le w64 g 2, read_le w64 h 1 ]
 
-abbrev pub linked-items : List ℕ → Bool
-linked-items blob =
+-- Keep the version symbolic across builds, while requiring the same
+-- 16 lower-case hex digits in all three MIR files and their object headers.
+abbrev pub hex-version : List ℕ → Bool
+hex-version [] = true
+hex-version (x ∷ xs) =
+    cond (ltb x 58) (leb 48 x) (leb 97 x && ltb x 103) && hex-version xs
+
+abbrev pub crate-frame : List ℕ → List ℕ → List ℕ → List ℕ → Bool
+crate-frame version obj mir limits =
+    let start = [ 114, 97, 116, 116, 108, 101, 32 ] ++ version in
+    same obj (start ++ [ 32, 111, 98, 106, 101, 99, 116, 10 ]) &&
+    same (take 28 mir) (start ++ [ 32, 109, 105, 114, 10 ]) &&
+    eqb (read_le w64 mir 28) 10 &&
+    same (take 10 (drop 36 mir)) [ 0, 0, 84, 177, 36, 111, 251, 189, 109, 26 ] &&
+    same (take 4 (drop 46 mir)) limits &&
+    same (take 8 (drop 50 mir)) [ 222, 244, 5, 222, 193, 135, 43, 197 ]
+
+abbrev pub named-item : List ℕ → List ℕ
+named-item item = take (13 + name-size item + payload-size item) item
+
+-- Reassemble the two crate units from the linked verdict. The app crate
+-- orders allocate_zeroed before deallocate, unlike the verdict. Exactly
+-- eight bytes must follow each empty foreign-name list (unit checksum).
+abbrev pub replay-ok : List ℕ → List ℕ → List ℕ → List ℕ →
+    List ℕ → List ℕ → List ℕ → Bool
+replay-ok blob app lib globals obj-a obj-l obj-g =
+    let v = take 16 (drop 7 app) in
+    let limits = take 4 blob in
+    let a = first-unit blob in
+    let b = skip-function a in
+    let c = skip-function b in
+    let d = skip-function c in
+    let e = skip-function d in
+    let f = skip-function e in
+    let g = skip-declaration f in
+    let h = eighth-unit blob in
+    let app-unit = [ 5 ] ++ named-item (drop 1 a) ++ named-item (drop 1 b)
+        ++ named-item (drop 1 e) ++ named-item (drop 1 c) ++ named-item (drop 1 d)
+        ++ [ 1 ] ++ named-item (drop 2 f) ++ [ 0 ] in
+    let lib-unit = [ 1 ] ++ named-item (drop 1 h) ++ [ 0, 0 ] in
+    let global-prefix = [ 0, 2 ] ++ named-item (drop 2 g) in
+    eqb (length v) 16 && hex-version v &&
+    crate-frame v obj-a app limits && crate-frame v obj-l lib limits &&
+    crate-frame v obj-g globals limits &&
+    same (take (length global-prefix) (drop 58 globals)) global-prefix &&
+    eqb (length app) (58 + length app-unit + 8) &&
+    eqb (length lib) (58 + length lib-unit + 8) &&
+    same (take (length app-unit) (drop 58 app)) app-unit &&
+    same (take (length lib-unit) (drop 58 lib)) lib-unit &&
+    same (skip-function h) []
+
+abbrev pub linked-items : List ℕ → List ℕ → Bool
+linked-items blob app =
     let x = drop 1 (first-unit blob) in
     let y = drop 1 (eighth-unit blob) in
     eqb (read_le w32 blob 0) 128 &&
     eqb (read_le w8 blob 12) 15 &&
     distinct-ids (prefix-ids blob) &&
+    replay-ok blob app lib-file global-file app-object lib-object global-object &&
+    eqb (read_le w64 x 0) (item_id [ [ 97, 112, 112 ], [ 109, 97, 105, 110 ] ]) &&
+    eqb (read_le w64 y 0) (item_id [ [ 109, 121, 108, 105, 98 ], [ 110, 101, 120, 116 ] ]) &&
     same (take 8 (drop 4 blob)) (take 8 x) &&
     same (take (name-size x) (drop 9 x)) [ 97, 112, 112, 58, 58, 109, 97, 105, 110 ] &&
     eqb (get_or (eighth-unit blob) 0 256) 1 &&
@@ -75,17 +129,18 @@ linked-items blob =
 
 abbrev pub verdict-result : List ℕ → Option Value
 verdict-result blob =
-    cond (linked-items blob)
+    cond (linked-items blob app-file)
         (evaluate (argument (body-of (drop 1 (first-unit blob))))
                   (increment (body-of (drop 1 (eighth-unit blob))))) none
 
-pub entry-matches : (linked-items envelope ≡ true) ×
+pub entry-matches : (linked-items envelope app-file ≡ true) ×
     (body-of (drop 1 (first-unit envelope)) ≡ caller) ×
     (body-of (drop 1 (eighth-unit envelope)) ≡ callee)
+unfolding child_id
 entry-matches = (refl, refl, refl)
 
 pub result-agrees : verdict-result envelope ≡ evaluate (argument caller) (increment callee)
-result-agrees = refl
+result-agrees = rw (entry-matches.0) refl
 
 pub verdict-to-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →

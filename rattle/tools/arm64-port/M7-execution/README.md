@@ -39,11 +39,24 @@ names the ID of `mylib::next`. Both extracted bodies must equal those
 matched against the compiler replay. The `verdict-to-return` theorem
 connects evaluation of these bytes to X6 after 30 mapped instructions.
 
-This recognizer is specific to this fixture's unit ordering, short names
-and one-item units. Python still checks the full envelope, checksums,
-uniqueness of IDs across the entire verdict, all other items and correspondence with compiler inputs.
-It supplies the prefix and executable bytes to AnTT. The proof assumes that
-these belong to the same build and that the verifier accepted the verdict.
+The same predicate requires an exact match with all eight named records
+from three replay crates. AnTT reassembles the full `app` and `mylib`
+units, accounting for the different order of the allocator functions.
+It checks the first declaration of `global`, the empty foreign-name lists
+of `app` and `mylib`, and the exact position of each trailing checksum in
+those two files. It checks a shared 16-digit hexadecimal compiler version
+across the three MIR files and their object headers, the file kinds,
+empty versions section and limits. It recomputes both call endpoints
+using [Rattle's ItemId specification](../../../compiler/base/specs/Item.antt).
+A negative test changes the entry ID consistently in all three locations.
+The replay records still agree, but the path-derived ID rejects the change.
+
+This recognizer is specific to the fixture's unit ordering, short names
+and one-item verdict units. Python supplies the files, object header lines,
+verdict prefix and executable bytes. It still checks the full verdict,
+unit and verdict checksums, duplicate IDs beyond the prefix, the rest of
+`global` and all other crates. The proof assumes these inputs belong to the
+same build and that the verifier accepted the verdict.
 
 ## The linked function in isolation
 
