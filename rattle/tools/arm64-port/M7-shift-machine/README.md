@@ -21,3 +21,17 @@ The native probes separately check that the ARM64 variable shifts leave
 physical NZCV unchanged, including the self-alias case. The abstract
 projection does not authorize reusing those flags. The checker assumes the
 instruction semantics and ABI and trusts the extraction and dispatch checks.
+
+## Immediate forms and RORX
+
+For the three bitfield aliases and RORX we check every u8 count on every
+register, including the SP scratch moves. AnTT proves the register and
+flag result for all counts on ordinary registers and instantiates eight
+boundary counts per opcode using actual words for RDI. Python checks the
+opcode class and mask before using alias semantics. The EXTR proof checks
+both register inputs are the same and derives the rotation from a quotient
+and remainder decomposition. It handles a zero effective count separately.
+
+The native probes run all immediate bytes on RDI with six input words.
+Unlike ordinary shifts, RORX preserves the incoming abstract flags and the
+assembler's flag mode. Physical NZCV is checked for every test.

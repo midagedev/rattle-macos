@@ -27,6 +27,10 @@ def compile_emitter(root):
     inst = (asm/"instruction.rt").read_text()
     if source.count("Shift(op, r) => shift(out, flags, op, r),") != 1:
         raise ValueError("review Shift dispatch")
+    for arm in ("ShiftImm(op, r, count) => shift_by(out, flags, op, r, count),",
+                "Rorx(r, count) => rorx(out, r, count),"):
+        if source.count(arm) != 1:
+            raise ValueError(arm)
     lib = re.sub(r"^(?:#!.*|pub mod \w+;)$", "", (encoder/"lib.rt").read_text(), flags=re.M)
     (root/"data.rs").write_bytes((encoder/"data.rt").read_bytes())
     rust = lib + "\npub mod data;\nuse data::TwoSource;\n"
@@ -34,7 +38,7 @@ def compile_emitter(root):
         rust += "#[derive(Clone, Copy)]\n" + extract(inst, "pub enum " + item + " ")
     rust += extract((asm/"flags.rt").read_text(), "pub enum Flags ")
     rust += re.search(r"^pub const TEMP: .*;", source, re.M).group()+"\n"
-    for name in ("word", "number", "is_sp", "readable", "writable", "written", "shift"):
+    for name in ("word", "number", "is_sp", "readable", "writable", "written", "shift", "shift_by", "rorx"):
         rust += extract(source, r"(?:pub )?fn " + name + r"\(")
     rust += f"""
 fn main() {{
@@ -49,6 +53,24 @@ fn main() {{
                 print!("{{}} ", u32::from_le_bytes(w.try_into().unwrap()));
             }}
             println!();
+        }}
+        for n in 0..=255 {{
+            for op in [Some(ShiftOp::Shl), Some(ShiftOp::Shr), Some(ShiftOp::Sar), None] {{
+                let mut out = Vec::new();
+                let mut flags = Flags::AddLike;
+                if let Some(k) = op {{
+                    shift_by(&mut out, &mut flags, k, r, n);
+                    assert!(matches!(flags, Flags::Unknown));
+                }} else {{
+                    rorx(&mut out, r, n);
+                    assert!(matches!(flags, Flags::AddLike));
+                }}
+                assert_eq!(out.len()%4, 0);
+                for w in out.chunks_exact(4) {{
+                    print!("{{}} ", u32::from_le_bytes(w.try_into().unwrap()));
+                }}
+                println!();
+            }}
         }}
     }}
 }}
@@ -76,16 +98,43 @@ pub {label} : Correct (Shift {op} {r}) {r} {w}
 {label} = {theorem} {r} omega
 """
             if r in ("Rdi", "Rcx"):
-                cases.append((op, d, w))
+                cases.append((op, d, w, None))
+        for n in range(256):
+            k = n % 64
+            for i, op in enumerate([*ops, "Rorx"]):
+                code = list(map(int, next(rows).split()))
+                prefix = [0xD3400000, 0xD3400000, 0x93400000, 0x93C00000][i]
+                high = [(-k) % 64, k, k, d][i]
+                low = [63-k, 63, 63, k][i]
+                w = prefix + high*65536 + low*1024 + d*33
+                expected = [0x910003F0, w, 0x9100021F] if r == "Rsp" else [w]
+                if code != expected:
+                    raise ValueError((r, op, n, code, expected))
+                if r != "Rdi":
+                    continue
+                cases.append((op, d, w, n))
+                if n not in (0, 1, 31, 63, 64, 127, 128, 255):
+                    continue
+                label = f"imm-{op.lower()}-{n}"
+                if op == "Rorx":
+                    claim = f"Keeps {r} {n} {w}"
+                    proof = "preserve"
+                else:
+                    claim = f"Immediate (ShiftImm {op} {r} {n}) {r} {8+i} {w}"
+                    proof = ["imm-left", "imm-right", "imm-signed"][i]
+                model += f"""
+pub {label} : {claim}
+{label} = {proof} {r} {n} omega
+"""
     if next(rows, None) is not None:
         raise ValueError("extra shift rows")
-    print("Matched 48 variable shifts", flush=True)
+    print("Matched 48 variable and 16384 immediate sequences", flush=True)
     return cases, model
 
 
 def run(root, cases):
     lines = [".text", ".globl _shifts", "_shifts:"]
-    for op, d, w in cases:
+    for op, d, w, _ in cases:
         lines.extend(["mov x3,x1", "msr nzcv,x2", f".long {w}", "mrs x4,nzcv",
                       "str x4,[x5]", f"mov x0,x{d}", "ret", ".balign 32"])
     (root/"probe.s").write_text("\n".join(lines)+"\n")
@@ -97,14 +146,16 @@ def run(root, cases):
     fn = ctypes.CFUNCTYPE(u, u, u, u, u, u, ctypes.POINTER(u))
     actual = u()
     count = 0
-    for i, (op, d, w) in enumerate(cases):
+    for i, (op, d, w, n) in enumerate(cases):
         call = fn(base_addr+32*i)
         for x in values:
-            for raw in [*range(128), 2**64-1]:
+            counts = [*range(128), 2**64-1] if n is None else [n]
+            for raw in counts:
                 v = raw if d == 3 else x
                 signed = v if v < 2**63 else v-2**64
                 k = raw % 64
-                y = {"Shl": v << k, "Shr": v >> k, "Sar": signed >> k}[op] % 2**64
+                y = {"Shl": v << k, "Shr": v >> k, "Sar": signed >> k,
+                     "Rorx": (v >> k) | (v << (64-k))}[op] % 2**64
                 flags = (raw % 16) << 28
                 if call(x, raw, flags, 0, 0, ctypes.byref(actual)) != y or actual.value != flags:
                     raise ValueError((op, d, x, raw, flags))
@@ -130,7 +181,9 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(model)
     subprocess.run(cmd, cwd=root, check=True)
     targets = []
-    for label, flip in [("shl-rdi", 65536), ("shr-rcx", 1), ("sar-rsi", 1024)]:
+    for label, flip in [("shl-rdi", 65536), ("shr-rcx", 1), ("sar-rsi", 1024),
+                        ("imm-rorx-255", 1024), ("imm-shl-63", 65536),
+                        ("imm-shr-128", 32), ("imm-sar-64", 1)]:
         match = re.search(rf"^pub {label} : .* (\d+)$", model, re.M)
         model = model.replace(match[0], match[0].replace(match[1], str(int(match[1]) ^ flip)))
         targets.append(label)

@@ -1,12 +1,18 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
-from native.Nat use pow-add, div-lt_iff_lt-mul, div-add-mod', mod-lt, div-eq_of_lt-le, add-mul, mul_comm, mul-one
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌
+from native.Nat use pow-add, div-lt_iff_lt-mul, div-add-mod', mod-lt, div-eq_of_lt-le, add-mul, mul_comm, mul-one, mul_assoc, mul-le-mul_right, one-mul, add_comm, add_assoc, mul-add-mod_self_right, mod-eq_of_lt
 from native.Bits use two-pow-pos, two-pow-le-two-pow
-from A64Shifts use asr, step, decode, word, masked, fields
+from A64Shifts use asr, step, decode, word, masked, fields, shift
 from Rattle.assembler.specs.Machine use signed_shr, Core, execute, unknown_flags
 from std.Path use ◌≡◌, refl, ap, ◌∙◌
-from std.Bool use true
-from Rattle.assembler.specs.Instructions use Register, Rcx, Rax, Rdx, Rbx, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, Shift, Shl, Shr, Sar, Instruction
+from std.Bool use true, cond
+from native.Bool use eqb
+from A64Refinement use put
+from Rattle.assembler.specs.Loaded use rotate_right
+from RattleLists.Cases use below_or_beyond
+from std.Logic use inl, inr
+from std.Path use sym
+from Rattle.assembler.specs.Instructions use Register, Rcx, Rax, Rdx, Rbx, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, Shift, Shl, Shr, Sar, Instruction, Rorx, ShiftImm
 from A64Refinement use home, Matches
 
 -- The inverse word equals (p-1-a)*q + (q-1-r) when x = a*q + r.
@@ -58,3 +64,92 @@ signed r valid s regs agree small =
     let f = (fields true 10 3 (home r) (home r) omega omega omega omega omega).1 in
     let ar = arithmetic (s.register r) (s.register Rcx % 64) small omega in
     ((λ j. ap (λ ins. step ins regs (home j)) f ∙ (grind (agree j, agree r, agree Rcx, (masked true (regs 3)).0, ar))), refl)
+
+-- Split x into quotient a and remainder r, and exchange these two fields.
+pub wrap-pair : (x q p : ℕ) → x < q * p → 0 < q →
+    (x * p + x / q) % (q * p) ≡ x / q + x % q * p
+wrap-pair x q p fits positive =
+    let a = x / q in
+    let r = x % q in
+    let upper : a < p = (div-lt_iff_lt-mul positive).1 (rw (mul_comm p q) fits) in
+    let next : (r + 1) * p ≤ q * p = mul-le-mul_right p (omega (mod-lt x positive)) in
+    let bound : r * p + a < q * p = omega (next, add-mul r 1 p, one-mul p) in
+    let decompose : x * p + a ≡ a * (q * p) + (r * p + a) =
+        rw (← add_assoc (a * (q * p)) (r * p) a, ← mul_assoc a q p,
+            ← add-mul (a * q) r p, div-add-mod' x q) refl in
+    rw (decompose, mul-add-mod_self_right a (q * p) (r * p + a),
+        mod-eq_of_lt bound, add_comm (r * p) a) refl
+
+pub rotated : (x n : ℕ) → x < 2 ^ 64 →
+    shift 64 11 x (n % 64) ≡ rotate_right x n
+rotated x n small = elim (below_or_beyond 0 (n % 64)) [
+  | inl positive ↦
+    let k = n % 64 in
+    let split : 2 ^ k * 2 ^ (64 - k) ≡ 2 ^ 64 =
+        rw (← pow-add 2 k (64 - k), ap (λ i. 2 ^ i) (let h : k + (64 - k) ≡ 64 = omega in h)) refl in
+    let right : 64 - ((64 - k) % 64) ≡ k = omega in
+    let left-count : (64 - k) % 64 ≡ 64 - k = omega in
+    let swap = wrap-pair x (2 ^ k) (2 ^ (64 - k)) omega (two-pow-pos k) in
+    rw (right, left-count) (sym (rw (← split) swap))
+  | inr none ↦
+    let kzero : n % 64 ≡ 0 = omega in
+    rw kzero (omega (mul-one x))
+]
+
+abbrev pub immediate : ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+immediate op w regs =
+    let k = w / 1024 % 64 in
+    let x = regs (w / 32 % 32) in
+    put (w % 32) (shift 64 op x k) regs
+
+abbrev pub extr : ℕ → ℕ → ℕ
+extr d n = 0x93C00000 + d * 65536 + n % 64 * 1024 + d * 32 + d
+
+pub rotate-fields : (d n : ℕ) → d < 31 →
+    let w = extr d n in
+    (w / 2097152 ≡ 0x93C00000 / 2097152) × (w / 65536 % 32 ≡ d)
+    × (w / 1024 % 64 ≡ n % 64) × (w / 32 % 32 ≡ d) × (w % 32 ≡ d)
+rotate-fields d n ok = (omega, omega, omega, omega, omega)
+
+abbrev pub Keeps : Register → ℕ → ℕ → Type 0
+Keeps r n w = (s : Core) (regs : ℕ → ℕ) → Matches s regs → s.register r < 2 ^ 64 →
+    Matches (execute (Rorx r n) 0 0 s) (immediate 11 w regs)
+    × ((execute (Rorx r n) 0 0 s).flags ≡ s.flags)
+
+pub preserve : (r : Register) (n : ℕ) → home r < 31 → Keeps r n (extr (home r) n)
+preserve r n ok s regs agree fits =
+    let f = rotate-fields (home r) n ok in
+    ((λ j. grind (f.2, f.3, f.4, agree r, agree j, rotated (s.register r) n fits)), refl)
+
+-- LSL is UBFM with a rotated mask. LSR and ASR use imms=63.
+abbrev pub bit-code : ℕ → ℕ → ℕ → ℕ
+bit-code op d n =
+    let k = n % 64 in
+    let base = cond (eqb op 10) 0x93400000 0xD3400000 in
+    let rot = cond (eqb op 8) ((64 - k) % 64) k in
+    let last = cond (eqb op 8) (63 - k) 63 in
+    base + rot * 65536 + last * 1024 + d * 32 + d
+
+abbrev pub by : ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+by op w regs =
+    let rot = w / 65536 % 64 in
+    let k = cond (eqb op 8) ((64 - rot) % 64) rot in
+    put (w % 32) (shift 64 op (regs (w / 32 % 32)) k) regs
+
+abbrev pub Immediate : Instruction → Register → ℕ → ℕ → Type 0
+Immediate ins r op w = (s : Core) (regs : ℕ → ℕ) → Matches s regs → s.register r < 2 ^ 64 →
+    Matches (execute ins 0 0 s) (by op w regs)
+    × ((execute ins 0 0 s).flags ≡ unknown_flags)
+
+pub imm-left : (r : Register) (n : ℕ) → home r < 31 →
+    Immediate (ShiftImm Shl r n) r 8 (bit-code 8 (home r) n)
+imm-left r n ok s regs agree fits = ((λ j. grind (agree r, agree j)), refl)
+
+pub imm-right : (r : Register) (n : ℕ) → home r < 31 →
+    Immediate (ShiftImm Shr r n) r 9 (bit-code 9 (home r) n)
+imm-right r n ok s regs agree fits = ((λ j. grind (agree r, agree j)), refl)
+
+pub imm-signed : (r : Register) (n : ℕ) → home r < 31 →
+    Immediate (ShiftImm Sar r n) r 10 (bit-code 10 (home r) n)
+imm-signed r n ok s regs agree fits =
+    ((λ j. grind (agree r, agree j, arithmetic (s.register r) (n % 64) fits omega)), refl)
