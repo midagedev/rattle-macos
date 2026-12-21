@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Compare complete named record bytes, preserving replay order within
+-- each crate and keeping function and declaration streams separate.
+from Prim.Native.Nat use ℕ, ◌+◌
+from native.List use length
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w64
+from MirStep.Coverage use Group, slice, same, fn10, decl10, fn14, decl14, fn15, decl15
+
+abbrev pub Records : Type 0
+Records = List (List ℕ)
+
+abbrev pub from-batch : ℕ → List ℕ → Records
+from-batch start [] = []
+from-batch start (size ∷ rest) = slice start size ∷ from-batch (start + size) rest
+
+abbrev pub from-groups : List Group → Records
+from-groups [] = []
+from-groups ((start, sizes) ∷ gs) = from-batch start sizes ++ from-groups gs
+
+abbrev pub equal-records : Records → Records → Bool
+equal-records [] [] = true
+equal-records (x ∷ xs) (y ∷ ys) = same x y && equal-records xs ys
+equal-records _ _ = false
+
+-- The first eight bytes of every checked named record are its ItemId.
+abbrev pub record-ids : Records → List ℕ
+record-ids [] = []
+record-ids (item ∷ more) = read_le w64 item 0 ∷ record-ids more
+
+-- REPLAY BYTES
+
+abbrev pub replayed : Bool
+replayed = equal-records (from-groups fn10) heap-functions &&
+    equal-records (from-groups decl10) heap-declarations &&
+    equal-records (from-groups fn14) os-functions &&
+    equal-records (from-groups decl14) os-declarations &&
+    equal-records (from-groups fn15) core-functions &&
+    equal-records (from-groups decl15) core-declarations
+
+abbrev pub tail-ids : List ℕ
+tail-ids = record-ids (from-groups (fn10 ++ decl10 ++ fn14 ++ decl14 ++ fn15 ++ decl15))
+
+pub replayed-all : (replayed ≡ true) × (length tail-ids ≡ 331)
+replayed-all = (refl, refl)

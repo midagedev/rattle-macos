@@ -124,13 +124,35 @@ The tests move group boundaries, change two adjacent sizes while
 preserving their sum, damage each of the six streams and alter counts,
 UTF-8, hints and file length. No compiler rebuild is needed.
 
-This covers wire framing and packed shape acceptance for all 340 items.
-It does not establish semantics for all 340 functions and declarations.
+### Global IDs and replay equality
+
+[Replay.antt](Replay.antt) uses the same checked ranges to read all
+331 remaining IDs and full named records. It compares those bytes
+directly with six streams projected from the compiler replay. Each
+stream has to agree in order, number and contents, including every
+ID, UTF-8 name, length and packed payload. Function streams and
+declaration streams are separate. Byte equality transfers the verdict
+shape checks without running the same parser again on the replay.
+
+The `inventory` list in [Envelope.antt](Envelope.antt) combines the
+first eight decoded IDs, the lease declaration ID and the other 331
+IDs. The `covered` proof requires exactly 340 distinct IDs and complete
+replay agreement for the checked execution. The tests inject duplicate
+IDs within and across streams without changing the total count. They
+also alter IDs, names and payloads independently for each of the six
+streams, and omit, duplicate, reorder or misclassify replay records.
+
 Python supplies the file bytes, object header lines and executable image.
-It checks checksum values, duplicate IDs across all units and replay
-matches outside the three small crates. The formal execution still
-assumes these inputs belong to the same build and the verifier accepted
-the verdict.
+[replay_records.py](replay_records.py) selects the 331 raw records from
+`heap.mir`, `os.mir` and `core.mir` by verdict ID, preserving crate
+order. AnTT trusts that extraction for the replay files. The full
+verdict side is checked directly against its pages. Python still checks
+the checksum values, the other crate headers and uniqueness across all
+28,616 replay records, including those omitted from the verdict.
+The proof covers framing, shape and replay equality for the selected
+340 records. It does not establish execution semantics of every item.
+It assumes that the inputs belong to the same build and the verifier
+accepted the verdict.
 
 ## The linked function in isolation
 

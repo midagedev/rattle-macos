@@ -78,11 +78,15 @@ decoded-result _ = none
 
 -- The prefix end and both extracted windows must coincide with the
 -- contiguous full-image proof, independently of Python cursor proposals.
+abbrev pub inventory : List ℕ
+inventory = prefix-ids envelope ++ [ read_le w64 lease 0 ] ++ tail-ids
+
 abbrev pub remaining-ok : Bool
-remaining-ok = audit (length envelope) window lease-window
+remaining-ok = audit (length envelope) window lease-window &&
+    replayed && eqb (length inventory) 340 && distinct-ids inventory
 
 pub covered : remaining-ok ≡ true
-covered = reviewed
+covered = rw (reviewed, replayed-all.0) refl
 
 abbrev pub verdict-result : List ℕ → Option Value
 verdict-result blob =

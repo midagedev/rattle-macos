@@ -15,6 +15,7 @@ steps = here.parent/"M7-steps"
 sys.path[:0] = [str(mir), str(here.parent/"M7-writes")]
 from boundary import Reader, verify
 from wire import stage_wire
+from replay_records import stage as stage_replay, negative as reject_replay
 from coverage_pages import stage as stage_coverage, negative as reject_coverage
 from measure import section
 layout_dir = here.parent / "M7-layout"
@@ -97,6 +98,8 @@ pub mod Shapes
 pub mod Sound
 pub mod Pages
 pub mod Coverage
+pub mod Replay
+from MirStep.Replay use replayed, replayed-all, tail-ids
 from MirStep.Coverage use audit, reviewed
 from MirStep.Format use Format as Decoder, return, fail, ◌>>=◌
 from MirStep.Primitives use compact, little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string, text
@@ -129,6 +132,7 @@ with tempfile.TemporaryDirectory() as temp:
     src.mkdir()
     stage_wire(src)
     groups = stage_coverage(src, Reader(verdict))
+    records = stage_replay(src, work, verdict)
     (src/"Entries.antt").write_text(stream_source(exe.read_bytes()))
     (src/"Loaded.antt").write_text(layout_src)
     shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
@@ -146,6 +150,7 @@ fixture-result = fixture-arg + 1
     # The positive run checked every module. For each refusal request only
     # the target file, skipping diagnostic retries on intentionally bad terms.
     bad_cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-advice", src/"Lib.antt"]
+    reject_replay(src, bad_cmd[:-1], records)
     reject_coverage(src, bad_cmd[:-1], verdict, groups)
     # Reject reading from the neighbouring word after rebasing. Checking
     # Loaded separately keeps a failed fetch from cascading into the CPU proof.
@@ -236,6 +241,12 @@ bad-entry-id =
     companion-paths (expected-wire (take {i} envelope ++ [ {value} ] ++ drop {i+1} envelope)) ≡ true
 unfolding child_id
 {label} = refl"""
+    # Replace one ID at a time without changing the 340-item count.
+    for i, j in [(0, 9), (8, 339), (9, 10), (293, 294), (295, 330), (338, 339)]:
+        name = f"bad-alias-{i}-{j}"
+        mutants[name] = f"""pub {name} :
+    distinct-ids (take {i} inventory ++ [ get_or inventory {j} 0 ] ++ drop {i+1} inventory) ≡ true
+{name} = refl"""
     add_mutant("small-units", "wire-unit.read leftover", "wire-unit.read (drop 1 leftover)")
     add_mutant("small-units", "repeat wire-unit 3", "repeat wire-unit 2")
     add_mutant("small-units", "read lease-window", "read (lease-window ++ [ 0 ])")
