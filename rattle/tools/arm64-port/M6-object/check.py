@@ -134,7 +134,12 @@ def run(compiler, work, direct):
     step('object', 'app', 'caller.rto', '--baseline', *interface, 'app.rt')
     log = step('object', 'std', 'opt.rto', '-O3', '--notes', 'std.rtb')
     step('object', 'app', 'client.rto', '-O3', 'app.rtb', 'std.rtb')
-    decisions = re.findall(r'^native-arm64 (\S+) std::(\w+)$', log, re.M)
+    # A retried attempt can emit decisions before its replacement is chosen.
+    final = log.rsplit('native-object selection attempt begins (may be retried)', 1)[-1]
+    decisions = re.findall(r'^native-arm64 (\S+) std::(\w+)$', final, re.M)
+    reports = re.findall(r'experimental ARM64 O3 object: (.*)$', log, re.M)
+    if direct and reports != ['21 selected, 10 locally rewritten, 0 baseline, 31 total function bodies']:
+        raise ValueError(('unexpected final selection report', reports))
     expected = [('result-type' if name.startswith('cmp_') else 'selected', name) for name in names]
     if sorted(decisions) != sorted(expected):
         raise ValueError(('unexpected selection', decisions))

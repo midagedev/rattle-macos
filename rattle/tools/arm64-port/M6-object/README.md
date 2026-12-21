@@ -23,7 +23,8 @@ Mach-O and runs the program with Darwin shims. The combinations are
 baseline throughout, optimized library with baseline caller and optimized
 throughout. The trace must select 21 integer helpers and report result-type
 fallback for the ten comparisons. Those ten can still use a direct CSET
-when enabled. Baseline must retain its original Boolean sequence.
+when enabled. The new path must report exactly 21 selected and 10 locally
+rewritten bodies after any retries. Baseline must retain its original Boolean sequence.
 
 Checks inspect the actual arithmetic, return extension and comparison
 instructions. An i32 caller can discard the high 32 bits, so typed execution
