@@ -1,0 +1,252 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, bit_or, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bits use test_bit, test_bit-bit_or, test_bit-two-pow, zero-test_bit, bit_or_self, bit_or-zero, zero-bit_or
+from native.Bits use bit_or-mod-two-pow, bit_or-div-two-pow
+from native.Bool use ltb
+from native.Nat use pow-le-pow_right, div-eq_of_lt
+from native.Bool use leb
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.Option use Option, some, none
+from native.Bool use eqb
+from std.Path use subst, ◌≡◌, refl, ap, ap₂, sym, ◌∙◌
+
+-- A lane may contain zero, its sole source, or a mixture. A mixture
+-- cannot pass the final one-hot check even if the input bytes coincide.
+abbrev pub Only : ℕ → ℕ → Type 0
+Only i tag = (j : ℕ) → test_bit tag j ≡ true → j ≡ i
+
+abbrev pub Sound : (ℕ → ℕ) → ℕ → ℕ → Type 0
+Sound input tag value = (i : ℕ) → Only i tag →
+    value ≡ cond (test_bit tag i) (input i) 0
+
+pub origin : (input : ℕ → ℕ) → (j : ℕ) → Sound input (2 ^ j) (input j)
+origin input j i only =
+    let present : test_bit (2 ^ j) j ≡ true = grind (test_bit-two-pow j j) in
+    let same = only j present in
+    let found : test_bit (2 ^ j) i ≡ true = grind (test_bit-two-pow j i, same) in
+    rw found (ap input same)
+
+pub cleared : (input : ℕ → ℕ) → Sound input 0 0
+cleared input i only = rw (zero-test_bit i) refl
+
+pub unknown : (input : ℕ → ℕ) → (v : ℕ) → Sound input 255 v
+unfolding test_bit
+unknown input v i only =
+    let a : test_bit 255 0 ≡ true = refl in
+    let b : test_bit 255 1 ≡ true = refl in
+    grind (only 0 a, only 1 b)
+
+pub join-value : (a b : Bool) → (v : ℕ) →
+    bit_or (cond a v 0) (cond b v 0) ≡ cond (a || b) v 0
+join-value false false v = refl
+join-value false true v = zero-bit_or v
+join-value true false v = bit_or-zero v
+join-value true true v = bit_or_self v
+
+pub join : (input : ℕ → ℕ) → (a b x y : ℕ) →
+    Sound input a x → Sound input b y → Sound input (bit_or a b) (bit_or x y)
+join input a b x y left right i only =
+    let p : Only i a = λ j h. only j (grind (h, test_bit-bit_or a b j)) in
+    let q : Only i b = λ j h. only j (grind (h, test_bit-bit_or a b j)) in
+    ap₂ bit_or (left i p) (right i q) ∙
+    join-value (test_bit a i) (test_bit b i) (input i) ∙
+    ap (λ flag. cond flag (input i) 0) (sym (test_bit-bit_or a b i))
+
+pub accept : (input : ℕ → ℕ) → (i tag v : ℕ) → Sound input tag v →
+    tag ≡ 2 ^ i → v ≡ input i
+accept input i tag v h match =
+    let only : Only i tag = λ j yes. grind (test_bit-two-pow i j, match, yes) in
+    let found : test_bit tag i ≡ true = grind (test_bit-two-pow i i, match) in
+    h i only ∙ ap (λ flag. cond flag (input i) 0) found
+
+abbrev pub byte : ℕ → ℕ → ℕ
+byte w i = w / (2 ^ (8 * i)) % 256
+
+pub byte-or : (a b i : ℕ) → byte (bit_or a b) i ≡ bit_or (byte a i) (byte b i)
+byte-or a b i =
+    ap (λ x. x % 256) (bit_or-div-two-pow (8 * i) a b) ∙
+    bit_or-mod-two-pow 8 (a / (2 ^ (8 * i))) (b / (2 ^ (8 * i)))
+
+abbrev pub Valid : (ℕ → ℕ) → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Valid input tags values = (i : ℕ) → Sound input (tags i) (values i)
+
+pub register-or : (input : ℕ → ℕ) → (a b x y : ℕ) →
+    Valid input (byte a) (byte x) → Valid input (byte b) (byte y) →
+    Valid input (byte (bit_or a b)) (byte (bit_or x y))
+register-or input a b x y left right i =
+    rw (byte-or a b i, byte-or x y i)
+        (join input (byte a i) (byte b i) (byte x i) (byte y i) (left i) (right i))
+
+-- Byte-aligned left/right shifts and zero extension copy an old lane or zero.
+abbrev pub move : ℕ → (ℕ → ℕ) → ℕ → ℕ
+move k lanes i = cond (ltb i k) 0 (lanes (i - k))
+
+abbrev pub cut : ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+cut k n lanes i = cond (ltb (i + k) n) (lanes (i + k)) 0
+
+pub choose : (input : ℕ → ℕ) → (flag : Bool) → (a b x y : ℕ) →
+    Sound input a x → Sound input b y → Sound input (cond flag a b) (cond flag x y)
+choose input true a b x y left right = left
+choose input false a b x y left right = right
+
+pub shifted-left : (input t v : ℕ → ℕ) → (k : ℕ) → Valid input t v →
+    Valid input (move k t) (move k v)
+shifted-left input t v k h i =
+    choose input (ltb i k) 0 (t (i - k)) 0 (v (i - k)) (cleared input) (h (i - k))
+
+pub shifted-right : (input t v : ℕ → ℕ) → (k n : ℕ) → Valid input t v →
+    Valid input (cut k n t) (cut k n v)
+shifted-right input t v k n h i =
+    choose input (ltb (i + k) n) (t (i + k)) 0 (v (i + k)) 0 (h (i + k)) (cleared input)
+
+-- A store replaces a range of bytes and leaves other stack slots untouched.
+abbrev pub put : ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+put p n src dst i = cond (leb p i && ltb (i - p) n) (src (i - p)) (dst i)
+
+pub stored : (input a b x y : ℕ → ℕ) → (p n : ℕ) → Valid input a x → Valid input b y →
+    Valid input (put p n a b) (put p n x y)
+stored input a b x y p n src dst i =
+    choose input (leb p i && ltb (i - p) n) _ _ _ _
+        (src (i - p)) (dst i)
+
+pub loaded : (input t v : ℕ → ℕ) → (p n : ℕ) → Valid input t v →
+    Valid input (cut p (p + n) t) (cut p (p + n) v)
+loaded input t v p n h = shifted-right input t v p (p + n) h
+
+
+pub zero-out : (input : ℕ → ℕ) → (v : ℕ) → Sound input 0 v → v ≡ 0
+zero-out input v h =
+    let only : Only 0 0 = λ j yes. grind (zero-test_bit j, yes) in
+    h 0 only ∙ ap (λ flag. cond flag (input 0) 0) (zero-test_bit 0)
+
+abbrev pub Matches : ℕ → ℕ → ℕ → Type 0
+Matches tags i j = byte tags i ≡ 2 ^ j
+
+-- Only low output lanes participate when the result is a four-byte array.
+abbrev pub Low : (ℕ → ℕ) → ℕ → (ℕ → ℕ) → Type 0
+Low input tag out = (i : ℕ) → i < 4 → Sound input (byte tag i) (out i)
+
+pub show-byte-zero : (t : ℕ) → byte (t % (2 ^ 32)) 0 ≡ byte t 0
+show-byte-zero t = omega
+
+pub show-byte-one : (t : ℕ) → byte (t % (2 ^ 32)) 1 ≡ byte t 1
+show-byte-one t = omega
+
+pub show-byte-two : (t : ℕ) → byte (t % (2 ^ 32)) 2 ≡ byte t 2
+show-byte-two t = omega
+
+pub show-byte-three : (t : ℕ) → byte (t % (2 ^ 32)) 3 ≡ byte t 3
+show-byte-three t = omega
+
+pub truncate : (input out : ℕ → ℕ) → (tag : ℕ) → Valid input (byte tag) out →
+    Low input (tag % (2 ^ 32)) out
+truncate input out tag h zero bound = rw (show-byte-zero tag) (h 0)
+truncate input out tag h (suc zero) bound = rw (show-byte-one tag) (h 1)
+truncate input out tag h (suc (suc zero)) bound = rw (show-byte-two tag) (h 2)
+truncate input out tag h (suc (suc (suc zero))) bound = rw (show-byte-three tag) (h 3)
+truncate input out tag h (suc (suc (suc (suc i)))) bound = grind
+
+pub same-4 : (i : ℕ) → i < 4 → Matches 0x08040201 i i
+same-4 (zero) bound = refl
+same-4 (suc (zero)) bound = refl
+same-4 (suc (suc (zero))) bound = refl
+same-4 (suc (suc (suc (zero)))) bound = refl
+same-4 (suc (suc (suc (suc (i))))) bound = grind
+
+pub same-4-result : (input out : ℕ → ℕ) → Low input 0x08040201 out →
+    (i : ℕ) → i < 4 → out i ≡ input i
+same-4-result input out h i bound = accept input i _ _ (h i bound) (same-4 i bound)
+
+pub reverse-4 : (i : ℕ) → i < 4 → Matches 0x01020408 i (3 - i)
+reverse-4 (zero) bound = refl
+reverse-4 (suc (zero)) bound = refl
+reverse-4 (suc (suc (zero))) bound = refl
+reverse-4 (suc (suc (suc (zero)))) bound = refl
+reverse-4 (suc (suc (suc (suc (i))))) bound = grind
+
+pub reverse-4-result : (input out : ℕ → ℕ) → Low input 0x01020408 out →
+    (i : ℕ) → i < 4 → out i ≡ input (3 - i)
+reverse-4-result input out h i bound = accept input (3 - i) _ _ (h i bound) (reverse-4 i bound)
+
+pub same-8 : (i : ℕ) → i < 8 → Matches 0x8040201008040201 i i
+same-8 (zero) bound = refl
+same-8 (suc (zero)) bound = refl
+same-8 (suc (suc (zero))) bound = refl
+same-8 (suc (suc (suc (zero)))) bound = refl
+same-8 (suc (suc (suc (suc (zero))))) bound = refl
+same-8 (suc (suc (suc (suc (suc (zero)))))) bound = refl
+same-8 (suc (suc (suc (suc (suc (suc (zero))))))) bound = refl
+same-8 (suc (suc (suc (suc (suc (suc (suc (zero)))))))) bound = refl
+same-8 (suc (suc (suc (suc (suc (suc (suc (suc (i))))))))) bound = grind
+
+pub same-8-result : (input out : ℕ → ℕ) → Valid input (byte 0x8040201008040201) out →
+    (i : ℕ) → i < 8 → out i ≡ input i
+same-8-result input out h i bound = accept input i _ _ (h i) (same-8 i bound)
+
+pub reverse-8 : (i : ℕ) → i < 8 → Matches 0x0102040810204080 i (7 - i)
+reverse-8 (zero) bound = refl
+reverse-8 (suc (zero)) bound = refl
+reverse-8 (suc (suc (zero))) bound = refl
+reverse-8 (suc (suc (suc (zero)))) bound = refl
+reverse-8 (suc (suc (suc (suc (zero))))) bound = refl
+reverse-8 (suc (suc (suc (suc (suc (zero)))))) bound = refl
+reverse-8 (suc (suc (suc (suc (suc (suc (zero))))))) bound = refl
+reverse-8 (suc (suc (suc (suc (suc (suc (suc (zero)))))))) bound = refl
+reverse-8 (suc (suc (suc (suc (suc (suc (suc (suc (i))))))))) bound = grind
+
+pub reverse-8-result : (input out : ℕ → ℕ) → Valid input (byte 0x0102040810204080) out →
+    (i : ℕ) → i < 8 → out i ≡ input (7 - i)
+reverse-8-result input out h i bound = accept input (7 - i) _ _ (h i) (reverse-8 i bound)
+
+
+pub high-zero : (input out : ℕ → ℕ) → (tag i : ℕ) → Valid input (byte tag) out →
+    tag < 2 ^ 32 → 4 ≤ i → out i ≡ 0
+high-zero input out tag i h small high =
+    let bound : 2 ^ 32 ≤ 2 ^ (8 * i) = pow-le-pow_right {n = 2} omega {i = 32} {j = 8 * i} omega in
+    let small-div : tag / (2 ^ (8 * i)) ≡ 0 = div-eq_of_lt {n = tag} {m = 2 ^ (8 * i)} omega in
+    let top : byte tag i ≡ 0 = ap (λ v. v % 256) small-div in
+    zero-out input (out i) (subst (λ t. Sound input t (out i)) top (h i))
+
+-- On the identity X path only the X6 transfer is emitted. Model the X0
+-- transform and transfer together, with bytes indexed from least significant.
+abbrev pub execute : Option ℕ → ℕ → (ℕ → ℕ) → ℕ → Option ℕ
+execute none transfer input i =
+    cond (eqb transfer 0xAA0003E6) (some (input i)) none
+execute (some w) transfer input i =
+    cond (eqb transfer 0xAA0003E6)
+        (cond (eqb w 0x2A0003E0) (some (cond (ltb i 4) (input i) 0))
+        (cond (eqb w 0x5AC00800) (some (cond (ltb i 4) (input (3 - i)) 0))
+        (cond (eqb w 0xDAC00C00) (some (input (7 - i))) none))) none
+
+pub move-w : (input out : ℕ → ℕ) → Low input 0x08040201 out →
+    (i : ℕ) → i < 4 → execute (some 0x2A0003E0) 0xAA0003E6 input i ≡ some (out i)
+move-w input out h i bound =
+    let ok : ltb i 4 ≡ true = grind in
+    rw ok (ap some (sym (same-4-result input out h i bound)))
+
+pub rev-w : (input out : ℕ → ℕ) → Low input 0x01020408 out →
+    (i : ℕ) → i < 4 → execute (some 0x5AC00800) 0xAA0003E6 input i ≡ some (out i)
+rev-w input out h i bound =
+    let ok : ltb i 4 ≡ true = grind in
+    rw ok (ap some (sym (reverse-4-result input out h i bound)))
+
+pub move-x : (input out : ℕ → ℕ) → Valid input (byte 0x8040201008040201) out →
+    (i : ℕ) → i < 8 → execute none 0xAA0003E6 input i ≡ some (out i)
+move-x input out h i bound = ap some (sym (same-8-result input out h i bound))
+
+pub rev-x : (input out : ℕ → ℕ) → Valid input (byte 0x0102040810204080) out →
+    (i : ℕ) → i < 8 → execute (some 0xDAC00C00) 0xAA0003E6 input i ≡ some (out i)
+rev-x input out h i bound = ap some (sym (reverse-8-result input out h i bound))
+
+-- An integer return must also agree above bit 31. Arrays may have padding.
+pub rev-high : (input out : ℕ → ℕ) → Valid input (byte 0x01020408) out →
+    (i : ℕ) → 4 ≤ i → execute (some 0x5AC00800) 0xAA0003E6 input i ≡ some (out i)
+rev-high input out h i high =
+    let no : ltb i 4 ≡ false = grind in
+    rw no (ap some (sym (high-zero input out 0x01020408 i h omega high)))
+
+pub move-high : (input out : ℕ → ℕ) → Valid input (byte 0x08040201) out →
+    (i : ℕ) → 4 ≤ i → execute (some 0x2A0003E0) 0xAA0003E6 input i ≡ some (out i)
+move-high input out h i high =
+    let no : ltb i 4 ≡ false = grind in
+    rw no (ap some (sym (high-zero input out 0x08040201 i h omega high)))

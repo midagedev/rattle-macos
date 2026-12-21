@@ -94,6 +94,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     selected 30 functions in a test with 48 loop iterations and 197 Rust
     comparisons. The [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-native/#assembler-diagnostics)
     used baseline emission for all 127 remaining functions in the first run.
+    [Arithmetic checks](rattle/tools/arm64-port/M7-immediate/) cover 30 direct
+    ADD/SUB sequences and 26 register fallbacks. [Byte packing checks](rattle/tools/arm64-port/M7-pack/)
+    compare 40 output bytes across six functions before and after selection.
     Broader native coverage remains open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
