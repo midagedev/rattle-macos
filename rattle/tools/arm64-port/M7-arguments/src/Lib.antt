@@ -193,3 +193,47 @@ all-taken fp m room values i valid =
         (λ p low high. protected i fp m room omega p omega) ∙ values i valid in
     let pass = (matches x (suc i)).1 found in
     roundtrip 8 prev (scratch fp i) (different x (suc i)) (omega pass) ∙ pass
+
+-- LDUR last argument, STUR return slot, LDUR, MOV SP, LDP, RET.
+abbrev pub finish : ℕ → Bytes → Bytes
+finish fp m =
+    let prev = comparisons 8 fp m in
+    store 8 prev (fp - 96) (load 8 prev (local fp 8))
+
+pub child-return : (fp parent link : ℕ) (m : Bytes) →
+    224 ≤ fp → load 8 m (local fp 8) ≡ 42 →
+    load 8 m fp ≡ parent → load 8 m (fp + 8) ≡ link →
+    let out = finish fp m in
+    (load 8 out (fp - 96) ≡ 42) × (load 8 out fp ≡ parent)
+    × (load 8 out (fp + 8) ≡ link) × ((i : ℕ) → fp ≤ i → out i ≡ m i)
+child-return fp parent link m room value prev-fp prev-lr =
+    let prev = comparisons 8 fp m in
+    let keep = protected 8 fp m omega omega in
+    let x = load 8 prev (local fp 8) in
+    let last = read_same 8 m prev (local fp 8) (λ i low high. keep i omega) ∙ value in
+    let stable : (i : ℕ) → fp ≤ i → finish fp m i ≡ m i =
+        λ i high. after 8 prev (fp - 96) x i omega ∙ keep i omega in
+    (roundtrip 8 prev (fp - 96) x (omega last) ∙ last,
+     read_same 8 m (finish fp m) fp (λ i low high. stable i low) ∙ prev-fp,
+     read_same 8 m (finish fp m) (fp + 8) (λ i low high. stable i omega) ∙ prev-lr,
+     stable)
+
+-- The caller keeps its own FP/LR intact above the entire child frame.
+abbrev pub caller-word : ℕ → Bytes → ℕ → Bytes
+caller-word fp m x =
+    let saved = store 8 m (fp - 32) x in
+    store 8 saved (fp - 24) (load 8 saved (fp - 32))
+
+pub caller-return : (fp parent link x : ℕ) (m : Bytes) →
+    32 ≤ fp → x < 2 ^ 64 → load 8 m fp ≡ parent → load 8 m (fp + 8) ≡ link →
+    let out = caller-word fp m x in
+    (load 8 out (fp - 24) ≡ x) × (load 8 out fp ≡ parent) × (load 8 out (fp + 8) ≡ link)
+caller-return fp parent link x m room fits orig ret =
+    let saved = store 8 m (fp - 32) x in
+    let y = load 8 saved (fp - 32) in
+    let first = roundtrip 8 m (fp - 32) x fits in
+    let stable : (i : ℕ) → fp ≤ i → caller-word fp m x i ≡ m i =
+        λ i high. after 8 saved (fp - 24) y i omega ∙ after 8 m (fp - 32) x i omega in
+    (roundtrip 8 saved (fp - 24) y (omega first) ∙ first,
+     read_same 8 m (caller-word fp m x) fp (λ i low high. stable i low) ∙ orig,
+     read_same 8 m (caller-word fp m x) (fp + 8) (λ i low high. stable i omega) ∙ ret)

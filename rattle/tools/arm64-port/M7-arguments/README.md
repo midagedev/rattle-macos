@@ -27,7 +27,7 @@ number of arguments, proving later local writes preserve both earlier
 locals and incoming stack words. `nine` models the actual FP/LR save before
 the nine-argument prologue and derives the needed protection from byte
 stores. All nine locals, saved FP and saved LR remain readable at the end
-of that prologue. The function body and epilogue are separate obligations.
+of that prologue. The following proofs pick up from that state.
 
 ## From baseline code to the projected plan
 
@@ -47,7 +47,7 @@ the six register moves, three STR/LDR pairs and nine STUR local offsets.
 The outgoing stores use SP+0/+8/+16. Callee loads use FP+16/+24/+32.
 
 This checks the extraction against the abstract plan. Python, Mach-O
-tooling, primitive instruction effects, control flow along the successful
+tooling, primitive instruction effects, control flow through the successful
 guards and transfer of input registers remain trusted. The program is
 built with --unproved and the native exit status is a regression test.
 
@@ -71,3 +71,21 @@ distance. The projected semantics store a Boolean at FP−104 through FP−160.
 proves that the reloaded Boolean is zero. `branch-path` discharges its
 premises using the actual literals and the nine-word prologue proof.
 The short-circuit failure branches are not required for this input.
+
+## Both returns
+
+The checker now follows the successful path through the two returns.
+`return-path` starts from arbitrary memory, aligned SP with 448 bytes
+available, a text base, parent FP and return link. It saves the caller
+pair before building the outgoing arguments, then composes `branch-path`
+with the byte effects of both result spills, frame restores and subsequent
+caller transfers. The child reads the ninth value, 42, from FP−88 via
+FP−96. It restores the caller's FP and the BL continuation from its slots.
+The caller transfers the result via FP−32 and FP−24 and recovers its
+own saved FP, link and initial SP. Both LDP increments come from actual
+words. The reader pins both RET instructions to X30.
+
+This is a projection of the successful execution. It assumes instruction
+fetch and that the checked MOV/LDP/RET sequence has its normal effects.
+It does not model asynchronous unwinding, stack-check failures or the
+alternate return values for different input tuples.

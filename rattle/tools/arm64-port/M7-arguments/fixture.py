@@ -23,7 +23,7 @@ def read(path):
             raise ValueError(offset)
         return offset, struct.unpack_from(f"<{count}I", code, offset)
 
-    main, a = body("main", 27)
+    main, a = body("main", 32)
     nine, b = body("nine", 141)
     for words in (a, b):
         if (words[:2] != (0xA9BF7BFD, 0x910003FD) or
@@ -168,3 +168,66 @@ branch-path sp parent link m room align limit fits ret =
         (λ i valid. fact.0 i omega (omega (literals i valid)) ∙ literals i valid)
 """
     return result, mutations
+
+
+def epilogues(main, nine, a, b):
+    if b[135:138] != (0xF85A83A6, 0xF81A03A6, 0xF85A03A6):
+        raise ValueError("child result reload")
+    if a[27:29] != (0xF81E83A6, 0xF85E83A6):
+        raise ValueError("caller result reload")
+    for tail in (a[29:], b[138:]):
+        if tail != (0x910003BF, 0xA8C17BFD, 0xD65F03C0):
+            raise ValueError("review epilogue SP, LDP or RET")
+    return f"""
+abbrev pub restored : ℕ → ℕ → ℕ
+restored w fp = fp + 8 * (w / 32768 % 128)
+
+pub return-path : (start base parent ret : ℕ) (m : Bytes) →
+    448 ≤ start → start < 2 ^ 64 → start % 16 ≡ 0 →
+    base + {main+96} < 2 ^ 64 → parent < 2 ^ 64 → ret < 2 ^ 64 →
+    let fp = start - 16 in
+    let sp = call-sp start in
+    let link = base + {main+96} in
+    let original = enter start parent ret m in
+    let child = at-entry sp fp link original in
+    let done = finish (sp - 16) child in
+    let x = load 8 done (sp - 16 - 96) in
+    let out = caller-word fp done x in
+    Taken 8 (sp - 16) child
+    × (restored {b[139]} (sp - 16) ≡ sp)
+    × (load 8 done (sp - 16) ≡ fp)
+    × (load 8 done (sp - 16 + 8) ≡ link)
+    × (load 8 out (fp - 24) ≡ 42)
+    × (load 8 out fp ≡ parent)
+    × (load 8 out (fp + 8) ≡ ret)
+    × (restored {a[30]} fp ≡ start)
+return-path start base parent ret m room fits aligned pc-limit p l =
+    let fp = start - 16 in
+    let sp = call-sp start in
+    let link = base + {main+96} in
+    let original = enter start parent ret m in
+    let child = at-entry sp fp link original in
+    let done = finish (sp - 16) child in
+    let x = load 8 done (sp - 16 - 96) in
+    let live : (i : ℕ) → i < 6 → registers i ≡ parameters i = λ i valid. grind in
+    let entry = nine sp fp link parameters registers original omega omega omega live pc-limit omega in
+    let offset : sp - 16 + 8 ≡ sp - 8 = omega in
+    let end = child-return (sp - 16) fp link child omega (entry.0 8 omega omega) entry.1 (rw offset entry.2) in
+    let unchanged : (i : ℕ) → fp ≤ i → done i ≡ original i =
+        λ i high. end.3 i omega
+            ∙ above 9 (sp - 16) registers (enter sp fp link (pack 3 sp parameters original)) omega i omega
+            ∙ intact sp fp link (pack 3 sp parameters original) omega i omega
+            ∙ (outside 3 sp parameters original i).1 omega in
+    let old = read_same 8 original done fp (λ i low high. unchanged i low)
+        ∙ load_before 8 8 (store 8 m fp parent) (start - 8) ret fp omega
+        ∙ roundtrip 8 m fp parent p in
+    let addr : fp + 8 ≡ start - 8 = omega in
+    let back = read_same 8 original done (fp + 8) (λ i low high. unchanged i omega)
+        ∙ rw addr (roundtrip 8 (store 8 m fp parent) (start - 8) ret l) in
+    let out = caller-return fp parent ret x done omega (omega end.0) old back in
+    (branch-path sp fp link original omega omega omega omega pc-limit,
+     omega, end.1, end.2, out.0 ∙ end.0, out.1, out.2, omega)
+""", [
+        (f"restored {a[30]} fp", f"restored {a[30]-32768} fp", "return-path"),
+        ("(load 8 out (fp - 24) ≡ 42)", "(load 8 out (fp - 24) ≡ 41)", "return-path"),
+    ]
