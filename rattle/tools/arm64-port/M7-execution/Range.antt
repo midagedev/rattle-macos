@@ -19,7 +19,8 @@ pub variant-match : (x : ℕ) →
 unfolding child_id
 variant-match x =
     let equal : eqb x x ≡ true = grind in
-    (rw (equal) refl, refl, refl)
+    let others : companions (expected-wire (variant-envelope x)) ≡ true = companions-accepted.0 in
+    (rw (others, companions-accepted.1, equal) refl, refl, refl)
 
 pub variant-read : (x : ℕ) →
     wire-prefix.read (variant-envelope x ++ leftover) ≡ some (expected-wire (variant-envelope x), leftover)

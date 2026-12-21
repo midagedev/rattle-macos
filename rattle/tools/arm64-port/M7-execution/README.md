@@ -48,20 +48,29 @@ names the ID of `mylib::next`. Both extracted bodies must equal those
 matched against the compiler replay. The `verdict-to-return` theorem
 connects evaluation of these bytes to X6 after 30 mapped instructions.
 
-The same predicate requires an exact match with all eight named records
-from three replay crates. AnTT reassembles the full `app` and `mylib`
-units, accounting for the different order of the allocator functions.
-It checks the first declaration of `global`, the empty foreign-name lists
-of `app` and `mylib`, and the exact position of each trailing checksum in
-those two files. It checks a shared 16-digit hexadecimal compiler version
-across the three MIR files and their object headers, the file kinds,
-empty versions section and limits. It recomputes both call endpoints
-using [Rattle's ItemId specification](../../../compiler/base/specs/Item.antt).
+[Companions.antt](Companions.antt) checks the other four functions and
+two declarations in the prefix, using upstream `Sound.accepts` and exact
+payload consumption. The ninth unit is empty. Python locates a second
+window after unit 10. AnTT decodes units 11–13 there as an empty unit,
+the type declaration `global::Lease` and another empty unit. It checks
+the declaration shape, its name and ID, disjointness from the prefix
+and exact consumption of the window.
+
+The verdict predicate requires the companion checks for both the actual
+and symbolic caller. AnTT reconstructs all nine named records of the
+`app`, `mylib` and `global` replay files, accounting for the different
+order of the allocator functions. It checks the empty foreign-name
+lists and the exact position of the trailing checksum in each file.
+It checks a shared 16-digit hexadecimal compiler version across the three
+MIR files and their object headers, file kinds, empty versions section
+and limits. It recomputes all nine IDs using
+[Rattle's ItemId specification](../../../compiler/base/specs/Item.antt).
 A negative test changes the entry ID consistently in all three locations.
 The replay records still agree, but the path-derived ID rejects the change.
 
 This recognizer is specific to the fixture's unit ordering, short names
-and one-item verdict units. [wire.py](wire.py) stages the upstream
+and zero- or one-item verdict units in the selected slices.
+[wire.py](wire.py) stages the upstream
 format and primitive modules with the target-independent UTF-8 recognizer
 from [core](../../../library/core/specs/Text/Str.antt). The decoder checks
 each name as UTF-8. Tests reject stray continuation bytes, overlong
@@ -90,11 +99,12 @@ Negative tests change tags, byte lengths, a call target, the operator,
 overflow mode, input local and return locals.
 
 The proof makes no claim that arbitrary tails preserve the result.
-Python supplies the files, object header lines, fixed verdict window
-and executable bytes. It still checks the full verdict,
-unit and verdict checksums, duplicate IDs beyond the prefix, the rest of
-`global` and all other crates. The proof assumes these inputs belong to the
-same build and that the verifier accepted the verdict.
+Python supplies the files, object header lines, verdict windows
+and executable bytes. It still checks the full framing, unit and verdict
+checksums, duplicate IDs across all units and replay matches for the
+remaining crates. Units 10, 14 and 15 contain 331 of 340 items in the
+reference build. Their payloads are outside this AnTT execution proof.
+The proof assumes these inputs belong to the same build and that the verifier accepted the verdict.
 
 ## The linked function in isolation
 

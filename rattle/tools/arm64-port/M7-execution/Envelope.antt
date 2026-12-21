@@ -39,11 +39,12 @@ replay-ok blob app lib globals obj-a obj-l obj-g =
         ++ named-item (drop 1 e) ++ named-item (drop 1 c) ++ named-item (drop 1 d)
         ++ [ 1 ] ++ named-item (drop 2 f) ++ [ 0 ] in
     let lib-unit = [ 1 ] ++ named-item (drop 1 h) ++ [ 0, 0 ] in
-    let global-prefix = [ 0, 2 ] ++ named-item (drop 2 g) in
+    let global-unit = [ 0, 2 ] ++ named-item (drop 2 g) ++ named-item lease ++ [ 0 ] in
     eqb (length v) 16 && hex-version v &&
     crate-frame v obj-a app limits && crate-frame v obj-l lib limits &&
     crate-frame v obj-g globals limits &&
-    same (take (length global-prefix) (drop 58 globals)) global-prefix &&
+    eqb (length globals) (58 + length global-unit + 8) &&
+    same (take (length global-unit) (drop 58 globals)) global-unit &&
     eqb (length app) (58 + length app-unit + 8) &&
     eqb (length lib) (58 + length lib-unit + 8) &&
     same (take (length app-unit) (drop 58 app)) app-unit &&
@@ -54,6 +55,7 @@ abbrev pub linked-items : List ℕ → List ℕ → Bool
 linked-items blob app =
     let x = drop 1 (first-unit blob) in
     let y = drop 1 (eighth-unit blob) in
+    companion-paths (expected-wire blob) && companions (expected-wire blob) && checked-lease lease-window &&
     eqb (read_le w32 blob 0) 128 &&
     eqb (read_le w8 blob 12) 15 &&
     distinct-ids (prefix-ids blob) &&
@@ -82,7 +84,7 @@ pub entry-matches : (linked-items envelope app-file ≡ true) ×
     (body-of (drop 1 (first-unit envelope)) ≡ caller) ×
     (body-of (drop 1 (eighth-unit envelope)) ≡ callee)
 unfolding child_id
-entry-matches = (refl, refl, refl)
+entry-matches = (rw (companions-accepted.0, companions-accepted.1) refl, refl, refl)
 
 pub result-agrees : verdict-result envelope ≡ evaluate (argument caller) (increment callee)
 result-agrees = rw (entry-matches.0, ← wire-checked.1, wire-checked.0) packed-checked.2

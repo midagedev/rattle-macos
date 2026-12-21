@@ -13,7 +13,7 @@ here = Path(__file__).resolve().parent
 mir = here.parent/"M7-mir-step"
 steps = here.parent/"M7-steps"
 sys.path[:0] = [str(mir), str(here.parent/"M7-writes")]
-from boundary import verify
+from boundary import Reader, verify
 from wire import stage_wire
 from measure import section
 layout_dir = here.parent / "M7-layout"
@@ -36,6 +36,19 @@ base = int(re.search(r"sectname __text\s+segname __TEXT\s+addr (0x\w+)", layout)
 verdict = (work/"p.build/prove/p.mir").read_bytes()
 # A fixed input window. AnTT determines the endpoint of the eighth unit.
 image = {"caller": caller, "callee": callee, "window": verdict[:1024]}
+# Python locates the second window after the large intervening unit.
+# AnTT decodes units 9, 11, 12 and 13 and requires exact shapes.
+reader = Reader(verdict)
+reader.take(12)
+if reader.count() != 15:
+    raise ValueError("unexpected unit count")
+seen = {}
+for _ in range(10):
+    reader.unit(seen)
+start = reader.pos
+for _ in range(3):
+    reader.unit(seen)
+image["lease-window"] = verdict[start:reader.pos]
 for line in (work/"p.build/prove/objects.tsv").read_text().splitlines():
     if line.startswith(("crate\tapp\t", "crate\tmylib\t", "crate\tglobal\t")):
         _, crate, directory = line.split("\t")
@@ -102,7 +115,7 @@ from A64Steps use target26
 from A64Branches use holds
 """
 payload = imports + (mir/"Payload.antt").read_text()
-core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Packed.antt", "Envelope.antt"))
+core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Packed.antt", "Companions.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text(), (here/"Range.antt").read_text(),
                      (here/"Outcomes.antt").read_text(), (here/"Saves.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
@@ -178,13 +191,16 @@ fixture-result = fixture-arg + 1
         ("argument", "app-file", 59 + 13 + 9 + 47),
         ("reordered-body", "app-file", 481),
         ("declaration", "global-file", 113),
+        ("lease", "global-file", 145),
+        ("global-foreign", "global-file", -9),
+        ("global-checksum-length", "global-file", -1),
         ("foreign-count", "lib-file", -9),
         ("short-checksum", "app-file", -1),
     ]:
         data = image[field]
         if i < 0:
             i += len(data)
-        value = [] if label == "short-checksum" else [data[i] ^ 1]
+        value = [] if label in {"short-checksum", "global-checksum-length"} else [data[i] ^ 1]
         change = f"(take {i} {field} ++ [ {', '.join(map(str, value))} ] ++ drop {i+1} {field})"
         args = " ".join(change if key == field else key for key in replay)
         name = "bad-replay-" + label
@@ -204,7 +220,29 @@ consistent-replay = refl
 """
     mutants["bad-entry-id"] = f"""pub bad-entry-id : linked-items {forged} {app} ≡ true
 unfolding child_id
-bad-entry-id = refl"""
+bad-entry-id =
+    let others : companions (expected-wire {forged}) ≡ true = companions-accepted.0 in
+    rw (others, companions-accepted.1) refl"""
+    for i in [96, 285, 775]:
+        value = image["window"][i] ^ 1
+        label = f"bad-companion-path-{i}"
+        mutants[label] = f"""pub {label} :
+    companion-paths (expected-wire (take {i} envelope ++ [ {value} ] ++ drop {i+1} envelope)) ≡ true
+unfolding child_id
+{label} = refl"""
+    add_mutant("small-units", "wire-unit.read leftover", "wire-unit.read (drop 1 leftover)")
+    add_mutant("small-units", "repeat wire-unit 3", "repeat wire-unit 2")
+    add_mutant("small-units", "read lease-window", "read (lease-window ++ [ 0 ])")
+    for i in [0, 4, 13, 30, 78]:
+        changed = f"(take {i} lease-window ++ [ 255 ] ++ drop {i+1} lease-window)"
+        add_mutant("companions-accepted", "checked-lease lease-window", "checked-lease " + changed)
+    for name in [b"global::extern-allocate", b"global::extern-deallocate",
+                 b"global::extern-reallocate", b"global::extern-allocate_zeroed",
+                 b"app::__default_allocator::HEAP", b"global::extern-Held"]:
+        # Preserve wire framing, damage only the first payload byte.
+        i = image["window"].index(name) + len(name) + 4
+        changed = f"(take {i} envelope ++ [ 255 ] ++ drop {i+1} envelope)"
+        add_mutant("companions-accepted", "expected-wire envelope", "expected-wire " + changed)
     add_mutant("wire-checked", "expected-wire envelope, leftover", "expected-wire envelope, drop 1 leftover")
     add_mutant("wire-checked", "wire-prefix.read window", "wire-prefix.read (drop 1 window)")
     add_mutant("wire-framing", "length envelope - 1", "length envelope - 0")
@@ -308,9 +346,9 @@ bad-entry-id = refl"""
         ("duplicate callee ID", "window", decl, None, "entry-matches"),
         ("change the verdict limits", "window", 0, 1, "entry-matches"),
         ("change the entry point", "window", 4, 1, "entry-matches"),
-        ("change the caller length", "window", 32, 1, "entry-matches"),
+        ("change the caller length", "window", 32, 1, "companions-accepted"),
         ("change the call target", "window", 66, 1, "entry-matches"),
-        ("change an intervening unit count", "window", 95, 1, "entry-matches"),
+        ("change an intervening unit count", "window", 95, 1, "companions-accepted"),
         ("change the callee ID", "window", 907, 1, "entry-matches"),
         ("move both parent spill accesses", "parent", 40, None, "footprint"),
         ("wrong call destination", "parent", 32, 1, "agreement"),

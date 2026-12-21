@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Units 11 and 13 are empty, unit 12 has one type declaration.
+abbrev pub lease : List ℕ
+lease = drop 4 lease-window
+
+abbrev pub declaration-ok : List ℕ → Bool
+declaration-ok bytes = Sound.accepts Shapes.declaration bytes && same (Shapes.declaration.rest bytes) []
+
+abbrev pub checked-lease : List ℕ → Bool
+checked-lease bytes =
+    let item = drop 4 bytes in
+    let path = [ [ 103, 108, 111, 98, 97, 108 ], [ 76, 101, 97, 115, 101 ] ] in
+    same (take 4 bytes) [ 0, 0, 0, 1 ] &&
+    same (past-item item) [ 0, 0 ] &&
+    same (take (name-size item) (drop 9 item)) [ 103, 108, 111, 98, 97, 108, 58, 58, 76, 101, 97, 115, 101 ] &&
+    eqb (read_le w64 item 0) (item_id path) &&
+    absent-id (read_le w64 item 0) (prefix-ids envelope) &&
+    declaration-ok (body-of item)
+
+abbrev pub companions : WirePrefix → Bool
+companions (_, _, _, [ _, ([ (_, _, b) ], []), ([ (_, _, c) ], []), ([ (_, _, d) ], []),
+    ([ (_, _, e) ], []), ([], [ (_, _, f) ]), ([], [ (_, _, g) ]), _ ]) =
+    packed-valid b && packed-valid c && packed-valid d && packed-valid e &&
+    declaration-ok f && declaration-ok g
+companions _ = false
+
+pub small-units :
+    (wire-unit.read leftover ≡ some (([], []), drop 2 leftover)) ×
+    ((repeat wire-unit 3).read lease-window ≡ some ([ ([], []), ([], [ wire-view lease ]), ([], []) ], []))
+unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string text
+small-units = (refl, refl)
+
+pub companions-accepted : (companions (expected-wire envelope) ≡ true) × (checked-lease lease-window ≡ true)
+unfolding Parser.return Parser.◌>>=◌ Parser.take_bytes Parser.byte Parser.four_bytes Parser.u32 Parser.u64
+    Parser.raw Parser.counted_bytes Shape.end Shape.both Shape.one_of Shape.u32 Shape.u64
+    Shape.has_raw Shape.has_u32 Shape.has_counted Shape.accepts_all Shape.inner Shape.list
+    Shapes.function Shapes.generics Shapes.ty Shapes.int_ty Shapes.entry Shapes.statement Shapes.term
+    Shapes.function_ref Shapes.generic_arg Shapes.operand Shapes.rvalue Shapes.binary_op Shapes.mode Sound.is_sound
+    Shapes.declaration Shapes.type_definition Shapes.repr Shapes.static Shapes.constant Shapes.place
+    Shapes.projection Shapes.impl Shapes.impl_constant Shapes.method Shapes.thread_local
+    Shape.option Shape.single Shape.i64 Shape.u128 Shape.bool Parser.i64 Parser.u128 child_id
+companions-accepted = (refl, refl)
+
+-- These names use a single separator except the default allocator static.
+abbrev pub global-name : WireItem → Bool
+global-name item =
+    let global = [ 103, 108, 111, 98, 97, 108 ] in
+    let name = drop 8 item.1 in
+    same item.1 (global ++ [ 58, 58 ] ++ name) &&
+    eqb item.0 (item_id [ global, name ])
+
+abbrev pub heap-name : WireItem → Bool
+heap-name item =
+    let app = [ 97, 112, 112 ] in
+    let alloc = [ 95, 95, 100, 101, 102, 97, 117, 108, 116, 95, 97, 108, 108, 111, 99, 97, 116, 111, 114 ] in
+    let heap = [ 72, 69, 65, 80 ] in
+    same item.1 (app ++ [ 58, 58 ] ++ alloc ++ [ 58, 58 ] ++ heap) &&
+    eqb item.0 (item_id [ app, alloc, heap ])
+
+abbrev pub companion-paths : WirePrefix → Bool
+companion-paths (_, _, _, [ _, ([ b ], []), ([ c ], []), ([ d ], []), ([ e ], []),
+    ([], [ f ]), ([], [ g ]), _ ]) =
+    global-name b && global-name c && global-name d && global-name e && heap-name f && global-name g
+companion-paths _ = false
