@@ -78,6 +78,23 @@ def compare_selection(value, line, logical):
     return code, shape, plan
 
 
+def accepted(value, field, size):
+    # Check all premises of recognize-{size} independently on the actual input.
+    x = value & ((1 << size) - 1)
+    count = x.bit_count()
+    wrapped = bool(x & 1)
+    run = x ^ ((1 << size) - 1) if wrapped else x
+    t = (run & -run).bit_length()-1
+    bits = size-count if wrapped else count
+    rot = count-t if wrapped else size-t
+    if not (0 < count < size and 0 < t and t+bits <= size and
+            run == ((1 << bits)-1) << t and
+            (value >> size) + (x << (64-size)) == value and
+            (field >> 6) & 63 == rot):
+        raise ValueError(("unrecognized mask", value, field))
+    return wrapped, count, t
+
+
 def run(tmp, model):
     logical = masks()
     values = dict.fromkeys(logical)
@@ -89,12 +106,17 @@ def run(tmp, model):
         raise ValueError("unexpected MovAbs output count")
     examples = {}
     shapes = {}
+    recognized = {}
     assembly = [".text", ".globl _probe", "_probe:"]
     count = 0
     # Rdi maps to X0. Only MOV-wide or ORR-immediate X0,XZR are allowed.
     for value, line in zip(values, rows):
         code, shape, plan = compare_selection(value, line, logical)
         shapes.setdefault(shape, (value, plan, code))
+        if value in logical:
+            field, size = logical[value]
+            wrapped, length, t = accepted(value, field, size)
+            recognized.setdefault((size, wrapped), (value, length, t, 0xB20003E0 + (field << 10)))
         if len(code) == 1 and code[0] >> 23 == 0xB2000000 >> 23:
             field, size = logical[value]
             if code != [0xB20003E0 | (field << 10)]:
@@ -136,9 +158,27 @@ plan-{i} = (refl, refl, refl)
 pub actual-{i} : Refines (MovAbs Rdi {v}) (put (home Rdi) {expr})
 actual-{i} = absolute Rdi _ {v} refl
 """
-    # Same proof for the five smaller element widths, varying N:imms.
-    template = model[model.index("pub logical-64"):].split("\n\n")[0]
+    # Generate the same three declarations for each smaller element.
+    # Preserve the 64-bit X width, the 6-bit immr stride and the numerator
+    # of the replication factor when specializing the element size.
     for size in SIZES[:-1]:
-        base = 0xB20003E0 + ((-2*size & 63) << 10)
-        model += "\n" + template.replace("64", str(size)).replace("0xB24003E0", hex(base)) + "\n"
+        prefix = -2*size & 63
+        base = 0xB20003E0 + (prefix << 10)
+        for theorem in ("logical", "recognize", "sound"):
+            part = model[model.index(f"pub {theorem}-64"):].split("\n\n")[0]
+            part = part.replace("64", str(size)).replace("0xB24003E0", hex(base))
+            part = part.replace(f"v < 2 ^ {size}", "v < 2 ^ 64")
+            part = part.replace(f"((2 ^ {size} - 1) /", "((2 ^ 64 - 1) /")
+            part = part.replace(f"4096 + rot * {size}", f"{prefix} + rot * 64")
+            model += "\n" + part + "\n"
+    if len(recognized) != 12:
+        raise ValueError("missing recognizer branches")
+    for (size, wrapped), (v, length, t, word) in recognized.items():
+        branch = str(wrapped).lower()
+        claim = f"recognized-{size}-{branch}"
+        model += f"""
+pub {claim} : logical {word} ≡ {v}
+{claim} = (recognize-{size} {branch} {v} {length} {t} 0 omega omega refl
+    (omega, omega, omega, (omega, (refl, refl)))).3
+"""
     return model

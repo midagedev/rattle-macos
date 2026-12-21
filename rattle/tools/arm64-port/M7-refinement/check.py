@@ -70,7 +70,15 @@ fn main() {
             for m in &plan.moves[..plan.count] {
                 print!("{} ", data::move_wide(Size::X, m.op, 0, m.hw, m.imm16));
             }
-            print!("|{}|", imm::bitmask(v, Size::X).unwrap_or(u32::MAX));
+            let field = imm::bitmask(v, Size::X).unwrap_or(u32::MAX);
+            if field != u32::MAX {
+                assert_eq!(imm::bitmask_value(field, Size::X), Some(v));
+                for rd in 0..31 {
+                    let word = data::logic_imm(Size::X, data::Logic::Orr, rd, ZR, field);
+                    assert_eq!(word, 0xB20003E0 + (field << 10) + rd);
+                }
+            }
+            print!("|{}|", field);
             set_constant(&mut out, Register::Rdi, v);
             assert_eq!(out.len() % 4, 0);
             for bytes in out.chunks_exact(4) {
@@ -230,6 +238,9 @@ imm-{i} = {proof}
     subprocess.run(cmd, check=True)
     # One additional dependency check for several independent broken claims.
     mutations = [
+        ("field = 4096 + rot * 64 + (count - 1) in\n    let w = physical field (home r) in\n    Refines",
+         "field = 4096 + rot * 32 + (count - 1) in\n    let w = physical field (home r) in\n    Refines", "sound-64"),
+
         ("ltb (hits v 0) (hits v 65535)", "ltb (hits v 65535) (hits v 0)", "size-choice"),
 
         ("0xB24003E0 + rotation * 65536", "0xB24003E0 + rotation * 32768", "logical-64"),
@@ -254,6 +265,9 @@ imm-{i} = {proof}
         claim = re.search(rf"^pub mov-{i} : .*\nmov-{i} = .*", model, re.M).group()
         code, = words[128+i]
         mutations.append((claim, claim.replace(str(code), str(code ^ flip)), f"mov-{i}"))
+    claim = re.search(r"^pub recognized-2-true : logical (\d+) .*", model, re.M)
+    mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ 65536)),
+                      "recognized-2-true"))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
     mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:

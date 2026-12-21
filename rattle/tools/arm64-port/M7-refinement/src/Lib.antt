@@ -1,12 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, bit_or, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs
 from Rattle.assembler.specs.Machine use Core, execute
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc
+from native.Nat use div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
+from native.Bits use two-pow-pos, two-pow-le-two-pow, bit_and-eq-zero, bit_or-add-bit_and
 from native.Bool use eqb, ltb
 from std.Bool use Bool, true, false, cond, ◌||◌
-from std.Path use ◌≡◌, refl
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
 
 abbrev pub home : Register → ℕ
 home Rax = 6
@@ -263,3 +265,123 @@ selection r v true w valid mask-ok = absolute r _ v
     (rw (planned (inverted v) v valid, mask-ok refl) grind)
 selection r v false w valid mask-ok = absolute r _ v
     (rw (planned (inverted v) v valid) grind)
+
+abbrev pub rotated : ℕ → ℕ → ℕ → ℕ
+rotated size count rot =
+    let x = 2 ^ count - 1 in x / 2 ^ rot + x % 2 ^ rot * 2 ^ (size - rot)
+
+pub shifted-run : (size count t : ℕ) → count + t ≤ size →
+    rotated size count (size - t) ≡ (2 ^ count - 1) * 2 ^ t
+shifted-run size count t fits =
+    let small : 2 ^ count - 1 < 2 ^ (size - t) =
+        omega (two-pow-pos count, two-pow-le-two-pow count (size - t) omega) in
+    let sub : size - (size - t) ≡ t = omega in
+    rw (div-eq_of_lt small, mod-eq_of_lt small, ap (λ n. 2 ^ n) sub) omega
+
+pub shifted-zero : (size count t : ℕ) → t ≤ count → count ≤ size →
+    rotated size count (count - t) ≡ 2 ^ size - 1 - (2 ^ (size - count) - 1) * 2 ^ t
+shifted-zero size count t start fits =
+    let r = count - t in
+    let p = 2 ^ r in
+    let q = 2 ^ t in
+    let low : r + t ≡ count = omega in
+    let split : p * q ≡ 2 ^ count = rw (← pow-add 2 r t, ap (λ n. 2 ^ n) low) refl in
+    let a : 2 ^ count - 1 ≡ p * (q - 1) + (p - 1) =
+        omega (mul-sub p q 1, mul-one p, two-pow-le-two-pow r count omega, two-pow-pos r, two-pow-pos count) in
+    let b : p - 1 < p = omega (two-pow-pos r) in
+    let top : r + (size - r) ≡ size = omega in
+    let mid : (size - count) + t ≡ size - r = omega in
+    let hi : p * 2 ^ (size - r) ≡ 2 ^ size =
+        rw (← pow-add 2 r (size - r), ap (λ n. 2 ^ n) top) refl in
+    let center : 2 ^ (size - count) * q ≡ 2 ^ (size - r) =
+        rw (← pow-add 2 (size - count) t, ap (λ n. 2 ^ n) mid) refl in
+    let sub : (x y : ℕ) → (x - 1) * y ≡ x * y - y =
+        λ x y. rw (mul_comm (x - 1) y, mul-sub y x 1, mul-one y, mul_comm y x) refl in
+    rw (a, mul-add-div (two-pow-pos r) (q - 1) (p - 1), div-eq_of_lt b,
+        mul-add-mod_self_left p (q - 1) (p - 1), mod-eq_of_lt b,
+        sub p (2 ^ (size - r)), sub (2 ^ (size - count)) q)
+        (omega (two-pow-pos t, two-pow-pos size, two-pow-le-two-pow t (size - r) omega,
+                two-pow-le-two-pow (size - r) size omega))
+
+-- A successful run test after computing the element's trailing zeros
+-- (or the trailing ones when looking at the complement).
+abbrev pub Run : ℕ → ℕ → ℕ → Type 0
+Run x t count = (x % 2 ^ t ≡ 0) × (x / 2 ^ t ≡ 2 ^ count - 1)
+
+pub run-value : (x t count : ℕ) → Run x t count → x ≡ (2 ^ count - 1) * 2 ^ t
+run-value x t count h =
+    let split = div-add-mod' x (2 ^ t) in
+    omega (h.0, ap (λ z. z * 2 ^ t) h.1)
+
+abbrev pub rotation : Bool → ℕ → ℕ → ℕ → ℕ
+rotation wrapped size count t = cond wrapped (count - t) (size - t)
+
+abbrev pub Accepted : Bool → ℕ → ℕ → ℕ → ℕ → Type 0
+Accepted wrapped x size count t =
+    (0 < count) × (count < size) × (0 < t)
+    × cond wrapped ((t ≤ count) × Run (2 ^ size - 1 - x) t (size - count))
+        ((count + t ≤ size) × Run x t count)
+
+pub run-sound : (wrapped : Bool) (x size count t : ℕ) →
+    x < 2 ^ size → Accepted wrapped x size count t →
+    (rotation wrapped size count t < size) ×
+    (rotated size count (rotation wrapped size count t) ≡ x)
+run-sound false x size count t small ok =
+    (omega (ok.2), shifted-run size count t ok.3.0 ∙ sym (run-value x t count ok.3.1))
+run-sound true x size count t small ok =
+    (omega (ok.1), shifted-zero size count t ok.3.0 (omega (ok.1)) ∙
+        omega (run-value (2 ^ size - 1 - x) t (size - count) ok.3.1))
+
+-- Rotation by the last accepted period leaves the original word unchanged.
+abbrev pub Period : ℕ → ℕ → Type 0
+Period size v = v / 2 ^ size + v % 2 ^ size * 2 ^ (64 - size) ≡ v
+
+pub recognize-64 : (wrapped : Bool) (v count t d : ℕ) →
+    d < 31 → v < 2 ^ 64 → Period 64 v →
+    Accepted wrapped (v % 2 ^ 64) 64 count t →
+    let rot = rotation wrapped 64 count t in
+    let w = 0xB24003E0 + rot * 65536 + (count - 1) * 1024 + d in
+    (w / 8388608 ≡ 0xB2000000 / 8388608) × (w / 32 % 32 ≡ 31)
+    × (w % 32 ≡ d) × (logical w ≡ v)
+recognize-64 wrapped v count t d ordinary small period ok =
+    let h = run-sound wrapped (v % 2 ^ 64) 64 count t omega ok in
+    let rot = rotation wrapped 64 count t in
+    let w = 0xB24003E0 + rot * 65536 + (count - 1) * 1024 + d in
+    let read : logical w ≡ mask 64 count rot = grind (h.0, ok.0, ok.1) in
+    let rep : v % 2 ^ 64 * ((2 ^ 64 - 1) / (2 ^ 64 - 1)) ≡ v = omega in
+    (omega (h.0, ok.0, ok.1), omega (h.0, ok.0, ok.1), omega,
+     read ∙ ap (λ z. z * ((2 ^ 64 - 1) / (2 ^ 64 - 1))) h.1 ∙ rep)
+
+abbrev pub physical : ℕ → ℕ → ℕ
+physical field d = bit_or (bit_or (bit_or 0xB2000000 (field * 1024)) (31 * 32)) d
+
+pub physical-sum : (field d : ℕ) → field < 8192 → d < 31 →
+    physical field d ≡ 0xB20003E0 + field * 1024 + d
+physical-sum field d valid ordinary =
+    let x = field * 1024 in
+    let y = bit_or 0xB2000000 x in
+    let z = bit_or y (31 * 32) in
+    let a : y ≡ 0xB2000000 + x = omega (bit_or-add-bit_and 0xB2000000 x,
+        bit_and-eq-zero 23 0xB2000000 x omega omega) in
+    let b : z ≡ y + 31 * 32 = omega (bit_or-add-bit_and y (31 * 32),
+        bit_and-eq-zero 10 y (31 * 32) omega omega) in
+    omega (bit_or-add-bit_and z d, bit_and-eq-zero 5 z d omega omega)
+
+pub sound-64 : (wrapped : Bool) (r : Register) (v count t : ℕ) →
+    home r < 31 → v < 2 ^ 64 → Period 64 v →
+    Accepted wrapped (v % 2 ^ 64) 64 count t →
+    let rot = rotation wrapped 64 count t in
+    let field = 4096 + rot * 64 + (count - 1) in
+    let w = physical field (home r) in
+    Refines (MovAbs r v) (put (w % 32) (selected v true w))
+sound-64 wrapped r v count t ordinary small period ok =
+    let rot = rotation wrapped 64 count t in
+    let field = 4096 + rot * 64 + (count - 1) in
+    let w = physical field (home r) in
+    let a = recognize-64 wrapped v count t (home r) ordinary small period ok in
+    let b = run-sound wrapped (v % 2 ^ 64) 64 count t omega ok in
+    let valid : field < 8192 = omega (b.0, ok.1) in
+    let raw : w ≡ 0xB24003E0 + rot * 65536 + (count - 1) * 1024 + home r =
+        omega (physical-sum field (home r) valid ordinary) in
+    let dest : w % 32 ≡ home r = ap (λ z. z % 32) raw ∙ a.2 in
+    rw dest (selection r v true w small (λ yes. ap logical raw ∙ a.3))

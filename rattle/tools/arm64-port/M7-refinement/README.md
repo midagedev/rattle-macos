@@ -72,18 +72,43 @@ with length one through four. This compares just the two wide plans.
 `selection` uses ORR only for a plan longer than one word and an available
 mask. Its register result agrees with MovAbs provided a successful
 recognizer returns a mask decoding to the requested value. It does not
-require a successful match whenever one is possible. Soundness of the
-Rust recognizer on arbitrary inputs remains an assumption.
+require a successful match whenever one is possible.
+
+### ORR recognition and encoding
+
+For all six element sizes the `sound-*` theorems discharge that mask
+premise from the following facts about a successful recognition.
+
+* `Period` records the successful rotate-right test at the final period.
+  At size 64 it follows from the 64-bit input bound.
+* `Accepted` records the bounds on count and trailing bits, the zero
+  remainder from the trailing bits, and the comparison after shifting.
+  The run is either in the low element or its width-limited complement.
+
+`run-sound` proves both branches yield the original element after rotating
+the encoded run. The original word follows from periodicity. `physical-sum`
+checks that ORing the instruction prefix, 13-bit field, XZR source and
+destination bits equals the arithmetic encoding. The composed theorem
+uses the decoded destination and mask to refine MovAbs for every ordinary
+destination. It assumes the period and run facts above. The implementation
+of rotate, population count, trailing zeros and the period-search loop
+has not been translated from Rust to AnTT. Completeness of recognition
+is tested on the finite mask set.
 
 The test independently constructs all 5,334 distinct logical immediates
-by placing individual bits. It also tests every four-lane combination of
+by placing individual bits. For each mask it checks the recognizer premises,
+the actual inverse decoder and all 31 ordinary destination encodings,
+giving 165,354 comparisons with `logic_imm`. Twelve concrete claims
+instantiate both recognition branches at each element size in AnTT.
+The checker also tests every four-lane combination of
 0, 65535, 0x1234 and 0x89AB. After deduplication this gives 5,576 inputs
 to the extracted `set_constant` path for Rdi (X0). The checker requires
 exact agreement for the raw wide plan, logical-immediate recognizer
 and selected words, including tie breaking. It also decodes MOVZ/MOVN
 and up to three MOVKs independently. One concrete representative for each
 of the 81 four-lane combinations (zero, all ones, other) checks the
-symbolic model against the emitted choice, length and result in AnTT. It generates additional AnTT claims for one representative per
+symbolic model against the emitted choice, length and result in AnTT.
+It generates additional AnTT claims for one representative per
 observed instruction shape and length. On arm64 macOS, Apple clang builds
 a temporary library from the validated instructions and each result is
 checked on the CPU. Other hosts explicitly skip native execution.
@@ -113,9 +138,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Eighteen negative claims run together in a second uncached check. Each must
+Twenty negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Two change the ORR field stride and a concrete rotation.
 Two mutations change the seed selection and a concrete plan claim.
 Three MovAbs mutations change rotation, MOVN inversion and the high lane.
 Three immediate mutations change a MOVK payload, inversion bit and halfword.
