@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 45
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 47
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 31
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 39
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -191,7 +191,8 @@ ranges and no concurrent interference.
 
 Object mode generates one immutable `code_image` from the little-endian
 words of `rattle_copy`. Addresses in that image are byte offsets relative
-to its first instruction. `retained_program` checks every expected block
+to its first instruction during the local proof. `retained_program`
+checks every expected block
 at its actual offset using the same image, including both loop families,
 all short-copy exits and the return instructions.
 
@@ -211,6 +212,35 @@ measured words remain immutable and executable, that code and writable
 memory are separate, and that the caller supplies a valid return address.
 It does not prove placement by the loader, hardware equivalence of the
 decoder, or execution of the caller after return.
+
+### Worker calls at object addresses
+
+The same image contains the four measured worker BL instructions, their
+successors and the copy routine. It is sparse outside those slices.
+`InImage` checks that decoding at the actual text offset translates every
+internal target by the helper's origin. It also checks confinement of
+internal transfers and preservation of X30. `placed_path` transports
+the fetched path to object addresses one step at a time. A return uses
+the caller's unmodified link address.
+
+For the retained object `rattle_copy` starts at text offset 0x1e910.
+Each generated theorem checks the target of a forward BL, updates X30,
+executes the copy and reaches the measured successor with PC and X30
+both equal to the BL address plus four. `Moved` covers all RAM bytes.
+
+| Theorem | Size | BL | Return |
+| --- | ---: | ---: | ---: |
+| `bl_job` | 48 | 0xb138 | 0xb13c |
+| `bl_task` | 32 | 0xb160 | 0xb164 |
+| `bl_work` | 16 | 0xb1ac | 0xb1b0 |
+| `bl_final` | 16 | 0xb208 | 0xb20c |
+
+The checker extracts offsets anew. It supports the measured layout with
+the caller before the helper and return addresses above the relative
+instruction range 0–640. X0, X1 and X2 at call entry are supplied under
+the worker layout assumptions. The four theorems stop before executing
+the respective successor. They do not establish the entire intervening
+worker execution or relocation to a process virtual address.
 
 ## Remaining assumptions
 

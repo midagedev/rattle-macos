@@ -1600,29 +1600,51 @@ pub zero_return : (cpu : CopyCPU) (s d : ℕ) →
     (out.pc ≡ cpu.x 30) × (out.ram ≡ memmove cpu.ram s d 0)
 zero_return cpu s d = (refl, fun_ext λ i. grind)
 
--- Immutable instruction words addressed by byte offset from the entry.
-abbrev pub Image : Type 0
-Image = ℕ → ℕ
+-- Immutable text offsets in the Quick object. The local proof uses
+-- offsets 0..640. LR holds the actual object continuation, outside
+-- that interval, so translating its PC leaves the continuation intact.
+pub record Image : Type 0 where
+    pub origin : ℕ
+    pub read : ℕ → ℕ
 
 abbrev pub fetch_op : Image → ℕ → CopyOp
-fetch_op image pc = copy_op pc (image pc)
+fetch_op image pc = copy_op pc (image.read (image.origin + pc))
+
+abbrev pub shifted : ℕ → CopyOp → CopyOp
+shifted origin (branch_if cc target) = branch_if cc (origin + target)
+shifted origin (branch_to target) = branch_to (origin + target)
+shifted origin op = op
+
+abbrev pub next_inside : ℕ → CopyOp → Bool
+next_inside pc (branch_if cc target) = cond (leb target 640) (leb (pc + 4) 640) false
+next_inside pc (branch_to target) = leb target 640
+next_inside pc ret_copy = true
+next_inside pc invalid_copy = false
+next_inside pc _ = leb (pc + 4) 640
+
+abbrev pub InImage : Image → ℕ → Type 0
+InImage image pc =
+    let op = fetch_op image pc in
+    (leb pc 640 ≡ true) × (keeps_lr op ≡ true) × (next_inside pc op ≡ true)
+    × (copy_op (image.origin + pc) (image.read (image.origin + pc)) ≡ shifted image.origin op)
 
 abbrev pub Loaded : Image → ℕ → List CopyOp → Type 0
 Loaded image pc [] = pc ≡ pc
-Loaded image pc (op ∷ rest) = (fetch_op image pc ≡ op) × Loaded image (pc + 4) rest
+Loaded image pc (op ∷ rest) =
+    (fetch_op image pc ≡ op) × InImage image pc × Loaded image (pc + 4) rest
 
 -- Each edge fetches using the predecessor PC. Concatenation requires
 -- equality of the complete intermediate CPU, including RAM and scratch.
 pub data PathCPU (image : Image) : CopyCPU → CopyCPU → Type 0 where
     stay : {cpu : CopyCPU} → PathCPU image cpu cpu
-    fetched : {cpu out : CopyCPU} →
+    fetched : {cpu out : CopyCPU} → InImage image cpu.pc →
         PathCPU image (copy_step (fetch_op image cpu.pc) cpu) out → PathCPU image cpu out
 
 pub join_cpu : (image : Image) (a b c : CopyCPU) →
     PathCPU image a b → PathCPU image b c → PathCPU image a c
 join_cpu image a _ c stay right = right
-join_cpu image a b c (fetched tail) right =
-    fetched (join_cpu image (copy_step (fetch_op image a.pc) a) b c tail right)
+join_cpu image a b c (fetched inside tail) right =
+    fetched inside (join_cpu image (copy_step (fetch_op image a.pc) a) b c tail right)
 
 pub fallthrough : (op : CopyOp) (cpu : CopyCPU) → stops op cpu ≡ false →
     (copy_step op cpu).pc ≡ cpu.pc + 4
@@ -1643,7 +1665,7 @@ fallthrough invalid_copy cpu h = grind
 pub fetch_block : (image : Image) (pc : ℕ) (ops : List CopyOp) (cpu : CopyCPU) →
     Loaded image pc ops → cpu.pc ≡ pc → PathCPU image cpu (walk ops cpu)
 fetch_block image pc [] cpu loaded here = stay
-fetch_block image pc (op ∷ rest) cpu (head, tail) here =
+fetch_block image pc (op ∷ rest) cpu (head, inside, tail) here =
     let actual : fetch_op image cpu.pc ≡ op = ap (fetch_op image) here ∙ head in
     let next = copy_step op cpu in
     let more : PathCPU image next (walk (op ∷ rest) cpu) =
@@ -1652,7 +1674,7 @@ fetch_block image pc (op ∷ rest) cpu (head, tail) here =
             | inr run ↦ rw run (fetch_block image (pc + 4) rest next tail
                 (fallthrough op cpu run ∙ ap (λ k. k + 4) here))
         ] in
-    fetched (rw actual more)
+    fetched (rw here inside) (rw actual more)
 
 abbrev pub Complete : Image → CopyCPU → Bytes → Type 0
 Complete image cpu goal =
@@ -1848,7 +1870,7 @@ all_loops image b pc s d n (test, big, pairs, eights, fours, ones, exit) =
         elim (split_bool (leb 32 n)) [
             | inl enter ↦ rw enter c128
             | inr bypass ↦
-                let skip = (pipeline b (pc + 12) n).5 (grind) in
+                let skip = (pipeline b (pc + 12) n).5 (grind only (bypass)) in
                 let short : Chain image b (pc + 108) s d n n eight = subst (λ k. Chain image b (pc + 108) s d n k eight) skip.0 c8 in
                 rw (bypass, skip.1) short
         ] in
@@ -1889,7 +1911,7 @@ short_chain image s d n (a, b, c, e, stop) src dst =
     let zero_case : Begin image 172 s d n (λ m. edges m s d n 0) =
         λ cpu.
             let input = start_cpu cpu 172 s d n in
-            let same : cpu.ram ≡ edges cpu.ram s d n 0 = fun_ext λ i. grind in
+            let same : cpu.ram ≡ edges cpu.ram s d n 0 = fun_ext λ i. grind only (src) in
             (copy_step ret_copy input, fetch_block image 172 [ ret_copy ] input stop refl, refl, same) in
     let one = edge_chain image 132 1 s d n 0 e omega src dst (λ h. zero_case) in
     let two = edge_chain image 92 2 s d n (cond (leb 1 n) 1 0) c omega src dst (λ h. one) in
@@ -1967,5 +1989,136 @@ word_at [] i = 0
 word_at (word ∷ rest) zero = word
 word_at (word ∷ rest) (suc i) = word_at rest i
 
-abbrev pub code_image : List ℕ → Image
-code_image words pc = cond (eqb (pc % 4) 0) (word_at words (pc / 4)) 0
+abbrev pub code_image : ℕ → List ℕ → Regs → Image
+code_image origin words calls = record {
+    origin = origin;
+    read = λ addr.
+        let pc = addr - origin in
+        cond (leb origin addr)
+            (cond (eqb (pc % 4) 0) (word_at words (pc / 4)) 0)
+            (calls addr)
+}
+
+abbrev pub object_pc : ℕ → ℕ → ℕ
+object_pc origin pc = cond (leb pc 640) (origin + pc) pc
+
+abbrev pub place : ℕ → CopyCPU → CopyCPU
+place origin cpu = record cpu { pc = object_pc origin cpu.pc }
+
+pub fall_pc : (origin pc : ℕ) → leb pc 640 ≡ true → leb (pc + 4) 640 ≡ true →
+    object_pc origin pc + 4 ≡ object_pc origin (pc + 4)
+fall_pc origin pc here next = grind
+
+pub step_place : (origin : ℕ) (op : CopyOp) (cpu : CopyCPU) →
+    leb cpu.pc 640 ≡ true → next_inside cpu.pc op ≡ true → 640 < cpu.x 30 →
+    copy_step (shifted origin op) (place origin cpu) ≡ place origin (copy_step op cpu)
+step_place origin (branch_to target) cpu here next lr = rw next refl
+step_place origin (branch_if cc target) cpu here next lr =
+    let taken : leb target 640 ≡ true = grind in
+    let fall : leb (cpu.pc + 4) 640 ≡ true = grind in
+    elim (split_bool (test_carry cc cpu.carry)) [
+        | inl h ↦ rw (h, taken) refl
+        | inr h ↦ rw (h, fall_pc origin cpu.pc here fall) refl
+    ]
+step_place origin ret_copy cpu here next lr =
+    let outside : leb (cpu.x 30) 640 ≡ false = grind in rw outside refl
+step_place origin invalid_copy cpu here next lr = refl
+step_place origin nop_copy cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (change b rn rd k) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (move_x rm rd) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (flagged b rn rm rd) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (compare_imm rn k) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (scalar_op true sz rn rt disp) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (scalar_op false sz rn rt disp) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (pair_op true rn rt rt2 disp) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+step_place origin (pair_op false rn rt rt2 disp) cpu here next lr = rw (fall_pc origin cpu.pc here next) refl
+
+-- Fetch from the object section directly, with no normalization of
+-- code addresses. At the supported callsites imm26 is positive.
+abbrev pub object_step : Image → CopyCPU → CopyCPU
+object_step image cpu = copy_step (copy_op cpu.pc (image.read cpu.pc)) cpu
+
+abbrev pub bl_step : Image → CopyCPU → CopyCPU
+bl_step image cpu = record cpu {
+    pc = cpu.pc + 4 * (image.read cpu.pc % 67108864);
+    x = setreg cpu.x 30 (cpu.pc + 4)
+}
+
+pub data ObjectTrace (image : Image) : CopyCPU → CopyCPU → Type 0 where
+    at_end : {cpu : CopyCPU} → ObjectTrace image cpu cpu
+    in_body : {cpu out : CopyCPU} →
+        image.origin ≤ cpu.pc → cpu.pc ≤ image.origin + 640 →
+        ObjectTrace image (object_step image cpu) out →
+        ObjectTrace image cpu out
+    at_bl : {cpu out : CopyCPU} → Calls cpu.pc (image.read cpu.pc) image.origin →
+        ObjectTrace image (bl_step image cpu) out → ObjectTrace image cpu out
+
+pub placed_step : (image : Image) (cpu : CopyCPU) →
+    InImage image cpu.pc → 640 < cpu.x 30 →
+    object_step image (place image.origin cpu) ≡
+        place image.origin (copy_step (fetch_op image cpu.pc) cpu)
+placed_step image cpu (here, safe, next, decoded) lr =
+    let pc : (place image.origin cpu).pc ≡ image.origin + cpu.pc = rw here refl in
+    let op : copy_op (place image.origin cpu).pc (image.read (place image.origin cpu).pc)
+            ≡ shifted image.origin (fetch_op image cpu.pc) = rw pc decoded in
+    ap (λ x. copy_step x (place image.origin cpu)) op ∙
+        step_place image.origin (fetch_op image cpu.pc) cpu here next lr
+
+pub placed_path : (image : Image) (cpu out : CopyCPU) →
+    PathCPU image cpu out → 640 < cpu.x 30 →
+    ObjectTrace image (place image.origin cpu) (place image.origin out)
+placed_path image cpu _ stay lr = at_end
+placed_path image cpu out (fetched inside rest) lr =
+    let next = copy_step (fetch_op image cpu.pc) cpu in
+    let same = step_lr (fetch_op image cpu.pc) cpu inside.1 in
+    let trace = placed_path image next out rest (rw same lr) in
+    let here : (place image.origin cpu).pc ≡ image.origin + cpu.pc = rw inside.0 refl in
+    in_body (omega (here)) (grind only (here, inside.0))
+        (rw (placed_step image cpu inside lr) trace)
+
+pub return_lr : (image : Image) (cpu out : CopyCPU) →
+    PathCPU image cpu out → out.x 30 ≡ cpu.x 30
+return_lr image cpu _ stay = refl
+return_lr image cpu out (fetched inside tail) =
+    return_lr image (copy_step (fetch_op image cpu.pc) cpu) out tail ∙
+        step_lr (fetch_op image cpu.pc) cpu inside.1
+
+abbrev pub linked_cpu : CopyCPU → ℕ → CopyCPU
+linked_cpu cpu site = record cpu { x = setreg cpu.x 30 (site + 4) }
+
+pub bl_entry : (image : Image) (cpu : CopyCPU) (site s d n : ℕ) →
+    Calls site (image.read site) image.origin →
+    bl_step image (start_cpu cpu site s d n) ≡
+        place image.origin (start_cpu (linked_cpu cpu site) 0 s d n)
+bl_entry image cpu site s d n (_, _, target) =
+    let registers : setreg (setreg (setreg (setreg cpu.x 0 d) 1 s) 2 n) 30 (site + 4)
+        ≡ setreg (setreg (setreg (setreg cpu.x 30 (site + 4)) 0 d) 1 s) 2 n =
+        fun_ext λ i. grind in
+    let pc : site + 4 * (image.read site % 67108864) ≡ image.origin + 0 = omega in
+    rw (registers, pc) refl
+
+abbrev pub LocalCopy : Image → Type 0
+LocalCopy image = (cpu : CopyCPU) (s d n : ℕ) →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    (out : CopyCPU) × PathCPU image (start_cpu cpu 0 s d n) out
+    × (out.pc ≡ cpu.x 30) × Moved cpu.ram out.ram s d n
+
+abbrev pub CallCopy : Image → ℕ → ℕ → Type 0
+CallCopy image site n = (cpu : CopyCPU) (s d : ℕ) →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    (out : CopyCPU) × ObjectTrace image (start_cpu cpu site s d n) out
+    × (out.pc ≡ site + 4) × (out.x 30 ≡ site + 4)
+    × Moved cpu.ram out.ram s d n
+
+pub call_copy : (image : Image) (site n : ℕ) → LocalCopy image →
+    Calls site (image.read site) image.origin → 640 < site + 4 →
+    site + 4 < image.origin → image.origin + 644 < 2 ^ 64 → CallCopy image site n
+call_copy image site n local call high before fits cpu s d src dst =
+    let linked = linked_cpu cpu site in
+    let entry = start_cpu linked 0 s d n in
+    let trace = local linked s d n src dst in
+    let placed = placed_path image entry trace.0 trace.1 high in
+    let link : trace.0.pc ≡ site + 4 = trace.2 in
+    let next : object_pc image.origin trace.0.pc ≡ site + 4 = grind only (link, high) in
+    (place image.origin trace.0, at_bl call (rw (bl_entry image cpu site s d n call) placed),
+     next, return_lr image entry trace.0 trace.1, trace.3)

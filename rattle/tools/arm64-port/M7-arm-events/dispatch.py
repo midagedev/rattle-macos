@@ -133,6 +133,8 @@ def dispatch(raw, start, thunk, body):
         code (select_method {witness} methods scratch arguments slots - 8) ≡ {thunk}""",
          f"resolve_method {witness} {storage} {ptr}")
 
+    copy_sites = []
+
     def slice_words(name, offset, pattern):
         words = pattern.split()
         pc, actual = body("std::thread::run.thunk", offset, len(words), at=worker)
@@ -142,6 +144,9 @@ def dispatch(raw, start, thunk, body):
                 symbol = word[1:]
                 dest, = (a for label, sec, a in defined if label == symbol and sec == 1)
                 emit(f"{name}_call_{i}", f"Calls {pc+4*i} {actual[i]} {dest}", "(refl, omega, refl)")
+                if symbol == "rattle_copy":
+                    _, successor = body("std::thread::run.thunk", offset + 4 * (i+1), 1, at=worker)
+                    copy_sites.append((pc + 4*i, actual[i], successor[0]))
                 expected.append(str(actual[i]))
             else:
                 expected.append("0x" + word)
@@ -190,7 +195,7 @@ def dispatch(raw, start, thunk, body):
                D1000400 D1000421 D1000442 17FFFFF8 D65F03C0""")
     if checked != set(range(0, 644, 4)):
         raise ValueError("missing copy instructions")
-    _, words = body("rattle_copy", 0, 161)
+    helper, words = body("rattle_copy", 0, 161)
     # Independently decode the same words in AnTT. The grammar of these
     # blocks carries widths, pointer updates, register routing and targets.
     at = 0
@@ -273,13 +278,18 @@ def dispatch(raw, start, thunk, body):
     # A single image backs every fetch. Loaded checks the implicit PC
     # after every word, including each block boundary and both returns.
     raw_words = ", ".join(map(str, words))
-    output.append(f"\nabbrev pub copy_image_words : Image\ncopy_image_words = code_image [ {raw_words} ]\n")
+    if len(copy_sites) != 4 or len({pc for pc, _, _ in copy_sites}) != 4:
+        raise ValueError("review worker copy sites")
+    calls = "(λ pc. 0)"
+    for pc, bl, successor in copy_sites:
+        calls = f"(setreg (setreg {calls} {pc} {bl}) {pc+4} {successor})"
+    output.append(f"\nabbrev pub copy_image_words : Image\ncopy_image_words = code_image {helper} [ {raw_words} ] {calls}\n")
 
     def product(*fields):
         return "(" + ", ".join(fields) + ")"
 
     def loaded(count):
-        return "(refl, " * count + "refl" + ")" * count
+        return "(refl, (refl, refl, refl, refl), " * count + "refl" + ")" * count
 
     def checked(count):
         return product(loaded(count), "refl")
@@ -297,5 +307,15 @@ def dispatch(raw, start, thunk, body):
         let moved = decoded_copy cpu.ram s d n src dst in
         (trace.0, trace.1, trace.2,
          subst (λ ram. Moved cpu.ram ram s d n) (sym trace.3) moved)""")
+    for (pc, bl, successor), size, role in zip(
+            copy_sites, (48, 32, 16, 16), ("job", "task", "work", "final")):
+        emit("landing_" + role,
+             f"Calls {pc} (copy_image_words.read {pc}) copy_image_words.origin",
+             "(refl, omega, refl)")
+        emit("bl_" + role, f"""(copy_image_words.read {pc} ≡ {bl})
+        × (copy_image_words.read ({pc} + 4) ≡ {successor})
+        × CallCopy copy_image_words {pc} {size}""",
+             f"""(refl, refl, call_copy copy_image_words {pc} {size} fetched_move
+        landing_{role} omega omega omega)""")
     check_copy(words)
     return "".join(output)

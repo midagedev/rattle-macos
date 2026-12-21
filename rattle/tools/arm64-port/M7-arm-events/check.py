@@ -262,6 +262,8 @@ def main():
             ("Chain image b (pc + 36) s d total r tail", "Chain image b (pc + 40) s d total r tail", "loop_chain"),
             ("Chain image b (pc + 60) s d total r tail", "Chain image b (pc + 56) s d total r tail", "bulk_chain"),
             ("Begin image 0 s d n", "Begin image 4 s d n", "full_trace"),
+            ("x = setreg cpu.x 30 (cpu.pc + 4)", "x = setreg cpu.x 30 (cpu.pc + 8)", "bl_entry"),
+            ("branch_to (origin + target)", "branch_to target", "step_place"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if args.obj:
@@ -302,6 +304,11 @@ def main():
             ]:
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(old, new, 1), name))
+            for role in ("job", "task", "work", "final"):
+                site, branch = re.search(
+                    rf"pub bl_{role} : \(copy_image_words.read (\d+) ≡ (\d+)\)", source).groups()
+                mutations.append((f"{site} {branch})", f"{site} {int(branch)^1})", "landing_" + role))
+                mutations.append((f"({site} + 4)", f"({site} + 8)", "bl_" + role))
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
@@ -309,6 +316,7 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "bl_entry": ["bl_step"], "step_place": ["shifted"],
             "retained_program": ["copy_image_words"],
             "coverage": ["schedule"], "edge_limits": ["edge_width"], "edges_ok": ["edges"],
             "long_path": ["job_copy"], "short_path": ["small_copy"],
@@ -317,6 +325,8 @@ def main():
             "worker_arguments": ["copied"], "resolve_method": ["select_method"],
             "add_pair": ["writes", "rmw"],
         }
+        for role in ("job", "task", "work", "final"):
+            dependencies["landing_" + role] = ["copy_image_words"]
         controls, negatives, labels = [], [], []
         for i, (old, new, failure) in enumerate(mutations):
             names = dependencies.get(failure, []) + [failure]
