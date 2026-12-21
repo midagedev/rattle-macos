@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, store, load, load_after, roundtrip, pair_words
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, refl, ◌∙◌
+
+-- A scalar operation observes its instruction word and ordered raw inputs.
+-- No algebraic or floating-point identities are assumed.
+abbrev pub Op : Type 0
+Op = ℕ → ℕ → ℕ → ℕ
+
+abbrev pub low32 : ℕ → ℕ
+low32 n = n % (2 ^ 32)
+
+abbrev pub low64 : ℕ → ℕ
+low64 n = n % (2 ^ 64)
+
+pub single : (n : ℕ) → (low32 n < 256 ^ 8) × (low32 n < 2 ^ 32)
+single n = (omega, omega)
+
+pub double : (n : ℕ) → low64 n < 256 ^ 8
+double n = omega
+
+-- The common prologue pushes FP/LR, then checks SP - 64 against X27.
+pub frame : (sp limit : ℕ) → sp < 2 ^ 63 → 64 ≤ sp → sp % 16 ≡ 0 →
+    limit ≤ sp - 64 →
+    let fp = sp - 16 in
+    let b = fp - 48 in
+    (limit ≤ b) × (b % 16 ≡ 0) × (b + 24 ≡ fp - 24) ×
+    (b + 16 ≡ fp - 32) × (b + 8 ≡ fp - 40) × (b + 48 ≡ fp) ×
+    (fp + 16 ≡ sp)
+frame sp limit fits room aligned safe = (omega, omega, omega, omega, omega, omega, omega)
+
+-- b is the post-guard SP. X3 and D1 are the same normalized rhs.
+-- X6 and D0 are the same normalized return. FMOV Dn,Xm zeroes the
+-- remaining bits of Qn. No equality of the dead spill region is required.
+pub preserved : (m : Bytes) (b fp lr q0 q1 op : ℕ) (norm : ℕ → ℕ) (f : Op) →
+    fp < 256 ^ 8 → lr < 256 ^ 8 → ((v : ℕ) → norm v < 256 ^ 8) →
+    let pair = store 8 (store 8 m (b + 48) fp) (b + 48 + 8) lr in
+    let a = store 8 pair (b + 24) (norm q0) in
+    let c = store 8 a (b + 16) (norm q1) in
+    let lhs = load 8 c (b + 24) in
+    let rhs = load 8 c (b + 16) in
+    let raw = f op lhs rhs in
+    let endRam = store 8 c (b + 8) (norm raw) in
+    let result = load 8 endRam (b + 8) in
+    (lhs ≡ norm q0) × (rhs ≡ norm q1) × (raw ≡ f op (norm q0) (norm q1)) ×
+    (result ≡ norm (f op (norm q0) (norm q1))) ×
+    (load 8 endRam (b + 48) ≡ fp) × (load 8 endRam (b + 48 + 8) ≡ lr) ×
+    (load 8 pair (b + 48) ≡ fp) × (load 8 pair (b + 48 + 8) ≡ lr)
+preserved m b fp lr q0 q1 op norm f fits link bits =
+    let pair = store 8 (store 8 m (b + 48) fp) (b + 48 + 8) lr in
+    let a = store 8 pair (b + 24) (norm q0) in
+    let c = store 8 a (b + 16) (norm q1) in
+    let lhs = load 8 c (b + 24) in
+    let rhs = load 8 c (b + 16) in
+    let raw = f op lhs rhs in
+    let left : lhs ≡ norm q0 = load_after 8 8 a (b + 16) (norm q1) (b + 24) omega ∙
+        roundtrip 8 pair (b + 24) (norm q0) (bits q0) in
+    let right : rhs ≡ norm q1 = roundtrip 8 a (b + 16) (norm q1) (bits q1) in
+    let ordered : raw ≡ f op (norm q0) (norm q1) = rw (left, right) refl in
+    let saved = pair_words m (b + 48) fp lr fits link in
+    (left, right, ordered,
+     roundtrip 8 c (b + 8) (norm raw) (bits raw) ∙ (rw ordered refl),
+     load_after 8 8 c (b + 8) (norm raw) (b + 48) omega ∙
+     load_after 8 8 a (b + 16) (norm q1) (b + 48) omega ∙
+     load_after 8 8 pair (b + 24) (norm q0) (b + 48) omega ∙ saved.0,
+     load_after 8 8 c (b + 8) (norm raw) (b + 48 + 8) omega ∙
+     load_after 8 8 a (b + 16) (norm q1) (b + 48 + 8) omega ∙
+     load_after 8 8 pair (b + 24) (norm q0) (b + 48 + 8) omega ∙ saved.1,
+     saved.0, saved.1)
+
+-- MOV from D and subsequent extraction of the low word. Rewriting D1
+-- from X3 in BOTH widths also clears the previous upper half of Q1.
+pub transfers : (v : ℕ) →
+    (low32 (low64 v) ≡ low32 v) × (low64 (low64 v) ≡ low64 v) ×
+    (low32 v / (2 ^ 64) ≡ 0) × (low64 v / (2 ^ 64) ≡ 0)
+transfers v = (omega, omega, omega, omega)
+
+-- The four operation encodings differ by bits 13:12. The three FP
+-- register fields and the precision bit are fixed in both templates.
+abbrev pub opcode : ℕ → ℕ → ℕ
+opcode precision kind = 0x1e210800 + precision * 4194304 + kind * 4096
+
+pub fields : (precision kind : ℕ) → precision < 2 → kind < 4 →
+    let word = opcode precision kind in
+    (word % 32 ≡ 0) × (word / 32 % 32 ≡ 0) × (word / 65536 % 32 ≡ 1) ×
+    (word / 4194304 % 4 ≡ precision) × (word / 4096 % 4 ≡ kind)
+fields precision kind size allowed = (omega, omega, omega, omega, omega)
+
+-- Body lengths are in bytes. Both original shapes have one word of
+-- alignment padding in serialized output. The zero word is not an opcode.
+pub padding : (precision : ℕ) → precision < 2 →
+    let old = 4 * (25 - 2 * precision) in
+    let short = 4 * (16 - precision) in
+    ((old + 4) % 8 ≡ 0) × (old + 4 ≡ 104 - 8 * precision) ×
+    (short + 4 * precision ≡ 64) × (old - 16 ≡ 4 * (21 - 2 * precision)) ×
+    ((25 - 2 * precision) - 7 ≡ 18 - 2 * precision)
+padding precision valid = (omega, omega, omega, omega, omega)
