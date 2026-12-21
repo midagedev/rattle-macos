@@ -33,3 +33,18 @@ representable addresses, correct symbol resolution, ordinary ADRP and ADD
 semantics, and no intervention between the instructions. General Mach-O
 parsing, the linker implementation, GOT indirection, relaxation and other
 load/store relocations remain open.
+
+## ADDEND crossing into the next page
+
+The third fixture locates a symbol at byte 4092 and requests its address
+plus 12 using a matched ADDEND before each PAGE21 and PAGEOFF12 record.
+The target is byte 8 of the next page. The checker verifies both relocation
+sites and addends, then passes the actual object placeholders, linked words,
+PC and symbol address to `relocated`. A native byte load returns 42.
+
+For an in-range adjusted target and a common page-aligned slide, the
+theorem connects the two patches on zero-immediate ADRP and ADD to the
+decoded address. It adds the same nonnegative signed-24-bit value to the
+symbol before splitting the address. Negative tests omit each addend in
+turn or corrupt sign extension. This assumes the parsed relocations refer
+to the same symbol and addend. Negative page addends remain open.

@@ -60,3 +60,33 @@ load-pair pc dst n t base target aligned lower upper =
 
 pub last-slot : LoadPair 0 4088 9 0 0x90000009 0xF947FD20
 last-slot = load-pair 0 4088 9 0 omega omega omega omega omega
+
+-- Paired positive ADDENDs on zero-immediate ADRP and ADD placeholders.
+abbrev pub patch-high : ℕ → ℕ → ℕ → ℕ → ℕ
+patch-high before pc sym extra =
+    let i = delta pc (sym + extra) in
+    before + 536870912 * (i % 4) + 32 * (i / 4)
+
+abbrev pub patch-low : ℕ → ℕ → ℕ → ℕ
+patch-low before sym extra = before + 1024 * ((sym + extra) % 4096)
+
+abbrev pub decoded : ℕ → ℕ → ℕ → ℕ
+decoded pc hi lo =
+    let i = adrp-imm hi in
+    pc / 4096 * 4096 + 4096 * i + lo / 1024 % 4096 - 8589934592 * (i / 1048576)
+
+pub relocated : (pc sym extra d a b hi lo : ℕ) →
+    d < 31 → extra < 8388608 →
+    a ≡ 0x90000000 + d → b ≡ 0x91000000 + 32 * d + d →
+    pc / 4096 ≤ (sym + extra) / 4096 + 1048576 →
+    (sym + extra) / 4096 < pc / 4096 + 1048576 →
+    patch-high a pc sym extra ≡ hi → patch-low b sym extra ≡ lo →
+    Pair pc (sym + extra) d hi lo ×
+    ((slide : ℕ) → slide % 4096 ≡ 0 →
+        decoded (pc + slide) hi lo ≡ sym + extra + slide)
+relocated pc sym extra d a b hi lo reg width base tail lower upper high low =
+    let h : hi ≡ adrp-word d (delta pc (sym + extra)) = omega in
+    let l : lo ≡ low-word d (sym + extra) = omega in
+    let p : Pair pc (sym + extra) d hi lo =
+        rw (h, l) (page-pair pc (sym + extra) d reg lower upper) in
+    (p, λ slide aligned. omega (p.7 slide aligned))
