@@ -4,6 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
+import runpy
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,8 +91,40 @@ pub {label} : (decls : Declarations) (result : Concrete) (x y : ℕ) →
     return extra
 
 
-def main(path):
+def entries(obj):
+    if obj:
+        section = runpy.run_path(str(HERE.parent/"M7-writes/measure.py"))["section"]
+        text = section(obj.read_bytes())
+        names = subprocess.check_output(["nm", "-n", obj], text=True)
+    for width in (32, 64):
+        for rule in ("and", "or"):
+            if obj:
+                label = f"app::keep_{rule}{width}"
+                offsets = re.findall(rf"^([0-9a-fA-F]+) [Tt] {label}$", names, re.M)
+                start, = [int(s, 16) for s in offsets
+                          if bytes(text[int(s, 16):int(s, 16)+4]) == bytes.fromhex("fd7bbfa9")]
+                words = struct.unpack_from("<6I", text, start+28)
+            else:
+                words = (0x2a0003e0 if width == 32 else 0xaa0003e0, 0x14000001,
+                         0xaa0003e6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0)
+            yield rule, width, words
+
+
+def native(label, rule, width, words):
+    inner = "and" if rule == "or" else "or"
+    args = f"u{width} {width} bit_{rule} bit_{inner} " + " ".join(map(str, words))
+    return f"""
+pub {label} : Native {args}
+{label} = connect {args} keep-{rule}{width}
+    (refl, refl, refl, refl, refl, refl) (λ h. grind)
+"""
+
+
+def main(path, obj):
+    cases = list(entries(obj))
     source = (HERE/"src/Lib.antt").read_text()
+    for rule, width, words in cases:
+        source += native(f"cpu-{rule}{width}", rule, width, words)
     extra = witnesses(path) if path else ""
     project = json.loads((HERE/"antt-project.json").read_text())
     project["mounts"] = {k: str((HERE/v).resolve()) for k,v in project["mounts"].items()}
@@ -97,11 +132,18 @@ def main(path):
         root = Path(tmp)
         (root/"antt-project.json").write_text(json.dumps(project))
         (root/"src").mkdir()
+        (root/"src/Adapter.antt").write_text((HERE/"src/Adapter.antt").read_text())
         lib = root/"src/Lib.antt"
         cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", "--no-advice", lib]
         lib.write_text(source + extra)
         subprocess.run(cmd, check=True, timeout=300)
         mutations = {}
+        for i, mask in enumerate((1 << 31, 1, 1 << 16, 32, 1 << 15, 32)):
+            rule, width, words = cases[i % 4]
+            changed = list(words)
+            changed[i] ^= mask
+            name = f"wrong-word-{i}"
+            mutations[name] = native(name, rule, width, changed)
         for width in (32, 64):
             for outer in ("and", "or"):
                 name = f"wrong-{outer}{width}"
@@ -130,9 +172,12 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
         if p.returncode != 1 or missing:
             raise ValueError((missing, log[:900]))
         print(f"Rejected {len(mutations)} proof mutations, checked {4 if path else 0} packed rewrites")
+        print("Checked four", "Mach-O" if obj else "model", "adapter tails")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mir", type=Path)
-    main(parser.parse_args().mir)
+    parser.add_argument("--object", type=Path, help="M6 native Mach-O with app::keep_* bodies")
+    args = parser.parse_args()
+    main(args.mir, args.object)

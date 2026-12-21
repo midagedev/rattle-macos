@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌^◌, ◌+◌, ◌<◌, ◌≤◌
+from A64Steps use State, at, execute, resume, target26
+from DarwinMemory use Bytes, store, load, pair_words
+from RattleMiniA64.A64.Instructions use
+    B, X0, X6, X29, X30, SP, Add, AddSubImm, Size32, Size64, Pair,
+    Pair64, PostIndexed, mov, Ret
+from RattleMiniA64.A64.Encoding use encode, pair_bits
+from RattleIntegers.Integer use pos
+from native.Bool use eqb
+from std.Bool use cond, true, false
+from std.Option use some
+from std.Path use ◌≡◌, refl
+
+-- The first word starts after the seven-word frame and overflow guard.
+-- The selector's RET becomes B +4 at this adapter's sole exit.
+abbrev pub Codes : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Codes width copy jump transfer stack pop ret =
+    (copy ≡ cond (eqb width 32) 0x2a0003e0 0xaa0003e0)
+    × (jump ≡ 0x14000001) × (transfer ≡ 0xaa0003e6)
+    × (stack ≡ 0x910003bf) × (pop ≡ 0xa8c17bfd) × (ret ≡ 0xd65f03c0)
+
+pub assembler :
+    (encode (mov Size32 X0 X0) ≡ some 0x2a0003e0)
+    × (encode (mov Size64 X0 X0) ≡ some 0xaa0003e0)
+    × (encode (B (pos 4)) ≡ some 0x14000001)
+    × (encode (mov Size64 X6 X0) ≡ some 0xaa0003e6)
+    × (encode (AddSubImm Add false Size64 SP X29 0) ≡ some 0x910003bf)
+    × (encode (Pair true Pair64 X29 X30 SP PostIndexed (pos 16)) ≡ some 0xa8c17bfd)
+    × (encode (Ret X30) ≡ some 0xd65f03c0)
+unfolding encode pair_bits
+assembler = (refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub Regs : Type 0
+Regs = ℕ → ℕ
+
+abbrev pub put : Regs → ℕ → ℕ → Regs
+put regs i x = λ j. cond (eqb j i) x (regs j)
+
+-- MOV Wd,Wm clears bits 63:32, including when d = m.
+abbrev pub move : Regs → ℕ → Regs
+move regs word =
+    let src = regs (word / 65536 % 32) in
+    let width = cond (eqb (word / 2147483648) 0) 32 64 in
+    put regs (word % 32) (src % 2 ^ width)
+
+abbrev pub saved : Bytes → ℕ → ℕ → ℕ → Bytes
+saved m base fp lr = store 8 (store 8 m base fp) (base + 8) lr
+
+-- Frame pointer is X29 until LDP. Read both words via the restored SP.
+abbrev pub restore : Regs → Bytes → Regs
+restore regs m =
+    let sp = regs 29 in
+    put (put regs 29 (load 8 m sp)) 30 (load 8 m (sp + 8))
+
+abbrev pub control : Regs → ℕ → State Regs
+control regs pc = record { pc = pc; lr = regs 30; rest = regs }
+
+abbrev pub Ready : ℕ → ℕ → Type 0
+Ready pc base = (pc % 4 ≡ 0) × (pc + 24 ≤ 2 ^ 64)
+    × (base % 16 ≡ 0) × (base + 16 < 2 ^ 64)
+
+abbrev pub Correct : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Correct width copy jump transfer ret pc =
+    (regs : Regs) (m : Bytes) (fp lr : ℕ) → Ready pc (regs 29) →
+    fp < 2 ^ 64 → lr < 2 ^ 64 →
+    let first = move regs copy in
+    let before = control first (pc + 4) in
+    let exit = move first transfer in
+    let out = restore exit (saved m (regs 29) fp lr) in
+    (execute before jump ≡ some (at before (pc + 8) before.lr))
+    × (out 6 ≡ regs 0 % 2 ^ width)
+    × (out 0 ≡ out 6)
+    × (out 29 ≡ fp) × (out 30 ≡ lr)
+    × (exit 29 + 16 ≡ regs 29 + 16)
+    × (resume (control out (pc + 20)) ret ≡ some (control out lr))
+    × ((i : ℕ) → 1 ≤ i → eqb i 6 ≡ false → i < 29 → out i ≡ regs i)
+
+pub correct : (width copy jump transfer stack pop ret pc : ℕ) →
+    Codes width copy jump transfer stack pop ret →
+    (eqb width 32 ≡ false → width ≡ 64) →
+    Correct width copy jump transfer ret pc
+correct width copy jump transfer stack pop ret pc code other regs m fp lr ready frame link =
+    let branch : target26 (pc + 4) 0x14000001 ≡ pc + 8 = omega (ready.1) in
+    let pair = pair_words m (regs 29) fp lr omega omega in
+    let first = move regs copy in
+    let exit = move first transfer in
+    let out = restore exit (saved m (regs 29) fp lr) in
+    let x0 : first 0 ≡ regs 0 % 2 ^ width = grind (code.0, other) in
+    let bound : first 0 < 2 ^ 64 = grind (code.0, other) in
+    let base : exit 29 ≡ regs 29 = grind (code.0, code.2) in
+    let savedlr : out 30 ≡ lr = rw base pair.1 in
+    (rw (code.1, branch) refl, grind (code.2, x0, bound), grind (code.2, bound),
+     rw base pair.0, savedlr, rw base refl,
+     rw (code.5, savedlr) refl,
+     λ i lo not-six hi. grind (code.0, code.2))

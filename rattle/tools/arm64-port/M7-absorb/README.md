@@ -28,4 +28,32 @@ The packed tests reject unrelated cases and require type mismatches for
 altered claims, including an inserted abort and a changed parameter read.
 The proof applies only to the indicated bodies and signatures. It assumes
 Python extraction and translation of the packed syntax. It does not
-establish whole-program substitution, resource usage or ARM64 codegen.
+establish whole-program substitution or resource usage.
+
+## ARM64 absorption return path
+
+Use `--object /path/to/native.o` for the M6 absorption object containing
+`app::keep_and32`, `app::keep_or32` and the two 64-bit counterparts.
+Both options can be used in one invocation. Without an object the checker
+uses explicit instruction constants. The encoding proof checks these
+against the bootstrap ARM64 assembler.
+
+The [selector](../M6-o3/select.rt) returns MOV W0,W0 or MOV X0,X0 and RET.
+The [adapter](../M6-abi/adapter.rt) replaces this RET with B +4, moves the
+result to X6 and emits MOV SP,X29, LDP X29,X30,[SP],#16 and RET.
+The object test extracts these six words at offset 28. Each word is
+mutated independently in the negative pass.
+
+`Native` links the upstream run_function result to the final X6 for
+arbitrary input registers interpreted modulo the MIR width. It therefore
+requires no assumption about the high half of a u32 argument. The control
+proof uses A64Steps for the branch and RET. DarwinMemory supplies the
+readbacks of the saved register pair. The projected register proof also
+preserves X1–X28 except X6 and restores the caller's FP and LR.
+
+This models the successful path after the stack guard. It assumes that
+X29 points to an aligned accessible frame containing the saved pair,
+argument registers still contain the parameters and the six instructions
+are fetched unchanged. The model specializes the two moves and fixed
+stack exit to their checked encodings. It does not verify the overflow
+path, the selector's MIR matcher, symbol extraction, linkage or hardware.

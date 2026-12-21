@@ -1,4 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
+pub mod Adapter
+from A64Absorb.Adapter use Codes, Correct, correct, saved, move, Regs, Ready, restore
+from DarwinMemory use Bytes
+from Prim.Native.Nat use ◌%◌
+from native.Bool use eqb
+from std.Bool use false
 from RattleLanguage.Types use Declarations, Concrete
 from Prim.Native.Nat use ℕ, bit_and as band, bit_or as bor, ◌^◌, ◌<◌
 from native.Bits use bit_and-bit_or_self, bit_or-bit_and_self, bit_and-le_left, bit_or-lt-two-pow
@@ -215,3 +221,36 @@ tree-and64 = full64 bit_and bit_or keep-and64
 
 pub tree-or64 : SameTree u64 64 bit_or bit_and
 tree-or64 = full64 bit_or bit_and keep-or64
+
+-- Successful adapter path. The upper half of either u32 argument is
+-- unconstrained. The resulting X6 must contain the zero-extended answer.
+abbrev pub Native : IntTy → ℕ → BinaryOp → BinaryOp →
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Native ty width outer inner first jump transfer stack pop ret-word =
+    Codes width first jump transfer stack pop ret-word
+    × ((pc : ℕ) → Correct width first jump transfer ret-word pc)
+    × ((c : Context) (g : Generics) (rest : List Ty) (regs : Regs)
+       (m : Bytes) (pc fp lr : ℕ) → Ready pc (regs 29) →
+       fp < 2 ^ 64 → lr < 2 ^ 64 →
+       let args = val ty (regs 0 % 2 ^ width) ∷ val ty (regs 1 % 2 ^ width) ∷ [] in
+       let t = Ty.int ty in
+       let f = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
+       let exit = move (move regs first) transfer in
+       let out = restore exit (saved m (regs 29) fp lr) in
+       run_function c f args ≡ pure (val ty (out 6)))
+
+pub connect : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
+    (first jump transfer stack pop ret-word : ℕ) →
+    Equivalent ty width outer inner →
+    Codes width first jump transfer stack pop ret-word →
+    (eqb width 32 ≡ false → width ≡ 64) →
+    Native ty width outer inner first jump transfer stack pop ret-word
+connect ty width outer inner first jump transfer stack pop ret-word mir words size =
+    let cpu = λ (pc : ℕ). correct width first jump transfer stack pop ret-word pc words size in
+    (words, cpu, λ c g rest regs m pc fp lr ready frame link.
+        let value = (cpu pc regs m fp lr ready frame link).1 in
+        let x = regs 0 % 2 ^ width in
+        let y = regs 1 % 2 ^ width in
+        let xa : x < 2 ^ width = grind (size) in
+        let ya : y < 2 ^ width = grind (size) in
+        rw value (mir c g rest x y xa ya).0)
