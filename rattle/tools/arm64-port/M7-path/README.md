@@ -24,6 +24,9 @@ the object and executable. AnTT decodes the argument 41 and increment 1
 from the two packed function bodies and checks the byte addition. The
 decoder accepts only the two layouts used here. [M7.8](../M7-compose/) checks the successful
 call path in that executable and models both stack frames and returns.
+The [bounded execution check](../M7-execution/) separately fetches bytes
+by PC and executes the modeled instructions for one concrete initial state.
+It compares the final X6 with the evaluated MIR and checks both short-stack traps.
 The object and executable must agree on all 33 resolved words in the two
 functions and the breakpoint. External calls have separate relocation checks.
 [Section mapping](../M7-layout/) checks that file offsets and virtual

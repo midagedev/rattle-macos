@@ -1,0 +1,26 @@
+# Following a native call one instruction at a time
+
+Run the [native path check](../M7-path/) or, with its artifact directory
+still available, run `ANTT=/path/to/antt python3 -B check.py DIRECTORY`.
+
+The bridge uses the [MIR item matcher](../M7-mir-step/) and copies three
+spans of the signed executable into the AnTT project as byte lists.
+[Run.antt](Run.antt) fetches each word by the current PC. The trace is
+determined by the bytes, including both conditional branches, BL and RET.
+The input lists used as fuel contribute only their length.
+
+With a 208-byte stack budget, 30 steps starting at `app::main.thunk`
+return to the initial LR and restore SP, FP and LR. The `agreement`
+theorem equates X6 with the strict u8 result decoded from the two verdict
+functions. At 207 bytes the callee fails its guard. At 95 bytes the caller
+fails its own guard. Both reach BRK. PC 1 denotes the modeled breakpoint
+and PC 0 an unsupported instruction. Neither is a valid aligned code PC here.
+
+The checker uses a fixed layout, no slide and one concrete starting state.
+Memory is an aligned word map. Only registers live on this path and the
+observed GE condition are represented. ADDS sets GE for this positive sum.
+The proof assumes the opcode interpretations, successful memory accesses,
+private stack storage, correct extraction and unchanged text when loaded.
+It excludes Darwin exception delivery and process startup. See the
+[general slide and fetch checks](../M7-layout/) and [frame proofs](../M7-allocation/)
+for related results under their own hypotheses.

@@ -152,6 +152,7 @@ def check_artifacts(work):
     subprocess.run([sys.executable, "-B", here.parent/"M7-layout/check.py", exe], check=True)
     subprocess.run([sys.executable, "-B", here.parent/"M7-compose/check.py",
                     exe, proof/"p.mir"], check=True)
+    subprocess.run([sys.executable, "-B", here.parent/"M7-execution/check.py", work], check=True)
     check_execution(exe, end)
 
 

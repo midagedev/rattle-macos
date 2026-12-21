@@ -1,0 +1,84 @@
+-- SPDX-License-Identifier: Apache-2.0
+abbrev pub Store : Type 0
+Store = ℕ → ℕ
+
+pub record Cpu : Type 0 where
+    pub pc : ℕ
+    pub sp : ℕ
+    pub fp : ℕ
+    pub lr : ℕ
+    pub arg : ℕ
+    pub acc : ℕ
+    pub ok : Bool
+    pub mem : Store
+
+abbrev pub cpu : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → Cpu
+cpu p s f l x y g m = record { pc = p; sp = s; fp = f; lr = l; arg = x; acc = y; ok = g; mem = m }
+
+abbrev pub write : Store → ℕ → ℕ → Store
+write m a v b = cond (eqb a b) v (m b)
+
+abbrev pub little : List ℕ → ℕ
+little (a ∷ b ∷ c ∷ d ∷ _) = a + 256 * b + 65536 * c + 16777216 * d
+little _ = 0
+
+abbrev pub fetch : ℕ → ℕ
+fetch p =
+    cond (ltb p 0x100004010) 0
+    (cond (ltb p 0x100004054) (little (drop (p - 0x100004010) child))
+    (cond (ltb p 0x100004070) 0
+    (cond (ltb p 0x1000040AC) (little (drop (p - 0x100004070) parent))
+    (cond (eqb p 0x1000041A0) (little overflow) 0))))
+
+-- X27 is read-only. GE is the only observed condition.
+abbrev pub tick : ℕ → Cpu → Cpu
+tick limit t =
+    let w = fetch t.pc in
+    let n = t.pc + 4 in
+    let s = t.sp in let f = t.fp in let l = t.lr in
+    let a = t.arg in let b = t.acc in let g = t.ok in let m = t.mem in
+    let set : ℕ → Cpu = λ v. cpu n s f l a v g m in
+    let go : ℕ → Cpu = λ p. cpu p s f l a b g m in
+    let addr = f + ((w / 4096) % 512) - 512 in
+    cond (eqb w 0xA9BF7BFD) (cpu n (s - 16) f l a b g (write (write m (s - 16) f) (s - 8) l))
+    (cond (eqb w 0x910003FD) (cpu n s s l a b g m)
+    (cond (eqb w 0xD10143A6) (set (f - 80))
+    (cond (eqb w 0xD10183A6) (set (f - 96))
+    (cond (eqb w 0xEB1B00DF) (cpu n s f l a b (ge b limit) m)
+    (cond (eqb w 0x5400004A) (go (cond g (n + 4) n))
+    (cond (eqb (w / 67108864) 5) (go (target26 t.pc w))
+    (cond (eqb w 0x910000DF) (cpu n b f l a b g m)
+    (cond (eqb w 0xAA0003E6) (set a)
+    (cond (eqb w 0xD3401CC6) (set (b % 256))
+    (cond (eqb w 0xF81E83A6) (cpu n s f l a b g (write m addr b))
+    (cond (eqb w 0xF81E03A6) (cpu n s f l a b g (write m addr b))
+    (cond (eqb w 0xF85E83A6) (set (m addr))
+    (cond (eqb w 0xF85E03A6) (set (m addr))
+    (cond (eqb w 0xB10004C6) (cpu n s f l a ((b + 1) % 2 ^ 64) true m)
+    (cond (eqb w 0x910003BF) (cpu n f f l a b g m)
+    (cond (eqb w 0xA8C17BFD) (cpu n (s + 16) (m s) (m (s + 8)) a b g m)
+    (cond (eqb w 0xD65F03C0) (go l)
+    (cond (eqb (w / 67108864) 37) (cpu (target26 t.pc w) s f n a b g m)
+    (cond (eqb w 0xD2800520) (cpu n s f l ((w / 32) % 65536) b g m)
+    (cond (eqb w 0xD4200000) (go 1)
+    (go 0)))))))))))))))))))))
+
+abbrev pub walk : ℕ → Cpu → List ℕ → Cpu
+walk limit t [] = t
+walk limit t (_ ∷ rest) = walk limit (tick limit t) rest
+
+abbrev pub start : Cpu
+start = cpu 0x100004070 4096 8192 12288 13 17 false (λ _. 99)
+
+abbrev pub done : Cpu
+done = walk (4096 - 208) start (take 30 child)
+
+pub agreement : (done.pc ≡ 12288) × (done.sp ≡ 4096) × (done.fp ≡ 8192) × (done.lr ≡ 12288)
+    × (evaluate (argument caller) (increment callee) ≡ some (int u8 (pos done.acc)))
+unfolding std.Bool.xor
+agreement = (refl, refl, refl, refl, decoded-add caller callee 41 1 0xB10004C6 refl refl omega encoding)
+
+pub guards : ((walk (4096 - 207) start (take 15 child)).pc ≡ 1)
+    × ((walk (4096 - 95) start (take 7 child)).pc ≡ 1)
+unfolding std.Bool.xor
+guards = (refl, refl)

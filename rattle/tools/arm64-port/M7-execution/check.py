@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Run one decoded baseline call from its Mach-O bytes inside AnTT."""
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+here = Path(__file__).resolve().parent
+mir = here.parent/"M7-mir-step"
+steps = here.parent/"M7-steps"
+sys.path[:0] = [str(mir), str(here.parent/"M7-writes")]
+from boundary import verify
+from measure import section
+
+if len(sys.argv) != 2:
+    raise SystemExit("usage: check.py M7_PATH_DIRECTORY")
+work = Path(sys.argv[1])
+exe = work/"p"
+caller, callee = verify(work/"mylib.mir", work/"p.build/prove/p.mir")
+text = section(exe.read_bytes())
+layout = subprocess.check_output(["otool", "-l", exe], text=True)
+base = int(re.search(r"sectname __text\s+segname __TEXT\s+addr (0x\w+)", layout)[1], 16)
+image = {"caller": caller, "callee": callee}
+for field, pc, size in [("child", 0x100004010, 68), ("parent", 0x100004070, 60),
+                        ("overflow", 0x1000041A0, 4)]:
+    if not base <= pc <= base + len(text) - size:
+        raise ValueError(field)
+    image[field] = text[pc-base:pc-base+size]
+
+config = json.loads((steps/"antt-project.json").read_text())
+config["name"] = "MirStep"
+config["mounts"]["A64Steps"] = "."
+config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
+imports = """pub mod Flags
+from MirStep.Flags use ge
+from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
+from A64Steps use target26
+"""
+payload = imports + (mir/"Payload.antt").read_text()
+machine = (here/"Run.antt").read_text()
+with tempfile.TemporaryDirectory() as temp:
+    root = Path(temp)
+    (root/"antt-project.json").write_text(json.dumps(config))
+    src = root/"src"
+    src.mkdir()
+    shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
+    shutil.copyfile(here.parent/"M7-flags/src/Lib.antt", src/"Flags.antt")
+    inputs = "".join(f"\nabbrev pub {k} : List ℕ\n{k} = [ {', '.join(map(str,v))} ]\n" for k,v in image.items())
+    (src/"Lib.antt").write_text(payload + inputs + machine)
+    cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", src]
+    subprocess.run(cmd, check=True, timeout=180)
+    # Keep the MIR and machine model fixed when corrupting a linked word.
+    for name, field, offset, bit, theorem in [
+        ("wrong call destination", "parent", 32, 1, "agreement"),
+        ("wrong argument", "parent", 28, 32, "agreement"),
+        ("reload the wrong spill", "child", 51, 0, "agreement"),
+        ("missing restore", "child", 60, 1, "agreement"),
+        ("wrong return register", "parent", 56, 32, "agreement"),
+        ("broken overflow branch", "child", 20, 1, "guards"),
+        ("unknown trap", "overflow", 0, 1, "guards"),
+        ("changed verdict", "caller", 47, 1, "agreement"),
+    ]:
+        original = image[field]
+        altered = bytearray(original)
+        if bit:
+            altered[offset] ^= bit
+        else:
+            # Replace LDUR X6,[X29,#-32] with LDUR X6,[X29,#-24].
+            altered[48:52] = original[40:44]
+        old = f"{field} = [ {', '.join(map(str, original))} ]"
+        new = f"{field} = [ {', '.join(map(str, altered))} ]"
+        if old == new or inputs.count(old) != 1:
+            raise ValueError(name)
+        (src/"Lib.antt").write_text(payload + inputs.replace(old, new) + machine)
+        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
+            raise ValueError(f"{name}: {bad.stdout[:600]}")
+        print("Rejected", name, flush=True)

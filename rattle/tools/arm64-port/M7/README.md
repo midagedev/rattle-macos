@@ -30,7 +30,7 @@ layout, so review any changed instructions before updating its expectations.
 | M7.5 | [Section layout and fetched BL/RET](../M7-layout/), [writes](../M7-writes/), [relocations](../M7-relocations/) and [branch targets](../M7-reloc-compose/) with [signed addends](../M7-addends/), [PAGE21 and PAGEOFF12](../M7-pages/) and [indirect calls](../M7-long-call/) | Cover all relocation types and image loading. |
 | M7.6 | [Darwin wrappers](../M7-darwin/), [foreign calls](../M7-ffi-contract/) and [read and write results](../M7-ffi-result/) | Discharge foreign preconditions at each call site and specify external effects. |
 | M7.7 | [Shifts from emitted O3 objects](../M7-shifts/), [signed factor selection and shifted products](../M7-products/), [offset rewrite](../M7-offset/) and [32-bit ADD and SUB instructions](../M7-instruction-step/) | Prove the complete Quick and O3 pipelines. |
-| M7.8 | [Native trace](../M7-path/) and [decoded verdict literals and nested return](../M7-compose/) | Generalize beyond one nested trace and compose the proofs for whole programs. |
+| M7.8 | [Native trace](../M7-path/), [30 fetched instructions](../M7-execution/) and [decoded verdict literals and nested return](../M7-compose/) | Generalize beyond one nested trace and compose the proofs for whole programs. |
 
 For separately built objects, follow the individual instructions for
 [Quick FMOV](../M7-fp/), [Quick SIMD](../M7-simd/), [Quick atomics](../M7-atomic/), [optimized offsets](../M7-instruction-step/),
