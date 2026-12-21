@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, write_byte, store, load, pair_words, before, after
+from Forward use Regs, execute, put, delta
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use fun_ext, refl, ◌≡◌
+
+-- The low lane can be written first because the two byte ranges are disjoint.
+pub byte-swap : (m : Bytes) (a b x y : ℕ) → a < b →
+    write_byte (write_byte m b y) a x ≡ write_byte (write_byte m a x) b y
+byte-swap m a b x y lt = fun_ext λ i. grind
+
+pub byte-store : (n : ℕ) (m : Bytes) (a b x y : ℕ) → a < b →
+    write_byte (store n m b y) a x ≡ store n (write_byte m a x) b y
+unfolding store
+byte-store zero m a b x y lt = refl
+byte-store (suc n) m a b x y lt =
+    let step = byte-store n (write_byte m b y) a (b + 1) x (y / 256) omega in
+    rw (step, byte-swap m a b x y lt) refl
+
+pub reorder : (k n : ℕ) (m : Bytes) (a b x y : ℕ) → a + k ≤ b →
+    store k (store n m b y) a x ≡ store n (store k m a x) b y
+unfolding store
+reorder zero n m a b x y before = refl
+reorder (suc k) n m a b x y before =
+    rw (byte-store n m a b x y omega)
+        (reorder k n (write_byte m a x) (a + 1) b (x / 256) y omega)
+
+abbrev pub stur : Bytes → Regs → ℕ → Bytes
+stur m r w = store 8 m (r (w / 32 % 32) - delta w) (r (w % 32))
+
+abbrev pub stp : Bytes → Regs → ℕ → Bytes
+stp m r w =
+    let base = r (w / 32 % 32) - (128 - w / 32768 % 128) * 8 in
+    store 8 (store 8 m base (r (w % 32))) (base + 8) (r (w / 1024 % 32))
+
+abbrev pub State : Type 0
+State = Bytes × Regs × ℕ × ℕ × ℕ
+
+abbrev pub original : Bytes → Regs → ℕ → ℕ → ℕ → State
+original m r sp flags pc =
+    let first = execute r 0xaa0003e6 in
+    let saved = stur m first 0xf81e83a6 in
+    let last = execute first 0xaa0103e6 in
+    (stur saved last 0xf81e03a6, last, sp, flags, pc + 16)
+
+abbrev pub paired : Bytes → Regs → ℕ → ℕ → ℕ → State
+paired m r sp flags pc =
+    let last = execute (execute (execute r 0xaa0103e6) 0xd503201f) 0xd503201f in
+    (stp m r 0xa93e03a1, last, sp, flags, pc + 16)
+
+pub scratch : (r : Regs) →
+    execute (execute r 0xaa0003e6) 0xaa0103e6 ≡ put r 6 (r 1)
+scratch r = fun_ext λ i. grind
+
+pub equivalent : (m : Bytes) (r : Regs) (sp flags pc : ℕ) →
+    sp + 32 ≤ r 29 → original m r sp flags pc ≡ paired m r sp flags pc
+equivalent m r sp flags pc room =
+    let pos : r 29 - 32 + 8 ≡ r 29 - 24 = omega in
+    let same = reorder 8 8 m (r 29 - 32) (r 29 - 24) (r 1) (r 0) omega in
+    grind (same, pos, scratch r)
+
+-- Explicit offset form, signed imm7 (-4 in eight-byte units), non-writeback
+-- FP base, first register X1 at the low address and X0 at the high address.
+pub pair-fields :
+    let w : ℕ = 0xa93e03a1 in
+    (w / 4194304 ≡ 0x2a4) × (w / 32768 % 128 ≡ 124) ×
+    (w / 32 % 32 ≡ 29) × (w % 32 ≡ 1) × (w / 1024 % 32 ≡ 0)
+pair-fields = (refl, refl, refl, refl, refl)
+
+pub lane-order : (m : Bytes) (r : Regs) →
+    32 ≤ r 29 → r 0 < 2 ^ 64 → r 1 < 2 ^ 64 →
+    let out = stp m r 0xa93e03a1 in
+    (load 8 out (r 29 - 32) ≡ r 1) × (load 8 out (r 29 - 24) ≡ r 0)
+lane-order m r room x y =
+    let result = pair_words m (r 29 - 32) (r 1) (r 0) y x in
+    let pos : r 29 - 24 ≡ r 29 - 32 + 8 = omega in
+    (result.0, rw pos result.1)
+
+pub visible : (m : Bytes) (r : Regs) (sp flags pc : ℕ) →
+    let out = paired m r sp flags pc in
+    (out.1 6 ≡ r 1) × ((i : ℕ) → i < 6 → out.1 i ≡ r i) ×
+    ((i : ℕ) → 6 < i → out.1 i ≡ r i) × (out.2 ≡ sp) ×
+    (out.3 ≡ flags) × (out.4 ≡ pc + 16)
+visible m r sp flags pc = (refl, λ i lt. grind, λ i gt. grind, refl, refl, refl)
+
+pub continuation : (m : Bytes) (r : Regs) (sp flags pc : ℕ) (observe : State → ℕ) →
+    sp + 32 ≤ r 29 →
+    observe (original m r sp flags pc) ≡ observe (paired m r sp flags pc)
+continuation m r sp flags pc observe room = rw (equivalent m r sp flags pc room) refl
+
+-- Site certificates require both the input and linked words and the
+-- frame size. Memory and register values remain universally quantified.
+abbrev pub Site : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Site frame pc a b c d p q u v =
+    (m : Bytes) (r : Regs) (flags : ℕ) → frame ≤ r 29 → r 29 % 16 ≡ 0 →
+    let sp = r 29 - frame in
+    let first = execute r a in
+    let last = execute first c in
+    let saved = stur (stur m first b) last d in
+    let final = execute (execute (execute r q) u) v in
+    (sp ≤ r 29 - 32) × ((r 29 - 32) % 16 ≡ 0) × (r 29 - 24 + 8 ≤ r 29)
+    × (◌≡◌ {A = State} (saved, last, sp, flags, pc + 16)
+        (stp m r p, final, sp, flags, pc + 16))
+
+pub certify : (frame pc a b c d p q u v : ℕ) →
+    32 ≤ frame → frame % 16 ≡ 0 → pc % 4 ≡ 0 →
+    a ≡ 0xaa0003e6 → b ≡ 0xf81e83a6 → c ≡ 0xaa0103e6 → d ≡ 0xf81e03a6 →
+    p ≡ 0xa93e03a1 → q ≡ 0xaa0103e6 → u ≡ 0xd503201f → v ≡ 0xd503201f →
+    Site frame pc a b c d p q u v
+certify frame pc a b c d p q u v room aligned code first high last low pair mov nop pad m r flags valid base =
+    (omega, omega, omega, rw (first, high, last, low, pair, mov, nop, pad)
+        (equivalent m r (r 29 - frame) flags pc omega))
+
+pub outside : (m : Bytes) (r : Regs) (i : ℕ) → 32 ≤ r 29 →
+    let out = stp m r 0xa93e03a1 in
+    (i < r 29 - 32 → out i ≡ m i) × (r 29 - 16 ≤ i → out i ≡ m i)
+outside m r i room =
+    let a = r 29 - 32 in
+    let saved = store 8 m a (r 1) in
+    (λ low. rw (before 8 saved (a + 8) (r 0) i omega) (before 8 m a (r 1) i low),
+     λ high. rw (after 8 saved (a + 8) (r 0) i omega) (after 8 m a (r 1) i omega))

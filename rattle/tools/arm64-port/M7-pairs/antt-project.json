@@ -1,0 +1,11 @@
+{
+  "name": "SpillPairs",
+  "mounts": {
+    "Forward": "../M7-forward",
+    "DarwinMemory": "../M7-memory",
+    "DarwinFrame": "../M7-frame-preservation",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}
