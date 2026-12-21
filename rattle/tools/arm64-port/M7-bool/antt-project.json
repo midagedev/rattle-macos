@@ -1,0 +1,32 @@
+{
+  "name": "A64Bool",
+  "mounts": {
+    "RattleMiniA64": "../../../bootstrap/backend-a64",
+    "RattleLanguage": "../../../logic/semantics/language",
+    "RattleIntegers": "../../../logic/semantics/integers",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native",
+    "Rattle.assembler": "../../../build/mounts/assembler",
+    "Rattle.base": "../../../build/mounts/base",
+    "Rattle.limits": "../../../build/mounts/limits",
+    "Rattle.link": "../../../build/mounts/link",
+    "Rattle.object": "../../../build/mounts/object",
+    "Rattle.runtime": "../../../build/mounts/runtime",
+    "Rattle.x64_refinement": "../../../build/mounts/x64_refinement",
+    "RattleBehavior": "../../../compiler/backend/refinement/behavior",
+    "RattleDenotation": "../../../logic/semantics/denotation",
+    "RattleGuarantees": "../../../logic/guarantees",
+    "RattleIeee": "../../../logic/semantics/ieee",
+    "RattleLemmas": "../../../compiler/lemmas",
+    "RattleLinux": "../../../logic/linux/calls",
+    "RattleListing": "../../../build/mounts/listing",
+    "RattleMachine": "../../../logic/semantics/machine",
+    "RattleMiniX86": "../../../bootstrap/backend",
+    "A64Branches": "../M7-branches"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

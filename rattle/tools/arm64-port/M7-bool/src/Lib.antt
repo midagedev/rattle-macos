@@ -1,0 +1,124 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Branches use holds, opposite, condition-range
+from RattleMiniA64.A64.Encoding use condition_code
+from RattleMiniA64.A64.Instructions use Condition, Eq, Ne, Hs, Lo, Hi, Ls, Ge, Lt, Gt, Le, invert
+from RattleMiniA64.Code use is_always
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, not
+from std.Path use refl, ◌≡◌
+
+pub record Flags : Type 0 where
+    pub n : Bool
+    pub z : Bool
+    pub c : Bool
+    pub v : Bool
+
+pub record State : Type 0 where
+    pub reg : ℕ → ℕ
+    pub flags : Flags
+    pub pc : ℕ
+
+abbrev pub test : Flags → ℕ → Bool
+test f k = holds k f.n f.z f.c f.v
+
+abbrev pub put : State → ℕ → ℕ → State
+put s rd x = record {
+    reg = λ i. cond (eqb i rd) x (s.reg i);
+    flags = s.flags; pc = s.pc + 4 }
+
+-- CSINC Wd,WZR,WZR,inverted: the true arm reads zero, the other adds one.
+abbrev pub csinc : State → ℕ → State
+csinc s w = put s (w % 32) (cond (test s.flags (w / 4096 % 16)) 0 1)
+
+-- Only the exact immr=0, imms=7 forms certified by Equivalent.
+abbrev pub insert : State → ℕ → State
+insert s w =
+    let d = w % 32 in
+    put s d ((s.reg d / 256) * 256 + s.reg (w / 32 % 32) % 256)
+
+abbrev pub extract : State → ℕ → State
+extract s w = put s (w % 32) (s.reg (w / 32 % 32) % 256)
+
+abbrev pub original : State → ℕ → ℕ → ℕ → State
+original s old ins ext = extract (insert (csinc s old) ins) ext
+
+abbrev pub bit : Bool → ℕ
+bit b = cond b 1 0
+
+pub clean : (x : ℕ) (b : Bool) →
+    (x / 256 * 256 + (cond (not b) 0 1) % 256) % 256 ≡ bit b
+clean x true = omega
+clean x false = omega
+
+pub reverse : (b : Bool) → cond (not b) 0 1 ≡ bit b
+reverse true = refl
+reverse false = refl
+
+abbrev pub Equivalent : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Equivalent k old ins ext new =
+    (old / 65536 ≡ 0x1a9f) × (old % 4096 ≡ 0x7f1)
+    × (ins ≡ 0xb3401e26) × (ext ≡ 0xd3401cc6)
+    × (new / 65536 ≡ 0x1a9f) × (new % 4096 ≡ 0x7e6)
+    × ((s : State) →
+        let before = original s old ins ext in
+        let after = csinc s new in
+        (before.reg 6 ≡ bit (test s.flags k))
+        × (after.reg 6 ≡ bit (test s.flags k))
+        × ((i : ℕ) → eqb i 17 ≡ false → before.reg i ≡ after.reg i)
+        × (before.flags ≡ s.flags) × (after.flags ≡ s.flags)
+        × (before.pc ≡ s.pc + 12) × (after.pc ≡ s.pc + 4))
+
+pub certify : (cc : Condition) → is_always cc ≡ false →
+    let inv = condition_code (invert cc) in
+    Equivalent (condition_code cc) (0x1a9f07f1 + 4096 * inv)
+        0xb3401e26 0xd3401cc6 (0x1a9f07e6 + 4096 * inv)
+certify cc ok =
+    let inv = condition_code (invert cc) in
+    let bound = condition-range (invert cc) in
+    let old = 0x1a9f07f1 + 4096 * inv in
+    let new = 0x1a9f07e6 + 4096 * inv in
+    let a : old % 32 ≡ 17 = omega in
+    let b : new % 32 ≡ 6 = omega in
+    let c : old / 4096 % 16 ≡ inv = omega in
+    let d : new / 4096 % 16 ≡ inv = omega in
+    (omega, omega, refl, refl, omega, omega, λ s.
+        let f = s.flags in
+        let flip : test f inv ≡ not (test f (condition_code cc)) =
+            opposite cc f.n f.z f.c f.v ok in
+        let p = test f (condition_code cc) in
+        let left : (original s old 0xb3401e26 0xd3401cc6).reg 6 ≡ bit p =
+            rw (a, c, flip) (clean (s.reg 6) p) in
+        let right : (csinc s new).reg 6 ≡ bit p =
+            rw (b, d, flip) (reverse p) in
+        (left, right, λ i keep. grind (left, right, a, b), refl, refl, omega, refl))
+
+pub cc-0 : Equivalent 0 0x1a9f17f1 0xb3401e26 0xd3401cc6 0x1a9f17e6
+cc-0 = certify Eq refl
+
+pub cc-1 : Equivalent 1 0x1a9f07f1 0xb3401e26 0xd3401cc6 0x1a9f07e6
+cc-1 = certify Ne refl
+
+pub cc-2 : Equivalent 2 0x1a9f37f1 0xb3401e26 0xd3401cc6 0x1a9f37e6
+cc-2 = certify Hs refl
+
+pub cc-3 : Equivalent 3 0x1a9f27f1 0xb3401e26 0xd3401cc6 0x1a9f27e6
+cc-3 = certify Lo refl
+
+pub cc-8 : Equivalent 8 0x1a9f97f1 0xb3401e26 0xd3401cc6 0x1a9f97e6
+cc-8 = certify Hi refl
+
+pub cc-9 : Equivalent 9 0x1a9f87f1 0xb3401e26 0xd3401cc6 0x1a9f87e6
+cc-9 = certify Ls refl
+
+pub cc-10 : Equivalent 10 0x1a9fb7f1 0xb3401e26 0xd3401cc6 0x1a9fb7e6
+cc-10 = certify Ge refl
+
+pub cc-11 : Equivalent 11 0x1a9fa7f1 0xb3401e26 0xd3401cc6 0x1a9fa7e6
+cc-11 = certify Lt refl
+
+pub cc-12 : Equivalent 12 0x1a9fd7f1 0xb3401e26 0xd3401cc6 0x1a9fd7e6
+cc-12 = certify Gt refl
+
+pub cc-13 : Equivalent 13 0x1a9fc7f1 0xb3401e26 0xd3401cc6 0x1a9fc7e6
+cc-13 = certify Le refl
