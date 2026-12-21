@@ -20,3 +20,11 @@ a 16-byte aligned SP, successful stack guards, correct argument placement
 in the first six registers and preservation of the stack argument bytes
 before they are consumed. Mixed float and aggregate passing, intervening
 calls, traps and general control flow are outside this projection.
+
+The callee reads each argument from the current machine state and writes it
+to a distinct local word, descending from FP−24. `spills` inducts over the
+number of arguments, proving later local writes preserve both earlier
+locals and incoming stack words. `nine` models the actual FP/LR save before
+the nine-argument prologue and derives the needed protection from byte
+stores. All nine locals, saved FP and saved LR remain readable at the end
+of that prologue. The function body and epilogue are separate obligations.

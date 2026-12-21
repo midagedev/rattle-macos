@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
-from DarwinMemory use Bytes, load, store, roundtrip, load_before, before, after
+from DarwinMemory use Bytes, load, store, roundtrip, load_before, load_after, before, after
 from DarwinFrameBytes use read_same
 from std.Path use ◌≡◌, refl, ◌∙◌
 from std.Logic use inl, inr, ◌⊎◌
@@ -68,3 +68,77 @@ pub addresses : (sp k i : ℕ) → 16 ≤ sp → sp % 16 ≡ 0 → outgoing sp k
     (incoming (sp - 16) i ≡ outgoing sp i) × (outgoing sp i % 8 ≡ 0)
     × (outgoing sp i + 8 ≤ 2 ^ 64) × ((sp - 16) % 16 ≡ 0)
 addresses sp k i room aligned fits valid = (omega, omega, omega, omega)
+
+-- At each step read from the current byte image, then spill at a lower
+-- address. The stack arguments must survive the preceding local writes.
+abbrev pub local : ℕ → ℕ → ℕ
+local fp i = fp - (24 + 8 * i)
+
+unfoldable pub save : ℕ → ℕ → (ℕ → ℕ) → Bytes → Bytes
+save zero fp regs m = m
+save (suc n) fp regs m =
+    let prev = save n fp regs m in
+    store 8 prev (local fp n) (receive fp regs prev n)
+
+pub above : (n fp : ℕ) (regs : ℕ → ℕ) (m : Bytes) →
+    16 + 8 * n ≤ fp → (p : ℕ) → fp ≤ p → save n fp regs m p ≡ m p
+unfolding save
+above zero fp regs m room p high = refl
+above (suc n) fp regs m room p high =
+    let prev = save n fp regs m in
+    after 8 prev (local fp n) (receive fp regs prev n) p omega
+        ∙ above n fp regs m omega p high
+
+pub spills : (n k sp : ℕ) (args regs : ℕ → ℕ) (m current : Bytes) →
+    n ≤ 6 + k → 32 + 8 * n ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 →
+    ((i : ℕ) → i < 6 → regs i ≡ args i) →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp args m p) →
+    (i : ℕ) → i < n → args i < 2 ^ 64 →
+    load 8 (save n (sp - 16) regs current) (local (sp - 16) i) ≡ args i
+unfolding save
+spills zero k sp args regs m current count room aligned limit live same i never fits = absurd omega
+spills (suc n) k sp args regs m current count room aligned limit live same i valid fits =
+    let fp = sp - 16 in
+    let prev = save n fp regs current in
+    let value = receive fp regs prev n in
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      | inl earlier ↦ load_after 8 8 prev (local fp n) value (local fp i) omega
+          ∙ spills n k sp args regs m current omega omega aligned limit live same i earlier fits
+      | inr last ↦
+        let actual = handoff k sp args regs m prev omega aligned limit live
+            (λ p low high. above n fp regs current omega p omega ∙ same p low high)
+            n omega (rw (← last) fits) in
+        let small : value < 256 ^ 8 = rw (actual, ← last) fits in
+        rw last (roundtrip 8 prev (local fp n) value small ∙ actual)
+    ]
+
+-- The callee saves x29 and x30 below sp before reading its arguments.
+abbrev pub enter : ℕ → ℕ → ℕ → Bytes → Bytes
+enter sp fp lr m = store 8 (store 8 m (sp - 16) fp) (sp - 8) lr
+
+pub intact : (sp fp lr : ℕ) (m : Bytes) → 16 ≤ sp →
+    (p : ℕ) → sp ≤ p → enter sp fp lr m p ≡ m p
+intact sp fp lr m room p high =
+    after 8 (store 8 m (sp - 16) fp) (sp - 8) lr p omega
+    ∙ after 8 m (sp - 16) fp p omega
+
+pub nine : (sp fp lr : ℕ) (args regs : ℕ → ℕ) (m : Bytes) →
+    240 ≤ sp → sp % 16 ≡ 0 → outgoing sp 3 ≤ 2 ^ 64 →
+    ((i : ℕ) → i < 6 → regs i ≡ args i) → lr < 2 ^ 64 → fp < 2 ^ 64 →
+    let current = enter sp fp lr (pack 3 sp args m) in
+    let result = save 9 (sp - 16) regs current in
+    ((i : ℕ) → i < 9 → args i < 2 ^ 64 → load 8 result (local (sp - 16) i) ≡ args i)
+    × (load 8 result (sp - 16) ≡ fp) × (load 8 result (sp - 8) ≡ lr)
+nine sp fp lr args regs m room aligned limit live ret parent =
+    let words = pack 3 sp args m in
+    let current = enter sp fp lr words in
+    let result = save 9 (sp - 16) regs current in
+    let unchanged = above 9 (sp - 16) regs current omega in
+    (spills 9 3 sp args regs m current omega omega aligned limit live
+        (λ p low high. intact sp fp lr words omega p low),
+     read_same 8 current result (sp - 16) (λ i l h. unchanged i l)
+        ∙ load_before 8 8 (store 8 words (sp - 16) fp) (sp - 8) lr (sp - 16) omega
+        ∙ roundtrip 8 words (sp - 16) fp parent,
+     read_same 8 current result (sp - 8) (λ i l h. unchanged i omega)
+        ∙ roundtrip 8 (store 8 words (sp - 16) fp) (sp - 8) lr ret)
