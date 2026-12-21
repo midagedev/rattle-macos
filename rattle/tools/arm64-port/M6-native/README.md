@@ -34,8 +34,10 @@ representable value. Truncation must be explicit. The integer path uses
 the compiler's MIR-to-Mid translation, graph loader and constant evaluator,
 the [selector](../M6-o3/) and the [X6 adapter](../M6-abi/). The adapter
 keeps the original declaration, frame, overflow guard and relocation.
-A declined candidate keeps that first body, including any direct
-Boolean results. The report counts whole-function replacements only.
+A declined candidate can still use direct Boolean results and
+[local spill optimizations](../M6-forward/). The headline count tracks
+whole-function replacements only. The trace reports local changes on
+separate `native-local` lines.
 Both body generation passes cost time.
 
 The fixture exercises arithmetic, comparisons, nested branches and a
@@ -56,6 +58,33 @@ This experiment depends on the M6-mir command gates. It adds no proof,
 no separate compilation and no general register allocator. It assumes
 the internal calling convention, the graph loader's zeroed scratch
 invariant and compatible bootstrap, image and shim inputs.
+
+## Direct signed Mach-O output
+
+The experimental native compiler also accepts `--executable` on
+`build --unproved --target aarch64-macos -O3 --whole-program`.
+Compile the Darwin shim and threads C files to arm64 objects and provide
+each via `--native-object`. Rattle links and signs the result. The
+compiler rejects missing runtime symbols. Without `--executable` the
+same pipeline emits a Mach-O object for an external linker.
+
+```sh
+python3 -B "$port/M6-native/modes.py" "$RATTLE_BIN" --direct-o3
+```
+
+This checks both source and prebuilt dependencies, the selected scale
+helper, fallback division, the signature, and missing runtime inputs.
+On source ID `aebda444a5d3a341`, both input forms gave byte-identical
+executables. The mode suite passed 74 CLI checks, 11 signed runs and
+21 expected refusals. These are unproved builds.
+
+To exercise direct output with the 17-crate assembler, use the directory
+printed by the unmodified `compare-std.py` run below. Run once in that
+directory with `python3 -B "$port/M6-native/direct.py" "$RATTLE_BIN" "$DIR"`.
+It builds both Darwin objects, compares selection decisions with the
+object build, verifies the signature and architecture, and compares
+program output against Apple-linked O3 and baseline. All three passed
+on the M3 Pro.
 
 ## Assembler diagnostics
 

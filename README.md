@@ -95,6 +95,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     comparisons. On the [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-forward/),
     it selected 3 of 127 whole functions and optimized parts of 84 others.
     The linked code checks cover 1,032 forwarded loads and 44 paired spills.
+    [Direct signed O3 output](rattle/tools/arm64-port/M6-native/#direct-signed-mach-o-output)
+    matched Apple-linked O3 and baseline on the same program. Both O3
+    versions ran faster than baseline in [this workload](rattle/tools/arm64-port/M6-forward/#execution-on-one-m3-pro).
     [Power-of-two products](rattle/tools/arm64-port/M7-power/) use a single
     shift. [Execution tests](rattle/tools/arm64-port/M6-scale-runtime/) found
     faster dependent calls on an M3 Pro, with no gain for independent calls.

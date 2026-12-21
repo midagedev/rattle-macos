@@ -36,3 +36,21 @@ requires entry through the store and private, accessible memory. The
 compiler assumes that the baseline code preserves X29 and that no outside
 code enters at a private instruction. These are static counts. A site in
 a cold function can have no effect on elapsed time.
+
+## Execution on one M3 Pro
+
+With the compiler build finished, 24 measured runs per program gave
+median whole-process times of 922.6 ms for baseline, 79.0 ms for the
+previous O3 and 84.5 ms for O3 with local rewrites. The median of the
+within-round ratios was 0.088 against baseline and 1.000 against the
+previous O3. Ratios are paired before taking the median, so they need
+not equal ratios of the medians. The harness cycles through all six
+orders and discards the first cycle. Every run includes process startup
+and checks the exit status and output.
+
+These results concern the compact assembler fixture on one machine with
+normal background activity. Baseline and O3 differ in whole-program
+optimization, inlining and generated runtime code. Both O3 versions
+were faster on this fixture. The paired timings do not establish a
+separate speedup from local forwarding or paired spills. The Apple-linked
+O3 text was 718,608 bytes against 354,288 bytes for baseline.
