@@ -62,7 +62,11 @@ def fetches(data, expected, idx, fields, trace):
     print(f"Instruction fetch count: {len(expected)}", flush=True)
     image = "abbrev pub image : Bytes\nimage pos = " + "".join(entries) + "0" + ")"*len(entries)
     if trace:
-        values = {"CALL": trace["call-pc"], "ENTRY": trace["entry"], "VM": vm,
+        ret_pc, cont = trace["entry"] + 64, trace["call-pc"] + 4
+        values = {"RETPC": ret_pc, "CONT": cont, "NEXTWORD": expected[cont],
+                  "RETINDEX": sorted(expected).index(ret_pc),
+                  "NEXTINDEX": sorted(expected).index(cont),
+                  "CALL": trace["call-pc"], "ENTRY": trace["entry"], "VM": vm,
                   "SPAN": span, "FILE": file, "WORD": trace["bl"],
                   "INDEX": sorted(expected).index(trace["call-pc"])}
         lines.append(re.sub(r"@([A-Z]+)", lambda hit: str(values[hit[1]]),
@@ -144,11 +148,14 @@ with tempfile.TemporaryDirectory() as tmp:
     extra = []
     if trace:
         config["mounts"]["A64Steps"] = str(steps)
-        imports = ("from A64Steps use State, at, execute, target26\n"
+        imports = ("from A64Steps use State, at, execute, target26, resume\n"
                    "from std.Option use some\nfrom Prim.Native.Nat use ◌%◌\n")
         extra = [
             ("(s.pc + 4))", "(s.pc + 8))", "fetched-call"),
-            (f"at s ({trace['entry']} + slide)", f"at s ({trace['entry'] + 4} + slide)", "fetched-call"),
+            (f"some (at s ({trace['entry']} + slide)", f"some (at s ({trace['entry'] + 4} + slide)", "fetched-call"),
+            ("last.lr ≡ entered.lr", "last.lr ≡ entered.lr + 4", "fetched-return"),
+            ("resume last (little mem last.pc)", "resume last (little mem (last.pc + 4))", "fetched-return"),
+            ("little mem out.pc", "little mem (out.pc + 4)", "fetched-return"),
         ]
     (folder/"antt-project.json").write_text(json.dumps(config))
     src = folder/"src"

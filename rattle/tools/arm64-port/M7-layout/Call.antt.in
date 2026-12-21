@@ -10,3 +10,24 @@ fetched-call s slide base fits =
     let dst : target26 s.pc @WORD ≡ @ENTRY + slide = omega in
     let lr : (s.pc + 4) % 2 ^ 64 ≡ s.pc + 4 = omega in
     rw (read, dst, lr) refl
+
+-- The callee may alter its payload. Only its return PC and LR are constrained.
+pub fetched-return : {A : Type 0} (s : State A) (slide : ℕ) →
+    s.pc ≡ @CALL + slide → @VM + @SPAN + slide ≤ 2 ^ 64 →
+    let mem = loaded image @FILE @VM slide in
+    (entered : State A) × (execute s (little mem s.pc) ≡ some entered)
+    × (entered.pc ≡ @ENTRY + slide)
+    × (entered.lr ≡ s.pc + 4)
+    × ((last : State A) → last.pc ≡ @RETPC + slide → last.lr ≡ entered.lr →
+        (out : State A) × (resume last (little mem last.pc) ≡ some out)
+        × (out.pc ≡ @CONT + slide) × (out.lr ≡ entered.lr)
+        × (out.rest ≡ last.rest) × (little mem out.pc ≡ @NEXTWORD))
+fetched-return s slide base fits =
+    let first = at s (@ENTRY + slide) (s.pc + 4) in
+    let mem = loaded image @FILE @VM slide in
+    (first, fetched-call s slide base fits, refl, refl, λ last site saved.
+        let ret : little mem last.pc ≡ 0xD65F03C0 =
+            rw site (fetch-@RETINDEX slide fits) in
+        let continuation : last.lr ≡ @CONT + slide = omega in
+        (at last last.lr last.lr, rw ret refl, continuation, saved, refl,
+         rw continuation (fetch-@NEXTINDEX slide fits)))

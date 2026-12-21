@@ -57,3 +57,16 @@ the theorem. Two mutations change the continuation and the destination.
 Both must fail in `fetched-call`. This single-step result assumes entry
 at the call site and the projected ARM64 instruction semantics. Execution
 of the callee is outside this theorem.
+
+## Returning through the same image
+
+`fetched-return` carries the state established by `fetched-call` into an
+explicit obligation for the callee. Assume it reaches its RET at
+`mylib::next.thunk + 64` with X30 restored to the value set by BL. The
+payload at that point can be arbitrary. The proof fetches RET X30 from
+the same slid image and executes it using `A64Steps.resume`. The resulting
+PC equals the slid continuation in `app::main.thunk`, X30 and the callee's
+final payload are preserved, and fetching at that PC produces the expected
+caller instruction. Mutations corrupt the restored LR or shift the RET or
+continuation fetch by one word. The intervening callee instructions and
+the execution of the continuation remain separate obligations.
