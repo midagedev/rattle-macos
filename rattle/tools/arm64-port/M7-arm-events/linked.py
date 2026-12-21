@@ -135,6 +135,20 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
         × ((g : Graph) (r : ℕ) → g.opcode r ≡ {read} → ¬ A g r)""",
          "(refl, refl, ordinary_ready)")
 
+    # Reuse branches directly to the root spill, bypassing _table_0.
+    # The third allocation reloads Job via FP-8, not via the ready value.
+    save, = code(worker+72, 1)
+    reload, job_read = code(worker+0xac, 2)
+    cas, = code(assign+0x110, 1)
+    emit("reuse_code", f"ReuseCode {cas} {read} {save} {reload} {job_read}",
+         "(" + ", ".join(["refl"] * 13) + ")")
+    block("runtime_barrier", reader+0x48, "F9400063 D5033BBF")
+    emit("linked_stale", f"""(j t : ℕ) → 0 < j → 0 < t →
+        let words = reuse_data j t in
+        External hot × Atomicity hot × ReuseShape hot
+        × (ready_branch {text+worker+48} {cond} (words (hot.source 7)) ≡ {text+worker+72})
+        × (words (hot.source 2) ≡ 0) × (words 4 ≡ j) × ¬ (words (hot.source 2) ≡ words 4)""",
+         f"λ j t. stale_reuse j t {text+worker+48}")
     block("loaded_entry", entry, """A9BF7BFD 910003FD D10023BD D14007FF D10043FF F11643BD
           F81F03A0 F81E83A1 F81E03A2 F81D83A3 AA1D03E8 D2800002 D10023BD 10000087 D503201F F90003A7""")
     branch("dispatch_builder", entry+64, top)

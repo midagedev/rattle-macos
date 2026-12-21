@@ -1,5 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 from ArmOB use Graph, External, Payload, Rf, stlr_ldar, visible, A, L, Pair, W, Po, Ext, unique
+from ArmOB use Ob, rfe, fre, coherence, aob, prior as ob_release, later as ob_acquire, path as ob_path, Atomicity
 from A64Atomic use publish, observe, bits
 from FetchAdd use atomic
 from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
@@ -3192,3 +3193,133 @@ pub cold_branch : (g : Graph) (spawn entry : ℕ) (values : Regs) (m : Bytes) (r
 cold_branch g spawn entry values m root pc ok sync valid task job =
     let initial = fresh_root g spawn entry values m root ok sync valid task job in
     (rw initial.1 refl, initial)
+
+-- Reuse projection. Event numbers form a candidate topological order,
+-- not timestamps. All locations are disjoint, aligned 64-bit words.
+-- 0/1 initial Job/ready; 2 reader Job; 3/4 publisher Job CASAL;
+-- 5/6 publisher ready CASAL; 7 reader ready. Reader PO is 7 then 2.
+-- ArmOB uses 'bits' as a class token for an acquire/release CAS pair.
+abbrev pub reuse : ℕ → Graph
+reuse guard = record {
+    size = 8;
+    thread = λ e. cond (leb e 1) 0 (cond (eqb e 2) 2 (cond (eqb e 7) 2 1));
+    slot = λ e. cond (eqb e 7) 0 ((e + 1) / 2);
+    location = λ e. cond (eqb e 1) 1 (cond (leb e 4) 0 1);
+    writing = λ e. cond (leb e 1) true (cond (eqb e 4) true (eqb e 6));
+    opcode = λ e. cond (eqb e 7) guard (cond (eqb e 2) 0xF85E8063 (cond (leb 3 e) bits 0));
+    source = λ e. cond (eqb e 7) 6 (cond (eqb e 5) 1 0);
+    version = λ e. e
+}
+
+abbrev pub hot : Graph
+hot = reuse 0xF85F00C1
+
+pub reuse_order : {x y : ℕ} → Ob hot x y → x < y
+reuse_order (rfe ((s, a), (t, b), source, same) external) = grind
+reuse_order (fre ((s, (t, b), source, loc), (w, (j, c), same, newer)) external) = grind
+reuse_order (coherence ((h, a), (k, b), loc, less) external) = grind
+reuse_order (aob ((h, a), (k, b), thr, slot, loc, op, ord)) = grind
+reuse_order (ob_release (h, k, t, order) ((v, a), op)) = grind
+reuse_order (ob_acquire (r, inl ld) (h, k, t, order)) = grind
+reuse_order (ob_acquire (r, inr (inl rmw)) (h, k, t, order)) = grind
+reuse_order (ob_acquire (r, inr (inr rmw)) (h, k, t, order)) = grind
+reuse_order (ob_path first last) = omega (reuse_order first, reuse_order last)
+
+pub reuse_external : External hot
+reuse_external e cycle = omega (reuse_order cycle)
+
+pub reuse_atomic : Atomicity hot
+reuse_atomic r w x ((a, b), (c, d), thr, slot, loc, inst, rmw)
+    ((e, f, src, same), (p, (k, act), match_loc, earlier)) (q, z, hit, later) ext = grind
+
+abbrev pub ReuseShape : Graph → Type 0
+ReuseShape g =
+    Rf g 0 3 × Pair g 3 4 × Rf g 1 5 × Pair g 5 6
+    × Po g 4 6 × L g 6 × Rf g 6 7 × Ext g 6 7 × Po g 7 2 × Payload g 4 2
+    × (g.source 2 ≡ 0) × (g.source 7 ≡ 6)
+
+pub reuse_shape : (guard : ℕ) → ReuseShape (reuse guard)
+reuse_shape guard =
+    (((omega, refl), (omega, refl), refl, refl),
+     ((omega, refl), (omega, refl), refl, refl, refl, refl, inr refl),
+     ((omega, refl), (omega, refl), refl, refl),
+     ((omega, refl), (omega, refl), refl, refl, refl, refl, inr refl),
+     (omega, omega, refl, omega), ((omega, refl), inr (inr refl)),
+     ((omega, refl), (omega, refl), refl, refl), λ h. omega,
+     (omega, omega, refl, omega),
+     ((omega, refl), ((omega, refl), (omega, refl), refl, refl), refl, λ h. omega),
+     refl, refl)
+
+abbrev pub reuse_data : ℕ → ℕ → Regs
+reuse_data j t e = cond (eqb e 4) j (cond (eqb e 6) t 0)
+
+pub stale_reuse : (j t pc : ℕ) → 0 < j → 0 < t →
+    let words = reuse_data j t in
+    External hot × Atomicity hot × ReuseShape hot
+    × (ready_branch pc 0x540000C1 (words (hot.source 7)) ≡ pc + 24)
+    × (words (hot.source 2) ≡ 0) × (words 4 ≡ j) × ¬ (words (hot.source 2) ≡ words 4)
+stale_reuse j t pc job task =
+    (reuse_external, reuse_atomic, reuse_shape 0xF85F00C1, grind, refl, refl, λ bad. omega)
+
+-- Keeping all other events fixed, an acquire observation closes the
+-- from-read cycle. This is conditional on observing the ready CAS.
+pub acquired_reuse : (guard : ℕ) → A (reuse guard) 7 → ¬ External (reuse guard)
+acquired_reuse guard acquire ok =
+    let g = reuse guard in
+    let facts = reuse_shape guard in
+    let newer = visible g 4 6 [] 7 2 ok
+        (facts.4, facts.5, (facts.6, facts.7), acquire, facts.8) facts.9 in
+    omega (newer)
+
+pub acquired_impossible : ¬ External (reuse observe)
+acquired_impossible = acquired_reuse observe ((omega, refl), inl refl)
+
+-- The successful hot path stores the unchanged X6 root at FP-8, stores
+-- two private scratch addresses, then reloads the root for Job lookup.
+abbrev pub hot_frame : Bytes → ℕ → ℕ → Bytes
+hot_frame m fp root =
+    let a = store 8 m (fp - 8) root in
+    let b = store 8 a (fp - 32) (task_sp fp) in
+    store 8 b (fp - 56) (work_sp fp)
+
+abbrev pub hot_job : Bytes → ℕ → ℕ → ℕ
+hot_job m fp root =
+    let frame_mem = hot_frame m fp root in
+    load 8 frame_mem (load 8 frame_mem (fp - 8) - 24)
+
+pub hot_address : (m : Bytes) (fp root : ℕ) → 56 ≤ root → root < 2 ^ 64 →
+    root + 40 ≤ fp - 56 → hot_job m fp root ≡ load 8 m (root - 24)
+hot_address m fp root valid fits separate =
+    let a = store 8 m (fp - 8) root in
+    let b = store 8 a (fp - 32) (task_sp fp) in
+    let same = load_after 8 8 b (fp - 56) (work_sp fp) (fp - 8) omega ∙
+        load_after 8 8 a (fp - 32) (task_sp fp) (fp - 8) omega ∙
+        roundtrip 8 m (fp - 8) root omega in
+    rw same (load_before 8 8 b (fp - 56) (work_sp fp) (root - 24) omega ∙
+        load_before 8 8 a (fp - 32) (task_sp fp) (root - 24) omega ∙
+        load_before 8 8 m (fp - 8) root (root - 24) omega)
+
+pub published_reuse : (g : Graph) (spawn entry : ℕ) (values : Regs) (m : Bytes)
+    (fp root j t pc : ℕ) →
+    External g → CreateEdge g spawn entry → 56 ≤ root → root < 2 ^ 64 →
+    root + 40 ≤ fp - 56 → 0 < t → 0 < j →
+    Transferred g spawn entry values (root - 16) t (load 8 m (root - 16)) →
+    Transferred g spawn entry values (root - 24) j (load 8 m (root - 24)) →
+    (ready_branch pc 0x540000C1 (load 8 m (root - 16)) ≡ pc + 24)
+    × (hot_job m fp root ≡ j) × (0 < hot_job m fp root)
+published_reuse g spawn entry values m fp root j t pc ok sync valid fits separate task job seen_t seen_j =
+    let ready = at_entry g spawn entry values (root - 16) t (load 8 m (root - 16)) ok sync seen_t in
+    let ptr = hot_address m fp root valid fits separate ∙
+        at_entry g spawn entry values (root - 24) j (load 8 m (root - 24)) ok sync seen_j in
+    (rw ready (grind), ptr, rw ptr job)
+
+abbrev pub ReuseCode : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+ReuseCode casal guard save reload read =
+    (casal ≡ 0xC8F0FE20) × (casal / 1073741824 ≡ 3)
+    × (casal / 4194304 % 2 ≡ 1) × (casal / 32768 % 2 ≡ 1)
+    × (base casal ≡ 17) × (casal / 65536 % 32 ≡ 16) × (casal % 32 ≡ 0)
+    × (memory_op guard ≡ scalar_op true 8 6 1 1008)
+    × (memory_op save ≡ scalar_op false 8 29 6 1016)
+    × (memory_op reload ≡ scalar_op true 8 29 3 1016)
+    × (memory_op read ≡ scalar_op true 8 3 3 1000)
+    × (hot.opcode 7 ≡ guard) × (hot.opcode 2 ≡ read)

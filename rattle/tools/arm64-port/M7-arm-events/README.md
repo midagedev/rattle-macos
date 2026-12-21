@@ -1,6 +1,6 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 75
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 80
 negative checks. Append an unstripped arm64 `quick.o` from the
 [M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 69
 more negative checks. Object mode also runs a native pthread check.
@@ -8,7 +8,7 @@ It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-fifteen additional negative checks (159 total). This mode reads the two
+eighteen additional negative checks (167 total). This mode reads the two
 Mach-O files without executing them.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
@@ -125,6 +125,38 @@ case the last-writer premise can fail. `ordinary_ready` rules out treating
 the LDUR as an acquire in the current model. Cross-thread reuse needs a
 separate synchronization argument or a proof that the competing path
 cannot occur. This observation alone does not establish a runtime bug.
+
+### Reusing a worker table
+
+In the retained Quick executable, [start_unless_ready](../../../compiler/backend/codegen/baseline/src/generic.rt#L102)
+tests ready with an ordinary LDUR at root − 16. The taken B.NE at
+`0x10000f010` jumps to `0x10000f028`, bypassing table construction.
+The DMB ISH checked in `_table_6` and the starter's LDAR are on other paths.
+The worker saves X6 at FP − 8 and reloads that root into X3 before reading
+Job at root − 24 (`0x10000f090`). The ready value controls the branch
+but does not supply the Job address. `hot_address` checks this byte-level
+spill and reload with separated stack and table ranges.
+
+If the creator published both nonzero pointers before thread creation,
+`published_reuse` derives the taken branch and correct Job pointer under
+the creation and final-writer assumptions above. Concurrent installation
+after creation needs a separate argument.
+
+To reproduce the gap, run the linked check above. `ReuseCode` checks the
+64-bit CASAL installer and worker access words. The [Arm projection](../M7-arm-ob/)
+uses the same acquire/release class as CASALB for the two CASAL pairs,
+with separate locations. In `stale_reuse`, events 0 and 1 initialize Job
+and ready to zero. One writer installs Job (3–4) then ready (5–6).
+The worker reads ready from 6 at event 7 then reads Job from 0 at event 2.
+Event numbers give a topological order for every derived ob edge, even
+though worker program order runs from 7 to 2. External and Atomicity hold.
+Making event 7 acquire adds 7 → 2, closing 2 → 4 → 6 → 7 → 2.
+`acquired_impossible` rules out this candidate.
+
+This counterexample concerns the sufficiency of the projected ordering
+rules. It omits intervening private accesses, other table operations and
+full control flow. Whether concurrent installation is reachable in the
+fixture and whether this outcome is possible on hardware remain open.
 
 ## Selecting the generic worker
 

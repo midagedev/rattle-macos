@@ -220,6 +220,12 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("hot = reuse 0xF85F00C1", "hot = reuse observe", "reuse_order"),
+            ("g.source 2 ≡ 0", "g.source 2 ≡ 4", "reuse_shape"),
+            ("¬ External (reuse observe)", "¬ External hot", "acquired_impossible"),
+            ("frame_mem (fp - 8) - 24", "frame_mem (fp - 8) - 16", "hot_address"),
+            ("(root - 24) j (load 8 m (root - 24)) →",
+             "(root - 16) j (load 8 m (root - 16)) →", "published_reuse"),
             ("Po g p spawn", "Po g spawn p", "at_entry"),
             ("Po g entry q", "Po g q entry", "at_entry"),
             ("g.version p ≤ g.version x", "g.version p < g.version x", "at_entry"),
@@ -409,6 +415,9 @@ def main():
                 lo = re.search(rf"pub {name} : LinkedPair \d+ \d+ (\d+)", source).group(1)
                 mutations.append((f" {lo} ", f" {int(lo)^1024} ", name))
             for name, old, new in (
+                    ("reuse_code", 0xF85E8063, 0xF85F0063),
+                    ("reuse_code", 0xC8F0FE20, 0xC8F07E20),
+                    ("runtime_barrier", 0xD5033BBF, 0xD503201F),
                     ("linked_bootstrap", 0x10000482, 0x100004A2),
                     ("linked_ready", 0xF85F00C1, 0xF85E80C1),
                     ("linked_job_stores", 0xF9001670, 0xF9001270),
@@ -427,6 +436,9 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "reuse_order": ["hot"],
+            "reuse_shape": ["ReuseShape"],
+            "hot_address": ["hot_job"],
             "at_entry": ["Transferred"],
             "run_ready": ["runner_program"],
             "runner_histories": ["InitialRunner"],
