@@ -136,6 +136,30 @@ word from the literal, then fetches the remaining 23 instructions.
 `literal-linked` checks the supplied word against the actual seventh
 fetch. The resulting execution uses all 30 fetches from the signed file.
 
+### One theorem for every contract input
+
+[Range.antt](Range.antt) proves `contract-range` for every natural number
+x below 42. It changes just the low literal byte in three modeled byte
+lists (verdict prefix, app replay and caller body). The linked item
+check, wire decoder and packed function parser must agree on x.
+The source precondition is modeled as a gate on the decoded argument.
+`contract-reject` excludes 42 while independently establishing that
+the arithmetic alone would produce 43. This is a contract refusal,
+without a runtime trap claim.
+
+The seventh step reads the actual mapped instruction at the slid
+literal PC, checks for MOVZ X0, preserves the high halfword and
+substitutes the two low bytes encoding x. All other 29 instructions
+use the linked image unchanged. The theorem gives X6 = x + 1, the
+restored caller state and the final word map. `indirect-range` also
+reads the entry PC from the rebased pointer. `original-range` recovers
+the unchanged file inputs and execution at the fixture's own literal.
+
+The variants are symbolic. The proof does not regenerate checksums,
+certify new verdicts, re-sign files or prove a compiler emits exactly
+this layout for every source change. It assumes the same layout,
+call target, code outside the literal and source contract.
+
 To check another argument, run the following from this directory with
 the [native path prerequisites](../M7-path/).
 

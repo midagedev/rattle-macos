@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The one literal byte in three representations of the same caller.
+abbrev pub change-byte : ℕ → ℕ → List ℕ → List ℕ
+change-byte i x bytes = take i bytes ++ [ x ] ++ drop (i + 1) bytes
+
+abbrev pub variant-envelope : ℕ → List ℕ
+variant-envelope x = change-byte 83 x envelope
+
+abbrev pub variant-app : ℕ → List ℕ
+variant-app x = change-byte 128 x app-file
+
+abbrev pub variant-body : ℕ → List ℕ
+variant-body x = change-byte 47 x caller
+
+pub variant-match : (x : ℕ) →
+    (linked-items (variant-envelope x) (variant-app x) ≡ true)
+    × (body-of (drop 1 (first-unit (variant-envelope x))) ≡ variant-body x)
+    × (body-of (drop 1 (eighth-unit (variant-envelope x))) ≡ callee)
+unfolding child_id
+variant-match x =
+    let equal : eqb x x ≡ true = grind in
+    (rw (equal) refl, refl, refl)
+
+pub variant-read : (x : ℕ) →
+    wire-prefix.read (variant-envelope x ++ leftover) ≡ some (expected-wire (variant-envelope x), leftover)
+unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string text
+variant-read x = refl
+
+pub variant-packed : (x : ℕ) → x < 256 →
+    (packed-valid (variant-body x) ≡ true) × (packed-argument (variant-body x) ≡ some x)
+    × (argument (variant-body x) ≡ some x)
+unfolding Parser.return Parser.◌>>=◌ Parser.take_bytes Parser.byte Parser.four_bytes Parser.u32 Parser.u64
+    Parser.raw Parser.counted_bytes Shape.end Shape.both Shape.one_of Shape.u32 Shape.u64
+    Shape.has_raw Shape.has_u32 Shape.has_counted Shape.accepts_all Shape.inner Shape.list
+    Shapes.function Shapes.generics Shapes.ty Shapes.int_ty Shapes.entry Shapes.statement Shapes.term
+    Shapes.function_ref Shapes.generic_arg Shapes.operand Shapes.rvalue Shapes.binary_op Shapes.mode Sound.is_sound
+variant-packed x byte =
+    let small : ltb x 256 ≡ true = grind in
+    let trim : x + 0 ≡ x = omega in
+    (refl, rw (trim, small) refl, rw (trim, small) refl)
+
+-- Gate the operation on the decoded argument, not on arithmetic overflow.
+abbrev pub permitted : Option ℕ → Bool
+permitted none = false
+permitted (some x) = ltb x 42
+
+abbrev pub contract-body : List ℕ → List ℕ → Option Value
+contract-body a b = cond (permitted (packed-argument a)) (packed-result a b) none
+
+abbrev pub contract-wire : Option (WirePrefix × List ℕ) → Option Value
+contract-wire (some ((_, _, _, [ ([ (_, _, a) ], []), _, _, _, _, _, _, ([ (_, _, b) ], []) ]), _)) =
+    contract-body a b
+contract-wire _ = none
+
+abbrev pub contract-result : ℕ → Option Value
+contract-result x =
+    let blob = variant-envelope x in
+    cond (linked-items blob (variant-app x)) (contract-wire (wire-prefix.read (blob ++ leftover))) none
+
+pub contract-eval : (x : ℕ) → x < 256 →
+    contract-result x ≡ cond (ltb x 42) (evaluate (argument (variant-body x)) (increment callee)) none
+contract-eval x byte =
+    let ok = variant-packed x byte in
+    let decoded : contract-body (variant-body x) callee ≡
+            cond (ltb x 42) (evaluate (argument (variant-body x)) (increment callee)) none =
+        rw (ok.0, ok.1, ok.2, packed-checked.1, packed-checked.4) refl in
+    rw ((variant-match x).0, variant-read x) decoded
+
+pub contract-reject :
+    (contract-result 42 ≡ none) × (evaluate (some 42) (some 1) ≡ some (int u8 (pos 43)))
+contract-reject = (contract-eval 42 omega, refl)
+
+-- A model of a new caller literal. Require the real post-rebase fetch at
+-- the expected PC, preserve its upper halfword and replace two low bytes.
+abbrev pub variant-word : ℕ → ℕ → ℕ → ℕ
+variant-word z pc x =
+    let w = post-fetch z pc in
+    cond (eqb pc (0x10000408C + z) && mov-arg w)
+        (w / 65536 * 65536 + (32 * x) % 256 + 256 * (x / 8)) 0
+
+pub variant-fetch : (z x : ℕ) → text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → x < 42 →
+    variant-word z (0x10000408C + z) x ≡ 0xD2800000 + 32 * x
+variant-fetch z x space slide ok =
+    let flag : eqb (z % 4) 0 ≡ true = grind in
+    let raw : post-fetch z (0x10000408C + z) ≡ program-word z (0x10000408C + z) =
+        rw flag refl in
+    let w = raw ∙ proved-24 z space in
+    let here : eqb (0x10000408C + z) (0x10000408C + z) ≡ true = grind in
+    rw (here, w) omega
+
+abbrev pub variant-run : ℕ → ℕ → Cpu → ℕ → Cpu
+variant-run z k t x =
+    let at = run-at z k t (take 6 child) in
+    run-at z k (issue k at (variant-word z at.pc x)) (take 23 child)
+
+pub contract-range : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → s < 2 ^ 63 → k + 208 ≤ s → x < 42 →
+    let out = variant-run z k (entry-at z s f l a b g m) x in
+    (contract-result x ≡ some (int u8 (pos out.acc))) ×
+    (out ≡ cpu l s f l x (x + 1) true (final-for z s f l x m))
+contract-range z s k f l a b x g m space slide low fits allowed =
+    let t = entry-at z s f l a b g m in
+    let at = run-at z k t (take 6 child) in
+    let entry = literal-entry z s k f l a b g m space low fits in
+    let word = ap (λ (q : Cpu). variant-word z q.pc x) entry ∙ variant-fetch z x space slide allowed in
+    let path : variant-run z k t x ≡ with-literal z k t x =
+        ap (λ w. run-at z k (issue k at w) (take 23 child)) word in
+    let valid : ltb x 42 ≡ true = grind only (allowed) in
+    let eval : contract-result x ≡ evaluate (argument (variant-body x)) (increment callee) =
+        contract-eval x omega ∙ rw (valid) refl in
+    let tail = ap (λ q. run-at z k (issue k q (0xD2800000 + 32 * x)) (take 23 child)) entry ∙
+        literal-call z s k f l a x m space low fits omega in
+    let narrow : x % 256 + 1 ≡ x + 1 = omega in
+    (eval ∙ subst⁻¹ (λ (q : Cpu). evaluate (argument (variant-body x)) (increment callee)
+            ≡ some (int u8 (pos q.acc))) path
+        (literal-mir (variant-body x) z s k f l a b x g m space low fits (variant-packed x omega).2 omega),
+     path ∙ tail ∙ ap (λ v. cpu l s f l x v true (final-for z s f l x m)) narrow)
+
+pub indirect-range : (z s k f l a b x : ℕ) → (g : Bool) → (raw : Store) →
+    pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 → s % 16 ≡ 0 → s < 2 ^ 63 →
+    k + 208 ≤ s → x < 42 →
+    let bytes = fixed-image raw z in
+    let m = initial-words bytes in
+    let out = variant-run z k (indirect bytes 0x100028010 z s f l a b g) x in
+    (contract-result x ≡ some (int u8 (pos out.acc))) ×
+    (out ≡ cpu l s f l x (x + 1) true (final-for z s f l x m))
+indirect-range z s k f l a b x g raw space slide aligned low fits allowed =
+    let bytes = fixed-image raw z in
+    let m = initial-words bytes in
+    subst⁻¹ (λ (pc : ℕ).
+        let out = variant-run z k (cpu pc s f l a b g m) x in
+        (contract-result x ≡ some (int u8 (pos out.acc))) ×
+        (out ≡ cpu l s f l x (x + 1) true (final-for z s f l x m)))
+        (final-pointers raw z space).1
+        (contract-range z s k f l a b x g m omega omega low fits allowed)
+
+-- Recover the actual signed trace at the original literal.
+pub original-range : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → s < 2 ^ 63 → k + 208 ≤ s →
+    let t = entry-at z s f l a b g m in
+    (variant-envelope fixture-arg ≡ envelope) × (variant-app fixture-arg ≡ app-file)
+    × (variant-run z k t fixture-arg ≡ run-at z k t (take 30 child))
+    × (contract-result fixture-arg ≡ verdict-result envelope)
+original-range z s k f l a b g m space slide low fits =
+    let path = (contract-range z s k f l a b fixture-arg g m space slide low fits omega).1 ∙
+        sym (linked-return z s k f l a b g m space low fits) in
+    (refl, refl, path, contract-eval fixture-arg omega ∙ sym result-agrees)

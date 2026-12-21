@@ -95,7 +95,7 @@ from Rattle.base.specs.Item use item_id, child_id
 from native.List use get_or, length
 from std.List use ◌++◌
 from RattleLemmas.Widths use w8, w32
-from std.Path use subst⁻¹, ap, ◌∙◌
+from std.Path use subst⁻¹, sym, ap, ◌∙◌
 from Prim.Native.Nat use ◌≤◌
 from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
@@ -103,7 +103,7 @@ from A64Branches use holds
 """
 payload = imports + (mir/"Payload.antt").read_text()
 core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Packed.antt", "Envelope.antt"))
-machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
+machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text(), (here/"Range.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -227,6 +227,17 @@ bad-entry-id = refl"""
     check_mutants(base)
 
     for theorem, before, after in [
+        ("variant-match", "(variant-app x)", "(variant-app (x + 1))"),
+        ("variant-read", "variant-envelope x ++ leftover", "variant-envelope (x + 1) ++ leftover"),
+        ("variant-packed", "some x", "some (x + 1)"),
+        ("contract-eval", "ltb x 42", "ltb x 43"),
+        ("contract-reject", "contract-result 42", "contract-result 41"),
+        ("variant-fetch", "0x10000408C + z", "0x100004088 + z"),
+        ("variant-fetch", "32 * x", "32 * x + 1"),
+        ("contract-range", "x < 42", "x < 43"),
+        ("contract-range", "x (x + 1) true", "x (x + 2) true"),
+        ("indirect-range", "0x100028010", "0x100028000"),
+        ("original-range", "take 30 child", "take 29 child"),
         ("literal-entry", "take 6 child", "take 5 child"),
         ("literal-call", "x < 255", "x ≤ 255"),
         ("literal-call", "take 23 child", "take 22 child"),
