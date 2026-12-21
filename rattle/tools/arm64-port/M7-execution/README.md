@@ -16,7 +16,12 @@ functions. At 207 bytes the callee fails its guard. At 95 bytes the caller
 fails its own guard. Both reach BRK. PC 1 denotes the modeled breakpoint
 and PC 0 an unsupported instruction. Neither is a valid aligned code PC here.
 
-The checker uses a fixed layout, no slide and one concrete starting state.
+The checker fixes layout, slide (zero), entry SP and the stack budgets.
+For the successful path, `preserved` quantifies over the incoming frame
+pointer, return address, argument, accumulator, GE flag and entire initial
+word map. After 30 steps the PC equals the incoming return address, SP,
+FP and LR are restored and the accumulator holds 42. The proof stops
+before fetching any instruction at that return address.
 Memory is an aligned word map. Only registers live on this path and the
 observed GE condition are represented. ADDS sets GE for this positive sum.
 The proof assumes the opcode interpretations, successful memory accesses,

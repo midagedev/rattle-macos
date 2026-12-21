@@ -82,3 +82,13 @@ pub guards : ((walk (4096 - 207) start (take 15 child)).pc ≡ 1)
     × ((walk (4096 - 95) start (take 7 child)).pc ≡ 1)
 unfolding std.Bool.xor
 guards = (refl, refl)
+
+abbrev pub resume : ℕ → ℕ → ℕ → ℕ → Bool → Store → Cpu
+resume f l a b g m = walk (4096 - 208) (cpu 0x100004070 4096 f l a b g m) (take 30 child)
+
+pub preserved : (f l a b : ℕ) → (g : Bool) → (m : Store) →
+    ((resume f l a b g m).pc ≡ l) × ((resume f l a b g m).sp ≡ 4096)
+    × ((resume f l a b g m).fp ≡ f) × ((resume f l a b g m).lr ≡ l)
+    × ((resume f l a b g m).acc ≡ 42)
+unfolding std.Bool.xor
+preserved f l a b g m = (refl, refl, refl, refl, refl)
