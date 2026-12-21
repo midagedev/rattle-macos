@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+// Indexed forwarding within a private baseline frame. Keep every PC fixed.
+use object::Code;
+
+fn word(b: &[u8], i: usize) -> u32 {
+    let p = i * 4;
+    u32::from_le_bytes([b[p], b[p+1], b[p+2], b[p+3]])
+}
+
+pub fn optimize(old: &Code) -> Option<(Code, usize)> {
+    let b = old.bytes();
+    if b.len() % 4 != 0 || b.len() < 44 || b.len() > 0xffffffff || word(b, 0) != 0xa9bf7bfd
+        || word(b, 1) != 0x910003fd || word(b, 2) & 0xffc003ff != 0xd10003a6
+        || word(b, 3) != 0xeb1b00df || word(b, 4) != 0x5400004a
+        || word(b, 5) >> 26 != 5 || word(b, 6) != 0x910000df {
+        return None;
+    }
+    let frame = (word(b, 2) >> 10) & 4095;
+    if frame <= 256 || frame % 16 != 0 || !crate::pairs::safe_body(old, 20, 28) { return None; }
+    let len = b.len() / 4;
+    let blocked = crate::pairs::blocked(old);
+    let mut bytes = b.to_vec();
+    let mut hits = 0;
+    for i in 7..len-3 {
+        // MOVN X17,#(distance-1); STR X6,[X29,X17]; same MOVN; LDR Xd,[X29,X17].
+        // Preserve the original X17, X6, flags and private stack write.
+        let mov = word(b, i);
+        if mov & 0xffe0001f != 0x92800011 || word(b, i+1) != 0xf8316ba6
+            || word(b, i+2) != mov || blocked[i] || blocked[i+1]
+            || blocked[i+2] || blocked[i+3] { continue; }
+        let distance = ((mov >> 5) & 65535) + 1;
+        if distance <= 256 || distance > frame || distance % 8 != 0 { continue; }
+        let replacement = match word(b, i+3) {
+            0xf8716ba6 => 0xd503201fu32,
+            0xf8716ba0 => 0xaa0603e0,
+            0xf8716ba1 => 0xaa0603e1,
+            _ => continue,
+        };
+        let nop = 0xd503201fu32.to_le_bytes();
+        let data = replacement.to_le_bytes();
+        for j in 0..4 {
+            bytes[(i+2)*4+j] = nop[j];
+            bytes[(i+3)*4+j] = data[j];
+        }
+        hits += 1;
+    }
+    if hits == 0 { return None; }
+    Some((Code::checked(&bytes, old.relocations().to_vec())?, hits))
+}

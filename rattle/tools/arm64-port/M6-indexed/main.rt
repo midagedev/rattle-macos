@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+mod pairs;
+mod indexed;
+use object::{Code, Field, Runtime, Symbol, Relocation};
+
+fn code(words: &[u32], extra: bool, at: u32) -> Code {
+    let mut bytes = Vec::new();
+    for w in words { bytes.extend_from_slice(&w.to_le_bytes()); }
+    let mut relocs = vec![Relocation::new(20, Field::Branch26, Symbol::Runtime(Runtime::Overflow))];
+    if extra { relocs.push(Relocation::new(at, Field::Branch26, Symbol::Runtime(Runtime::Overflow))); }
+    Code::checked(&bytes, relocs).unwrap()
+}
+
+fn decline(words: &[u32]) {
+    assert!(indexed::optimize(&code(words, false, 0)).is_none());
+}
+
+fn main() {
+    let mut words = vec![0xa9bf7bfdu32, 0x910003fd, 0xd13fc3a6, 0xeb1b00df,
+        0x5400004a, 0x14000000, 0x910000df, 0, 0xf8316ba6, 0, 0xf8716ba6,
+        0xd503201f, 0x910003bf, 0xa8c17bfd, 0xd65f03c0];
+    for slot in 33..=510u32 {
+        let mov = 0x92800011 | ((8 * slot - 1) << 5);
+        words[7] = mov;
+        words[9] = mov;
+        for dst in [0u32, 1, 6] {
+            words[10] = 0xf8716ba0 | dst;
+            let (result, hits) = indexed::optimize(&code(&words, false, 0)).unwrap();
+            let mut expected = words.clone();
+            expected[9] = 0xd503201f;
+            expected[10] = if dst == 6 { 0xd503201f } else { 0xaa0603e0 | dst };
+            assert!(hits == 1 && result.bytes() == code(&expected, false, 0).bytes());
+            assert!(result.relocations().len() == 1 && result.relocations()[0].offset() == 20);
+            assert!(indexed::optimize(&result).is_none());
+        }
+    }
+    for i in 7..11usize {
+        assert!(indexed::optimize(&code(&words, true, (4 * i) as u32)).is_none());
+        let mut bad = words.clone();
+        let distance = (11 - i) as u32;
+        for branch in [0x18000000u32 - distance, 0x98000000 - distance,
+                       0x55000000 - distance * 32, 0xb5000000 - distance * 32,
+                       0x36080000 - distance * 32] {
+            bad[11] = branch;
+            decline(&bad);
+        }
+        for bit in [0u32, 5, 12, 21, 30, 31] {
+            bad = words.clone();
+            bad[i] ^= 1u32 << bit;
+            decline(&bad);
+        }
+    }
+    for offset in [8u32, 256, 263, 4088, 65536] {
+        let mut bad = words.clone();
+        bad[7] = 0x92800011 | ((offset - 1) << 5);
+        bad[9] = bad[7];
+        decline(&bad);
+    }
+    for w in [0xd61f0000u32, 0xd63f0000, 0xd65f0000, 0xaa0603fd] {
+        words[11] = w;
+        decline(&words);
+    }
+}
