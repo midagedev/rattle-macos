@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+mod select;
+use machine::Size;
+use mid::{BinOp, Inst, Operand, Reg};
+use select::leaf;
+
+fn bin(op: BinOp, s: Size, dst: Reg, x: Reg, y: Reg) -> Inst {
+    Inst::Bin { op, s, dst, lhs: Operand::Reg { reg: x }, rhs: Operand::Reg { reg: y } }
+}
+
+#[inline(never)]
+fn baseline(op: BinOp, s: Size, x: u64, y: u64) -> u64 {
+    if s == Size::S32 {
+        let a = x as u32;
+        let b = y as u32;
+        let v = match op {
+            BinOp::Add => a.wrapping_add(b),
+            BinOp::Sub => a.wrapping_sub(b),
+            BinOp::Mul => a.wrapping_mul(b),
+            BinOp::And => a & b,
+            BinOp::Or => a | b,
+            BinOp::Xor => a ^ b,
+            BinOp::Shl => a.wrapping_shl(b),
+            BinOp::Shr => a.wrapping_shr(b),
+            BinOp::Sar => (a as i32).wrapping_shr(b) as u32,
+            _ => panic!(),
+        };
+        return (v as u64) & 0xffffffff;
+    }
+    match op {
+        BinOp::Add => x.wrapping_add(y),
+        BinOp::Sub => x.wrapping_sub(y),
+        BinOp::Mul => x.wrapping_mul(y),
+        BinOp::And => x & y,
+        BinOp::Or => x | y,
+        BinOp::Xor => x ^ y,
+        BinOp::Shl => x.wrapping_shl(y as u32),
+        BinOp::Shr => x.wrapping_shr(y as u32),
+        BinOp::Sar => (x as i64).wrapping_shr(y as u32) as u64,
+        _ => panic!(),
+    }
+}
+
+fn main() {
+    let a = Reg { id: 7 };
+    let b = Reg { id: 3 };
+    let t = Reg { id: 15 };
+    let args = [a, b];
+    let s = Size::S64;
+    assert!(leaf(args, &[Inst::Nop], a).is_none());
+    assert!(leaf(args, &[bin(BinOp::Rol, s, a, a, b)], a).is_none());
+    assert!(leaf(args, &[bin(BinOp::Add, s, t, t, b)], a).is_none());
+    assert!(leaf(args, &[], t).is_none());
+    assert!(leaf([a, a], &[], a).is_none());
+    assert!(leaf(args, &[bin(BinOp::Add, s, Reg { id: 16 }, a, b)], a).is_none());
+    assert!(leaf(args, &[Inst::Bin { op: BinOp::Add, s, dst: a,
+        lhs: Operand::Reg { reg: a }, rhs: Operand::Imm { bits: 3 } }], a).is_none());
+
+    let inputs = [0u64, 1, 31, 32, 63, 64, 0x80000000, 0xffffffffffffffff,
+                  0x8000000000000000, 0x76543210fedcba98];
+    for s in [Size::S32, Size::S64] {
+        for op in [BinOp::Add, BinOp::Sub, BinOp::Mul, BinOp::And, BinOp::Or,
+                   BinOp::Xor, BinOp::Shl, BinOp::Shr, BinOp::Sar] {
+            for chain in [false, true] {
+                let words = if chain {
+                    leaf(args, &[bin(op, s, t, a, b), bin(BinOp::Sub, Size::S64, b, t, b)], b)
+                } else {
+                    leaf(args, &[bin(op, s, a, a, b)], a)
+                }.unwrap();
+                print!("words");
+                for w in words { print!(" {}", w); }
+                println!();
+                for x in inputs {
+                    for y in inputs {
+                        let z = baseline(op, s, x, y);
+                        println!("{} {} {}", x, y, if chain { z.wrapping_sub(y) } else { z });
+                    }
+                }
+            }
+        }
+    }
+}

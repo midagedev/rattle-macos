@@ -1,0 +1,6 @@
+arm64_encode ../../../compiler/backend/arm64/encode/src/lib.rt core std
+machine ../../../compiler/backend/x86/machine/src/lib.rt core std
+ids ../../../compiler/backend/codegen/optimizing/ir/ids/src/lib.rt core machine std
+wide_limits ../../../compiler/limits/optimizing/src/lib.rt core std
+mid ../../../compiler/backend/codegen/optimizing/ir/mid/src/lib.rt core ids machine wide_limits std
+probe main.rt core std mid machine arm64_encode

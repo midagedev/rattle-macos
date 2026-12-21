@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+#[inline(never)]
+fn truncate(x: u64, y: u64) -> u64 {
+    ((x as u32) & (y as u32)) as u64
+}
+
+fn main() {
+    let z = truncate(u64::MAX, u64::MAX);
+    println!("{}", z);
+    assert_eq!(z, 0xffffffff);
+}

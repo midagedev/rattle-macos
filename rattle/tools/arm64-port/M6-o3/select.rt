@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{Shift, Size};
+use arm64_encode::data::{self, Arith, Logic, TwoSource};
+use mid::{BinOp, Inst, Operand, Reg};
+
+// A straight-line leaf may use X0..X15. Virtuals have distinct homes.
+fn home(reg: Reg, homes: &[u32]) -> Option<u32> {
+    let i = reg.id as usize;
+    if i >= homes.len() || homes[i] >= 16 { return None; }
+    Some(homes[i])
+}
+
+fn select(inst: Inst, homes: &[u32]) -> Option<u32> {
+    let Inst::Bin { op, s, dst, lhs, rhs } = inst else { return None; };
+    let Operand::Reg { reg: a } = lhs else { return None; };
+    let Operand::Reg { reg: b } = rhs else { return None; };
+    let d = home(dst, homes)?;
+    let n = home(a, homes)?;
+    let m = home(b, homes)?;
+    let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
+    Some(match op {
+        BinOp::Add => data::arith_reg(size, Arith::Add, d, n, m, Shift::Lsl, 0),
+        BinOp::Sub => data::arith_reg(size, Arith::Sub, d, n, m, Shift::Lsl, 0),
+        BinOp::Mul => data::mul(size, d, n, m),
+        BinOp::And => data::logic_reg(size, Logic::And, false, d, n, m, Shift::Lsl, 0),
+        BinOp::Or => data::logic_reg(size, Logic::Orr, false, d, n, m, Shift::Lsl, 0),
+        BinOp::Xor => data::logic_reg(size, Logic::Eor, false, d, n, m, Shift::Lsl, 0),
+        BinOp::Shl => data::two_source(size, TwoSource::Lslv, d, n, m),
+        BinOp::Shr => data::two_source(size, TwoSource::Lsrv, d, n, m),
+        BinOp::Sar => data::two_source(size, TwoSource::Asrv, d, n, m),
+        _ => return None,
+    })
+}
+
+// Two GP parameters, one GP result. Assign temporaries on first definition.
+// Return no words on refusal, including a read before definition.
+pub fn leaf(args: [Reg; 2], insts: &[Inst], result: Reg) -> Option<Vec<u32>> {
+    let mut homes = [16u32; 16];
+    if args[0].id >= 16 || args[1].id >= 16 || args[0].id == args[1].id { return None; }
+    homes[args[0].id as usize] = 0;
+    homes[args[1].id as usize] = 1;
+    let mut next = 2;
+    let mut words = Vec::new();
+    for inst in insts {
+        let Inst::Bin { dst, lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b }, .. } = *inst
+            else { return None; };
+        home(a, &homes)?;
+        home(b, &homes)?;
+        if dst.id >= 16 { return None; }
+        if home(dst, &homes).is_none() {
+            homes[dst.id as usize] = next;
+            next += 1;
+        }
+        words.push(select(*inst, &homes)?);
+    }
+    let out = home(result, &homes)?;
+    if out != 0 { words.push(data::mov_reg(Size::X, 0, out)); }
+    words.push(arm64_encode::branch::ret());
+    Some(words)
+}
