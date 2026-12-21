@@ -31,9 +31,8 @@ fetch p =
     (cond (eqb p 0x1000041A0) (little overflow) 0))))
 
 -- X27 is read-only. GE is the only observed condition.
-abbrev pub tick : ℕ → Cpu → Cpu
-tick limit t =
-    let w = fetch t.pc in
+abbrev pub issue : ℕ → Cpu → ℕ → Cpu
+issue limit t w =
     let n = t.pc + 4 in
     let s = t.sp in let f = t.fp in let l = t.lr in
     let a = t.arg in let b = t.acc in let g = t.ok in let m = t.mem in
@@ -62,6 +61,9 @@ tick limit t =
     (cond (eqb w 0xD2800520) (cpu n s f l ((w / 32) % 65536) b g m)
     (cond (eqb w 0xD4200000) (go 1)
     (go 0)))))))))))))))))))))
+
+abbrev pub tick : ℕ → Cpu → Cpu
+tick limit t = issue limit t (fetch t.pc)
 
 abbrev pub walk : ℕ → Cpu → List ℕ → Cpu
 walk limit t [] = t

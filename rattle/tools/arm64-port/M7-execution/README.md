@@ -27,9 +27,23 @@ Execution stops before fetching at the incoming return address. PC 1 models
 a breakpoint and PC 0 an unsupported instruction. The checker also retains
 the fixed-SP (4096) proofs and rejects one-byte errors in both sets of limits.
 
+## A common image slide
+
+[Slide.antt](Slide.antt) keeps the entry SP at 4096 and varies the image
+slide. The physical PC drives instruction fetch. The trace supplies a list
+of expected addresses. At each step `checked-trace` requires the actual PC
+to equal the expected address plus the slide before it can use that word.
+The executable spans must fit in 64 bits.
+
+With 208 available bytes, `slid-return` gives the full state, including
+the shifted return address left on the stack by the child. The `slid-mir`
+theorem connects the returned X6 to the decoded MIR. With 95 and 207
+available bytes, `slid-traps` checks both routes to the breakpoint.
+The two proofs vary the stack and the image slide separately.
+
 ## Scope
 
-The code layout is fixed with zero slide. The arithmetic model does not
+The variable-stack proof uses a zero slide. The arithmetic model does not
 require alignment. Actual execution assumes an ABI-aligned SP and accessible
 storage for the register saves before each guard. An unmapped page may
 fault before BRK.

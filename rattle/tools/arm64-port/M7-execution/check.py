@@ -44,7 +44,7 @@ from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
 """
 payload = imports + (mir/"Payload.antt").read_text()
-machine = (here/"Run.antt").read_text() + "\n" + (here/"Stack.antt").read_text()
+machine = (here/"Run.antt").read_text() + "\n" + (here/"Stack.antt").read_text() + "\n" + (here/"Slide.antt").read_text()
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -93,6 +93,18 @@ with tempfile.TemporaryDirectory() as temp:
                                             for other in ("agreement", "preserved", "guards")):
             raise ValueError("spill move also changed control flow or the result")
         print("Rejected", name, flush=True)
+    for theorem, before, after in [
+        ("slid-call", "0x100004050, 0x100004094,", "0x100004050, 0x100004098,"),
+        ("slid-return", "3992 (0x100004094 + z)", "3992 0x100004094"),
+        ("slid-traps", "0x100004024, 0x1000041A0 ]", "0x100004024, 0x1000041A4 ]"),
+    ]:
+        if machine.count(before) != 1:
+            raise ValueError(before)
+        (src/"Lib.antt").write_text(payload + inputs + machine.replace(before, after))
+        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
+            raise ValueError(f"{theorem}: {bad.stdout[:600]}")
+        print("Rejected wrong address in", theorem, flush=True)
     # Crossing a guard by one byte must invalidate the corresponding proof.
     for theorem, before, after in [
         ("linked-return", "k + 208 ≤ s →\n    walk", "k + 207 ≤ s →\n    walk"),
