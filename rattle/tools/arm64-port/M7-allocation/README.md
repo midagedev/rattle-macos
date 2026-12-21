@@ -58,7 +58,17 @@ frame sizes. It includes the child's FP/LR save and both scalar stores,
 preserves caller bytes, recovers the parent FP from byte memory and proves
 the child's and parent's SP return to their respective incoming values.
 
-Twenty mutations cover incorrect STP and LDP scaling, restoring LR as FP,
+The generated `recover_link` theorem follows X30 through the child STP,
+the two scalar spills and the reload from FP+8. For each supplied text base,
+`return_to_caller` uses the extracted BL and RET words and the
+[control semantics](../M7-steps/) to prove the branch enters the child,
+the reload recovers the actual PC+4, and RET resumes at this continuation.
+The theorem allows any common nonnegative image slide with a representable
+continuation. It assumes execution reaches the matched RET at child+64.
+The final check needs the [bootstrap mounts](../M7-branches/).
+
+Twenty-three mutations cover recovering FP as LR, losing the link address,
+replacing RET with NOP, incorrect STP and LDP scaling, restoring LR as FP,
 a changed caller push, lost frame depth, using the caller SP in the callee,
 a caller store into released storage, a swapped store and reload, clobbers of X0,
 the input slot, the ADDS operand and the return value, plus frame alignment, FP alias, out-of-frame access,

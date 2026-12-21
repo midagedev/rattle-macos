@@ -13,7 +13,7 @@ here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
 from liveness import proof, nested
-from frames import frame_proof
+from frames import frame_proof, link_proof, branch_proof
 
 # Each None denotes an instruction whose allocation fields AnTT checks.
 prefix = [0xa9bf7bfd, 0x910003fd, None, 0xeb1b00df, 0x5400004a]
@@ -31,6 +31,8 @@ def extract(path):
     layout = subprocess.check_output(["otool", "-l", path], text=True)
     base = int(re.search(r"sectname __text\s+segname __TEXT\s+addr (0x\w+)", layout)[1], 16)
     code = section(path.read_bytes())
+    offsets = []
+    control = []
     phases = []
     sequences = []
     for name, (template, starts) in templates.items():
@@ -38,24 +40,29 @@ def extract(path):
         offset = int(address, 16) - base
         if offset < 0 or offset % 4:
             raise ValueError(name)
+        offsets.append(offset)
         words = struct.unpack_from(f"<{len(template)}I", code, offset)
         if any(t is not None and w != t for t, w in zip(template, words)):
             raise ValueError(f"review surrounding code for {name}")
+        control.append(words[-1] if name == "mylib::next.thunk" else words[8])
         sequences.append(tuple(words[i] for i in (0, 1, 2, 6, -3, -2)))
         for i in starts:
             phases.append((words[2], words[i], words[i+1]))
-    return phases, sequences
+    return phases, sequences, (offsets[1] + 32, offsets[0], control[1], control[0]), base
 
 
 phases = [(0xd10183a6, 0xf81e83a6, 0xf85e83a6),
           (0xd10183a6, 0xf81e03a6, 0xf85e03a6),
           (0xd10143a6, 0xf81e83a6, 0xf85e83a6)]
 sequences = [(*prefix[:2], sub, 0x910000df, *suffix[:2]) for sub in (phases[0][0], phases[2][0])]
+trace = (0x90, 0x10, 0x97ffffe0, 0xd65f03c0)
+bases = [0x100004000]
 if sys.argv[1:]:
     actual = [extract(Path(arg)) for arg in sys.argv[1:]]
-    if any(plan != actual[0] for plan in actual):
+    if any(plan[:3] != actual[0][:3] for plan in actual):
         raise ValueError("allocation changed across artifacts")
-    phases, sequences = actual[0]
+    phases, sequences, trace, _ = actual[0]
+    bases = [plan[3] for plan in actual]
 
 os.chdir(here)
 antt = Path(os.getenv("ANTT", "../../../build/cargo-mac/release/antt")).resolve()
@@ -82,7 +89,7 @@ pub callee : (m : Bytes) (sp x y : ℕ) → local {sub} + 16 ≤ sp →
 callee m sp x y room lo hi =
     successive m sp {sub} {st} {ld} {second} {read} x y phase-0.0 phase-1.0 omega room lo hi
 """
-body += proof(phases, templates) + nested(phases) + frame_proof(phases, sequences)
+body += proof(phases, templates) + nested(phases) + frame_proof(phases, sequences) + link_proof(phases)
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "antt-project.json").write_text(json.dumps(project))
@@ -91,6 +98,7 @@ with tempfile.TemporaryDirectory() as tmp:
     file.write_text(body)
     subprocess.run(cmd, cwd=root, check=True)
     for label, old, new, theorem in [
+        ("recover FP as LR", "load 8 during (fp child inner + 8)", "load 8 during (fp child inner)", "recover_link"),
         ("scale STP by four", "8 * (128 - imm7 s.push)", "4 * (128 - imm7 s.push)", "geometry"),
         ("scale LDP by four", " + 8 * imm7 s.pop", " + 4 * imm7 s.pop", "geometry"),
         ("restore LR as FP", "restored = load 8 during (fp child inner)", "restored = load 8 during (fp child inner + 8)", "unwind"),
@@ -145,6 +153,30 @@ clobber state x = dead_write live-{position} state {target} x refl
                         .replace(f"registers {st} 2", f"registers {b} 2", 1))
         run = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         if run.returncode != 1 or "in `phase-0`" not in run.stdout:
+            raise ValueError(f"{label}: {run.stdout[:500]}")
+        print("Rejected", label)
+    steps = here.parent / "M7-steps"
+    config = json.loads((steps/"antt-project.json").read_text())
+    project["mounts"].update({k: str((steps/v).resolve()) for k, v in config["mounts"].items()})
+    project["mounts"]["A64Steps"] = str(steps)
+    project["native-extensions"] = config["native-extensions"]
+    (root / "antt-project.json").write_text(json.dumps(project))
+    imports = "from A64Steps use State, execute, resume, target26, at\nfrom std.Option use some\n"
+    full = imports + body
+    pc, entry, bl, ret = trace
+    for i, base in enumerate(sorted(set(bases))):
+        absolute = (base + pc, base + entry, bl, ret)
+        full += branch_proof(phases, absolute).replace("return_to_caller", f"return_to_caller-{i}")
+    file.write_text(full)
+    subprocess.run(cmd, cwd=root, check=True)
+    for label, old, new in [
+        ("lose BL link", "((s.pc + 4) % (2 ^ 64)) in", "(s.pc % (2 ^ 64)) in"),
+        ("replace RET with NOP", f"resume leaving {ret}", "resume leaving 0xD503201F"),
+    ]:
+        mutated = full.replace(old, new, 1)
+        file.write_text(mutated)
+        run = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if run.returncode != 1 or "in `return_to_caller-0`" not in run.stdout:
             raise ValueError(f"{label}: {run.stdout[:500]}")
         print("Rejected", label)
 print(f"Validated {len(phases)} phases from {len(sys.argv)-1} native files")
