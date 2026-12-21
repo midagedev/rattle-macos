@@ -5,9 +5,10 @@
 The [MIR compiler](../M6-mir/) feeds the baseline ARM64 generator after
 whole-program optimization. The [native experiment](../M6-native/) adds
 instruction selection inside the compiler. A 48-iteration program exercised
-18 selected functions and three fallback leaves, including division.
+29 selected functions and five fallback leaves, including division.
 The test checks direct calls, signed X6 returns and behavior against
-baseline. It includes 87 checks against Rust.
+baseline. It includes 187 checks against Rust, including width changes,
+zero counts and byte swaps.
 Both routes require an experimental build. The default guard still applies.
 
 ## Reproduce the target mismatch
