@@ -20,10 +20,18 @@ collision with either is excluded.
 For every accepted triple and valid incoming SP, `actual_slot` connects
 the computed slot to the FP-relative byte address. `allocation` applies
 the [plan soundness theorem](../M7-plan-check/) to the saved scalar.
-Five mutations cover frame alignment, FP alias, out-of-frame access,
-a different reload address and the wrong value register.
+The generated `bytes` theorems instantiate the little-endian memory effects
+at each extracted pair. They show that the actual LDUR displacement recovers
+the stored 64-bit value and that every byte outside its eight-byte slot is
+unchanged, including the saved FP and LR. The callee theorem composes
+both stores in execution order and recovers both words after the second
+store for arbitrary input and result values.
 
-This validates a projection of each phase independently. The proof assumes
+Eight mutations cover frame alignment, FP alias, out-of-frame access,
+a different reload address, the wrong value register, a short store,
+overwriting the input and aliasing two otherwise valid slots.
+
+This validates the projected memory effects. The proof assumes
 valid private stack memory, a successful guard, correct extraction and the
 modeled effects of these encodings. It does not derive live ranges, model
 the chronology of all FP/LR operations or verify the general allocator.

@@ -62,6 +62,20 @@ for i, (sub, st, ld) in enumerate(phases):
     body += f"""
 pub phase-{i} : (validate {sub} {st} {ld} ≡ true) × (registers {st} 2 ≡ 6)
 phase-{i} = (refl, refl)
+
+pub bytes-{i} : (m : Bytes) (sp value : ℕ) → local {sub} + 16 ≤ sp →
+    value < 256 ^ 8 → Effects m sp {st} {ld} value
+bytes-{i} m sp value room fits = effects m sp {sub} {st} {ld} value phase-{i}.0 room fits
+"""
+sub, st, ld = phases[0]
+other, second, read = phases[1]
+if sub != other:
+    raise ValueError("callee frame changed between spills")
+body += f"""
+pub callee : (m : Bytes) (sp x y : ℕ) → local {sub} + 16 ≤ sp →
+    x < 256 ^ 8 → y < 256 ^ 8 → Both m sp {st} {ld} {second} {read} x y
+callee m sp x y room lo hi =
+    successive m sp {sub} {st} {ld} {second} {read} x y phase-0.0 phase-1.0 omega room lo hi
 """
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
@@ -70,7 +84,24 @@ with tempfile.TemporaryDirectory() as tmp:
     file = root / "src/Lib.antt"
     file.write_text(body)
     subprocess.run(cmd, cwd=root, check=True)
-    sub, st, ld = phases[0]
+    for label, old, new, theorem in [
+        ("short write", "store 8 m (at_word", "store 4 m (at_word", "effects"),
+        ("overwrite input", "sp next y in", "sp st y in", "successive"),
+        ("same slot", f"{second} {read}", f"{st} {ld}", "callee"),
+    ]:
+        if label == "same slot":
+            # Keep the second pair locally valid, but alias the first.
+            altered = body.replace(old, new).replace(
+                f"registers {second} 2", f"registers {st} 2")
+        else:
+            if body.count(old) != 1:
+                raise ValueError("review mutation")
+            altered = body.replace(old, new)
+        file.write_text(altered)
+        run = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if run.returncode != 1 or f"in `{theorem}`" not in run.stdout:
+            raise ValueError(f"{label}: {run.stdout[:500]}")
+        print("Rejected", label)
     for label, words in [
         ("misaligned frame", (sub ^ (8 << 10), st, ld)),
         ("alias frame pointer", (sub, 0xf80003a6, 0xf84003a6)),

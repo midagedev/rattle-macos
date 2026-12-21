@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: Apache-2.0
-from DarwinMemory use Bytes
+from DarwinMemory use Bytes, load, store, roundtrip, before, after, load_after
 from PlanCheck use check, checked, sound, row
 from StackSlots use Registers
 from SpillSet use Map, spill, restore
 from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use all_below, eqb, ltb
 from std.Bool use Bool, true, cond, ◌&&◌
-from std.Path use ◌≡◌
+from std.Path use ◌≡◌, ◌∙◌
 
 -- Pinned STP/LDP pair at FP = incoming SP - 16. One X register
 -- has a shorter live range through an adjacent STUR/LDUR pair.
@@ -57,3 +57,58 @@ pub allocation : (sp sub st ld : ℕ) (valid : validate sub st ld ≡ true)
 allocation sp sub st ld valid aligned room fits initial current m bits =
     sound sp (blocks sub) 3 (registers st) (slots sub st)
         (accepts sp sub st ld valid aligned room fits) initial current m 2 omega bits
+
+abbrev pub at_word : ℕ → ℕ → ℕ
+at_word sp word = sp - 16 - distance word
+
+abbrev pub written : Bytes → ℕ → ℕ → ℕ → Bytes
+written m sp st value = store 8 m (at_word sp st) value
+
+pub decode_pair : (sub st ld : ℕ) → validate sub st ld ≡ true →
+    (distance ld ≡ distance st) × (ld % 32 ≡ st % 32)
+    × (8 ≤ distance st) × (distance st ≤ local sub)
+decode_pair sub st ld valid = (grind, grind, grind, grind)
+
+abbrev pub Effects : Bytes → ℕ → ℕ → ℕ → ℕ → Type 0
+Effects m sp st ld value =
+    let a = at_word sp st in
+    let saved = written m sp st value in
+    (load 8 saved (at_word sp ld) ≡ value)
+    × (load 8 saved (sp - 16) ≡ load 8 m (sp - 16))
+    × (load 8 saved (sp - 8) ≡ load 8 m (sp - 8))
+    × ((k : ℕ) → k < a → saved k ≡ m k)
+    × ((k : ℕ) → a + 8 ≤ k → saved k ≡ m k)
+
+pub effects : (m : Bytes) (sp sub st ld value : ℕ) → validate sub st ld ≡ true →
+    local sub + 16 ≤ sp → value < 256 ^ 8 → Effects m sp st ld value
+effects m sp sub st ld value valid room fits =
+    let pair = decode_pair sub st ld valid in
+    let a = at_word sp st in
+    let same : at_word sp ld ≡ a = omega pair.0 in
+    let below : a + 8 ≤ sp - 16 = omega (pair.2, pair.3) in
+    (rw same (roundtrip 8 m a value fits),
+     load_after 8 8 m a value (sp - 16) below,
+     load_after 8 8 m a value (sp - 8) omega,
+     before 8 m a value, after 8 m a value)
+
+-- A new X6 value is spilled below the first. Both values survive.
+abbrev pub Both : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Both m sp st ld next read x y =
+    let saved = written (written m sp st x) sp next y in
+    (load 8 saved (at_word sp ld) ≡ x)
+    × (load 8 saved (at_word sp read) ≡ y)
+    × (load 8 saved (sp - 16) ≡ load 8 m (sp - 16))
+    × (load 8 saved (sp - 8) ≡ load 8 m (sp - 8))
+
+pub successive : (m : Bytes) (sp sub st ld next read x y : ℕ) →
+    validate sub st ld ≡ true → validate sub next read ≡ true →
+    distance st + 8 ≤ distance next → local sub + 16 ≤ sp →
+    x < 256 ^ 8 → y < 256 ^ 8 → Both m sp st ld next read x y
+successive m sp sub st ld next read x y valid ok separate room lo hi =
+    let first = written m sp st x in
+    let p = effects m sp sub st ld x valid room lo in
+    let q = effects first sp sub next read y ok room hi in
+    let gap : at_word sp next + 8 ≤ at_word sp ld =
+        omega ((decode_pair sub next read ok).3, (decode_pair sub st ld valid).0) in
+    (load_after 8 8 first (at_word sp next) y (at_word sp ld) gap ∙ p.0,
+     q.0, q.1 ∙ p.1, q.2 ∙ p.2)
