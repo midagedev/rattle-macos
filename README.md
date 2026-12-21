@@ -94,6 +94,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       and test [C callers and callbacks](rattle/tools/arm64-port/M6-object-ffi/).
     - [x] Merge multiple crates into [one O3 object](rattle/tools/arm64-port/M6-native/#separate-objects)
       and run it through both linkers. Reject duplicate crates.
+    - [x] Run [direct O3 builds with C callbacks](rattle/tools/arm64-port/M6-object-ffi/)
+      and reject missing definitions with `--check-imports`.
+    - [x] Remove [multiplication by one](rattle/tools/arm64-port/M6-stride/)
+      in byte indexing and [check address results and flags](rattle/tools/arm64-port/M7-stride/).
+    - [x] Use [shifts for strides of 2 to 128 bytes](rattle/tools/arm64-port/M6-stride-power/)
+      when the stride is a power of two. Check [the arithmetic and NZCV flags](rattle/tools/arm64-port/M7-stride-power/).
     - [ ] Extend native selection beyond the current integer and stack
       patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.

@@ -121,8 +121,10 @@ python3 -B tools/arm64-port/M5-quick/compare-std.py "$RATTLE_BIN" --native-o3
 The [native O3 tests](../M6-native/#direct-signed-mach-o-output) now
 compare the signed Rattle executable with Apple-linked O3 and baseline.
 The 17-crate assembler selected three whole functions among 127 and
-rewrote instructions in 84 others. Its O3 text section was 718,608 bytes
-versus 354,288 bytes for baseline. These counts describe this fixture.
+rewrote instructions in 84 others. Removing [unit-stride multiplies](../M6-stride/)
+reduced the O3 text section from 718,608 to 714,640 bytes.
+[Power-of-two scaling](../M6-stride-power/) reduced it further to 713,776 bytes.
+Baseline used 354,288 bytes. These counts describe this fixture.
 They do not establish a speedup. The [object tests](../M6-native/#separate-objects)
 also exercise separate and merged crates through both linkers.
 
