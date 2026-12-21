@@ -84,9 +84,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Check [223 CLI routes](rattle/tools/arm64-port/M6-native/modes.py) across
     the experimental native, MIR-only and guarded compilers, including
     rejected modes and fallback flags.
-  - [ ] Implement [native ARM64 O3](rattle/tools/arm64-port/M6/OPTIMIZING.md) through
-    Mach-O linking. The experimental compiler selects integer functions
-    and retains baseline code for unsupported operations.
+  - [x] Implement [native ARM64 O3](rattle/tools/arm64-port/M6/OPTIMIZING.md) through
+    Mach-O linking in the opt-in, unproved compiler. Unsupported
+    functions retain baseline code.
     - [x] Build the unmodified 17-crate assembler as a [signed executable](rattle/tools/arm64-port/M6-native/#direct-signed-mach-o-output).
       Rattle and Apple linking matched baseline. The selector replaced
       3 of 127 functions and [optimized parts of 84 more](rattle/tools/arm64-port/M6-forward/).
@@ -100,8 +100,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       in byte indexing and [check address results and flags](rattle/tools/arm64-port/M7-stride/).
     - [x] Use [shifts for strides of 2 to 128 bytes](rattle/tools/arm64-port/M6-stride-power/)
       when the stride is a power of two. Check [the arithmetic and NZCV flags](rattle/tools/arm64-port/M7-stride-power/).
-    - [ ] Extend native selection beyond the current integer and stack
-      patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
+  - [ ] Extend native selection beyond the current integer and stack
+    patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
+  - [ ] Check transitive callbacks and unused C imports with standard library dependencies.
+  - [ ] Compare execution time and code size across representative programs
+    before enabling ARM64 O3 by default.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
