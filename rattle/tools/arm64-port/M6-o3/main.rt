@@ -5,6 +5,7 @@ mod lower;
 mod source;
 mod writer;
 use machine::Size;
+use encoding::Encode;
 use mid::{BinOp, Inst, Operand, Reg};
 use select::leaf;
 
@@ -46,6 +47,18 @@ fn baseline(op: BinOp, s: Size, x: u64, y: u64) -> u64 {
 }
 
 fn main() {
+    for name in ["keep_and32", "keep_or32", "keep_and64", "keep_or64",
+                 "other", "changed", "return32", "return64"] {
+        let bytes = std::fs::read(format!("{}.packed", name)).unwrap();
+        let mut reader = encoding::Decoder::new(&bytes[8..]);
+        let packed = mir::PackedFunction::decode(&mut reader).ok().unwrap();
+        let words = select::absorption(&packed.get());
+        match name {
+            "keep_and32" | "keep_or32" => assert!(words.unwrap() == vec![0x2a0003e0u32, 0xd65f03c0]),
+            "keep_and64" | "keep_or64" => assert!(words.unwrap() == vec![0xaa0003e0u32, 0xd65f03c0]),
+            _ => assert!(words.is_none()),
+        }
+    }
     let a = Reg { id: 7 };
     let b = Reg { id: 3 };
     let t = Reg { id: 15 };

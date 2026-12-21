@@ -336,3 +336,39 @@ pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
     }
     Some(words)
 }
+
+// The two absorption rules in M7-absorb apply to copies of initialized
+// parameters only. Match the entire entry, local layout and body. No
+// speculative removal of calls, memory accesses or potentially trapping ops.
+pub fn absorption(f: &mir::Function<'_>) -> Option<Vec<u32>> {
+    use mir::{BinaryOp, Entry, IntTy, Operand::Copy, Rvalue::Binary, Statement, Ty};
+    let ty = f.result;
+    let size = match ty {
+        Ty::Int(IntTy::U32) => Size::W,
+        Ty::Int(IntTy::U64) => Size::X,
+        _ => return None,
+    };
+    if f.generics.parameter_count != 0 || f.generics.terms.len() != 0
+        || !matches!(&f.entry, Entry::Start) || f.parameters.len() != 2 {
+        return None;
+    }
+    for param in f.parameters.clone() {
+        if param != ty { return None; }
+    }
+    let mut variables = f.variables.clone();
+    for want in [ty, ty, Ty::NonNull, Ty::NonNull, Ty::Usize, Ty::Int(IntTy::U32),
+                 Ty::Unit, Ty::RawPointer, Ty::NonNull, Ty::NonNull] {
+        if variables.next()? != want { return None; }
+    }
+    if variables.next().is_some() { return None; }
+    let mut body = f.body.clone();
+    let Statement::Assign(3, Binary(inner, a, Copy(0), Copy(1))) = body.next()? else { return None; };
+    let Statement::Assign(2, Binary(outer, b, Copy(0), Copy(3))) = body.next()? else { return None; };
+    if a != ty || b != ty || !matches!(body.next()?, Statement::Return(Copy(2)))
+        || body.next().is_some() { return None; }
+    match (inner, outer) {
+        (BinaryOp::BitAnd, BinaryOp::BitOr) | (BinaryOp::BitOr, BinaryOp::BitAnd) => {}
+        _ => return None,
+    }
+    Some(vec![data::mov_reg(size, 0, 0), arm64_encode::branch::ret()])
+}

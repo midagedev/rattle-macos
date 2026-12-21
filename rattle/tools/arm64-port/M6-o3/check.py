@@ -151,6 +151,8 @@ with tempfile.TemporaryDirectory() as tmp:
     original = here / "source.rt"
     changed = root / "changed.rt"
     changed.write_text(original.read_text().replace("x ^ y", "x | y", 1))
+    lookup = here.parent / "M6-lookup/source.rt"
+    source_mir(root, lookup, compile_mir(root, lookup.read_bytes()))
     original_image = compile_mir(root, original.read_bytes())
     source_mir(root, original, original_image)
     updated, count = patch(root, original.read_bytes(), changed.read_bytes(), original_image)
