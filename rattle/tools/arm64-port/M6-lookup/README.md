@@ -26,3 +26,21 @@ The AST lookup is an offline experiment. The small index is reloaded in the test
 and discarded afterwards. It caches no proof verdicts. The comparison
 checks serialization and selection, not program equivalence, machine
 code performance or the correctness of the frontend.
+
+## Native selection
+
+Run `python3 -B native.py OLD NEW --work /fresh/directory` with
+experimental native O3 compilers from immediately before and after the
+selection change. The fixture compares baseline, previous O3 and new
+O3 on 128 calls each. The selector checks both original MIR and the
+compact form after whole-program optimization, where locals 2 and 3
+are numbered in definition order. No runtime dictionary is required.
+
+For the four matches it checks exact return instructions, a common
+address for the function and its thunk, no BL or BLR, the unchanged
+frame and the resolved overflow branch. Four other functions must
+keep their code after normalizing that branch's checked displacement.
+A local relink of the compiler with the updated selector reduced both
+u64 bodies from 17 to 13 words and both u32 bodies from 19 to 13.
+These counts include the frame and exit. They do not measure elapsed
+time or establish a whole-program speedup.

@@ -356,15 +356,25 @@ pub fn absorption(f: &mir::Function<'_>) -> Option<Vec<u32>> {
         if param != ty { return None; }
     }
     let mut variables = f.variables.clone();
-    for want in [ty, ty, Ty::NonNull, Ty::NonNull, Ty::Usize, Ty::Int(IntTy::U32),
-                 Ty::Unit, Ty::RawPointer, Ty::NonNull, Ty::NonNull] {
-        if variables.next()? != want { return None; }
+    if variables.next()? != ty || variables.next()? != ty { return None; }
+    // The whole-program optimizer removes the unused trailing locals.
+    // Accept exactly that layout or the original packed-source layout.
+    let compact = variables.len() == 0;
+    if !compact {
+        for want in [Ty::NonNull, Ty::NonNull, Ty::Usize, Ty::Int(IntTy::U32),
+                     Ty::Unit, Ty::RawPointer, Ty::NonNull, Ty::NonNull] {
+            if variables.next()? != want { return None; }
+        }
+        if variables.next().is_some() { return None; }
     }
-    if variables.next().is_some() { return None; }
     let mut body = f.body.clone();
-    let Statement::Assign(3, Binary(inner, a, Copy(0), Copy(1))) = body.next()? else { return None; };
-    let Statement::Assign(2, Binary(outer, b, Copy(0), Copy(3))) = body.next()? else { return None; };
-    if a != ty || b != ty || !matches!(body.next()?, Statement::Return(Copy(2)))
+    let Statement::Assign(tmp, Binary(inner, a, Copy(0), Copy(1))) = body.next()? else { return None; };
+    let Statement::Assign(dst, Binary(outer, b, Copy(0), Copy(src))) = body.next()? else { return None; };
+    // Compact MIR numbers locals by definition order. The source
+    // representation reserves the return local before the temporary.
+    let expected = if compact { (2u32, 3u32) } else { (3u32, 2u32) };
+    if (tmp, dst) != expected || src != tmp || a != ty || b != ty
+        || !matches!(body.next()?, Statement::Return(Copy(r)) if r == dst)
         || body.next().is_some() { return None; }
     match (inner, outer) {
         (BinaryOp::BitAnd, BinaryOp::BitOr) | (BinaryOp::BitOr, BinaryOp::BitAnd) => {}
