@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
+from native.Nat use pow-suc, zero-mul, zero-add
+from RattleLemmas.Bits use count_leading_zeros, count_trailing_zeros
+from RattleLemmas.Proofs.Bits.Counting use count_leading_zeros_size, count_leading_zeros_unique, count_trailing_zeros_even, count_trailing_zeros_odd
+from RattleLemmas.Proofs.Numbers use odd_or_even
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl, sym
+
+-- The low digit becomes the highest digit. RBIT uses radix 2.
+unfoldable pub reverse : ℕ → ℕ → ℕ → ℕ
+reverse b zero x = 0
+reverse b (suc w) x = x % b * b ^ w + reverse b w (x / b)
+
+pub bounded : (w x : ℕ) → reverse 2 w x < 2 ^ w
+unfolding reverse
+bounded zero x = omega
+bounded (suc w) x = elim (odd_or_even x) [
+  | inl odd ↦ rw odd (omega (bounded w (x / 2), pow-suc 2 w))
+  | inr even ↦ rw even (omega (bounded w (x / 2), pow-suc 2 w))
+]
+
+pub pad : (w x : ℕ) → x < 2 ^ w →
+    count_leading_zeros (suc w) x ≡ suc (count_leading_zeros w x)
+pad w x fits =
+    let (size, eq, low, hi) = count_leading_zeros_size w x fits in
+    sym (count_leading_zeros_unique (suc w) x (suc (count_leading_zeros w x)) size omega low hi)
+
+pub ctz : (w x : ℕ) →
+    count_leading_zeros w (reverse 2 w x) ≡ count_trailing_zeros w x
+unfolding reverse count_leading_zeros count_trailing_zeros
+ctz zero x = refl
+ctz (suc w) x = elim (odd_or_even x) [
+  | inl odd ↦
+    let n = reverse 2 w (x / 2) in
+    let bound = bounded w (x / 2) in
+    rw (count_trailing_zeros_odd w x odd, odd)
+      (sym (count_leading_zeros_unique (suc w) (1 * 2 ^ w + n) 0 (suc w)
+       omega (omega (pow-suc 2 w)) (omega (pow-suc 2 w))))
+  | inr even ↦
+    rw (count_trailing_zeros_even w x even, even, zero-mul (2 ^ w), zero-add _, ← ctz w (x / 2))
+      (pad w (reverse 2 w (x / 2)) (bounded w (x / 2)))
+]
+
+-- The one-source class includes fixed Rm, opcode and both GPR fields.
+abbrev pub word : ℕ → ℕ → ℕ → ℕ → ℕ
+word sf op d n = 0x5AC00000 + sf * 2 ^ 31 + op * 1024 + n * 32 + d
+
+pub fields : (sf op d n : ℕ) → sf < 2 → op < 64 → d < 31 → n < 31 →
+    let w = word sf op d n in
+    (w / 2 ^ 31 ≡ sf) × (w / 65536 % 32768 ≡ 0x5AC0)
+    × (w / 1024 % 64 ≡ op) × (w / 32 % 32 ≡ n) × (w % 32 ≡ d)
+fields sf op d n a b c e = (omega, omega, omega, omega, omega)
