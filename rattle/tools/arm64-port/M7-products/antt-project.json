@@ -1,0 +1,9 @@
+{
+  "name": "A64Products",
+  "mounts": {
+    "ScaledProduct": "../M6-proof",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

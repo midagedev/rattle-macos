@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bits use bit_and-eq-zero, bit_or-add-bit_and
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use ap, ◌∙◌, ◌≡◌
+from ScaledProduct use add-32, sub-32, add-64, sub-64
+
+-- arith_reg restricted to ADD/SUB, LSL and equal sources.
+abbrev pub raw : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+raw sf op k n d = bit_or (bit_or (bit_or (bit_or
+    (bit_or (bit_or (sf * 2147483648) (op * 1073741824)) 0x0B000000)
+    (n * 65536)) (k * 1024)) (n * 32)) d
+
+pub fields : (sf op k n d : ℕ) → sf ≤ 1 → op ≤ 1 → k < 64 → n < 31 → d < 31 →
+    raw sf op k n d ≡ sf * 2147483648 + op * 1073741824 + 0x0B000000
+        + n * 65536 + k * 1024 + n * 32 + d
+fields sf op k n d a b c e f =
+    let x = sf * 2147483648 in
+    let y = bit_or x (op * 1073741824) in
+    let z = bit_or y 0x0B000000 in
+    let r = bit_or z (n * 65536) in
+    let s = bit_or r (k * 1024) in
+    let t = bit_or s (n * 32) in
+    let h : y ≡ x + op * 1073741824 = omega (bit_or-add-bit_and x (op * 1073741824),
+        bit_and-eq-zero 31 x (op * 1073741824) omega omega) in
+    let i : z ≡ y + 0x0B000000 = omega (bit_or-add-bit_and y 0x0B000000,
+        bit_and-eq-zero 30 y 0x0B000000 omega omega) in
+    let j : r ≡ z + n * 65536 = omega (bit_or-add-bit_and z (n * 65536),
+        bit_and-eq-zero 24 z (n * 65536) omega omega) in
+    let l : s ≡ r + k * 1024 = omega (bit_or-add-bit_and r (k * 1024),
+        bit_and-eq-zero 16 r (k * 1024) omega omega) in
+    let m : t ≡ s + n * 32 = omega (bit_or-add-bit_and s (n * 32),
+        bit_and-eq-zero 10 s (n * 32) omega omega) in
+    omega (bit_or-add-bit_and t d, bit_and-eq-zero 5 t d omega omega)
+
+abbrev pub decode : ℕ → ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ
+decode w = (w / 2147483648, w / 1073741824 % 2, w / 2097152 % 512,
+            w / 65536 % 32, w / 1024 % 64, w / 32 % 32, w % 32)
+
+pub decoded : (sf op k n d : ℕ) → sf ≤ 1 → op ≤ 1 → k < 64 → n < 31 → d < 31 →
+    decode (raw sf op k n d) ≡ (sf, op, 88, n, k, n, d)
+decoded sf op k n d a b c e f = grind (fields sf op k n d a b c e f)
+
+-- Project the destination index and its result from the decoded fields.
+-- Read both operands from the register bank before writing the destination.
+abbrev pub step : (ℕ × ℕ × ℕ × ℕ × ℕ × ℕ × ℕ) → (ℕ → ℕ) → ℕ × ℕ
+step ins regs =
+    let m = 2 ^ (cond (eqb ins.0 0) 32 64) in
+    let x = regs ins.5 in
+    let shifted = (regs ins.3 * 2 ^ ins.4) % m in
+    (ins.6, cond (eqb ins.1 0) ((x + shifted) % m) ((x + m - shifted) % m))
+
+pub add32 : (regs : ℕ → ℕ) (k n d : ℕ) → k < 32 → n < 31 → d < 31 →
+    step (decode (raw 0 0 k n d)) regs ≡ (d, (regs n * (1 + 2 ^ k)) % (2 ^ 32))
+add32 regs k n d a b c =
+    ap (λ i. step i regs) (decoded 0 0 k n d omega omega omega b c) ∙ ap (λ v. (d, v)) (add-32 (regs n) k a)
+
+pub sub32 : (regs : ℕ → ℕ) (k n d : ℕ) → k < 32 → n < 31 → d < 31 →
+    step (decode (raw 0 1 k n d)) regs ≡ (d, (regs n * (1 + 2 ^ 32 - 2 ^ k)) % (2 ^ 32))
+sub32 regs k n d a b c =
+    ap (λ i. step i regs) (decoded 0 1 k n d omega omega omega b c) ∙ ap (λ v. (d, v)) (sub-32 (regs n) k a)
+
+pub add64 : (regs : ℕ → ℕ) (k n d : ℕ) → k < 64 → n < 31 → d < 31 →
+    step (decode (raw 1 0 k n d)) regs ≡ (d, (regs n * (1 + 2 ^ k)) % (2 ^ 64))
+add64 regs k n d a b c =
+    ap (λ i. step i regs) (decoded 1 0 k n d omega omega omega b c) ∙ ap (λ v. (d, v)) (add-64 (regs n) k a)
+
+pub sub64 : (regs : ℕ → ℕ) (k n d : ℕ) → k < 64 → n < 31 → d < 31 →
+    step (decode (raw 1 1 k n d)) regs ≡ (d, (regs n * (1 + 2 ^ 64 - 2 ^ k)) % (2 ^ 64))
+sub64 regs k n d a b c =
+    ap (λ i. step i regs) (decoded 1 1 k n d omega omega omega b c) ∙ ap (λ v. (d, v)) (sub-64 (regs n) k a)
+
+-- The signed i32 fixture uses an X subtraction followed by SXTW.
+-- Its returned low word is independent of the upper 32 input bits.
+pub narrow : (x : ℕ) →
+    (x * (1 + 2 ^ 64 - 2 ^ 3)) % (2 ^ 64) % (2 ^ 32)
+    ≡ ((x % (2 ^ 32)) * 4294967289) % (2 ^ 32)
+narrow x = omega
