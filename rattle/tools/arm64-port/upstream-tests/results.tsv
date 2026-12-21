@@ -1,0 +1,150 @@
+suite	label	rule	line	status	detail
+alignment	alignment:line-69	realigned_test	69	skip	requires alignment/realign/src/main.rt (x86_64-linux)
+arrays	arrays/cloned:cloned	program_test	7	pass	exit 0, stdout 87 bytes
+arrays	arrays/filled:filled	program_test	7	pass	exit 0, stdout 843 bytes
+arrays	arrays/large:large	program_test	7	fail	exit -6
+arrays	arrays/lengths:lengths	program_test	6	pass	exit 3, stdout 0 bytes
+arrays	arrays/lent:lent	program_test	7	pass	exit 0, stdout 150 bytes
+arrays	arrays/owned:owned	program_test	6	pass	exit 7, stdout 0 bytes
+arrays	arrays/parameters:parameters	program_test	6	pass	exit 0, stdout 0 bytes
+arrays	arrays/passed_back:passed_back	program_test	7	pass	exit 0, stdout 98 bytes
+arrays	arrays/patterns:patterns	program_test	7	pass	exit 42, stdout 0 bytes
+arrays	arrays/placed:results	program_test	7	pass	exit 0, stdout 91 bytes
+arrays	arrays/placed:values	program_test	17	pass	exit 0, stdout 77 bytes
+arrays	arrays/repeated:repeated	program_test	6	pass	exit 42, stdout 0 bytes
+arrays	arrays/rows:rows	program_test	7	pass	exit 0, stdout 294 bytes
+arrays	arrays/temporaries:temporaries	program_test	7	pass	exit 0, stdout 207 bytes
+arrays	arrays/tiled:tiled	program_test	7	pass	exit 0, stdout 229 bytes
+buffer_lists	buffer_lists:buffer_lists	program_test	6	pass	exit 0, stdout 0 bytes
+buffer_lists	buffer_lists/messages:messages	program_test	6	pass	exit 0, stdout 0 bytes
+buffer_lists	buffer_lists/offsets:offsets	program_test	6	pass	exit 0, stdout 7 bytes
+config	config:large_locals	program_test	92	pass	exit 2, stdout 0 bytes
+deep	deep:steps_test	logic_test	29	skip	requires deep/src/main.rt (x86_64-linux)
+dialect	dialect/accepted/associated_lengths:associated_lengths	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/borrowed_calls:borrowed_calls	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/compared_arrays:compared_arrays	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/idle_parts:idle_parts	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/initializer_projections:initializer_projections	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/invariant_recursion:invariant_recursion	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/older_patterns:older_patterns	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/shared_recursion:shared_recursion	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/slice_callbacks:slice_callbacks	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/static_supertraits:static_supertraits	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/accepted/tuple_keys:tuple_keys	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/bounded_defaults:bounded_defaults	program_test	6	pass	exit 15, stdout 0 bytes
+dialect	dialect/boxes:boxes	program_test	7	pass	exit 0, stdout 134 bytes
+dialect	dialect/clones:clones	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/closure_bounds:closure_bounds	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/default_methods:default_methods	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/function_names:function_names	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/handlers:handlers	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/inner_bounds:inner_bounds	program_test	6	pass	exit 21, stdout 0 bytes
+dialect	dialect/iterators:iterators	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/kept_temporaries:kept_temporaries	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/numbers:numbers	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/own_index:own_index	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/pointers:pointers	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/projected_members:projected_members	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/resetting_patterns:resetting_patterns	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/rules:rules	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/shadowed_impls:shadowed_impls	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/skipped:skipped	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/two_step_projection:two_step_projection	program_test	6	pass	exit 0, stdout 0 bytes
+dialect	dialect/varint:varint	program_test	6	pass	exit 100, stdout 0 bytes
+files	files:files	program_test	6	pass	exit 0, stdout 1017 bytes
+files	files/offsets:offsets	program_test	7	pass	exit 7, stdout 0 bytes
+files	files/plain:run_test	sh_test	43	pass	run.sh exited 0
+files	files/same_file:run_test	sh_test	12	pass	run.sh exited 0
+files	files/status:status	program_test	7	pass	exit 7, stdout 0 bytes
+files	files/transfers:transfers	program_test	6	pass	exit 0, stdout 1 bytes
+first_programs	first_programs/bank:bank	program_test	6	pass	exit 0, stdout 164 bytes
+first_programs	first_programs/bowling_night:bowling_night	program_test	6	pass	exit -4, stdout 350 bytes
+first_programs	first_programs/dungeon_crawl:dungeon_crawl	program_test	6	pass	exit -4, stdout 862 bytes
+first_programs	first_programs/fraction_arithmetic:fraction_arithmetic	program_test	6	pass	exit 0, stdout 320 bytes
+first_programs	first_programs/game_of_life:game_of_life	program_test	6	pass	exit 0, stdout 429 bytes
+first_programs	first_programs/generic_search_tree:generic_search_tree	program_test	6	pass	exit 0, stdout 152 bytes
+first_programs	first_programs/grades:grades	program_test	6	pass	exit 0, stdout 297 bytes
+first_programs	first_programs/grocery_receipt:grocery_receipt	program_test	6	pass	exit -4, stdout 204 bytes
+first_programs	first_programs/library_loans:library_loans	program_test	6	pass	exit 0, stdout 393 bytes
+first_programs	first_programs/life:life	program_test	6	pass	exit 0, stdout 284 bytes
+first_programs	first_programs/lunar_lander:lunar_lander	program_test	6	pass	exit 0, stdout 521 bytes
+first_programs	first_programs/matrix_product:matrix_product	program_test	6	pass	exit -4, stdout 224 bytes
+first_programs	first_programs/word_frequency:word_frequency	program_test	6	pass	exit 0, stdout 267 bytes
+language	language/comparisons:comparisons	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/constants:constants	program_test	6	pass	exit 42, stdout 0 bytes
+language	language/cyclic_impls:cyclic_impls	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/derefs:derefs	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/erased_runs:erased_runs	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/forms:forms	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/global_paths:global_paths	program_test	6	pass	exit 15, stdout 0 bytes
+language	language/held_impls:held_impls	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/hidden/copied:copied	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/hidden/copy_brings_drop:copy_brings_drop	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/hidden/families:families	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/hidden/held:held	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/items:items	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/keys_for_all:keys_for_all	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/lent_statics:lent_statics	program_test	6	pass	exit 23, stdout 0 bytes
+language	language/lexical:lexical	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/lexical/raw_files:raw_files	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/local_items:local_items	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/macros/fragments:fragments	program_test	6	pass	exit 50, stdout 0 bytes
+language	language/macros/places:places	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/macros/rules:rules	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/maybe_nan:maybe_nan	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/nested_linear:nested_linear	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/operators:operators	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/patterns/linear_alternatives:linear_alternatives	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/patterns/linear_elements:linear_elements	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/rival_impls/remembered:remembered	program_test	6	pass	exit 21, stdout 0 bytes
+language	language/tags/discriminants/proved:proved	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/trivial_drops:trivial_drops	program_test	6	pass	exit 0, stdout 0 bytes
+language	language/unsafe_bounds:unsafe_bounds	program_test	6	pass	exit 1, stdout 0 bytes
+language	language/wide:wide	program_test	6	pass	exit 7, stdout 0 bytes
+library	library/bits:bits	program_test	6	pass	exit 0, stdout 0 bytes
+library	library/bits:single_ones	program_test	12	pass	exit 0, stdout 3524 bytes
+library	library/collections:builders	program_test	31	pass	exit 0, stdout 125 bytes
+library	library/collections:trees	program_test	40	pass	exit 0, stdout 285 bytes
+library	library/collections:borrowed	program_test	49	pass	exit 0, stdout 419 bytes
+library	library/collections:refused	program_test	57	fail	timeout
+library	library/collections:table_promises	program_test	67	pass	exit 0, stdout 0 bytes
+library	library/collections:weak_hashers	program_test	77	pass	exit 0, stdout 0 bytes
+library	library/collections:tree_hashes	program_test	85	pass	exit 0, stdout 6 bytes
+library	library/collections:named_ranges	program_test	94	pass	exit 7, stdout 0 bytes
+library	library/deferred:deferred	program_test	6	pass	exit 0, stdout 0 bytes
+library	library/errors:downcasts	program_test	7	pass	exit 0, stdout 263 bytes
+library	library/errors:sources	program_test	17	pass	exit 0, stdout 82 bytes
+library	library/errors:backtraces	program_test	25	pass	exit 0, stdout 0 bytes
+library	library/floats:casts	program_test	7	pass	exit 0, stdout 17899 bytes
+library	library/floats:constants	program_test	16	pass	exit 0, stdout 319 bytes
+library	library/floats:exp	program_test	25	pass	exit 0, stdout 6354 bytes
+library	library/floats:narrow	program_test	33	pass	exit 0, stdout 2046 bytes
+library	library/floats:parts	program_test	49	pass	exit 0, stdout 1932 bytes
+library	library/floats:whole	program_test	66	pass	exit 0, stdout 1684 bytes
+library	library/floats:trig	program_test	82	pass	exit 0, stdout 3349 bytes
+library	library/formatting:frames	program_test	66	pass	exit 0, stdout 0 bytes
+programs	programs/allowing:allowing	program_test	8	pass	exit 7, stdout 6 bytes
+programs	programs/allowing/fallible:fallible	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/allowing/frugal:frugal	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/allowing/growing:growing	program_test	6	pass	exit 0, stdout 0 bytes
+programs	programs/allowing/jumping:jumping	program_test	6	pass	exit 0, stdout 0 bytes
+programs	programs/allowing/library:library	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/allowing/listed:listed	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/allowing/logs:logs	program_test	6	pass	exit 0, stdout 0 bytes
+programs	programs/allowing/machine_code:machine_code	program_test	6	pass	exit 0, stdout 0 bytes
+programs	programs/allowing/marked:marked	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/allowing/reading:reading	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/allowing/system:system	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/asm_identity:asm_identity	program_test	6	pass	exit 0, stdout 0 bytes
+programs	programs/assembly:assembly	program_test	6	pass	exit 0, stdout 45 bytes
+programs	programs/assembly/avx512:avx512	program_test	6	skip	requires x86-64-v4+vbmi2+vnni+vpopcntdq
+programs	programs/assembly/avx512_copies:avx512_copies	program_test	6	skip	requires x86-64-v4+vbmi2+vnni+vpopcntdq
+programs	programs/assembly/avx512_instructions:avx512_instructions	program_test	6	skip	requires x86-64-v4+vbmi2+vnni+vpopcntdq
+programs	programs/assembly/floats:floats	program_test	7	skip	requires x86-64-v4+vbmi2+vnni+vpopcntdq
+programs	programs/linux/exists:exists	program_test	7	pass	exit 1, stdout 0 bytes
+programs	programs/linux/options:options	program_test	6	fail	stdout differs
+programs	programs/linux/others:others	program_test	7	fail	exit 1
+programs	programs/linux/signals:signals	program_test	7	pass	exit 15, stdout 6 bytes
+programs	programs/linux/sockets:sockets	program_test	6	pass	exit 42, stdout 0 bytes
+programs	programs/linux/tcp:tcp	program_test	6	fail	stdout differs
+programs	programs/linux/unclaimed:unclaimed	program_test	7	pass	exit 42, stdout 3 bytes
