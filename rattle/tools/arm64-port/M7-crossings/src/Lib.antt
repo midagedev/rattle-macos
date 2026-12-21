@@ -1,0 +1,170 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, true, false, not, ◌||◌, ◌&&◌
+from std.List use List, [], ◌∷◌
+
+-- Only Import and ShimImport with a symbol enter these sets.
+pub record Wrapper : Type 0 where
+    pub function : ℕ
+    pub symbol : ℕ
+    pub adapter : ℕ
+
+abbrev pub names : Wrapper → ℕ → Bool
+names w key = eqb w.symbol key || eqb w.adapter key
+
+-- Characteristic function of each HashSet, pointwise at key.
+abbrev pub collect : (ℕ → Bool) → Bool → List Wrapper → ℕ → Bool
+collect live side [] key = false
+collect live side (w ∷ ws) key =
+    ((live w.function && side) || (not (live w.function) && not side)) && names w key
+    || collect live side ws key
+
+abbrev pub mentioned : List Wrapper → ℕ → Bool
+mentioned [] key = false
+mentioned (w ∷ ws) key = names w key || mentioned ws key
+
+abbrev pub retain : (ℕ → Bool) → List Wrapper → ℕ → Bool
+retain live ws key = not (collect live false ws key) || collect live true ws key
+
+pub union-step : (active hit kept dropped seen : Bool) → (dropped || kept) ≡ seen →
+    (((active && false || (not active && not false)) && hit || dropped)
+        || ((active && true || (not active && not true)) && hit || kept)) ≡ (hit || seen)
+union-step active hit kept dropped seen prev = grind
+
+pub partition : (live : ℕ → Bool) (ws : List Wrapper) (key : ℕ) →
+    (collect live false ws key || collect live true ws key) ≡ mentioned ws key
+partition live [] key = refl
+partition live (w ∷ ws) key =
+    union-step (live w.function) (names w key) (collect live true ws key)
+        (collect live false ws key) (mentioned ws key) (partition live ws key)
+
+-- Kept and dropped need not be disjoint. A live hit wins for any
+-- number of dead aliases, in either order, even across crates.
+pub exact : (live : ℕ → Bool) (ws : List Wrapper) (key : ℕ) →
+    retain live ws key ≡ (not (mentioned ws key) || collect live true ws key)
+exact live ws key = grind (partition live ws key)
+
+-- A specific crossing at any position in the list.
+abbrev pub Member : Wrapper → List Wrapper → Type 0
+Member w [] = false ≡ true
+Member w (v ∷ vs) = (w ≡ v) ⊎ Member w vs
+
+pub included : (live : ℕ → Bool) (w : Wrapper) (ws : List Wrapper) (key : ℕ) →
+    Member w ws → live w.function ≡ true → names w key ≡ true →
+    collect live true ws key ≡ true
+included live w [] key impossible active hit = grind
+included live w (v ∷ vs) key here active hit =
+    elim here [
+      | inl first ↦ rw (← first) (grind)
+      | inr later ↦ grind (included live w vs key later active hit)
+    ]
+
+pub shared : (live : ℕ → Bool) (w : Wrapper) (ws : List Wrapper) →
+    Member w ws → live w.function ≡ true →
+    (retain live ws w.symbol ≡ true) × (retain live ws w.adapter ≡ true)
+shared live w ws here active =
+    (grind (included live w ws w.symbol here active (grind)),
+     grind (included live w ws w.adapter here active (grind)))
+
+-- Edges represent the graph after refresh_mac_summaries. Both searches
+-- include all statics. Hosted images add every ThreadEnd to the second.
+abbrev pub Edge : Type 0
+Edge = ℕ → ℕ → Bool
+
+abbrev pub Closed : Edge → (ℕ → Bool) → Type 0
+Closed edge live = (a b : ℕ) → live a ≡ true → edge a b ≡ true → live b ≡ true
+
+abbrev pub Walk : Edge → ℕ → List ℕ → ℕ → Type 0
+Walk edge a [] b = a ≡ b
+Walk edge a (i ∷ rest) b = (edge a i ≡ true) × Walk edge i rest b
+
+pub follow : (edge : Edge) (live : ℕ → Bool) (a b : ℕ) (route : List ℕ) →
+    Closed edge live → live a ≡ true → Walk edge a route b → live b ≡ true
+follow edge live a b [] closed start same = grind
+follow edge live a b (i ∷ rest) closed start path =
+    follow edge live i b rest closed (closed a i start path.0) path.1
+
+abbrev pub Seeded : (ℕ → Bool) → (ℕ → Bool) → (ℕ → Bool) → Type 0
+Seeded initial cleanup live = (i : ℕ) → (initial i || cleanup i) ≡ true → live i ≡ true
+
+pub hosted : (edge : Edge) (initial cleanup live : ℕ → Bool) (root : ℕ)
+    (route : List ℕ) (w : Wrapper) (ws : List Wrapper) →
+    Seeded initial cleanup live → Closed edge live →
+    (initial root || cleanup root) ≡ true → Walk edge root route w.function → Member w ws →
+    (live w.function ≡ true) × (retain live ws w.symbol ≡ true) × (retain live ws w.adapter ≡ true)
+hosted edge initial cleanup live root route w ws seeded closed start path member =
+    let active = follow edge live root w.function route closed (seeded root start) path in
+    let both = shared live w ws member active in
+    (active, both.0, both.1)
+
+-- Cleanup-only reachability is enough even when the first pass missed
+-- this wrapper and other wrappers of the external symbol remain dead.
+pub cleanup-only : (edge : Edge) (initial cleanup first live : ℕ → Bool) (root : ℕ)
+    (route : List ℕ) (w : Wrapper) (ws : List Wrapper) →
+    Seeded initial cleanup live → Closed edge live → cleanup root ≡ true →
+    Walk edge root route w.function → Member w ws → first w.function ≡ false →
+    (live w.function ≡ true) × (retain live ws w.symbol ≡ true) × (retain live ws w.adapter ≡ true)
+cleanup-only edge initial cleanup first live root route w ws seeded closed start path member missed =
+    hosted edge initial cleanup live root route w ws seeded closed (grind) path member
+
+-- Worklist invariant for reached_in. A seed and every successor of an
+-- expanded node is either visited or still present in the pending list.
+-- Queue membership is existential: duplicates survive in the tail.
+abbrev pub Pending : List ℕ → ℕ → Bool
+Pending [] i = false
+Pending (h ∷ tail) i = eqb h i || Pending tail i
+
+abbrev pub Open : Edge → (ℕ → Bool) → (ℕ → Bool) → (ℕ → Bool) → List ℕ → Type 0
+Open edge initial cleanup seen todo =
+    Seeded initial cleanup (λ i. Pending todo i || seen i) ×
+    ((a b : ℕ) → seen a ≡ true → edge a b ≡ true → (Pending todo b || seen b) ≡ true)
+
+pub begin-search : (edge : Edge) (initial cleanup : ℕ → Bool) (todo : List ℕ) →
+    Seeded initial cleanup (Pending todo) →
+    Open edge initial cleanup (λ _. false) todo
+begin-search edge initial cleanup todo seeds =
+    ((λ i h. grind (seeds i h)), λ a b never link. grind)
+
+pub skip-seen : (edge : Edge) (initial cleanup seen : ℕ → Bool) (h : ℕ) (tail : List ℕ) →
+    Open edge initial cleanup seen (h ∷ tail) → seen h ≡ true →
+    Open edge initial cleanup seen tail
+skip-seen edge initial cleanup seen h tail prior old =
+    ((λ i seed. grind (prior.0 i seed)), λ a b was link. grind (prior.1 a b was link))
+
+abbrev pub mark : (ℕ → Bool) → ℕ → ℕ → Bool
+mark seen h i = eqb h i || seen i
+
+-- The remaining stack and all dependencies of h occur in next.
+-- This inclusion permits duplicates and arbitrary insertion order.
+pub expand : (edge : Edge) (initial cleanup seen : ℕ → Bool) (h : ℕ) (tail next : List ℕ) →
+    Open edge initial cleanup seen (h ∷ tail) →
+    ((i : ℕ) → (Pending tail i || edge h i) ≡ true → Pending next i ≡ true) →
+    Open edge initial cleanup (mark seen h) next
+expand edge initial cleanup seen h tail next prior push =
+    ((λ i seed.
+        let more : Pending tail i ≡ true → Pending next i ≡ true = λ h. push i (grind) in
+        grind (prior.0 i seed)),
+     λ a b was link.
+        let cases : (a ≡ h) ⊎ (seen a ≡ true) = grind in
+        elim cases [
+          | inl same ↦ grind (push b (grind))
+          | inr before ↦
+            let more : Pending tail b ≡ true → Pending next b ≡ true = λ h. push b (grind) in
+            grind (prior.1 a b before link)
+        ])
+
+pub finish-search : (edge : Edge) (initial cleanup seen : ℕ → Bool) →
+    Open edge initial cleanup seen [] → Seeded initial cleanup seen × Closed edge seen
+finish-search edge initial cleanup seen inv = (inv.0, inv.1)
+
+pub final-import : (edge : Edge) (initial cleanup seen : ℕ → Bool) (root : ℕ)
+    (route : List ℕ) (w : Wrapper) (ws : List Wrapper) →
+    Open edge initial cleanup seen [] → cleanup root ≡ true →
+    Walk edge root route w.function → Member w ws →
+    (seen w.function ≡ true) × (retain seen ws w.symbol ≡ true) × (retain seen ws w.adapter ≡ true)
+final-import edge initial cleanup seen root route w ws inv start path member =
+    let done = finish-search edge initial cleanup seen inv in
+    hosted edge initial cleanup seen root route w ws done.0 done.1 (grind) path member
