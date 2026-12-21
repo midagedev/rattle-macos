@@ -28,8 +28,9 @@ offers [Quick](../tools/arm64-port/M5-quick/) for development in a source build
 and an [experimental LLVM route](../tools/arm64-port/M6/OPTIMIZING.md).
 An [opt-in compiler](../tools/arm64-port/M6-mir/) runs whole-program MIR
 optimization for unproved builds with baseline ARM64 emission.
-Our separate [native O3 experiment](../tools/arm64-port/M6-o3/) exercises integer
-functions through the Mach-O linker. The regular native macOS `-O3`
+A second [opt-in compiler](../tools/arm64-port/M6-native/) uses native O3
+for selected integer functions and baseline for the rest, then links a Mach-O
+executable. The regular native macOS `-O3`
 command remains disabled.
 
 **Calling from other languages.** [Xymoxy v0.1.4](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos)
@@ -41,7 +42,8 @@ This wrapper is separate from the December 20 binary release.
 
 **Verification.** This fork and xymoxy verify programs through MIR. Our
 [ARM64 proofs](../tools/arm64-port/M7/) also cover instruction families,
-relocations and a concrete nested call. Roscopeco goes further on general
+relocations and [one nested call through linked execution](../tools/arm64-port/M7-execution/)
+with variable stack and image addresses. Roscopeco goes further on general
 baseline function correctness under explicit model and layout assumptions.
 Its [remaining obligations](https://github.com/roscopeco/rattle/blob/7eb3e8ec9525c117aa5891d245db41816c828721/rattle/compiler/backend/arm64/README.md)
 include the real loader, process startup and concurrent execution. Its
@@ -49,6 +51,18 @@ include the real loader, process startup and concurrent execution. Its
 different trust boundary. None of these results establishes a complete
 proof of arbitrary macOS processes running on Apple Silicon.
 
+
+## What we can learn from other ports
+
+- **Incremental builds.** Following [xymoxy’s callback fix](https://github.com/xymoxy/rattle/commit/c96f23e4b16e6b00f9e8d31784bfac25ef514bba),
+  test a function called only from C after editing its dependency. Compare clean,
+  incremental and watch builds to catch stale results and dropped callbacks.
+- **Foreign callers.** [Xymoxy rejects some proved exports](https://github.com/xymoxy/rattle/commit/e72c157877b2fca1b03f267600332ca17e0c8b0b)
+  when C callers could violate a precondition. Before offering proved exports,
+  require a checked wrapper or reject the export when the precondition is unmet.
+- **Baseline proofs.** [Roscopeco’s function model](https://github.com/roscopeco/rattle/blob/7eb3e8ec9525c117aa5891d245db41816c828721/rattle/compiler/backend/arm64/README.md)
+  suggests a next step for M7. Specify where each function’s bytes must be loaded,
+  prove its behavior under that contract, then check the contract against the linked image.
 
 ## Other Apple Silicon projects
 
