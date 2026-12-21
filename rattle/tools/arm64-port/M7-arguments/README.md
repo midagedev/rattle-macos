@@ -28,3 +28,25 @@ locals and incoming stack words. `nine` models the actual FP/LR save before
 the nine-argument prologue and derives the needed protection from byte
 stores. All nine locals, saved FP and saved LR remain readable at the end
 of that prologue. The function body and epilogue are separate obligations.
+
+## From baseline code to the projected plan
+
+On Apple Silicon with clang and a trusted Rattle binary, set both `ANTT`
+and `RATTLE_BIN` and run `python3 -B check.py`. This builds [app.rt](app.rt)
+with baseline and core, links the actual object with the Darwin shims,
+checks the exit status 42 and verifies the Mach-O signature. To reuse your
+own trusted baseline object, pass it as the sole argument. The checker
+links and executes the supplied code. Never pass an untrusted file.
+
+The fixture passes 1 through 8 and 42 to a non-inlined function which
+checks the first eight values and returns the ninth. The reader checks the
+two prologues, guards and argument instructions and requires agreement
+between object and executable, ignoring external overflow branch offsets.
+AnTT checks the resolved BL target, frame sizes, caller cleanup, each MOVZ,
+the six register moves, three STR/LDR pairs and nine STUR local offsets.
+The outgoing stores use SP+0/+8/+16. Callee loads use FP+16/+24/+32.
+
+This checks the extraction against the abstract plan. Python, Mach-O
+tooling, primitive instruction effects, control flow along the successful
+guards and transfer of input registers remain trusted. The program is
+built with --unproved and the native exit status is a regression test.

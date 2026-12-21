@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌, ◌/◌
 from DarwinMemory use Bytes, load, store, roundtrip, load_before, load_after, before, after
 from DarwinFrameBytes use read_same
 from std.Path use ◌≡◌, refl, ◌∙◌
@@ -142,3 +142,6 @@ nine sp fp lr args regs m room aligned limit live ret parent =
         ∙ roundtrip 8 words (sp - 16) fp parent,
      read_same 8 current result (sp - 8) (λ i l h. unchanged i omega)
         ∙ roundtrip 8 (store 8 words (sp - 16) fp) (sp - 8) lr ret)
+
+abbrev pub unsigned-offset : ℕ → ℕ
+unsigned-offset w = 8 * (w / 1024 % 4096)

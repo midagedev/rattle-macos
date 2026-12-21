@@ -5,11 +5,32 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
+
+import fixture
 
 here = Path(__file__).resolve().parent
 base = here.parents[2]
 project = json.loads((here/"antt-project.json").read_text())
 project["mounts"] = {k: str((here/v).resolve()) for k, v in project["mounts"].items()}
+
+
+def compile_sample(root):
+    obj = root/"app.o"
+    subprocess.run([os.environ["RATTLE_BIN"], "build", "--threads", "1", "--crate-name", "app",
+                    "--output", obj, "--unproved", "--target", "aarch64-macos", "--baseline",
+                    "--notes", "--library-crates", "core", f"core={base}/library/core/src/lib.rt",
+                    f"app={here}/app.rt,core"], check=True, timeout=900)
+    return obj
+
+
+def run(obj, root):
+    runtime = base/"compiler/backend/runtime/darwin"
+    subprocess.run(["clang", "-arch", "arm64", obj, runtime/"shim.c", runtime/"threads.c",
+                    "-o", root/"app"], check=True)
+    status = subprocess.run([root/"app"], timeout=30).returncode
+    if status != 42:
+        raise ValueError(f"nine-argument call returned {status}")
 
 
 def check(root, model, mutations):
@@ -40,4 +61,17 @@ with tempfile.TemporaryDirectory() as tmp:
         ("cond (ltb i 6)", "cond (ltb i 7)", "handoff"),
         ("(incoming fp (i - 6))", "(incoming fp (i - 5))", "handoff"),
     ]
+    if len(sys.argv) > 2:
+        raise SystemExit("usage: check.py [app.o]")
+    if len(sys.argv) == 2 or "RATTLE_BIN" in os.environ:
+        obj = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else compile_sample(root)
+        object_words = fixture.read(obj)
+        run(obj, root)
+        subprocess.run(["codesign", "--verify", root/"app"], check=True)
+        if fixture.read(root/"app") != object_words:
+            raise ValueError("object and executable disagree")
+        extra, bad = fixture.evidence(*object_words)
+        model += extra
+        mutations += bad
+        print("Checked baseline object, executable and exit status 42")
     check(root, model, mutations)
