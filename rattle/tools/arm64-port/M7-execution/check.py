@@ -82,7 +82,7 @@ from A64Steps use target26
 from A64Branches use holds
 """
 payload = imports + (mir/"Payload.antt").read_text()
-core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Envelope.antt"))
+core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
@@ -137,6 +137,15 @@ with tempfile.TemporaryDirectory() as temp:
         mutants.clear()
 
     for theorem, before, after in [
+        ("literal-entry", "take 6 child", "take 5 child"),
+        ("literal-call", "x < 255", "x ≤ 255"),
+        ("literal-call", "take 23 child", "take 22 child"),
+        ("literal-mir", "argument body ≡ some x", "argument body ≡ some (x + 1)"),
+        ("literal-linked", "with-literal z k t 41", "with-literal z k t 40"),
+        ("mov-arg-step", "v < 65536", "v ≤ 65536"),
+        ("mov-arg-step", "t.lr v t.acc", "t.lr (v + 1) t.acc"),
+        ("mov-arg-guards", "0xD2800001 ≡ false", "0xD2800001 ≡ true"),
+        ("mov-arg-guards", "0xD2A00000 ≡ false", "0xD2A00000 ≡ true"),
         ("add-byte-flag", "x < 256", "x < 2 ^ 64"),
         ("add-boundaries", "plus-ge (2 ^ 63) ≡ false", "plus-ge (2 ^ 63) ≡ true"),
         ("indirect-first", "take 7 child", "take 6 child"),

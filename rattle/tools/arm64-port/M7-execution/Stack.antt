@@ -63,41 +63,79 @@ inner-trap z s k f l a b g m space room low fits short =
     leaf-trap z (s - 16 - 80) k (s - 16) (0x100004094 + z) 41 (s - 16 - 80) true
         (outer s f l m) space omega omega omega omega
 
-abbrev pub returned-map : ℕ → ℕ → ℕ → ℕ → Store → Store
-returned-map z s f l m = leaf-map (s - 16 - 80) (s - 16) (0x100004094 + z) 41 (outer s f l m)
+abbrev pub return-for : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+return-for z s f l x m = leaf-map (s - 16 - 80) (s - 16) (0x100004094 + z) x (outer s f l m)
 
-abbrev pub final-map : ℕ → ℕ → ℕ → ℕ → Store → Store
-final-map z s f l m =
-    write (returned-map z s f l m) (slot (s - 16) 24) 42
+abbrev pub final-for : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+final-for z s f l x m =
+    write (return-for z s f l x m) (slot (s - 16) 24) (x % 256 + 1)
 
-pub parent-pair : (z s f l : ℕ) → (m : Store) → 208 ≤ s →
-    let a = final-map z s f l m in
+pub parent-pair : (z s f l x : ℕ) → (m : Store) → 208 ≤ s →
+    let a = final-for z s f l x m in
     (a (s - 16) ≡ f) × (a (s - 16 + 8) ≡ l)
-parent-pair z s f l m room = (grind, grind)
+parent-pair z s f l x m room = (grind, grind)
 
-pub finish : (z s k f l : ℕ) → (m : Store) → text-end + z ≤ 2 ^ 64 → 208 ≤ s →
+pub finish : (z s k f l x : ℕ) → (m : Store) → text-end + z ≤ 2 ^ 64 → 208 ≤ s → x < 255 →
     run-at z k (cpu (0x100004094 + z) (s - 16 - 80) (s - 16) (0x100004094 + z)
-        41 42 true (returned-map z s f l m)) (take 6 child) ≡
-    cpu l s f l 41 42 true (final-map z s f l m)
-finish z s k f l m space room =
+        x (x % 256 + 1) true (return-for z s f l x m)) (take 6 child) ≡
+    cpu l s f l x (x % 256 + 1) true (final-for z s f l x m)
+finish z s k f l x m space room safe =
+    let narrow : (x % 256 + 1) % 256 ≡ x % 256 + 1 = omega in
     let u = s - 16 - 80 in
-    let a = returned-map z s f l m in
-    let final = final-map z s f l m in
-    let pair = parent-pair z s f l m room in
+    let a = return-for z s f l x m in
+    let final = final-for z s f l x m in
+    let pair = parent-pair z s f l x m room in
     let sp : s - 16 + 16 ≡ s = omega in
     let pc : 0x100004094 + z + 4 + 4 + 4 ≡ 0x1000040A0 + z = omega in
-    let loaded = λ (v : ℕ). cpu (0x1000040A0 + z) u (s - 16) (0x100004094 + z) 41 v true final in
+    let loaded = λ (v : ℕ). cpu (0x1000040A0 + z) u (s - 16) (0x100004094 + z) x v true final in
     ap (λ t. run-at z k t (take 3 child))
-        (checked-trace z k (cpu (0x100004094 + z) u (s - 16) (0x100004094 + z) 41 42 true a)
+        (checked-trace z k (cpu (0x100004094 + z) u (s - 16) (0x100004094 + z) x (x % 256 + 1) true a)
             [ 0x100004094, 0x100004098, 0x10000409C ]
         (proved-26 z space, (proved-27 z space, (proved-28 z space, refl))) (refl, (omega, (omega, refl))) ∙
-         ap (λ p. cpu p u (s - 16) (0x100004094 + z) 41 (final (slot (s - 16) 24)) true final) pc ∙
-         ap loaded (same-slot a (slot (s - 16) 24) 42)) ∙
-    checked-trace z k (loaded 42) [ 0x1000040A0, 0x1000040A4, 0x1000040A8 ]
+         ap (λ v. let store = write a (slot (s - 16) 24) v in
+             cpu (0x100004094 + z + 4 + 4 + 4) u (s - 16) (0x100004094 + z) x
+                (store (slot (s - 16) 24)) true store) narrow ∙
+         ap (λ p. cpu p u (s - 16) (0x100004094 + z) x (final (slot (s - 16) 24)) true final) pc ∙
+         ap loaded (same-slot a (slot (s - 16) 24) (x % 256 + 1))) ∙
+    checked-trace z k (loaded (x % 256 + 1)) [ 0x1000040A0, 0x1000040A4, 0x1000040A8 ]
         (proved-29 z space, (proved-30 z space, (proved-31 z space, refl))) (refl, (omega, (omega, refl))) ∙
-    ap (λ v. cpu (final (s - 16 + 8)) (s - 16 + 16) v (final (s - 16 + 8)) 41 42 true final) pair.0 ∙
-    ap (λ v. cpu v (s - 16 + 16) f v 41 42 true final) pair.1 ∙
-    ap (λ v. cpu l v f l 41 42 true final) sp
+    ap (λ v. cpu (final (s - 16 + 8)) (s - 16 + 16) v (final (s - 16 + 8)) x (x % 256 + 1) true final) pair.0 ∙
+    ap (λ v. cpu v (s - 16 + 16) f v x (x % 256 + 1) true final) pair.1 ∙
+    ap (λ v. cpu l v f l x (x % 256 + 1) true final) sp
+
+
+abbrev pub final-map : ℕ → ℕ → ℕ → ℕ → Store → Store
+final-map z s f l m = final-for z s f l 41 m
+
+-- Supply one encoded MOVZ at the caller's literal site. All remaining
+-- instructions, including BL and the restored return, use the linked image.
+abbrev pub at-literal : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Cpu
+at-literal z s f l a m =
+    cpu (0x10000408C + z) (s - 16 - 80) (s - 16) l a (s - 16 - 80) true (outer s f l m)
+
+pub literal-call : (z s k f l a x : ℕ) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s → x < 255 →
+    run-at z k (issue k (at-literal z s f l a m) (0xD2800000 + 32 * x)) (take 23 child) ≡
+    cpu l s f l x (x % 256 + 1) true (final-for z s f l x m)
+literal-call z s k f l a x m space low fits safe =
+    let u = s - 16 - 80 in
+    let call = λ (p : ℕ). cpu p u (s - 16) l x u true (outer s f l m) in
+    let next : 0x10000408C + z + 4 ≡ 0x100004090 + z = omega in
+    let jump : target26 (0x100004090 + z) 0x97FFFFE0 ≡ 0x100004010 + z = omega in
+    let ret : 0x100004090 + z + 4 ≡ 0x100004094 + z = omega in
+    ap (λ t. run-at z k t (take 23 child))
+        (mov-arg-step k x (at-literal z s f l a m) omega ∙ ap call next) ∙
+    ap (λ t. run-at z k t (take 22 child))
+        (checked-trace z k (call (0x100004090 + z)) [ 0x100004090 ]
+             (proved-25 z space, refl) (refl, refl) ∙
+         (let step : cpu (target26 (0x100004090 + z) 0x97FFFFE0) u (s - 16)
+             (0x100004090 + z + 4) x u true (outer s f l m) ≡
+             leaf-entry z u (s - 16) (0x100004094 + z) x u true (outer s f l m) =
+             rw (jump, ret) refl in step)) ∙
+    ap (λ t. run-at z k t (take 6 child))
+        (leaf-return z u k (s - 16) (0x100004094 + z) x u true (outer s f l m)
+             space omega omega omega) ∙
+    finish z s k f l x m space omega safe
 
 pub linked-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
@@ -110,7 +148,7 @@ linked-return z s k f l a b g m space low fits =
     ap (λ t. run-at z k t (take 6 child))
         (leaf-return z (s - 16 - 80) k (s - 16) (0x100004094 + z) 41 (s - 16 - 80)
             true (outer s f l m) space omega omega omega) ∙
-    finish z s k f l m space omega
+    finish z s k f l 41 m space omega omega
 
 pub linked-mir : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →

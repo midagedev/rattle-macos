@@ -31,8 +31,8 @@ fetch p =
     (cond (eqb p 0x1000041A0) (little overflow) 0))))
 
 -- X27 is read-only. GE is the only observed condition.
-abbrev pub issue : ℕ → Cpu → ℕ → Cpu
-issue limit t w =
+abbrev pub other-op : ℕ → Cpu → ℕ → Cpu
+other-op limit t w =
     let n = t.pc + 4 in
     let s = t.sp in let f = t.fp in let l = t.lr in
     let a = t.arg in let b = t.acc in let g = t.ok in let m = t.mem in
@@ -58,9 +58,32 @@ issue limit t w =
     (cond (eqb w 0xA8C17BFD) (cpu n (s + 16) (m s) (m (s + 8)) a b g m)
     (cond (eqb w 0xD65F03C0) (go l)
     (cond (eqb (w / 67108864) 37) (cpu (target26 t.pc w) s f n a b g m)
-    (cond (eqb w 0xD2800520) (cpu n s f l ((w / 32) % 65536) b g m)
     (cond (eqb w 0xD4200000) (go 1)
-    (go 0)))))))))))))))))))))
+    (go 0))))))))))))))))))))
+
+-- MOVZ X0, #imm16, LSL #0. Guard opcode, halfword selector and Rd.
+abbrev pub mov-arg : ℕ → Bool
+mov-arg w = eqb (w / 2097152) (0xD2800000 / 2097152) && eqb (w % 32) 0
+
+abbrev pub issue : ℕ → Cpu → ℕ → Cpu
+issue limit t w = cond (mov-arg w)
+    (cpu (t.pc + 4) t.sp t.fp t.lr ((w / 32) % 65536) t.acc t.ok t.mem)
+    (other-op limit t w)
+
+pub mov-arg-step : (k v : ℕ) (t : Cpu) → v < 65536 →
+    issue k t (0xD2800000 + 32 * v) ≡
+    cpu (t.pc + 4) t.sp t.fp t.lr v t.acc t.ok t.mem
+mov-arg-step k v t bound =
+    let tag : eqb ((0xD2800000 + 32 * v) / 2097152) (0xD2800000 / 2097152) ≡ true = grind in
+    let dst : eqb ((0xD2800000 + 32 * v) % 32) 0 ≡ true = grind in
+    let arg : ((0xD2800000 + 32 * v) / 32) % 65536 ≡ v = omega in
+    rw (tag, dst, arg) refl
+
+pub mov-arg-guards :
+    (mov-arg 0xD2800000 ≡ true) × (mov-arg 0xD29FFFE0 ≡ true)
+    × (mov-arg 0xD2800001 ≡ false) × (mov-arg 0xD2A00000 ≡ false)
+    × (mov-arg 0x52800000 ≡ false) × (mov-arg 0xF2800000 ≡ false)
+mov-arg-guards = (refl, refl, refl, refl, refl, refl)
 
 abbrev pub tick : ℕ → Cpu → Cpu
 tick limit t = issue limit t (fetch t.pc)

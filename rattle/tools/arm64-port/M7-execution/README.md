@@ -69,6 +69,23 @@ from the mapped BL. It composes the first eight instructions with either
 `leaf-trap`, or `leaf-return` and the caller's six remaining instructions.
 The caller still supplies 41. The result applies to these linked bytes.
 
+## Changing the literal argument
+
+The decoder in [Run.antt](Run.antt) recognizes MOVZ X0 with shift zero.
+`mov-arg-step` proves the register update for every 16-bit literal. The
+negative tests cover a different destination, shift and result.
+
+[Literal.antt](Literal.antt) varies one instruction in the successful
+call path. For any accepted caller body in the fixture grammar whose
+argument is 0 through 254, `literal-mir` proves that the strict u8
+evaluation with the linked callee agrees with the returned X6. The
+callee's source contract can further restrict that range. The proof
+fetches six instructions from the linked image, supplies the seventh
+word from the literal, then fetches the remaining 23 instructions.
+`literal-linked` proves that specializing to 41 gives exactly the run
+with all 30 fetches from the original executable. This does not claim
+that other binaries were emitted, signed or accepted by the verifier.
+
 ## Execution
 
 [Stack.antt](Stack.antt) follows this same linked program for every entry

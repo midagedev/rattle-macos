@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Reach the literal site using the unchanged linked caller prefix.
+pub literal-entry : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
+    run-at z k (entry-at z s f l a b g m) (take 6 child) ≡ at-literal z s f l a m
+literal-entry z s k f l a b g m space low fits =
+    let yes : leb (k + 96) s ≡ true = grind in
+    let pc : 0x100004080 + z + 4 + 4 + 4 ≡ 0x10000408C + z = omega in
+    ap (λ t. run-at z k t (take 2 child))
+        (first-guard z s k f l a b g m space omega low omega ∙ ap (at-parent z s f l a m) yes) ∙
+    checked-trace z k (at-parent z s f l a m true) [ 0x100004080, 0x100004088 ]
+        (proved-21 z space, (proved-23 z space, refl)) (refl, (omega, refl)) ∙
+    ap (λ p. cpu p (s - 16 - 80) (s - 16) l a (s - 16 - 80) true (outer s f l m)) pc
+
+-- Only step seven is supplied as a parameter. Preserve file-backed fetches
+-- for the six preceding steps and all 23 following steps.
+abbrev pub with-literal : ℕ → ℕ → Cpu → ℕ → Cpu
+with-literal z k t x =
+    run-at z k (issue k (run-at z k t (take 6 child)) (0xD2800000 + 32 * x)) (take 23 child)
+
+pub literal-mir : (body : List ℕ) (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
+    argument body ≡ some x → x < 255 →
+    let out = with-literal z k (entry-at z s f l a b g m) x in
+    evaluate (argument body) (increment callee) ≡ some (int u8 (pos out.acc))
+literal-mir body z s k f l a b x g m space low fits arg safe =
+    let step = λ (t : Cpu). run-at z k (issue k t (0xD2800000 + 32 * x)) (take 23 child) in
+    let exact : result 0xB10004C6 x ≡ x % 256 + 1 = omega in
+    subst⁻¹ (λ (t : Cpu). evaluate (argument body) (increment callee) ≡ some (int u8 (pos t.acc)))
+        (ap step (literal-entry z s k f l a b g m space low fits) ∙
+            literal-call z s k f l a x m space low fits safe)
+        (decoded-add body callee x 1 0xB10004C6 arg refl omega encoding ∙
+         ap (λ n. some (int u8 (pos n))) exact)
+
+-- The specialization at 41 is the original run, with all 30 fetches.
+pub literal-linked : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
+    let t = entry-at z s f l a b g m in
+    run-at z k t (take 30 child) ≡ with-literal z k t 41
+literal-linked z s k f l a b g m space low fits =
+    let t = run-at z k (entry-at z s f l a b g m) (take 6 child) in
+    let pc : t.pc ≡ 0x10000408C + z =
+        ap (λ (state : Cpu). state.pc) (literal-entry z s k f l a b g m space low fits) in
+    ap (λ w. run-at z k (issue k t w) (take 23 child))
+        (ap (program-word z) pc ∙ proved-24 z space)

@@ -101,7 +101,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     Native O3 now emits one instruction instead of three for supported
     [Boolean results](rattle/tools/arm64-port/M7-bool/). The standalone selector
     passed 27,200 comparisons per linker, including [logical masks](rattle/tools/arm64-port/M7-logic-imm/).
-    Broader native coverage remains open.
+    [Native mask tests](rattle/tools/arm64-port/M6-logic/) check 12 shorter
+    functions and 12 unchanged fallbacks. Broader native coverage remains open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
@@ -109,6 +110,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   the return value and both stack traps. For aligned addresses it also
   checks executable permissions and [reads back the final stack bytes](rattle/tools/arm64-port/M7-execution/#byte-view-of-the-linked-stack). The [linked callee](rattle/tools/arm64-port/M7-execution/#the-linked-function-in-isolation)
   has a separate proof for every input allowed by its contract.
+  The [literal argument proof](rattle/tools/arm64-port/M7-execution/#changing-the-literal-argument)
+  varies one instruction while keeping the remaining 29 fetches fixed.
   All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -150,6 +153,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   MIR batch after an edit in a 1,024-function fixture. A separate
   [single-body experiment](rattle/tools/arm64-port/M6-patch/) reproduced
   clean MIR byte for byte after an edit and rollback.
+  [Contract edits](rattle/tools/arm64-port/M7-proof-edit/) test proof reuse by crate.
 - [ ] **Darwin and FFI**. Run the proved and unproved comparisons in CI. Cover process
   exit, socket data transfer and thread cleanup. Check both consumers of a multi-crate archive in CI.
 - [ ] **Compatibility**. Check the oldest supported macOS and M1 hardware, plus current
