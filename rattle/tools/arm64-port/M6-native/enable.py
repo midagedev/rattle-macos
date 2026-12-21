@@ -123,3 +123,4 @@ patch(backend / "build/objects/src/optimize.rt", "let rewrite = rewrite.ok_or", 
     } else {
         compile_crate_noting(crates, &rewrite, true, &mut fallbacks, workers, pool)?
     };""")])
+runpy.run_path(str(here / "enable-imports.py"))["stage"](work)
