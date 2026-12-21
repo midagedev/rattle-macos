@@ -43,6 +43,11 @@ def walk(code, start, end, overflow):
         field = code[i] >> shift
         return i + (field & (sign-1)) - (field & sign)
 
+    def jump(dest):
+        if start <= dest < end and code[dest] in (0xa8c17bfd, 0xd65f03c0):
+            raise ValueError("branch into epilogue after SP reset")
+        pending.append(dest)
+
     if target(start+5, 0, 26) != overflow:
         raise ValueError("unexpected overflow target")
     pending = [start+7]
@@ -56,18 +61,19 @@ def walk(code, start, end, overflow):
         seen.add(i)
         w = code[i]
         if w == 0xa8c17bfd:  # LDP X29,X30,[SP],#16
-            if i+1 >= end or code[i+1] != 0xd65f03c0:
-                raise ValueError("X29 restored without immediate RET")
+            if (i <= start+7 or code[i-1] != 0x910003bf or i+1 >= end
+                    or code[i+1] != 0xd65f03c0):
+                raise ValueError("incomplete SP reset, X29 restore and RET")
             continue
-        if w in (0, 0xd65f03c0):  # trap or return
+        if w == 0:  # trap. RET is consumed only by the restore above.
             continue
         if w >> 26 == 5:
             dest = target(i, 0, 26)
             if dest != overflow:
-                pending.append(dest)
+                jump(dest)
             continue
         if w & 0xff000010 == 0x54000000:
-            pending.append(target(i, 5, 19))
+            jump(target(i, 5, 19))
         elif w >> 26 == 37:
             # Calls returning to this caller must preserve X29.
             if start < target(i, 0, 26) < end:
@@ -81,8 +87,8 @@ def walk(code, start, end, overflow):
 def check_walk():
     # A conditional branch chooses either the loop or the epilogue.
     sample = [0]*5 + [0x14000007, 0, 0x54000040, 0x17ffffff,
-                      0xa8c17bfd, 0xd65f03c0]
-    if walk(sample, 0, len(sample), 12) != {7, 8, 9}:
+                      0x910003bf, 0xa8c17bfd, 0xd65f03c0]
+    if walk(sample, 0, len(sample), 12) != {7, 8, 9, 10}:
         raise RuntimeError("unexpected loop closure")
     for index, word in [(7, 0xaa0003fd),   # MOV X29,X0
                         (7, 0x2a0003fd),   # MOV W29,W0
@@ -91,7 +97,11 @@ def check_walk():
                         (7, 0x14000020),   # branch beyond frame
                         (8, 0x17fffffe),   # branch into prologue
                         (8, 0x97ffffff),   # call into body
-                        (10, 0xd503201f)]:  # fall through after restore
+                        (7, 0xd65f03c0),   # bare RET
+                        (7, 0x14000003),   # jump to LDP
+                        (7, 0x14000004),   # jump to RET
+                        (9, 0xd503201f),   # missing SP reset
+                        (11, 0xd503201f)]:  # fall through after restore
         bad = sample.copy()
         bad[index] = word
         try:

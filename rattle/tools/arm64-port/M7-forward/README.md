@@ -59,11 +59,11 @@ prologue. It checks the failure branch targets `_overflow` and follows
 both arms of every supported conditional in the body to a fixed point.
 The checker rejects incoming direct branches from outside to the interior,
 back edges into the prologue, unknown reachable operations, writes to
-X29 or W29 and base writeback. A frame restore must immediately precede
-RET. Every forwarding pair must be reached. Linked changes outside
+X29 or W29 and base writeback. The frame restore must follow MOV SP,X29 and immediately precede
+RET. Neither the restore nor RET may be a direct branch target. Every forwarding pair must be reached. Linked changes outside
 relocations are rejected throughout each affected function.
 
-On compare56 the walk visited 60,566 instruction positions. Eight synthetic
+On compare56 the walk visited 60,566 instruction positions. Twelve synthetic
 negative controls exercise register clobbers, writeback, frame exits,
 calls and back edges. The AnTT theorem `stable` carries frame-pointer
 equality across any finite path with preserving steps, including loops.
