@@ -165,6 +165,7 @@ with tempfile.TemporaryDirectory() as directory:
     (tmp / "antt-project.json").write_text(json.dumps(config))
     src = tmp / "src"
     src.mkdir()
+    (src / "Sdiv.antt").write_bytes((here / "src/Sdiv.antt").read_bytes())
     model = (here / "src/Lib.antt").read_text()
     words = emitted(tmp)
     if len(words) != 128 + 256 + len(values)*16:
@@ -328,8 +329,9 @@ imm-{i} = {proof}
         claim = re.search(rf"^pub {label} : .*", model, re.M).group()
         word = re.findall(r"[0-9]{9,}", claim)[idx]
         mutations.append((claim, claim.replace(word, str(int(word) ^ flip)), label))
-    for label, idx, flip in [("div-rax", 0, 65536), ("div-rsi", 1, 1024), ("div-rdi", 2, 1)]:
-        claim = re.search(rf"^pub {label} : .*?quotient-step .*", model, re.M | re.S).group().split(" regs)")[0]
+    for label, idx, flip in [("div-rax", 0, 65536), ("div-rsi", 1, 1024), ("div-rdi", 2, 1),
+                             ("idiv-rdx", 0, 65536), ("idiv-rax", 1, 1024), ("idiv-rsi", 2, 1)]:
+        claim = re.search(rf"^pub {label} : .*?(?:quotient-step|signed-step-div) .*", model, re.M | re.S).group().split(" regs)")[0]
         word = re.findall(r"[0-9]{9,}", claim)[idx]
         mutations.append((claim, claim.replace(word, str(int(word) ^ flip)), label))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()

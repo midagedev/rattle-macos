@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from native.Nat use mul_comm, mul-sub, mul-le-mul_left, mul-mod_left, mod-mul-mod, div-le_self, div-add-mod'
+from Rattle.assembler.specs.Machine use is_negative, magnitude, negate_if, signed_div, signed_rem
+from std.Bool use Bool, true, false
+from std.Path use ◌≡◌, refl, sym, ◌∙◌
+
+abbrev pub msub : ℕ → ℕ → ℕ → ℕ
+msub x q y = (x + 2 ^ 64 - (q * y % 2 ^ 64)) % 2 ^ 64
+
+-- Moving the sign through modular multiplication.
+pub negate-factor : (s : Bool) (q y : ℕ) → q < 2 ^ 64 →
+    negate_if s q * y % 2 ^ 64 ≡ negate_if s (q * y % 2 ^ 64)
+negate-factor false q y small = refl
+negate-factor true q y small =
+    let mono : y * q ≤ y * 2 ^ 64 = mul-le-mul_left y omega in
+    let shift = mod-mul-mod (2 ^ 64 - q) y (2 ^ 64) in
+    let diff = mul-sub y (2 ^ 64) q in
+    omega (mono, shift, diff, mul_comm (2 ^ 64 - q) y, mul_comm q y, mul-mod_left y (2 ^ 64))
+
+pub switch-sign : (s : Bool) (q y : ℕ) → q < 2 ^ 64 → y < 2 ^ 64 →
+    negate_if s q * y % 2 ^ 64 ≡ q * negate_if s y % 2 ^ 64
+switch-sign s q y small fits =
+    negate-factor s q y small ∙
+    rw (mul_comm q y, mul_comm q (negate_if s y)) (sym (negate-factor s y q fits))
+
+pub signed-msub : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → 0 < y →
+    msub x (signed_div x y) y ≡ signed_rem x y
+unfolding signed_div signed_rem
+signed-msub x y a b nonzero =
+    let u = magnitude x in
+    let v = magnitude y in
+    let q = u / v in
+    let small : q < 2 ^ 64 = grind_qf (div-le_self u v) in
+    let mid : negate_if (is_negative y) q < 2 ^ 64 = grind_qf in
+    let inner = switch-sign (is_negative y) q y small b in
+    let outer = negate-factor (is_negative x) (negate_if (is_negative y) q) y mid in
+    grind_qf (inner, outer, div-add-mod' u v)

@@ -1,7 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
+pub mod Sdiv
+from A64Refinement.Sdiv use msub, signed-msub
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater, Mul, Imul, Div
-from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater, Mul, Imul, Div, Idiv
+from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known, signed_div, signed_rem
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
 from native.Nat use mod-lt, div-add-mod, div-div-eq-div-mul, mul_assoc, pow-suc, div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
@@ -943,4 +945,13 @@ quotient-step div sub mv regs =
     let q = regs (div / 32 % 32) / regs (div / 65536 % 32) in
     let saved = put (div % 32) q regs in
     let diff = saved (sub / 1024 % 32) - product sub saved in
+    move-step mv (put (sub % 32) diff saved)
+
+-- SDIV is specified as truncating signed division on word inputs.
+-- The MSUB following it works on the low 64 bits of the product.
+abbrev pub signed-step-div : ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+signed-step-div div sub mv regs =
+    let q = signed_div (regs (div / 32 % 32)) (regs (div / 65536 % 32)) in
+    let saved = put (div % 32) q regs in
+    let diff = msub (saved (sub / 1024 % 32)) (saved (sub / 32 % 32)) (saved (sub / 65536 % 32)) in
     move-step mv (put (sub % 32) diff saved)

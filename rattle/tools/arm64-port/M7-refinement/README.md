@@ -328,5 +328,16 @@ exceed the dividend. Inputs represent 64-bit words.
 
 Native probes check both quotient and remainder against integer truncation
 toward zero. They exclude zero divisors and signed MIN / -1 as required by
-the assembler contract. Signed division has byte and execution checks only.
-These checks do not verify that callers establish the preconditions.
+the assembler contract. Caller preconditions remain obligations outside this check.
+
+For signed Idiv the Sdiv module proves that the modular MSUB following
+truncating SDIV reconstructs the signed remainder, even for negative
+dividends and divisors. The proof moves signs across modular products
+and uses quotient/remainder decomposition on magnitudes. SDIV itself
+uses the signed quotient specification from Machine. The check assumes
+the processor implements that operation. The theorem checks the actual
+operand fields for all 15 ordinary divisor registers, including X6 and X2.
+Python guards the opcode classes. The register projection of Machine.Idiv
+ignores the old high dividend half except when it is the divisor. The
+x86-compatible caller must still provide sign extension and rule out
+signed overflow. No trapping behavior is established.

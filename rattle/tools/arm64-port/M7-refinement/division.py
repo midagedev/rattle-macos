@@ -56,6 +56,16 @@ pub {label} : (s : Core) (regs : ℕ → ℕ) → Matches s regs →
     let rem = (unsigned-msub (s.register Rax) (s.register {src}) positive).1 in
     grind (agree Rax, agree {src}, agree j, no-temp j, rem)
 """
+            if signed and src != "Rsp":
+                label = f"idiv-{src.lower()}"
+                model += f"""
+pub {label} : (s : Core) (regs : ℕ → ℕ) → Matches s regs →
+    s.register Rax < 2 ^ 64 → s.register {src} < 2 ^ 64 → 0 < s.register {src} →
+    Matches (execute (Idiv {src}) 0 0 s) (signed-step-div {code[0]} {code[1]} {code[2]} regs)
+{label} s regs agree a b positive j =
+    let rem = signed-msub (s.register Rax) (s.register {src}) a b positive in
+    grind (agree Rax, agree {src}, agree j, no-temp j, rem)
+"""
             if n not in (0, 1, 6):
                 continue
             for remainder in (False, True):
