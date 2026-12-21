@@ -174,3 +174,17 @@ The proof combines the seven stores at SP-relative offsets −16, −8, −112,
 −104, −136, −144 and −40. It checks the final state of this call.
 Intermediate faults, concurrent memory observations and unaligned reads
 are outside the theorem.
+
+### Calls through rebased pointers
+
+[Pointer.antt](Pointer.antt) starts the caller and callee from the two
+[rebased function pointers](../M7-fixups/) in the signed fixture. With an
+eight-byte-aligned image slide, the pointer load and initial stack words
+read the same modeled byte image. The caller theorem connects the checked
+instruction fetches to the MIR result and final aligned memory reads.
+The child theorem covers each input whose low byte is below 42.
+
+These are two entry scenarios. The call inside the caller still uses BL.
+The proof assumes private, accessible stack storage separate from the image.
+It models the two data fixups and assumes the remaining loader work is
+correct. Negative checks swap the two slot addresses independently.

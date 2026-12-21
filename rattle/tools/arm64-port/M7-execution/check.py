@@ -19,6 +19,8 @@ layout_dir = here.parent / "M7-layout"
 sys.path.insert(0, str(layout_dir))
 from macho_facts import trace_words
 from checked_layout import execution_layout
+sys.path.insert(0, str(here.parent/"M7-fixups"))
+from fixup_facts import fixup_source
 
 if len(sys.argv) != 2:
     raise SystemExit("usage: check.py M7_PATH_DIRECTORY")
@@ -63,7 +65,9 @@ config["mounts"]["A64Steps"] = "."
 config["mounts"]["DarwinMemory"] = "../M7-memory"
 config["mounts"]["DarwinFrame"] = "../M7-frame-preservation"
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
-imports = """pub mod Loaded
+imports = """pub mod Entries
+from MirStep.Entries use pointer-end, fixed-entries, child-pointer, caller-pointer
+pub mod Loaded
 from MirStep.Loaded use program-word, read-rx, opcode, text-end, """ + ", ".join(f"proved-{i}" for i in range(len(expected))) + """
 pub mod Flags
 from MirStep.Flags use ge, compare
@@ -78,12 +82,13 @@ from A64Steps use target26
 """
 payload = imports + (mir/"Payload.antt").read_text()
 core = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Envelope.antt"))
-machine = core + "\n" + (here/"Bytes.antt").read_text()
+machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
     src = root/"src"
     src.mkdir()
+    (src/"Entries.antt").write_text(fixup_source(exe.read_bytes()))
     (src/"Loaded.antt").write_text(layout_src)
     shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
     shutil.copyfile(here.parent/"M7-flags/src/Lib.antt", src/"Flags.antt")
@@ -119,6 +124,8 @@ with tempfile.TemporaryDirectory() as temp:
         mutants.clear()
 
     for theorem, before, after in [
+        ("indirect-child", "0x100028000", "0x100028010"),
+        ("indirect-caller", "0x100028010", "0x100028000"),
         ("rx-only", "z % 4 ≡ 0", "z % 2 ≡ 0"),
         ("rx-linked-load", "take 30 child", "take 31 child"),
         ("linked-load", "load 8 (returned-bytes", "load 7 (returned-bytes"),
