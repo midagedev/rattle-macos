@@ -9,31 +9,31 @@ spans of the signed executable into the AnTT project as byte lists.
 determined by the bytes, including both conditional branches, BL and RET.
 The input lists used as fuel contribute only their length.
 
-With a 208-byte stack budget, 30 steps starting at `app::main.thunk`
-return to the initial LR and restore SP, FP and LR. The `agreement`
-theorem equates X6 with the strict u8 result decoded from the two verdict
-functions. At 207 bytes the callee fails its guard. At 95 bytes the caller
-fails its own guard. Both reach BRK. PC 1 denotes the modeled breakpoint
-and PC 0 an unsupported instruction. Neither is a valid aligned code PC here.
+[Stack.antt](Stack.antt) follows this same linked program for every entry
+stack pointer `s` from 208 through 2⁶³−1 and every lower limit `k ≤ s`.
+It uses the signed GE comparison proof at both guard instructions. The
+initial FP, LR, argument, accumulator, GE condition and word map are arbitrary.
 
-The checker fixes layout, slide (zero) and entry SP (4096).
-For every lower limit from 0 through 4096, the signed GE comparison proof
-reduces the complete modeled state to one of three reference runs.
-
-| Available bytes | Steps | Outcome | Theorem |
+| Available bytes (s − k) | Steps | Outcome | Theorem |
 | --- | --- | --- | --- |
-| 0–95 | 7 | Caller reaches BRK | `parent-short` |
-| 96–207 | 15 | Child reaches BRK | `child-short` |
-| 208–4096 | 30 | Return to the incoming LR | `enough` |
+| 0–95 | 7 | Caller reaches BRK after saving FP and LR | `outer-trap` |
+| 96–207 | 15 | Child reaches BRK after saving its pair | `inner-trap` |
+| 208 or more | 30 | Return to the incoming LR with X6 = 42 | `linked-return` |
 
-The model assumes successful access for the register saves before each
-guard. A real unmapped guard page may fault before BRK.
+On return the proof gives the entire modeled CPU state, including the
+restored SP, FP and LR and the final memory map. The `linked-mir` theorem
+equates X6 with the strict u8 result decoded from the two verdict functions.
+Execution stops before fetching at the incoming return address. PC 1 models
+a breakpoint and PC 0 an unsupported instruction. The checker also retains
+the fixed-SP (4096) proofs and rejects one-byte errors in both sets of limits.
 
-For the successful path, `preserved` quantifies over the incoming frame
-pointer, return address, argument, accumulator, GE flag and entire initial
-word map. After 30 steps the PC equals the incoming return address, SP,
-FP and LR are restored and the accumulator holds 42. The proof stops
-before fetching any instruction at that return address.
+## Scope
+
+The code layout is fixed with zero slide. The arithmetic model does not
+require alignment. Actual execution assumes an ABI-aligned SP and accessible
+storage for the register saves before each guard. An unmapped page may
+fault before BRK.
+
 Memory is an aligned word map. Only registers live on this path and the
 observed GE condition are represented. ADDS sets GE for this positive sum.
 The proof assumes the opcode interpretations, successful memory accesses,

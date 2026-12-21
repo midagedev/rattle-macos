@@ -37,13 +37,14 @@ config["mounts"]["A64Steps"] = "."
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
 imports = """pub mod Flags
 from MirStep.Flags use ge, compare
+from native.Bool use leb
 from std.Path use subst⁻¹, ap, ◌∙◌
 from Prim.Native.Nat use ◌≤◌
 from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
 """
 payload = imports + (mir/"Payload.antt").read_text()
-machine = (here/"Run.antt").read_text()
+machine = (here/"Run.antt").read_text() + "\n" + (here/"Stack.antt").read_text()
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -94,6 +95,9 @@ with tempfile.TemporaryDirectory() as temp:
         print("Rejected", name, flush=True)
     # Crossing a guard by one byte must invalidate the corresponding proof.
     for theorem, before, after in [
+        ("linked-return", "k + 208 ≤ s →\n    walk", "k + 207 ≤ s →\n    walk"),
+        ("inner-trap", "k + 96 ≤ s → s < k + 208", "k + 96 ≤ s → s < k + 209"),
+        ("outer-trap", "k ≤ s → s < k + 96", "k ≤ s → s < k + 97"),
         ("enough", "k ≤ 3888", "k ≤ 3889"),
         ("parent-short", "4000 < k", "3999 < k"),
         ("child-short", "3888 < k", "3887 < k"),
