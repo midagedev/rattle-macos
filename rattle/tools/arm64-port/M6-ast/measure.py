@@ -5,7 +5,7 @@ import subprocess
 import sys
 
 
-def bodies(probe, paths):
+def bodies(probe, paths, locations=False):
     for path in paths:
         source = path.read_bytes()
         output = subprocess.check_output([probe, path], text=True)
@@ -17,9 +17,10 @@ def bodies(probe, paths):
                 continue
             if line.startswith("body "):
                 if rows:
-                    yield rows
+                    yield (offset, rows, spans) if locations else rows
                 rows = []
                 offset = int(line.split()[1])
+                spans = []
                 if source[offset:offset+1] != b"{":
                     raise ValueError((path, offset))
                 continue
@@ -27,9 +28,10 @@ def bodies(probe, paths):
             raw = source[offset+start:offset+start+size] if form == 0 else b""
             if form == 0 and len(raw) != size:
                 raise ValueError((path, offset, start))
+            spans.append((offset+start, offset+start+size))
             rows.append((form, token, raw, count))
         if rows:
-            yield rows
+            yield (offset, rows, spans) if locations else rows
 
 
 class Index:
