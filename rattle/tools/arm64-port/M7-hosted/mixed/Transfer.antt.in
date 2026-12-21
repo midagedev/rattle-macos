@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- W0..W7 are the consecutive LDR/STR pairs in a linked adapter.
 -- s is X7, the address of the incoming stack arguments. b is the
--- outgoing SP. The caller and callee regions have at least 48 bytes
+-- outgoing SP. The caller and callee bases have at least 48 bytes
 -- of separation. They share byte memory.
 pub DIRECTION : (m : Bytes) (s b i j k l : ℕ) →
     b % 16 ≡ 0 → s % 16 ≡ 0 → b + 48 ≤ s → s + 48 < 2 ^ 64 →

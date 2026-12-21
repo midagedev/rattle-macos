@@ -155,9 +155,46 @@ four-byte gap after argument 9 remain unchanged. Python checks that only
 register loads occur between the copies and BL. Six negative proofs per
 direction cover width, source and destination offsets, and the base register.
 
-This local result starts at the first copy with X7 pointing at the incoming
-arguments and SP at the outgoing frame. Both must be 16-byte aligned with
-the outgoing base at least 48 bytes below the incoming one. It assumes
-valid private stack memory and stable executable code. It excludes the
-export trampoline and runtime entry, register arguments, native C execution
-and result conversion. The executable tests exercise those paths.
+### How the adapter reaches the copies
+
+[Setup.antt.in](mixed/Setup.antt.in) checks address arithmetic against
+the linked adapter prologues. AnTT checks their exact words, the export
+trampoline, the ADR continuation and the branches to `_enter` and
+`_overflow`. The normal paths require aligned low-half stack pointers,
+private writable frames and readable arguments. The four transfers use a
+single RAM snapshot at the first copy. Their input base is X7 and their
+output base is SP.
+
+* **Import.** The adapter saves 160 bytes, sets X7 to the incoming SP,
+  pushes 16 bytes, reserves another 48 and takes the successful stack
+  check if X27 is at or below incoming SP−224.
+* **Export.** X7 recovers C's incoming SP and X8 points past the branch
+  to [the runtime entry](../../../compiler/backend/abi/ffi/hosted/src/enter.rt).
+  The save base after the adapter and runtime prologues is C SP−240.
+  At offsets 0 and 56 the runtime writes X8 and X7. The byte proof shows
+  both dispatch paths reload the continuation and original C SP.
+* **Same stack.** With 336 bytes available and X27 no higher than C SP−336,
+  the continuation's output SP is C SP−336.
+* **Borrowed stack.** Let X19 be the address of the borrowed region and
+  X21 its size on arrival at the dispatch sequence. The proof requires
+  at least 102400+128 bytes, with an aligned low-half end address. It
+  derives X27 = X19+102400 and output SP = X19+X21−128. Separate byte
+  proofs cover disjoint output frames above or below the C arguments.
+
+### Remaining runtime contract
+
+The setup and transfer lemmas are checked separately. The runtime must
+reach one of the two checked dispatch sequences with SP at the save base.
+It must preserve the two saved words and the four C arguments, provide
+the stated same-stack limit or an exclusive disjoint borrowed region,
+and keep the frame and argument words intact during record updates.
+In particular the thread record must not alias those words. We assume
+normal instruction execution without asynchronous interference. The
+middle of `_enter` (TLS, adoption, mapping, path selection), the return
+through the runtime, register arguments and C execution are outside the
+mixed-width proof. Native execution tests the actual path chosen by the
+runtime. It does not establish that both dispatch branches ran.
+
+Thirteen additional negative proofs independently change stack adjustments,
+saved-slot addresses, both dispatch reload pairs and the borrowed limit.
+They bypass the exact-word guards.

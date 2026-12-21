@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- W0..36 import, W37..80 export, W81..91 _enter saves,
+-- W92..95 same-stack dispatch, W96..110 borrowed-stack dispatch.
+abbrev pub stepSize : ℕ → ℕ
+stepSize word = word / 1024 % 4096
+
+abbrev pub pushSize : ℕ → ℕ
+pushSize word = (128 - word / 32768 % 128) * 8
+
+abbrev pub reserveSize : ℕ → ℕ
+reserveSize word = word / 32 % 65536 + 1
+
+abbrev pub checkedSP : ℕ → ℕ → ℕ
+checkedSP fp word = ((2 ^ 64 - reserveSize word + fp) % 2 ^ 64) / 16 * 16
+
+-- Signed B.GE is taken on a low-half stack with sufficient room.
+pub importSetup : (sp limit : ℕ) → 224 ≤ sp → sp + 48 < 2 ^ 63 →
+    sp % 16 ≡ 0 → limit ≤ sp - 224 →
+    let scratch = sp - stepSize W0 in
+    let x7 = scratch + stepSize W27 in
+    let b = checkedSP (scratch - pushSize W28) W30 in
+    (x7 ≡ sp) × (b ≡ sp - 224) × (limit ≤ b) × (b % 16 ≡ 0) × (b + 48 ≤ x7)
+importSetup sp limit room fits aligned ok = (omega, omega, omega, omega, omega)
+
+-- X8 carries the continuation selected by ADR, X7 the original C SP.
+-- _enter pushes the frame record and reserves 64 bytes for its saves.
+pub exportSetup : (sp : ℕ) → 240 ≤ sp → sp + 48 < 2 ^ 63 → sp % 16 ≡ 0 →
+    let scratch = sp - stepSize W37 in
+    let x7 = scratch + stepSize W64 in
+    let base = scratch - pushSize W81 - stepSize W83 in
+    (x7 ≡ sp) × (base ≡ sp - 240) × (base % 16 ≡ 0) × (base + 64 ≤ scratch)
+exportSetup sp room fits aligned = (omega, omega, omega, omega)
+
+-- Between the saves and the chosen dispatch, require only the two saved
+-- words to remain readable and unchanged. The runtime may mutate other RAM.
+pub dispatch : (m n : Bytes) (base pc sp : ℕ) → pc < 256 ^ 8 → sp < 256 ^ 8 →
+    let a = store 8 m (base + disp W90) pc in
+    let saved = store 8 a (base + disp W91) sp in
+    load 8 n (base + 0) ≡ load 8 saved (base + 0) →
+    load 8 n (base + 56) ≡ load 8 saved (base + 56) →
+    (load 8 n (base + disp W93) ≡ pc) × (load 8 n (base + disp W94) ≡ sp) ×
+    (load 8 n (base + disp W108) ≡ pc) × (load 8 n (base + disp W109) ≡ sp)
+dispatch m n base pc sp valid fits stable0 stable56 =
+    let a = store 8 m (base + disp W90) pc in
+    let target = stable0 ∙ load_before 8 8 a (base + 56) sp (base + 0) omega ∙
+        roundtrip 8 m (base + 0) pc valid in
+    let arg = stable56 ∙ roundtrip 8 a (base + 56) sp fits in
+    (target, arg, target, arg)
+
+-- _enter selects the stack. The direct case resumes at its save base.
+pub direct : (sp limit : ℕ) → 336 ≤ sp → sp + 48 < 2 ^ 63 →
+    sp % 16 ≡ 0 → limit ≤ sp - 336 →
+    let base = sp - 240 in
+    let b = checkedSP (base - pushSize W67) W69 in
+    (b ≡ sp - 336) × (limit ≤ b) × (b % 16 ≡ 0) × (b + 48 ≤ sp)
+direct sp limit room fits aligned ok = (omega, omega, omega, omega)
+
+-- Borrowed route: X19 + X21 is the exclusive high address. Model the
+-- reserve for the borrowed-stack record before entering the continuation.
+pub borrowed : (lo size : ℕ) → 102400 + 128 ≤ size → lo + size < 2 ^ 63 →
+    (lo + size) % 16 ≡ 0 →
+    let limit = (lo + stepSize W112 * 4096) % (2 ^ 64) in
+    let top = (lo + size) % (2 ^ 64) in
+    let callSP = top - stepSize W98 in
+    let b = checkedSP (callSP - pushSize W67) W69 in
+    (callSP ≡ top - 32) × (callSP % 16 ≡ 0) × (b ≡ lo + size - 128) ×
+    (limit ≤ b) × (b % 16 ≡ 0) × (lo ≤ b) × (limit ≡ lo + 102400)
+borrowed lo size room fits aligned = (omega, omega, omega, omega, omega, omega, omega)

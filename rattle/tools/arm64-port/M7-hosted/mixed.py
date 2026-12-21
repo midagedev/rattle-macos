@@ -14,8 +14,14 @@ DARWIN = (0, 8, 16, 20)
 RATTLE = (16, 24, 32, 40)
 
 
-def transfer(name, source, target, raw):
+def transfer(name, source, target, raw, above=False):
     template = (FIX/"Transfer.antt.in").read_text()
+    if above:
+        # Borrowed memory can have a higher address than the C stack.
+        template = (template.replace("b + 48 ≤ s → s + 48 < 2 ^ 64",
+                                     "s + 48 ≤ b → b + 48 < 2 ^ 64")
+                    .replace("(b + T3 + 4 ≤ s)", "(b + T3 + 4 < 2 ^ 64)")
+                    .replace("load_after", "load_before"))
     run = []
     for i, (src, dst) in enumerate(zip(source, target, strict=True)):
         template = template.replace(f"S{i}", str(src)).replace(f"T{i}", str(dst))
@@ -24,6 +30,59 @@ def transfer(name, source, target, raw):
         run.append(f"let y{i} = load (width {ld}) {memory} (s + disp {ld}) in")
         run.append(f"let m{i+1} = store (width {st}) {memory} (b + disp {st}) y{i} in")
     return fill(template.replace("DIRECTION", name).replace("RUN", "\n    ".join(run)), raw)
+
+
+# Both adapters begin with these saves. Indexing mirrors Setup.antt.in.
+SAVES = """
+d10283ff f9000be0 f9000fe1 f90013e2 f90017e3 f9001be4 f9001fe5 f90023e6
+f90027e7 f9004be8 f9004ff3 9e660006 f9002be6 9e660026 f9002fe6 9e660046
+f90033e6 9e660066 f90037e6 9e660086 f9003be6 9e6600a6 f9003fe6 9e6600c6
+f90043e6 9e6600e6 f90047e6 910283e7
+"""
+
+
+def setup(names, text):
+    export = names["helper::exported::adapter"]
+    enter = names["_enter"]
+    regions = [
+        (names["helper::mixed::adapter"], SAVES + """
+         a9bf7bfd 910003fd 928005e6 ab1d00c6 f27cecc6 eb1b00df 5400004a _overflow 910000df"""),
+        (export, SAVES + """
+         10000048 _enter a9bf7bfd 910003fd 928009e6 ab1d00c6 f27cecc6 eb1b00df
+         5400004a _overflow 910000df f81f03a7 f85a00e6 f90003e6 f85a80e6 f90007e6"""),
+        (enter, """
+         a9bf7bfd 910003fd d10103ff f90007f3 f9000bfd f9000ff4 f90013f5 f90017fc
+         f9001bfb f90003e8 f9001fe7"""),
+        (enter + 0x90, "910003e7 f94000e8 f9401ce7 d63f0100"),
+        (enter + 0x14c, """
+         910003e7 ab1302b5 d10082bf f90003fb f90007e7 f9000bf4 f9000ff3 910003f0
+         f9000690 f9401683 b1000463 f9001683 f94000e8 f9401ce7 d63f0100"""),
+        (names["_exported"], "helper::exported::adapter"),
+        (enter + 0x148, "9140667b"),
+    ]
+    raw = []
+    claims = []
+    for addr, words in regions:
+        for i, expected in enumerate(words.split()):
+            pc = addr + 4*i
+            w = f"W{len(raw)}"
+            raw.append(text[pc])
+            if expected in names:
+                target = names[expected]
+                sign = int(pc > target)
+                claims += [f"({w} / 33554432 ≡ {10+sign})",
+                           f"({pc} + 4 * ({w} % 67108864) ≡ {target} + {sign} * 268435456)"]
+            else:
+                claims.append(f"({w} + 0 ≡ 0x{expected})")
+    # ADR X8 at index 28 points past the branch, to index 30.
+    claims.append(f"({export+112} + (W65 / 32 % 524288) * 4 + W65 / 536870912 % 4 ≡ {export+120})")
+    guards = ""
+    for i in range(0, len(claims), 8):
+        group = claims[i:i+8]
+        guards += f"pub setup{i} : " + " × ".join(group) + "\n"
+        guards += f"setup{i} = (" + ", ".join(["refl"]*len(group)) + ")\n\n"
+    template = (FIX/"Setup.antt.in").read_text()
+    return fill(guards + template, raw), raw
 
 
 def verify(path):
@@ -47,6 +106,8 @@ def verify(path):
 pub {name}Fields : Copy W0 W1 4 × Copy W2 W3 8 × Copy W4 W5 4 × Copy W6 W7 4
 {name}Fields = (""" + ", ".join(["(refl, refl, refl, refl, refl, refl)"]*4) + ")\n", raw)
             source += transfer(name, src, dst, raw)
+            if dst == RATTLE:
+                source += transfer("borrowAbove", src, dst, raw, above=True)
             # All instructions between the copies and BL are register loads.
             after = [0xf85700e0 + i*0x8001 for i in range(6)]
             if dst == DARWIN:
@@ -73,8 +134,27 @@ pub {name}Call : ({text[pc]} / 33554432 ≡ {74+sign}) ×
                 bad[key] = transfer(key, src, dst, changed)
             key = f"bad-{name}-base"
             bad[key] = f"pub {key} : Copy {raw[0]^32} {raw[1]} 4\n{key} = (refl, refl, refl, refl, refl, refl)\n"
-        check(root, source)
+        entry, setup_words = setup(names, text)
+        check(root, source + "\n" + entry)
         check(root, base + "\n".join(bad.values()), bad)
+        # Change valid immediates, bypassing the exact opcode guard.
+        template = (FIX/"Setup.antt.in").read_text()
+        controls = {}
+        for lemma, index, mask in [
+            ("importSetup", 27, 1024), ("importSetup", 30, 16 << 5),
+            ("exportSetup", 37, 1024), ("exportSetup", 83, 1024),
+            ("dispatch", 90, 1024), ("dispatch", 91, 1024),
+            ("dispatch", 93, 1024), ("dispatch", 94, 1024),
+            ("dispatch", 108, 1024), ("dispatch", 109, 1024),
+            ("direct", 69, 16 << 5), ("borrowed", 98, 1024),
+            ("borrowed", 112, 1024),
+        ]:
+            changed = setup_words.copy()
+            changed[index] ^= mask
+            key = f"bad-{lemma}-{index}"
+            block = template[template.index("pub " + lemma + " :"):].split("\n\n")[0]
+            controls[key] = fill(block.replace(lemma, key), changed)
+        check(root, base + template.split("pub importSetup :")[0] + "\n".join(controls.values()), controls)
 
 
 def build(compiler, work):
