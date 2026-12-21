@@ -2,6 +2,7 @@
 """Exercise the quotient and remainder emitted by divide()."""
 import ctypes
 import platform
+import re
 import subprocess
 
 from arithmetic import SIGN, VALUES
@@ -13,10 +14,12 @@ def harness(text, extract, names):
                 "Idiv(r) => divide(out, flags, r, true),"):
         if text.count(arm) != 1:
             raise ValueError(arm)
+    arm, = re.findall(r"^        Cqo => word\(out, (data::asr_imm.*)\),$", text, re.M)
     regs = ",".join(f"Register::{r}" for r in names)
     return extract(text, r"fn divide\(") + f"""
 use data::TwoSource;
 fn divisions() {{
+    println!("{{}}", {arm});
     for n in [{regs}] {{
         for signed in [false, true] {{
             let mut out = Vec::new();
@@ -37,6 +40,17 @@ fn divisions() {{
 def run(tmp, model, names):
     rows = iter(subprocess.check_output([tmp/"emit", "divisions"], text=True).splitlines())
     asm = [".text", ".globl _divisions", "_divisions:"]
+    cqo = int(next(rows))
+    model += f"""
+pub cqo-word : {cqo} ≡ raw (prefix true true) 63 1 6 2
+cqo-word = refl
+
+pub cqo-step : (s : Core) (regs : ℕ → ℕ) → Matches s regs →
+    s.register Rax < 2 ^ 64 →
+    Matches (execute Cqo 0 0 s) (step (decode {cqo}) regs)
+unfolding signed_shr
+cqo-step s regs agree small j = grind_qf (agree Rax, agree j)
+"""
     cases = []
     for src, n in zip(names, [*HOMES, 17]):
         for signed in (False, True):
@@ -66,11 +80,21 @@ pub {label} : (s : Core) (regs : ℕ → ℕ) → Matches s regs →
     let rem = signed-msub (s.register Rax) (s.register {src}) a b positive in
     grind (agree Rax, agree {src}, agree j, no-temp j, rem)
 """
+                if src == "Rsi":
+                    model += f"""
+pub cqo-idiv : (s : Core) (regs : ℕ → ℕ) → Matches s regs →
+    s.register Rax < 2 ^ 64 → s.register Rsi < 2 ^ 64 → 0 < s.register Rsi →
+    Matches (execute (Idiv Rsi) 0 0 (execute Cqo 0 0 s))
+        (signed-step-div {code[0]} {code[1]} {code[2]} (step (decode {cqo}) regs))
+cqo-idiv s regs agree a b pos-divisor =
+    idiv-rsi (execute Cqo 0 0 s) (step (decode {cqo}) regs)
+        (cqo-step s regs agree a) a b pos-divisor
+"""
             if n not in (0, 1, 6):
                 continue
             for remainder in (False, True):
                 cases.append((signed, remainder, n == 6))
-                asm += ["mov x6,x0", "asr x2,x6,#63" if signed else "mov x2,xzr"]
+                asm += ["mov x6,x0", f".long {cqo}" if signed else "mov x2,xzr"]
                 if n != 6:
                     asm.append(f"mov x{n},x1")
                 asm.extend(f".long {w}" for w in code)

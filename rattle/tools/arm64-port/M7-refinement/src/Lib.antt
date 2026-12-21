@@ -2,8 +2,8 @@
 pub mod Sdiv
 from A64Refinement.Sdiv use msub, signed-msub
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater, Mul, Imul, Div, Idiv
-from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known, signed_div, signed_rem
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater, Mul, Imul, Div, Idiv, Cqo
+from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known, signed_div, signed_rem, signed_shr
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
 from native.Nat use mod-lt, div-add-mod, div-div-eq-div-mul, mul_assoc, pow-suc, div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left

@@ -334,6 +334,10 @@ imm-{i} = {proof}
         claim = re.search(rf"^pub {label} : .*?(?:quotient-step|signed-step-div) .*", model, re.M | re.S).group().split(" regs)")[0]
         word = re.findall(r"[0-9]{9,}", claim)[idx]
         mutations.append((claim, claim.replace(word, str(int(word) ^ flip)), label))
+    for label, flip in [("cqo-word", 1 << 30), ("cqo-step", 32)]:
+        claim = re.search(rf"^pub {label} : .*?[0-9]{{9,}}", model, re.M | re.S).group()
+        word = re.findall(r"[0-9]{9,}", claim)[0]
+        mutations.append((claim, claim.replace(word, str(int(word) ^ flip)), label))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
     mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:

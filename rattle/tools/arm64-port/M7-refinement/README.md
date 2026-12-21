@@ -341,3 +341,10 @@ Python guards the opcode classes. The register projection of Machine.Idiv
 ignores the old high dividend half except when it is the divisor. The
 x86-compatible caller must still provide sign extension and rule out
 signed overflow. No trapping behavior is established.
+
+The CQO check extracts the dispatch expression and validates the emitted
+ASR X2,X6,#63 against the signed bitfield model. AnTT proves agreement
+with Machine.Cqo on all mapped registers for any word in RAX and composes
+this step with Idiv Rsi. Native signed division probes now use this emitted
+word to initialize X2. These tests do not assert that every caller emits
+CQO before division.
