@@ -17,38 +17,49 @@ with tempfile.TemporaryDirectory() as tmp:
     (folder / "antt-project.json").write_text(json.dumps(config))
     src = folder / "src"
     src.mkdir()
-    (folder / "caller.s").write_text(
-        ".text\n.globl _main\n_main:\n adrp x9,_payload@PAGE\n"
-        " add x9,x9,_payload@PAGEOFF\n ldrb w0,[x9]\n ret\n")
-    (folder / "data.s").write_text(
-        ".data\n.space 4133\n.globl _payload\n_payload:\n.byte 42\n")
-    subprocess.run(["clang", "-arch", "arm64", "-c", "caller.s"], cwd=folder, check=True)
-    subprocess.run(["clang", "-arch", "arm64", "caller.o", "data.s", "-o", "p"], cwd=folder, check=True)
+    def fixture(binary, instruction, padding, payload, placeholder):
+        (folder / "caller.s").write_text(
+            ".text\n.globl _main\n_main:\n adrp x9,_payload@PAGE\n"
+            f" {instruction}\n ret\n")
+        (folder / "data.s").write_text(
+            f".data\n.space {padding}\n.globl _payload\n_payload:\n{payload}\n")
+        subprocess.run(["clang", "-arch", "arm64", "-c", "caller.s"], cwd=folder, check=True)
+        subprocess.run(["clang", "-arch", "arm64", "caller.o", "data.s", "-o", binary], cwd=folder, check=True)
 
-    def output(*args):
-        return subprocess.check_output(args, cwd=folder, text=True)
+        def output(*args):
+            return subprocess.check_output(args, cwd=folder, text=True)
 
-    rel = output("otool", "-rv", "caller.o")
-    if not re.search(r"^00000004 False\s+long\s+True\s+(?:PAGOF12|PAGEOFF12)\s+False\s+_payload\s+"
-                     r"00000000 True\s+long\s+True\s+PAGE21\s+False\s+_payload$", rel, re.M):
-        raise ValueError(rel)
-    syms = {name: int(addr, 16) for addr, name in re.findall(
-        r"^([a-f0-9]+) [TD] (_main|_payload)$", output("nm", "p"), re.M)}
-    pc, dst = syms["_main"], syms["_payload"]
+        rel = output("otool", "-rv", "caller.o")
+        if not re.search(r"^00000004 False\s+long\s+True\s+(?:PAGOF12|PAGEOFF12)\s+False\s+_payload\s+"
+                         r"00000000 True\s+long\s+True\s+PAGE21\s+False\s+_payload$", rel, re.M):
+            raise ValueError(rel)
+        syms = {name: int(addr, 16) for addr, name in re.findall(
+            r"^([a-f0-9]+) [TD] (_main|_payload)$", output("nm", binary), re.M)}
+        pc, dst = syms["_main"], syms["_payload"]
 
-    def pair(file, address):
-        row = re.search(rf"^0*{address:x}\s+([a-f0-9]{{8}})\s+([a-f0-9]{{8}})\b",
-                        output("otool", "-t", file), re.M)
-        return tuple(int(word, 16) for word in row.groups())
+        def pair(file, address):
+            row = re.search(rf"^0*{address:x}\s+([a-f0-9]{{8}})\s+([a-f0-9]{{8}})\b",
+                            output("otool", "-t", file), re.M)
+            return tuple(int(word, 16) for word in row.groups())
 
-    if pair("caller.o", 0) != (0x90000009, 0x91000129):
-        raise ValueError("unexpected relocation placeholders")
-    hi, lo = pair("p", pc)
-    if dst % 4096 == 0 or dst // 4096 == pc // 4096:
-        raise ValueError("fixture must exercise both immediates")
+        if pair("caller.o", 0) != (0x90000009, placeholder):
+            raise ValueError("unexpected relocation placeholders")
+        hi, lo = pair(binary, pc)
+        if dst % 4096 == 0 or dst // 4096 == pc // 4096:
+            raise ValueError("fixture must exercise both immediates")
+        return pc, dst, hi, lo
+
+    pc, dst, hi, lo = fixture("p", "add x9,x9,_payload@PAGEOFF\n ldrb w0,[x9]", 4133, ".byte 42", 0x91000129)
+    addr, data, page, load = fixture("ldr", "ldr x0,[x9,_payload@PAGEOFF]\n lsr x0,x0,#56", 8184,
+                                     ".quad 0x2a00000000000001", 0xF9400120)
+    if data % 4096 != 4088:
+        raise ValueError("expected last aligned slot on the page")
     body = (here / "Lib.antt").read_text() + f"""
 pub native-pair : Pair {pc} {dst} 9 {hi} {lo}
 native-pair = page-pair {pc} {dst} 9 omega omega omega
+
+pub native-load : LoadPair {addr} {data} 9 0 {page} {load}
+native-load = load-pair {addr} {data} 9 0 omega omega omega omega omega
 """
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     path = src / "Lib.antt"
@@ -57,16 +68,22 @@ native-pair = page-pair {pc} {dst} 9 omega omega omega
     if subprocess.run([folder / "p"], timeout=10).returncode != 42:
         raise ValueError("failed to read payload")
     print("Linked PAGE21 and PAGEOFF12 returned 42", flush=True)
-    for old, new in [
-        ("dst / 4096 - pc / 4096", "dst / 4096 - (pc + 4) / 4096"),
-        ("32 * d + d", "32 * d + 1"),
-        ("1024 * (dst % 4096)", "1024 * (dst % 2048)"),
-        ("slide % 4096", "slide % 2048"),
+    if subprocess.run([folder / "ldr"], timeout=10).returncode != 42:
+        raise ValueError("failed to load the high byte of the 64-bit payload")
+    print("Scaled LDR at byte 4088 returned 42", flush=True)
+    for theorem, old, new in [
+        ("page-pair", "dst / 4096 - pc / 4096", "dst / 4096 - (pc + 4) / 4096"),
+        ("page-pair", "32 * d + d", "32 * d + 1"),
+        ("page-pair", "1024 * (dst % 4096)", "1024 * (dst % 2048)"),
+        ("page-pair", "slide % 4096 ≡ 0 →", "slide % 2048 ≡ 0 →"),
+        ("load-pair", "(dst % 4096) / 8", "(dst % 4096) / 4"),
+        ("load-pair", "dst % 8 ≡ 0", "dst % 4 ≡ 0"),
+        ("load-pair", "32 * n + t", "32 * t + n"),
     ]:
-        if body.count(old) != 1:
+        if old not in body:
             raise ValueError(old)
-        path.write_text(body.replace(old, new))
+        path.write_text(body.replace(old, new, 1))
         bad = subprocess.run(cmd, capture_output=True, text=True)
-        if bad.returncode != 1 or "in `page-pair`" not in bad.stdout + bad.stderr:
+        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout + bad.stderr:
             raise ValueError((bad.stdout + bad.stderr)[:700])
         print("Rejected", new, flush=True)

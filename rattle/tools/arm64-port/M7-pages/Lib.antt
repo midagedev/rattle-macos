@@ -32,3 +32,31 @@ lowest = page-pair 4294967296 0 0 omega omega omega
 
 pub highest : Pair 0 4294967295 30 0xF07FFFFE 0x913FFFDE
 highest = page-pair 0 4294967295 30 omega omega omega
+
+-- LDR Xt,[Xn,#imm12*8] with an unsigned scaled page offset.
+abbrev pub load-word : ℕ → ℕ → ℕ → ℕ
+load-word n t dst = 0xF9400000 + 1024 * ((dst % 4096) / 8) + 32 * n + t
+
+abbrev pub LoadPair : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+LoadPair pc dst n t hi lo =
+    (hi < 4294967296) × (hi / 2147483648 ≡ 1)
+    × (hi / 16777216 % 32 ≡ 16) × (hi % 32 ≡ n)
+    × (lo / 4194304 ≡ 997) × (lo / 32 % 32 ≡ n) × (lo % 32 ≡ t)
+    × (lo / 1024 % 4096 < 512)
+    × (8 * (lo / 1024 % 4096) ≡ dst % 4096)
+    × ((slide : ℕ) → slide % 4096 ≡ 0 →
+        let i = adrp-imm hi in
+        ((pc + slide) / 4096) * 4096 + 4096 * i + 8 * (lo / 1024 % 4096)
+           ≡ dst + slide + 8589934592 * (i / 1048576))
+
+pub load-pair : (pc dst n t : ℕ) → n < 31 → t < 31 → dst % 8 ≡ 0 →
+    pc / 4096 ≤ dst / 4096 + 1048576 →
+    dst / 4096 < pc / 4096 + 1048576 →
+    LoadPair pc dst n t (adrp-word n (delta pc dst)) (load-word n t dst)
+load-pair pc dst n t base target aligned lower upper =
+    let p = split-imm n (delta pc dst) base omega in
+    (p.0, p.1, p.2, p.3, omega, omega, omega, omega, omega,
+        λ slide page. rw p.4 omega)
+
+pub last-slot : LoadPair 0 4088 9 0 0x90000009 0xF947FD20
+last-slot = load-pair 0 4088 9 0 omega omega omega omega omega

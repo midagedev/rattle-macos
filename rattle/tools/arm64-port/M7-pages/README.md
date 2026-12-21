@@ -9,7 +9,7 @@ asks the Apple linker to resolve the pair, then checks the linked words
 against the actual symbol addresses in AnTT. A native byte load through
 the resulting address must return 42.
 
-The theorem covers registers X0 through X30 with identical source and
+The ADD theorem covers registers X0 through X30 with identical source and
 destination. It uses [split-imm](../M7-branches/src/Lib.antt) for ADRP
 and checks the immediate ADD opcode, shift and registers. For every signed
 21-bit page distance and common 4096-byte-aligned slide, the decoded pair
@@ -19,8 +19,17 @@ right to avoid truncated natural subtraction. Architectural pages here are
 cover both signed page endpoints. Mutations use PC+4, change the register,
 drop bit 11 of the offset or allow a half-page slide.
 
+A second fixture links ADRP and a 64-bit unsigned-offset LDR. For any
+eight-byte-aligned destination and ordinary X registers, `load-pair`
+checks the opcode, base and result fields, bounds the encoded offset
+to 0 through 511, and proves that scaling it by eight reconstructs the
+byte offset and the slid effective address. The native load uses the last
+aligned slot (4088) and returns the most significant byte of its 64-bit
+payload. Additional mutations change the scale, weaken alignment and
+swap the register fields.
+
 This is address arithmetic over natural numbers. Execution assumes mapped,
 representable addresses, correct symbol resolution, ordinary ADRP and ADD
 semantics, and no intervention between the instructions. General Mach-O
-parsing, the linker implementation, GOT indirection, relaxation and scaled
+parsing, the linker implementation, GOT indirection, relaxation and other
 load/store relocations remain open.
