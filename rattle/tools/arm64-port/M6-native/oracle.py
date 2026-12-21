@@ -80,8 +80,12 @@ def generate(work):
                     "overflow-checks=yes", rust, "-o", exe], check=True)
     results = subprocess.check_output([exe], text=True, timeout=20).splitlines()
     checks = []
+    # 42 is success. No failed comparison may return it, even as we add cases.
     for i, (call, value) in enumerate(zip(calls, results, strict=True), 10):
+        status = i + int(i >= 42)
+        if status > 255:
+            raise ValueError("split the fixture before exhausting u8 failure codes")
         if value == str(-(1 << 63)):
             value = "i64::MIN"
-        checks.append(f"    if {call} != {value} {{ return {i}; }}")
+        checks.append(f"    if {call} != {value} {{ return {status}; }}")
     return shared, "\n".join(checks)
