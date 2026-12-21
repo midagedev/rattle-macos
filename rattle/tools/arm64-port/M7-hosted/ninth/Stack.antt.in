@@ -32,16 +32,16 @@ pub relay : (m0 : Bytes) (x sp limit : ℕ) (r : ℕ → ℕ) →
     sp < 2 ^ 63 → 352 ≤ sp → sp % 16 ≡ 0 → limit ≤ sp - 352 → x < 256 ^ 8 →
     let b = sp - 352 in
     let m1 = store 8 m0 (b + (336 - back W8)) x in
-    let m2 = store 8 m1 (b + (208 + scaled W20)) 7 in
-    let m3 = store 8 m2 (b + (208 + scaled W22)) 8 in
+    let m2 = store 8 m1 (b + (208 + scaled W20)) (literal W19) in
+    let m3 = store 8 m2 (b + (208 + scaled W22)) (literal W21) in
     let outgoing = load 8 m3 (b + (336 - back W23)) in
     let m4 = store 8 m3 (b + (208 + scaled W24)) outgoing in
-    let m5 = store 8 m4 (b + (48 + scaled W33)) (r 0) in
-    let m6 = store 8 m5 (b + (48 + scaled W34)) (r 1) in
-    let m7 = store 8 m6 (b + (48 + scaled W35)) (r 2) in
-    let m8 = store 8 m7 (b + (48 + scaled W36)) (r 3) in
-    let m9 = store 8 m8 (b + (48 + scaled W37)) (r 4) in
-    let m10 = store 8 m9 (b + (48 + scaled W38)) (r 5) in
+    let m5 = store 8 m4 (b + (48 + scaled W33)) (literal W13) in
+    let m6 = store 8 m5 (b + (48 + scaled W34)) (literal W14) in
+    let m7 = store 8 m6 (b + (48 + scaled W35)) (literal W15) in
+    let m8 = store 8 m7 (b + (48 + scaled W36)) (literal W16) in
+    let m9 = store 8 m8 (b + (48 + scaled W37)) (literal W17) in
+    let m10 = store 8 m9 (b + (48 + scaled W38)) (literal W18) in
     let m11 = store 8 m10 (b + (48 + scaled W39)) (r 6) in
     let m12 = store 8 m11 (b + (48 + scaled W40)) (r 7) in
     let m13 = store 8 m12 (b + (48 + scaled W41)) (r 8) in
@@ -62,21 +62,29 @@ pub relay : (m0 : Bytes) (x sp limit : ℕ) (r : ℕ → ℕ) →
     let m26 = store 8 m25 (b + scaled W81) foreign in
     let returned = load 8 m26 (b + scaled W82) in
     let m27 = store 8 m26 (b + (336 - back W26)) returned in
+    (load 8 m25 (b + (208 - back W71)) ≡ 1) ×
+    (load 8 m25 (b + (208 - back W72)) ≡ 2) ×
+    (load 8 m25 (b + (208 - back W73)) ≡ 3) ×
+    (load 8 m25 (b + (208 - back W74)) ≡ 4) ×
+    (load 8 m25 (b + (208 - back W75)) ≡ 5) ×
+    (load 8 m25 (b + (208 - back W76)) ≡ 6) ×
+    (load 8 m25 (b + (208 + scaled W77)) ≡ 7) ×
+    (load 8 m25 (b + (208 + scaled W78)) ≡ 8) ×
     (outgoing ≡ x) × (arriving ≡ x) × (foreign ≡ x) × (returned ≡ x) ×
     (load 8 m27 (b + (336 - back W28)) ≡ x)
 relay m0 x sp limit r fits room aligned ok bits =
     let b = sp - 352 in
     let m1 = store 8 m0 (b + (336 - back W8)) x in
-    let m2 = store 8 m1 (b + (208 + scaled W20)) 7 in
-    let m3 = store 8 m2 (b + (208 + scaled W22)) 8 in
+    let m2 = store 8 m1 (b + (208 + scaled W20)) (literal W19) in
+    let m3 = store 8 m2 (b + (208 + scaled W22)) (literal W21) in
     let outgoing = load 8 m3 (b + (336 - back W23)) in
     let m4 = store 8 m3 (b + (208 + scaled W24)) outgoing in
-    let m5 = store 8 m4 (b + (48 + scaled W33)) (r 0) in
-    let m6 = store 8 m5 (b + (48 + scaled W34)) (r 1) in
-    let m7 = store 8 m6 (b + (48 + scaled W35)) (r 2) in
-    let m8 = store 8 m7 (b + (48 + scaled W36)) (r 3) in
-    let m9 = store 8 m8 (b + (48 + scaled W37)) (r 4) in
-    let m10 = store 8 m9 (b + (48 + scaled W38)) (r 5) in
+    let m5 = store 8 m4 (b + (48 + scaled W33)) (literal W13) in
+    let m6 = store 8 m5 (b + (48 + scaled W34)) (literal W14) in
+    let m7 = store 8 m6 (b + (48 + scaled W35)) (literal W15) in
+    let m8 = store 8 m7 (b + (48 + scaled W36)) (literal W16) in
+    let m9 = store 8 m8 (b + (48 + scaled W37)) (literal W17) in
+    let m10 = store 8 m9 (b + (48 + scaled W38)) (literal W18) in
     let m11 = store 8 m10 (b + (48 + scaled W39)) (r 6) in
     let m12 = store 8 m11 (b + (48 + scaled W40)) (r 7) in
     let m13 = store 8 m12 (b + (48 + scaled W41)) (r 8) in
@@ -98,8 +106,8 @@ relay m0 x sp limit r fits room aligned ok bits =
     let returned = load 8 m26 (b + scaled W82) in
     let m27 = store 8 m26 (b + (336 - back W26)) returned in
     let sent : outgoing ≡ x =
-        load_after 8 8 m2 (b + (208 + scaled W22)) 8 (b + 312) omega ∙
-        load_after 8 8 m1 (b + (208 + scaled W20)) 7 (b + 312) omega ∙
+        load_after 8 8 m2 (b + (208 + scaled W22)) (literal W21) (b + 312) omega ∙
+        load_after 8 8 m1 (b + (208 + scaled W20)) (literal W19) (b + 312) omega ∙
         roundtrip 8 m0 (b + 312) x bits in
     let valid : outgoing < 256 ^ 8 = rw sent bits in
     let arrived : arriving ≡ x =
@@ -117,16 +125,17 @@ relay m0 x sp limit r fits room aligned ok bits =
         load_after 8 8 m12 (b + (48 + scaled W41)) (r 8) (b + 224) omega ∙
         load_after 8 8 m11 (b + (48 + scaled W40)) (r 7) (b + 224) omega ∙
         load_after 8 8 m10 (b + (48 + scaled W39)) (r 6) (b + 224) omega ∙
-        load_after 8 8 m9 (b + (48 + scaled W38)) (r 5) (b + 224) omega ∙
-        load_after 8 8 m8 (b + (48 + scaled W37)) (r 4) (b + 224) omega ∙
-        load_after 8 8 m7 (b + (48 + scaled W36)) (r 3) (b + 224) omega ∙
-        load_after 8 8 m6 (b + (48 + scaled W35)) (r 2) (b + 224) omega ∙
-        load_after 8 8 m5 (b + (48 + scaled W34)) (r 1) (b + 224) omega ∙
-        load_after 8 8 m4 (b + (48 + scaled W33)) (r 0) (b + 224) omega ∙
+        load_after 8 8 m9 (b + (48 + scaled W38)) (literal W18) (b + 224) omega ∙
+        load_after 8 8 m8 (b + (48 + scaled W37)) (literal W17) (b + 224) omega ∙
+        load_after 8 8 m7 (b + (48 + scaled W36)) (literal W16) (b + 224) omega ∙
+        load_after 8 8 m6 (b + (48 + scaled W35)) (literal W15) (b + 224) omega ∙
+        load_after 8 8 m5 (b + (48 + scaled W34)) (literal W14) (b + 224) omega ∙
+        load_after 8 8 m4 (b + (48 + scaled W33)) (literal W13) (b + 224) omega ∙
         roundtrip 8 m3 (b + 224) outgoing valid ∙ sent in
     let atC : foreign ≡ x =
         roundtrip 8 m24 (b + 0) arriving (rw arrived bits) ∙ arrived in
     let answer6 : returned ≡ x =
         roundtrip 8 m25 (b + 16) foreign (rw atC bits) ∙ atC in
-    (sent, arrived, atC, answer6,
+    (REGISTER_PROOFS,
+     sent, arrived, atC, answer6,
      roundtrip 8 m26 (b + 304) returned (rw answer6 bits) ∙ answer6)

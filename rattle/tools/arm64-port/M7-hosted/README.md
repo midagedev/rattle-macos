@@ -59,7 +59,7 @@ interference, general C callees, other signatures, callbacks, the caller's
 path to the adapter and the loader. It does not establish whole-program ABI
 correctness.
 
-## Ninth argument on the C stack
+## Nine arguments across registers and the C stack
 
 ```sh
 ANTT=/path/to/antt python3 -B ninth.py --compiler /path/to/rattle-aarch64-macos
@@ -68,7 +68,10 @@ ANTT=/path/to/antt python3 -B ninth.py --compiler /path/to/rattle-aarch64-macos
 [The helper](ninth/helper.rt) calls a C leaf with eight distinct constants
 and one variable u64. The executable checks 42 and the maximum u64. A second
 build deliberately returns the eighth argument and must fail the application
-check. Use `--retained /path/to/ninth` for the proof alone.
+check. A separate C variant verifies all eight leading values before
+returning the ninth. This runtime control accepts the original call and
+rejects swaps 1↔2, 6↔7 and 7↔8. Use `--retained /path/to/ninth` for the
+proof alone with the original two-instruction C leaf.
 
 AnTT checks 32 helper words, 56 adapter words and the two linked C words,
 including both BL destinations and all three overflow branches. The
@@ -77,14 +80,22 @@ including both BL destinations and all three overflow branches. The
 It derives the two aligned call sites and successful stack checks. The
 byte proof starts just after the helper saves its frame pair. For any u64
 input it follows 27 stores in order, allowing arbitrary values in the
-adapter saves. It checks the helper's local spill, the ninth argument at
+adapter saves unrelated to the first six arguments. It checks the helper's local spill, the ninth argument at
 Rattle outgoing SP+16, its relocation to C SP+0, the C load, the result
 slot at C SP+16 and the final X6 reload by the helper. The argument and
 result slots at offset 16 belong to different frames.
 
+The same theorem reads the MOVZ immediate fields for arguments 1–8.
+The first six reach the adapter in X0–X5. The next two arrive at Rattle
+outgoing SP+0 and SP+8. It proves the eight C argument reloads from the
+same byte memory hold 1 through 8 in X0–X7 at the call. The positions and
+destinations of those instructions are guarded by the exact linked words.
+The proof specializes to these eight constants and an arbitrary ninth u64.
+
 Seven negative proofs cover the caller slot, adapter source and destination,
 C load, result reload, register choice and insufficient stack space. The
-five memory mutations bypass the exact instruction guards. This proof
-covers the ninth word and its return value. It leaves the values of the
-other eight C arguments and full control-flow execution outside the claim.
+five memory mutations bypass the exact instruction guards. Another 28
+negative proofs swap every pair of MOVZ immediates while keeping their
+destination registers and bypassing the word guards. Full control-flow
+execution and the separate C runtime control are outside the proof.
 The shared extraction and instruction-model assumptions above still apply.

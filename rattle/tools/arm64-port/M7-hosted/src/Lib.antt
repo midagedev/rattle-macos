@@ -71,3 +71,7 @@ Adjust word op dest src delta = (word / 4194304 ≡ op) × (rt word ≡ dest) ×
 
 abbrev pub Exact : ℕ → ℕ → Type 0
 Exact word expected = word ≡ expected
+
+-- The caller uses unshifted MOVZ instructions.
+abbrev pub literal : ℕ → ℕ
+literal word = word / 32 % 65536

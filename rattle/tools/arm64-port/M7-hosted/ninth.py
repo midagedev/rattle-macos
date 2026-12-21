@@ -2,7 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check the hosted ninth u64 argument from helper::read through Apple's C ABI."""
 import argparse
+from itertools import combinations
 import json
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,6 +29,28 @@ f85780e1 f85800e2 f85880e3 f85900e4 f85980e5 f94000e6 f94004e7 leaf
 9102c3a7 f9000be0 f9400be6 f85f80f3 910003bf a8c17bfd 910283ff d65f03c0
 f94003e0 d65f03c0
 """.split()
+
+
+def register_proofs():
+    # Build proof terms from the store sequence in the statement. The kernel
+    # checks the terms against independent C reload offsets in that statement.
+    writes = re.findall(r"let m(\d+) = store 8 m\d+ (.*?) in", TEMPLATE.split("relay m0")[0])
+    slots = [312, 208, 216, 224, *range(64, 128, 8), 192, 200,
+             *range(128, 192, 8), 32, 40, 0]
+    proofs = []
+    for reg, slot in enumerate([64, 72, 80, 88, 96, 104, 208, 216]):
+        steps = []
+        for i in range(24, -1, -1):
+            index, args = writes[i]
+            if int(index) != i + 1:
+                raise ValueError("unexpected store order")
+            if slots[i] == slot:
+                steps.append(f"roundtrip 8 m{i} (b + {slot}) {reg+1} omega")
+                break
+            side = "load_before" if slot < slots[i] else "load_after"
+            steps.append(f"{side} 8 8 m{i} {args} (b + {slot}) omega")
+        proofs.append(" ∙\n     ".join(steps))
+    return TEMPLATE.replace("REGISTER_PROOFS", ",\n     ".join(proofs))
 
 
 def certificate(path):
@@ -55,7 +79,7 @@ def certificate(path):
         chunk = guards[i:i+8]
         source += f"pub words{i} : " + " × ".join(chunk) + "\n"
         source += f"words{i} = (" + ", ".join(["refl"]*len(chunk)) + ")\n\n"
-    return fill(source + TEMPLATE, raw), raw
+    return fill(source + register_proofs(), raw), raw
 
 
 def verify(path):
@@ -70,9 +94,10 @@ def verify(path):
         source, raw = certificate(path)
         check(root, base + "\n" + source)
 
-
         # Bypass the exact word guards to challenge the flow theorem itself.
         bad = {}
+        block = register_proofs().split("\npub relay :")[1]
+        block = "pub relay :" + block
         for label, index, mask in [
             ("caller", 24, 3 << 10),    # [sp+16] -> [sp+8]
             ("eighth", 69, 3 << 10),    # [x7+16] -> [x7+8]
@@ -82,8 +107,15 @@ def verify(path):
         ]:
             changed = raw.copy()
             changed[index] ^= mask
-            block = TEMPLATE[TEMPLATE.index("pub relay :"):]
             name = "bad-" + label
+            bad[name] = fill(block.replace("relay", name), changed)
+        # Exchange immediate fields only, preserving the MOVZ destinations.
+        for a, b in combinations([13, 14, 15, 16, 17, 18, 19, 21], 2):
+            changed = raw.copy()
+            delta = (raw[a] ^ raw[b]) & (65535 << 5)
+            changed[a] ^= delta
+            changed[b] ^= delta
+            name = f"bad-swap-{a}-{b}"
             bad[name] = fill(block.replace("relay", name), changed)
         nested = TEMPLATE[TEMPLATE.index("pub nested :"):].split("\n\n")[0]
         bad["bad-room"] = nested.replace("nested", "bad-room").replace("352 ≤ sp", "336 ≤ sp")
@@ -105,16 +137,31 @@ def build(compiler, work):
         obj = path.stem + ".o"
         run("cc", "-arch", "arm64", "-O2", "-c", path, "-o", obj)
         objects.extend(["--native-object", obj])
-    for name, flags, status in (("ninth", [], 42), ("eighth", ["-DWRONG_ARGUMENT"], 1)):
+    ordered = (FIX/"helper.rt").read_text()
+    for name, flags, status, swap in [
+        ("ninth", [], 42, None),
+        ("eighth", ["-DWRONG_ARGUMENT"], 1, None),
+        ("ordered", ["-DCHECK_ALL"], 42, None),
+        ("swap12", ["-DCHECK_ALL"], 1, (1, 2)),
+        ("swap67", ["-DCHECK_ALL"], 1, (6, 7)),
+        ("swap78", ["-DCHECK_ALL"], 1, (7, 8)),
+    ]:
+        source = ordered
+        if swap:
+            a, b = swap
+            source = ordered.replace(f"{a}, {b},", f"{b}, {a},")
+            if source == ordered:
+                raise ValueError("missing permutation")
+        (work/"helper.rt").write_text(source)
         run("cc", "-arch", "arm64", "-O2", *flags, "-c", FIX/"ninth.c", "-o", name+".o")
         run(compiler, "build", "--threads", "1", "--target", "aarch64-macos",
             "--crate-name", "app", "--output", name, "--whole-program", "-O3",
             "--unproved", "--executable", "--check-imports", *objects,
             "--native-object", name+".o", "--library-crates", "helper",
-            f"helper={FIX/'helper.rt'}", f"app={FIX/'app.rt'},helper")
+            "helper=helper.rt", f"app={FIX/'app.rt'},helper")
         run("codesign", "-v", name)
         run(work/name, status=status)
-        print(f"C returned argument {name}, executable status {status}")
+        print(f"{name}: executable status {status}")
     verify(work/"ninth")
 
 
