@@ -93,10 +93,20 @@ with tempfile.TemporaryDirectory() as tmp:
     lengths += [6, 6, 6, 7, 7, 7, 13, 6, 6]  # source u32
     lengths += [11, 13, 13, 17]  # minimum, gap64, maximum, gap32
     lengths += [20, 22, 14, 17]  # nested decisions and countdown loops
+    literals = [0, 7, 4095, 4096, 4097, 0xfff000, 0x1000000]
+    patterns = [(width, sub, left, n) for width in (32, 64) for sub in (False, True)
+                for left in (False, True) for n in literals]
+    immediate_words = []
+    for width, sub, left, n in patterns:
+        direct = not (sub and left) and n not in (4097, 0x1000000)
+        lengths.append(2 if direct else 3 + int(n >= 65536))
+        field = n if n < 4096 else 4096 + n // 4096
+        base = (0x91000000 if width == 64 else 0x11000000) | (int(sub) << 30)
+        immediate_words.append(base | (field << 10) if direct else None)
     names = [f"leaf{i}" for i in range(len(lengths))]
     declarations, calls = [], []
     for i, name in enumerate(names):
-        if i < 55 or i in (64, 65, 68, 70):
+        if i < 55 or i in (64, 65, 68, 70) or i >= 72:
             declarations.append(f"extern U {name}(U, U);")
             calls.append(name)
             continue
@@ -139,7 +149,22 @@ with tempfile.TemporaryDirectory() as tmp:
         at = offsets[names[i]]
         if tag != "words" or code[at:at + len(expected)] != expected:
             raise ValueError(f"unexpected leaf {i}")
-        if i >= 64:
+        if i >= 72:
+            first, = struct.unpack_from("<I", expected)
+            width, sub, left, _ = patterns[i - 72]
+            direct = immediate_words[i - 72]
+            if direct is not None and first != direct:
+                raise ValueError((patterns[i - 72], hex(first), hex(direct)))
+            if direct is None:
+                # Materialize in X16. Subtracting a register from a constant
+                # requires the opposite source fields, even for a tiny constant.
+                tail = 0x8B000000 if width == 64 else 0x0B000000
+                if sub:
+                    tail |= 1 << 30
+                tail |= (16 << 5) if left else (16 << 16)
+                if struct.unpack_from("<II", expected, len(expected)-8) != (tail, 0xD65F03C0):
+                    raise ValueError(f"bad fallback registers for {patterns[i - 72]}")
+        elif i >= 64:
             control(i, struct.unpack(f"<{length}I", expected))
         if 36 <= i < 46 and i % 2:
             op = ["Mul64", "Add32", "Shl64", "Sar32", "Xor64"][(i - 36) // 2]
@@ -155,11 +180,25 @@ with tempfile.TemporaryDirectory() as tmp:
     for exe in ("native", "self-linked"):
         subprocess.run(["codesign", "--verify", root / exe], check=True)
         subprocess.run([root / exe], input="".join(cases), text=True, timeout=30, check=True)
-        print(f"{exe} passed 72 Mach-O leaves, 7200 baseline comparisons")
+        print(f"{exe} passed {len(names)} Mach-O leaves, {len(cases)} baseline comparisons")
     mismatch = subprocess.run([mutant], input="".join(cases), text=True, timeout=30, capture_output=True)
     if mismatch.returncode != 1 or mismatch.stderr.strip() != (
             "leaf 46 (1,1) got 1 baseline 0 reference 0"):
         raise ValueError(f"unexpected source mutation verdict {mismatch}")
     print("Rejected source XOR to OR mutation and 28 Mid plus 4 source cases")
+    # Force the forbidden 7 - x -> x - 7 rewrite in the actual W leaf.
+    index = 72 + patterns.index((32, True, True, 7))
+    at = offsets[names[index]]
+    altered = bytearray(obj.read_bytes())
+    struct.pack_into("<I", section(altered), at + 4, 0x4B100000)
+    (root / "swapped.o").write_bytes(altered)
+    subprocess.run(["clang", "-arch", "arm64", "swapped.o", "oracle.o", "-o", "swapped"],
+                   cwd=root, check=True)
+    wrong = subprocess.run([root / "swapped"], input="".join(cases), text=True,
+                           capture_output=True, timeout=30)
+    if wrong.returncode != 1 or wrong.stderr.strip() != (
+            f"leaf {index} (0,7) got 4294967289 baseline 7 reference 7"):
+        raise ValueError(f"unexpected swapped subtraction verdict {wrong}")
+    print("Rejected swapped operands for 7 - x")
     if path := os.environ.get("M6_O3_OBJECT"):
         shutil.copyfile(obj, path)

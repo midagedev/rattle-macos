@@ -30,6 +30,24 @@ fn fold(inst: Inst) -> Inst {
     }
 }
 
+// Index a single Mid node by width, operation and literal position.
+// Only ADD commutes. Keep the literal separate so each hit checks the
+// actual ARM64 field and uses the current register allocation.
+fn immediate(op: BinOp, width: machine::Size, left: bool, bits: u64, d: u32, n: u32) -> Option<u32> {
+    let wide = match width { machine::Size::S32 => 0u32, machine::Size::S64 => 4 };
+    let kind = match op { BinOp::Add => 0u32, BinOp::Sub => 2, _ => return None };
+    let key = wide | kind | if left { 1 } else { 0 };
+    let (size, operation) = match key {
+        0 | 1 => (Size::W, Arith::Add),
+        2 => (Size::W, Arith::Sub),
+        4 | 5 => (Size::X, Arith::Add),
+        6 => (Size::X, Arith::Sub),
+        _ => return None,
+    };
+    let field = arm64_encode::imm::arith(bits)?;
+    Some(data::arith_imm(size, operation, d, n, field))
+}
+
 fn select(op: BinOp, s: machine::Size, d: u32, n: u32, m: u32) -> Option<u32> {
     let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
     Some(match op {
@@ -113,18 +131,23 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
         match row {
             Inst::Bin { op, s, lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b }, .. } =>
                 words.push(select(op, s, d, home(a, homes)?, home(b, homes)?)?),
-            Inst::Bin { op: BinOp::Sub, s, lhs: Operand::Reg { reg: a },
-                rhs: Operand::Imm { bits: 1 }, .. } => {
-                let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
-                words.push(data::arith_imm(size, Arith::Sub, d, home(a, homes)?, 1));
-            }
             Inst::Bin { op, s, lhs: Operand::Reg { reg: a }, rhs: Operand::Imm { bits }, .. } => {
-                constant(words, 16, bits);
-                words.push(select(op, s, d, home(a, homes)?, 16)?);
+                let n = home(a, homes)?;
+                if let Some(word) = immediate(op, s, false, bits, d, n) {
+                    words.push(word);
+                } else {
+                    constant(words, 16, bits);
+                    words.push(select(op, s, d, n, 16)?);
+                }
             }
             Inst::Bin { op, s, lhs: Operand::Imm { bits }, rhs: Operand::Reg { reg: b }, .. } => {
-                constant(words, 16, bits);
-                words.push(select(op, s, d, 16, home(b, homes)?)?);
+                let n = home(b, homes)?;
+                if let Some(word) = immediate(op, s, true, bits, d, n) {
+                    words.push(word);
+                } else {
+                    constant(words, 16, bits);
+                    words.push(select(op, s, d, 16, n)?);
+                }
             }
             Inst::Un { op, s, src, .. } => {
                 let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };

@@ -89,17 +89,33 @@ harness reuses one zero-initialized function as in the optimizer worker.
 exported C name. The compiler's [Mach-O linker](../../../compiler/backend/link/src/lib.rt)
 writes the relocatable object. Its required `Runtime::Start` supplies
 `_main` and tail-branches to the C caller through a `Branch26` relocation.
-The checker verifies the relocation and compares the bytes at all 72
+The checker verifies the relocation and compares the bytes at all 128
 exported leaf symbols with the selector's output.
 
 Clang compiles the C caller. The same two objects go through both the
 system linker and Rattle's own executable writer. The checker verifies
 each code signature and runs both binaries. For each executable the C
-caller runs 72 leaves on 100 input pairs each, checking both
+caller runs 128 leaves on 100 input pairs each, checking both
 the baseline and emitted results against independent unsigned C arithmetic.
 Chained leaves subtract the original second argument at full width after the
 first operation. Twenty-eight Mid refusal tests cover malformed runs,
 unsupported block shapes, register classes and operand errors.
+
+## ARM64 immediate selection
+
+Leaves 72 through 127 exercise a local lookup on typed Mid nodes. The
+three-bit key records W or X width, add or subtract, and the literal side.
+The hit supplies an instruction form. The encoder still checks the actual
+literal and the selector resolves the register homes for this operation.
+Only addition allows a literal on either side. Expressions with a left
+literal and subtraction retain their original operand order via X16.
+
+The 56 cases include zero, 7, 4095, 4096, 4097, the largest shifted field
+and the first value beyond it. Thirty cases use a single arithmetic
+instruction before RET. The remaining 26 use the register form. The test
+checks the immediate encoding or the fallback register fields and reverses
+the operands of one subtraction in a disposable object. Both linkers run
+the original cases against the baseline and an independent C implementation.
 
 ## Constant folding
 

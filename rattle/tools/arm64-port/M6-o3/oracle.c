@@ -6,6 +6,11 @@ typedef unsigned long long U;
 
 // Pairs of direct and chained leaves, W first then X, in main.rt order.
 static U reference(unsigned i, U x, U y) {
+    if (i >= 72) {
+        unsigned shape = (i - 72) / 7;
+        U result = !(shape & 2) ? x + y : (shape & 1) ? y - x : x - y;
+        return shape < 4 ? (uint32_t)result : result;
+    }
     if (i == 68 || i == 69) return x <= y ? x : x ^ y;
     if (i == 70 || i == 71) {
         // Closed form of 1 XOR ... XOR y, independent of the emitted loop.
@@ -62,7 +67,10 @@ int run_checks(void) {
         if (scanf("%u%llu%llu%llu", &i, &x, &y, &baseline) != 4 || i != n / 100u) return 2;
         if ((i == 66 || i == 67 || i == 69 || i == 71) &&
             (x > UINT32_MAX || y > UINT32_MAX)) return 2;
-        if (i >= 70) {
+        if (i >= 72) {
+            const U literal[] = {0, 7, 4095, 4096, 4097, 0xfff000, 0x1000000};
+            if (y != literal[(i - 72) % 7]) return 2;
+        } else if (i >= 70) {
             if (y > 63) return 2;
             trips |= y == 0 ? 1 : y == 1 ? 2 : y == 63 ? 4 : 8;
             if (n % 100 == 99) {
