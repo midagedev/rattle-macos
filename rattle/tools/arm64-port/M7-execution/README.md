@@ -22,6 +22,8 @@ Tests substitute an adjacent fetch proof at both entry and the guard.
 [Envelope.antt](Envelope.antt) reads the first eight units of the verdict
 from a contiguous byte prefix. It follows the encoded name and body lengths
 through five function units and two declaration units to the eighth unit.
+It checks the four-byte limits field against the fixture value 128 and
+requires eight distinct IDs, including the two intervening declarations.
 It checks that the entry ID names `app::main` and that the call operand
 names the ID of `mylib::next`. Both extracted bodies must equal those
 matched against the compiler replay. The `verdict-to-return` theorem
@@ -29,7 +31,7 @@ connects evaluation of these bytes to X6 after 30 mapped instructions.
 
 This recognizer is specific to this fixture's unit ordering, short names
 and one-item units. Python still checks the full envelope, checksums,
-uniqueness of IDs, all other items and correspondence with compiler inputs.
+uniqueness of IDs across the entire verdict, all other items and correspondence with compiler inputs.
 It supplies the prefix and executable bytes to AnTT. The proof assumes that
 these belong to the same build and that the verifier accepted the verdict.
 
@@ -99,3 +101,21 @@ their incoming values. This describes final memory in the word model.
 
 One negative test moves both parent spill accesses from FP−24 to FP−32.
 The result and restored registers agree, but the final word map differs.
+
+### Frame bounds for variable stack and image addresses
+
+For every input word map and queried word address, the linked execution
+preserves the original value outside the following half-open intervals.
+Here `S` is the entry stack pointer. These bounds cover final word values
+under the same accessibility assumptions as the execution proof.
+
+| Path | Possible changes | Lowest written word |
+| --- | --- | --- |
+| First guard traps | [S − 16, S) | Saved parent FP |
+| Second guard traps | [S − 112, S) | Saved child FP |
+| Normal return | [S − 144, S) | Child result spill |
+
+The upper bound protects the caller's existing stack on all three paths.
+The lower bound includes the save before each guard, even when that guard
+fails. Negative tests include the saved LR at S − 8 in the protected region
+or move the lower boundary onto the lowest written word.

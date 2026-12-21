@@ -200,3 +200,55 @@ linked-mir z s k f l a b g m space low fits =
     subst⁻¹ (λ (t : Cpu). evaluate (argument caller) (increment callee) ≡ some (int u8 (pos t.acc)))
         (linked-return z s k f l a b g m space low fits)
         (decoded-add caller callee 41 1 0xB10004C6 refl refl omega encoding)
+
+-- Word addresses are relative to entry SP. No caller word at or above
+-- entry SP changes, even when the callee fails its stack check.
+pub caller-frame : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s → s ≤ x →
+    (run-at z k (entry-at z s f l a b g m) (take 30 child)).mem x ≡ m x
+caller-frame z s k f l a b x g m space low fits above =
+    ap (λ (t : Cpu). t.mem x) (linked-return z s k f l a b g m space low fits) ∙
+    (let h : final-map z s f l m x ≡ m x = grind in h)
+
+pub inner-frame : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 →
+    s ≤ x → k + 96 ≤ s →
+    s < k + 208 →
+    (run-at z k (entry-at z s f l a b g m) (take 15 child)).mem x ≡ m x
+inner-frame z s k f l a b x g m space room low above fits short =
+    ap (λ (t : Cpu). t.mem x) (inner-trap z s k f l a b g m space room low fits short) ∙
+    (let h : inner z s f l m x ≡ m x = grind in h)
+
+pub outer-frame : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 →
+    s ≤ x → k ≤ s →
+    s < k + 96 →
+    (run-at z k (entry-at z s f l a b g m) (take 7 child)).mem x ≡ m x
+outer-frame z s k f l a b x g m space room low above top short =
+    ap (λ (t : Cpu). t.mem x) (outer-trap z s k f l a b g m space room low top short) ∙
+    (let h : outer s f l m x ≡ m x = grind in h)
+
+pub caller-below : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s → x + 144 < s →
+    (run-at z k (entry-at z s f l a b g m) (take 30 child)).mem x ≡ m x
+caller-below z s k f l a b x g m space low fits below =
+    ap (λ (t : Cpu). t.mem x) (linked-return z s k f l a b g m space low fits) ∙
+    (let h : final-map z s f l m x ≡ m x = grind in h)
+
+pub inner-below : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 →
+    x + 112 < s → k + 96 ≤ s →
+    s < k + 208 →
+    (run-at z k (entry-at z s f l a b g m) (take 15 child)).mem x ≡ m x
+inner-below z s k f l a b x g m space room low below fits short =
+    ap (λ (t : Cpu). t.mem x) (inner-trap z s k f l a b g m space room low fits short) ∙
+    (let h : inner z s f l m x ≡ m x = grind in h)
+
+pub outer-below : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 →
+    x + 16 < s → k ≤ s →
+    s < k + 96 →
+    (run-at z k (entry-at z s f l a b g m) (take 7 child)).mem x ≡ m x
+outer-below z s k f l a b x g m space room low below top short =
+    ap (λ (t : Cpu). t.mem x) (outer-trap z s k f l a b g m space room low top short) ∙
+    (let h : outer s f l m x ≡ m x = grind in h)

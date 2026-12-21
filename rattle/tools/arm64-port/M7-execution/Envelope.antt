@@ -36,11 +36,36 @@ eighth-unit blob =
     let c = skip-function (skip-function b) in
     skip-declaration (skip-declaration c)
 
+-- An intervening declaration with the callee's ID would make the call
+-- ambiguous even when the two selected bodies still match the replay.
+abbrev pub absent-id : ℕ → List ℕ → Bool
+absent-id x [] = true
+absent-id x (y ∷ ys) = cond (eqb x y) false (absent-id x ys)
+
+abbrev pub distinct-ids : List ℕ → Bool
+distinct-ids [] = true
+distinct-ids (x ∷ xs) = absent-id x xs && distinct-ids xs
+
+abbrev pub prefix-ids : List ℕ → List ℕ
+prefix-ids blob =
+    let a = first-unit blob in
+    let b = skip-function a in
+    let c = skip-function b in
+    let d = skip-function c in
+    let e = skip-function d in
+    let f = skip-function e in
+    let g = skip-declaration f in
+    let h = skip-declaration g in
+    [ read_le w64 a 1, read_le w64 b 1, read_le w64 c 1, read_le w64 d 1,
+      read_le w64 e 1, read_le w64 f 2, read_le w64 g 2, read_le w64 h 1 ]
+
 abbrev pub linked-items : List ℕ → Bool
 linked-items blob =
     let x = drop 1 (first-unit blob) in
     let y = drop 1 (eighth-unit blob) in
+    eqb (read_le w32 blob 0) 128 &&
     eqb (read_le w8 blob 12) 15 &&
+    distinct-ids (prefix-ids blob) &&
     same (take 8 (drop 4 blob)) (take 8 x) &&
     same (take (name-size x) (drop 9 x)) [ 97, 112, 112, 58, 58, 109, 97, 105, 110 ] &&
     eqb (get_or (eighth-unit blob) 0 256) 1 &&

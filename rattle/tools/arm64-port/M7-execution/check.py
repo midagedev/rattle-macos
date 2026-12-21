@@ -33,7 +33,9 @@ reader.take(12)
 if reader.count() != 15:
     raise ValueError("review verdict unit count")
 prefix_items = {}
+unit_offsets = []
 for _ in range(8):
+    unit_offsets.append(reader.pos)
     reader.unit(prefix_items)
 end = reader.pos
 image = {"caller": caller, "callee": callee, "envelope": verdict[:end]}
@@ -77,8 +79,15 @@ with tempfile.TemporaryDirectory() as temp:
     (src/"Lib.antt").write_text(payload + inputs + machine)
     cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", src]
     subprocess.run(cmd, check=True, timeout=180)
+    # Copy the eighth function ID over the first declaration's ID. Both
+    # selected bodies and the direct call operand are left intact.
+    duplicate = bytearray(image["envelope"])
+    decl, func = unit_offsets[5] + 2, unit_offsets[7] + 1
+    duplicate[decl:decl+8] = duplicate[func:func+8]
     # Keep the MIR and machine model fixed when corrupting a linked word.
     for name, field, offset, bit, theorem in [
+        ("duplicate callee ID", "envelope", decl, None, "entry-matches"),
+        ("change the verdict limits", "envelope", 0, 1, "entry-matches"),
         ("change the entry point", "envelope", 4, 1, "entry-matches"),
         ("change the caller length", "envelope", 32, 1, "entry-matches"),
         ("change the call target", "envelope", 66, 1, "entry-matches"),
@@ -96,7 +105,9 @@ with tempfile.TemporaryDirectory() as temp:
     ]:
         original = image[field]
         altered = bytearray(original)
-        if bit is None:
+        if field == "envelope" and bit is None:
+            altered = duplicate
+        elif bit is None:
             # Reuse the child's STUR/LDUR pair at -32. The result is still 42.
             altered[offset:offset+8] = image["child"][48:56]
         elif bit:
@@ -135,6 +146,25 @@ with tempfile.TemporaryDirectory() as temp:
         if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
             raise ValueError(f"{theorem}: {bad.stdout[:600]}")
         print("Rejected wrong address in", theorem, flush=True)
+    # The saved LR at SP - 8 may differ from the initial word on all three paths.
+    for theorem, before, after in [
+        ("caller-frame", "s ≤ x →", "s - 8 ≤ x →"),
+        ("inner-frame", "s ≤ x →", "s - 8 ≤ x →"),
+        ("outer-frame", "s ≤ x →", "s - 8 ≤ x →"),
+        ("caller-below", "x + 144 < s", "x + 144 ≤ s"),
+        ("inner-below", "x + 112 < s", "x + 112 ≤ s"),
+        ("outer-below", "x + 16 < s", "x + 16 ≤ s"),
+    ]:
+        start = machine.index("pub " + theorem + " :")
+        prefix, spec = machine[:start], machine[start:]
+        altered = spec.replace(before, after, 1)
+        if altered == spec:
+            raise ValueError(theorem)
+        (src/"Lib.antt").write_text(payload + inputs + prefix + altered)
+        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
+            raise ValueError(f"{theorem}: {bad.stdout[:600]}")
+        print("Rejected saved word as untouched in", theorem, flush=True)
     # Crossing a guard by one byte must invalidate the corresponding proof.
     for theorem, before, after in [
         ("linked-return", "k + 208 ≤ s →\n    run-at", "k + 207 ≤ s →\n    run-at"),
