@@ -2681,3 +2681,131 @@ pub worker_limits : (fp size limit : ℕ) → FrameInput fp size →
 worker_limits fp size limit (aligned, fits, enough) signed low =
     (omega, omega, omega, omega, omega, omega,
      omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+-- Specialized type-recipe projection. Scalar operands 3, 7, 11 and 15
+-- name (), bool, raw_pointer and non_null respectively. A sentinel larger
+-- than any supported field catches accidental use of an unknown operand.
+abbrev pub operand_size : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+operand_size a b x y op =
+    cond (eqb op 0) a (cond (eqb op 4) b
+    (cond (eqb op 2) x (cond (eqb op 6) y
+    (cond (eqb op 3) 0 (cond (eqb op 7) 1
+    (cond (eqb op 11) 8 (cond (eqb op 15) 8 1024)))))))
+
+-- Each pair here starts on an 8-byte boundary. The first field is
+-- pointer-aligned and the second has alignment one or eight.
+abbrev pub pair_width : List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+pair_width units a b x y =
+    let width_of = operand_size a b x y in
+    let left = width_of (word_at units 12) in
+    let right = width_of (word_at units 14) in
+    ((left + right + 7) / 8) * 8
+
+abbrev pub type_pair : List ℕ → ℕ → ℕ → ℕ → Type 0
+type_pair units nargs first second =
+    units ≡ [ 3, nargs, 7, 19, 1, 2, 0, 0, 0, 0, 15, 19, first, 19, second, 0, 2, 0, 1 ]
+
+-- The declared field order is checked by type_pair. The one-word
+-- non-null Arc supplies the null niche for Option<Arc<...>>.
+abbrev pub recipe_sizes : List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ →
+    List ℕ → List ℕ → List ℕ → List ℕ
+recipe_sizes captures arguments closure arc claim child task job runner =
+    let scalar = operand_size 1024 1024 1024 1024 in
+    let f = pair_width closure (scalar (word_at captures 0)) (scalar (word_at captures 1)) 1024 1024 in
+    let app = operand_size 1024 1024 f 1024 in
+    let arg0 = app (word_at arguments 0) in
+    let arg1 = app (word_at arguments 1) in
+    let arg2 = app (word_at arguments 2) in
+    let option = cond (eqb (word_at arc 12) 15) 8 1024 in
+    let c = pair_width claim arg2 1024 1024 option in
+    let h = pair_width child arg0 1024 1024 1024 in
+    let from_run = operand_size arg0 arg1 1024 1024 in
+    let work = from_run (word_at runner 14) in
+    let t = pair_width task work arg2 c 1024 in
+    let j = pair_width job arg0 arg1 t h in
+    [ j, t, work, arg0, 0, t, 0, work ]
+
+abbrev pub table_view : Bytes → ℕ → List ℕ
+table_view m fp =
+    let root = load 8 m (fp - 8) in
+    let j = load 8 m (root - 24) in
+    let t = load 8 m (root - 16) in
+    let f = load 8 m (root + 32) in
+    let u = load 8 m (root + 24) in
+    [ load 8 m (j - 8), load 8 m (t - 8), load 8 m (f - 8), load 8 m (u - 8),
+      load 8 m (j - 48), load 8 m (j - 56), load 8 m (t - 48), load 8 m (t - 56) ]
+
+abbrev pub TableDomain : Bytes → ℕ → ℕ → Type 0
+TableDomain m fp size =
+    let root = load 8 m (fp - 8) in
+    let j = load 8 m (root - 24) in
+    let t = load 8 m (root - 16) in
+    let f = load 8 m (root + 32) in
+    (24 ≤ root) × (root + 40 ≤ final_sp fp size)
+    × (56 ≤ j) × (j ≤ final_sp fp size) × (56 ≤ t) × (t ≤ final_sp fp size)
+    × (8 ≤ f) × (f ≤ final_sp fp size)
+
+pub external_domain : (m : Bytes) (fp size : ℕ) →
+    TableDomain m fp size → ExternalTables m fp size
+external_domain m fp size domain = (omega (domain.1), domain.5, domain.3)
+
+pub low_load : (k : ℕ) (m out : Bytes) (s d n a : ℕ) →
+    Moved m out s d n → a + k ≤ d → load k out a ≡ load k m a
+unfolding load
+low_load zero m out s d n a moved safe = refl
+low_load (suc k) m out s d n a moved safe =
+    rw (moved.1 a omega, low_load k m out s d n (a + 1) moved omega) refl
+
+pub keep_tables : (m mid last : Bytes) (fp size s lo hi : ℕ) →
+    FrameInput fp size → TableDomain m fp size →
+    Moved m mid s (job_sp fp) 48 → Moved mid last (job_sp fp) (task_sp fp) 32 →
+    table_view m fp ≡ [ 48, 32, 16, 0, 0, 32, 0, 16 ] →
+    (tail_offset last fp ≡ 32) × WorkLayout (tail_store last fp lo hi) fp
+keep_tables m mid last fp size s lo hi (aligned, fits, enough)
+    (ra, rb, ja, jb, ta, tb, fa, fb) first second view =
+    let root = load 8 m (fp - 8) in
+    let j = load 8 m (root - 24) in
+    let t = load 8 m (root - 16) in
+    let f = load 8 m (root + 32) in
+    let a = store 8 last (fp - 48) lo in
+    let saved = tail_store last fp lo hi in
+    let before_tail : (x : ℕ) → x + 8 ≤ final_sp fp size → load 8 last x ≡ load 8 m x =
+        λ x bound. low_load 8 mid last (job_sp fp) (task_sp fp) 32 x second omega ∙
+            low_load 8 m mid s (job_sp fp) 48 x first omega in
+    let after_tail : (x : ℕ) → x + 8 ≤ final_sp fp size → load 8 saved x ≡ load 8 m x =
+        λ x bound. load_before 8 8 a (fp - 40) hi x omega ∙
+            load_before 8 8 last (fp - 48) lo x omega ∙ before_tail x bound in
+    let prev = high_load 8 mid last (job_sp fp) (task_sp fp) 32 (fp - 8) second omega ∙
+            high_load 8 m mid s (job_sp fp) 48 (fp - 8) first omega in
+    let now = load_after 8 8 a (fp - 40) hi (fp - 8) omega ∙
+        load_after 8 8 last (fp - 48) lo (fp - 8) omega ∙ prev in
+    (rw (prev, before_tail (root - 24) omega)
+        (before_tail (j - 56) omega ∙ ap (λ xs. word_at xs 5) view),
+     (rw (now, after_tail (root + 32) omega)
+        (after_tail (f - 8) omega ∙ ap (λ xs. word_at xs 2) view),
+      rw (now, after_tail (root - 16) omega)
+        (after_tail (t - 48) omega ∙ ap (λ xs. word_at xs 6) view)))
+
+-- End-to-end frame condition across deallocation. No heap Job bytes
+-- need be preserved, only the three reads used by the Final size path.
+abbrev pub FinalTableStable : Bytes → Bytes → ℕ → Type 0
+FinalTableStable m post fp =
+    let root = load 8 m (fp - 8) in
+    let f = load 8 m (root + 32) in
+    (load 8 post (fp - 8) ≡ root)
+    × (load 8 post (root + 32) ≡ f)
+    × (load 8 post (f - 8) ≡ load 8 m (f - 8))
+
+pub final_table_size : (m post : Bytes) (fp size : ℕ) →
+    FrameInput fp size → TableDomain m fp size → FinalTableStable m post fp →
+    table_view m fp ≡ [ 48, 32, 16, 0, 0, 32, 0, 16 ] →
+    let saved = resumed_ram post fp in
+    load 8 saved (load 8 saved (load 8 saved (fp - 8) + 32) - 8) ≡ 16
+final_table_size m post fp size (aligned, fits, enough) domain stable view =
+    let root = load 8 m (fp - 8) in
+    let f = load 8 m (root + 32) in
+    let hi = load 8 post (fp - 40) in
+    let a = load_after 8 8 post (fp - 104) hi (fp - 8) omega ∙ stable.0 in
+    let b = load_before 8 8 post (fp - 104) hi (root + 32) (omega (domain.1, enough)) ∙ stable.1 in
+    let c = load_before 8 8 post (fp - 104) hi (f - 8) (omega (domain.6, domain.7, enough)) ∙ stable.2 in
+    rw (a, b, c) (ap (λ xs. word_at xs 2) view)

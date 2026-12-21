@@ -217,6 +217,9 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("tail_offset last fp ≡ 32", "tail_offset last fp ≡ 16", "keep_tables"),
+            ("load 8 post (f - 8) ≡ load 8 m (f - 8)",
+             "load 8 post (f - 8) ≡ load 8 m (f - 16)", "final_table_size"),
             ("t ≡ fp - 320", "t ≡ fp - 304", "frame_spacing"),
             ("size + 464 ≤ fp", "size + 448 ≤ fp", "worker_limits"),
             ("load 8 ram (fp - 120) ≡ final_sp", "load 8 ram (fp - 112) ≡ final_sp", "frame_slots"),
@@ -364,6 +367,17 @@ def main():
                 mutations.append((str(old), str(new), name))
             mutations.append(("reserve_block alloc_job fp 48", "reserve_block alloc_job fp 32",
                               "project_frame"))
+            for old, new in (
+                    ("capture_inputs = [ 15, 15 ]", "capture_inputs = [ 3, 15 ]"),
+                    ("run_inputs = [ 3, 2, 3 ]", "run_inputs = [ 3, 3, 3 ]"),
+                    ("13, 16, 15, 0, 1", "13, 16, 11, 0, 1"),  # no non-null niche
+                    ("15, 19, 6, 19, 7", "15, 19, 6, 19, 3"),  # lost Claim bool
+                    ("15, 19, 2, 19, 6", "15, 19, 2, 19, 3")):  # lost Job Child
+                mutations.append((old, new, "layout_values"))
+            for name in ("runner_job_type", "nested_task_type", "claim_option"):
+                line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
+                disp = re.search(r"Leads \d+ (\d+) ", line).group(1)
+                mutations.append((f" {disp} ", f" {int(disp) + 2} ", name))
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
@@ -371,6 +385,9 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "final_table_size": ["FinalTableStable"],
+            "layout_values": ["capture_inputs", "run_inputs", "type_arc", "type_claim", "type_job",
+                              "measured_layout"],
             "frame_spacing": ["Spacing"],
             "worker_limits": ["FrameInput"],
             "frame_slots": ["FrameSlots"],

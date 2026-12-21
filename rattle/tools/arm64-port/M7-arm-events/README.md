@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 61
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 63
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 57
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 65
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -105,13 +105,49 @@ Addresses are read from the object on every run.
    indirect call. `worker_arguments` tracks the two live pointer slots
    through the copies. The 16-byte closure is passed indirectly.
 
-The model specializes the format to these recipes. It assumes that table
-construction and reuse honor the selected actions, descriptors and code
-pointers, including unresolved cache and linking operations. It assumes
-Job, Task and work sizes of 48, 32 and 16 bytes respectively, both
-nested fields at offset zero, correct private scratch allocation and the
-private-memory assumptions below. The worker is checked in instruction
-slices. The native pthread probe uses a substitute worker.
+### Worker layouts from the Mach-O recipes
+
+The object contains initialization recipes. The final descriptor tables
+are built at runtime. The checker follows the starter's closure link and
+the runner's Task and Job links, checks that Job uses the same Task, and
+follows the links through Child, Claim, Joiner, SetOnce, Arc and Option.
+These links use local signed byte differences. The checker rejects any
+unresolved relocation in those type records. Method linkage uses the
+separate relocation checks above.
+
+`recipe_sizes` projects the selected single-variant field rows in their
+checked order. The [scalar list](../../../compiler/backend/abi/tables/model/src/Steps.antt)
+gives the operand identities. The projection uses the ARM64 layout
+rules for this fixture, with eight-byte pointer alignment, one byte for
+bool, and the null niche of a non-null Arc for Option. It skips the
+pointee layout behind the Arc. These rules are assumptions of the
+specialization. The checker does not implement a general layout engine.
+
+| Selected recipe | Calculation | Bytes |
+| --- | --- | ---: |
+| Closure | two non-null captures | 16 |
+| Claim | optional Arc and bool, rounded to eight | 16 |
+| Child | two raw pointers | 16 |
+| Task | Closure then Claim | 32 |
+| Job | Task then Child | 48 |
+| Result | unit | 0 |
+
+`layout_values` checks the resulting sizes and field offsets. The
+`recipe_chain` theorem takes one initial observation of the eight
+installed descriptor words, after the Job pointer spill. It selects
+the temporary allocation size from the result type. `keep_tables`
+proves the Job and Task writes leave the Job tail offset, Work size
+and Task field offset available. It checks the two additional stack
+stores before Work. At the deallocator return `FinalTableStable`
+requires the saved root, closure descriptor pointer and size word to
+agree with that initial snapshot. The last spill preserves these
+reads, so the Final size follows from the same recipe.
+
+The remaining trust boundary includes table construction and cache
+reuse by `_table_0`, descriptor placement outside the worker frame,
+and the three observations across deallocation. The proof does not
+execute the runtime table builder. The native pthread probe uses a
+substitute worker.
 
 ## Copying the job and closure
 

@@ -133,6 +133,59 @@ def dispatch(raw, start, thunk, body):
         code (select_method {witness} methods scratch arguments slots - 8) ≡ {thunk}""",
          f"resolve_method {witness} {storage} {ptr}")
 
+    # Follow the type graph of the selected worker, not homonymous
+    # monomorphizations. These fields use local 64-bit signed displacements.
+    capture = link("capture_type", recipe + 20, "atomic::main::closure-3")
+    task = link("runner_task_type", run + 20, "std::thread::Task")
+    job = link("runner_job_type", run + 36, "std::thread::Job")
+    if link("nested_task_type", job + 42, "std::thread::Task") != task:
+        raise ValueError("different nested Task type")
+    child = link("nested_child_type", job + 58, "std::thread::Child")
+    claim = link("nested_claim_type", task + 42, "std::thread::orphans::Claim")
+    link("claim_joiner", claim + 42, "std::thread::Joiner")
+    link("claim_once", claim + 56, "core::sync::set_once::SetOnce")
+    arc = link("claim_arc", claim + 70, "std::sync::arc::Arc")
+    option = link("claim_option", claim + 84, "core::option::Option")
+    units("capture_row_end", capture + 38, "0")
+    units("child_row_end", child + 38, "0")
+    units("job_task_row", job + 38, "65 2")
+    units("job_child_row", job + 50, "4 8 49 6")
+    units("job_row_end", job + 66, "0 0")
+    units("task_claim_row", task + 38, "49 2")
+    units("task_row_end", task + 50, "4 0")
+    units("claim_joiner_row", claim + 38, "49 2")
+    units("claim_once_row", claim + 50, "0 49 6")
+    units("claim_arc_row", claim + 64, "2 49 2")
+    units("claim_option_row", claim + 78, "6 49 6")
+    units("claim_row_end", claim + 92, "2 0")
+    units("option_variants", option, "3 1 8 19 2 1 0 0 0 0 14 16 19 0 0 0 0 1 0 0")
+    for addr, length in ((capture, 40), (job, 70), (child, 40), (task, 54),
+                         (claim, 96), (arc, 34), (option, 40)):
+        if any(addr <= a < addr + length for a in text):
+            raise ValueError("unexpected relocation inside worker type recipe")
+
+    def type_units(name, addr, count):
+        raw = get(f"{count}H", text_offset + addr)
+        output.append(f"\nabbrev pub {name} : List ℕ\n{name} = [ {', '.join(map(str, raw))} ]\n")
+
+    for name, address, nargs, a, b in (
+            ("closure", capture, 2, 0, 4), ("claim", claim, 1, 6, 7),
+            ("child", child, 1, 11, 11), ("task", task, 2, 0, 2),
+            ("job", job, 3, 2, 6)):
+        type_units("type_" + name, address, 19)
+        emit("fields_" + name, f"type_pair type_{name} {nargs} {a} {b}")
+    type_units("type_arc", arc, 17)
+    emit("field_arc", "type_arc ≡ [ 3, 1, 6, 16, 1, 1, 0, 0, 0, 0, 13, 16, 15, 0, 1, 0, 0 ]")
+    type_units("capture_inputs", recipe + 28, 2)
+    type_units("run_inputs", recipe + 70, 3)
+    type_units("run_prefix", run, 16)
+    output.append("""
+abbrev pub measured_layout : List ℕ
+measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc type_claim
+    type_child type_task type_job run_prefix
+""")
+    emit("layout_values", "measured_layout ≡ [ 48, 32, 16, 0, 0, 32, 0, 16 ]")
+
     copy_sites = []
 
     def slice_words(name, offset, pattern):
@@ -542,5 +595,27 @@ def dispatch(raw, start, thunk, body):
         let ptr = slots.4 ∙ sym (frame_slots cpu.ram fp size input).5 in
         work_to_final pair.1 post fp s (task_sp fp) (work_sp fp) (final_sp fp size) m work
             omega omega fit high ptr (work.12 omega ∙ slots.3) returns omega omega desc""")
+    # The measured T argument is unit. Use its computed width for the
+    # fourth allocation instead of quantifying over an unrelated size.
+    frozen = f"let size = word_at measured_layout 3 in {init}"
+    emit("recipe_chain", f"""(cpu : CopyCPU) → {frozen}
+        FrameInput fp size → TableDomain m fp size → table_view m fp ≡ measured_layout →
+        s + 48 < 2 ^ 64 → load 8 m (s + 32) < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
+        (pair : {pair}) × (work : {work_result}) ×
+        ((post : CopyCPU) → let call = free_input copy_image_words work.0 in
+            FreeReturns call post (work_sp fp) → FinalTableStable m post.ram fp →
+            FinalResult copy_image_words call post {final_pc} fp s (work_sp fp) (final_sp fp size)
+                {deallocator} m)""",
+         f"""λ cpu. {frozen} λ input domain installed src low high.
+        let view = installed ∙ layout_values in
+        let pair = framed_job cpu size input (external_domain m fp size domain) src
+            (ap (λ xs. word_at xs 0) view) (ap (λ xs. word_at xs 1) view)
+            (ap (λ xs. word_at xs 4) view) in
+        let keep = keep_tables m pair.0.ram pair.1.ram fp size s
+            (load 8 m (s + 32)) (load 8 m (s + 40)) input domain pair.5 pair.10 view in
+        let work = framed_work cpu size pair input low high keep.0 keep.1 in
+        (pair, work, λ post returns unchanged.
+            framed_final cpu post size pair work input (omega (src)) high returns
+                (final_table_size m post.ram fp size input domain unchanged view))""")
     check_copy(words)
     return "".join(output)
