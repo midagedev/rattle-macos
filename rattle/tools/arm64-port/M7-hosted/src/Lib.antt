@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, store, load, roundtrip, load_before, load_after
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, ◌∙◌
+
+-- sp is the incoming SP. Model MOVN #15; ADDS; ANDS and signed B.GE
+-- on the low-half Darwin stack. x27 is the stack limit.
+pub layout : (sp limit : ℕ) → sp < 2 ^ 63 → 192 ≤ sp → sp % 16 ≡ 0 →
+    limit ≤ sp - 192 →
+    let fp = sp - 160 - 16 in
+    let next = ((2 ^ 64 - 16 + fp) % 2 ^ 64) / 16 * 16 in
+    (next ≡ sp - 192) × (next % 16 ≡ 0) × (limit ≤ next) ×
+    (fp + 176 ≡ sp) × (fp + 16 + 160 ≡ sp) ×
+    (sp - 160 + 160 - 144 ≡ next + 48) × (fp + 176 - 8 ≡ next + 184)
+layout sp limit fits room aligned ok = (omega, omega, omega, omega, omega, omega, omega)
+
+-- A positive BL imm26 displacement. The leaf RET uses X30 = pc + 4.
+pub branch : (pc imm : ℕ) → imm < 33554432 → pc + 4 * imm < 2 ^ 64 →
+    let word = 0x94000000 + imm in
+    (word / 67108864 ≡ 37) × (pc + 4 * (word % 67108864) ≡ pc + 4 * imm)
+branch pc imm small valid = (omega, omega)
+
+abbrev pub twice : ℕ → ℕ
+twice x = (x * 2) % (2 ^ 64)
+
+pub bounded : (x : ℕ) → twice x < 256 ^ 8
+bounded x = omega
+
+-- UBFM X0, X0, #63, #62 inserts the low 63 bits starting at bit 1.
+pub shift : (x : ℕ) → (x % (2 ^ 63)) * 2 ≡ twice x
+shift x = omega
