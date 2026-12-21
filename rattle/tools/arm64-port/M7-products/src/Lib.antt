@@ -1,9 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bits use bit_and-eq-zero, bit_or-add-bit_and
-from native.Bool use eqb
-from std.Bool use cond
-from std.Path use ap, ◌∙◌, ◌≡◌
+from native.Bool use eqb, ltb
+from native.Nat use mul-mod-mod, pow-le-pow_right, lt_of_not-le
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Path use refl, sym, ap, ◌∙◌, ◌≡◌
 from ScaledProduct use add-32, sub-32, add-64, sub-64
 
 -- arith_reg restricted to ADD/SUB, LSL and equal sources.
@@ -77,3 +78,94 @@ pub narrow : (x : ℕ) →
     (x * (1 + 2 ^ 64 - 2 ^ 3)) % (2 ^ 64) % (2 ^ 32)
     ≡ ((x % (2 ^ 32)) * 4294967289) % (2 ^ 32)
 narrow x = omega
+
+-- Selector input: signed i32 factor biased by 2^31. The i64 delta
+-- therefore has the sign of rank(value) - (2^31 + 1).
+abbrev pub rank : ℕ → ℕ
+rank value = (value + 2 ^ 31) % (2 ^ 32)
+
+abbrev pub middle : ℕ
+middle = 2 ^ 31 + 1
+
+abbrev pub magnitude : ℕ → ℕ
+magnitude value = (rank value - middle) + (middle - rank value)
+
+abbrev pub accepted : ℕ → ℕ → ℕ → Bool
+accepted value op k =
+    eqb op (cond (ltb (rank value) middle) 1 0) && eqb (magnitude value) (2 ^ k)
+
+-- Quick product_by requires this extra test only for X.
+abbrev pub fits32 : ℕ → Bool
+fits32 value = ltb ((value + 2 ^ 31) % (2 ^ 64)) (2 ^ 32)
+
+pub shift-bound : (value op k : ℕ) → accepted value op k ≡ true → k < 32
+shift-bound value op k ok =
+    let bound : 2 ^ k < 2 ^ 32 = grind in
+    lt_of_not-le λ h. omega (pow-le-pow_right {n = 2} omega {i = 32} {j = k} h)
+
+pub add-factor-w : (v k : ℕ) → accepted v 0 k ≡ true →
+    (1 + 2 ^ k) % (2 ^ 32) ≡ v % (2 ^ 32)
+add-factor-w v k ok = grind
+
+pub sub-factor-w : (v k : ℕ) → accepted v 1 k ≡ true →
+    (1 + 2 ^ 32 - 2 ^ k) % (2 ^ 32) ≡ v % (2 ^ 32)
+sub-factor-w v k ok = grind
+
+pub add-factor-x : (v k : ℕ) → v < 2 ^ 64 → fits32 v ≡ true → accepted v 0 k ≡ true →
+    (1 + 2 ^ k) % (2 ^ 64) ≡ v % (2 ^ 64)
+add-factor-x v k range fits ok = grind
+
+pub sub-factor-x : (v k : ℕ) → v < 2 ^ 64 → fits32 v ≡ true → accepted v 1 k ≡ true →
+    (1 + 2 ^ 64 - 2 ^ k) % (2 ^ 64) ≡ v % (2 ^ 64)
+sub-factor-x v k range fits ok = grind
+
+pub same-product : (x a b m : ℕ) → a % m ≡ b % m → (x * a) % m ≡ (x * b) % m
+same-product x a b m eq =
+    sym (mul-mod-mod x a m) ∙ ap (λ t. (x * t) % m) eq ∙ mul-mod-mod x b m
+
+pub selected-add32 : (regs : ℕ → ℕ) (v k n d : ℕ) →
+    accepted v 0 k ≡ true → n < 31 → d < 31 →
+    step (decode (raw 0 0 k n d)) regs ≡ (d, (regs n * v) % (2 ^ 32))
+selected-add32 regs v k n d ok b c =
+    let bound = shift-bound v 0 k ok in
+    add32 regs k n d bound b c ∙ ap (λ t. (d, t))
+        (same-product (regs n) (1 + 2 ^ k) v (2 ^ 32) (add-factor-w v k ok))
+
+pub selected-sub32 : (regs : ℕ → ℕ) (v k n d : ℕ) →
+    accepted v 1 k ≡ true → n < 31 → d < 31 →
+    step (decode (raw 0 1 k n d)) regs ≡ (d, (regs n * v) % (2 ^ 32))
+selected-sub32 regs v k n d ok b c =
+    let bound = shift-bound v 1 k ok in
+    sub32 regs k n d bound b c ∙ ap (λ t. (d, t))
+        (same-product (regs n) (1 + 2 ^ 32 - 2 ^ k) v (2 ^ 32) (sub-factor-w v k ok))
+
+pub selected-add64 : (regs : ℕ → ℕ) (v k n d : ℕ) →
+    v < 2 ^ 64 → fits32 v ≡ true → accepted v 0 k ≡ true → n < 31 → d < 31 →
+    step (decode (raw 1 0 k n d)) regs ≡ (d, (regs n * v) % (2 ^ 64))
+selected-add64 regs v k n d range fits ok b c =
+    let bound = shift-bound v 0 k ok in
+    add64 regs k n d omega b c ∙ ap (λ t. (d, t))
+        (same-product (regs n) (1 + 2 ^ k) v (2 ^ 64) (add-factor-x v k range fits ok))
+
+pub selected-sub64 : (regs : ℕ → ℕ) (v k n d : ℕ) →
+    v < 2 ^ 64 → fits32 v ≡ true → accepted v 1 k ≡ true → n < 31 → d < 31 →
+    step (decode (raw 1 1 k n d)) regs ≡ (d, (regs n * v) % (2 ^ 64))
+selected-sub64 regs v k n d range fits ok b c =
+    let bound = shift-bound v 1 k ok in
+    sub64 regs k n d omega b c ∙ ap (λ t. (d, t))
+        (same-product (regs n) (1 + 2 ^ 64 - 2 ^ k) v (2 ^ 64) (sub-factor-x v k range fits ok))
+
+pub zero-factor : accepted 0 1 0 ≡ true
+zero-factor = refl
+
+pub largest-sub : accepted 0x80000001 1 31 ≡ true
+largest-sub = refl
+
+pub truncated-minus-one : accepted 0xFFFFFFFF 1 1 ≡ true
+truncated-minus-one = refl
+
+pub reject-unsigned-x : fits32 0xFFFFFFFF ≡ false
+reject-unsigned-x = refl
+
+pub allow-signed-x : fits32 0xFFFFFFFFFFFFFFFF ≡ true
+allow-signed-x = refl
