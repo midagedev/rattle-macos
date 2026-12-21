@@ -85,6 +85,7 @@ fn main() {
     let mut funcs: Vec<mid::Func> = unsafe { Vec::one_zeroed() };
     let f = funcs.first_mut().unwrap();
     fixture::declines(f);
+    fixture::copies(f);
     let mut leaves = Vec::new();
     let inputs = [0u64, 1, 31, 32, 63, 64, 0x80000000, 0xffffffffffffffff,
                   0x8000000000000000, 0x76543210fedcba98];

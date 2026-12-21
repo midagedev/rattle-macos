@@ -102,3 +102,34 @@ pub fn loop_checks(f: &mut Func) {
     f.insts[7] = update;
     assert!(function(f).is_some());
 }
+
+// Copy a parameter to a fresh virtual. Only the no-write case can use
+// one physical register for both names. In the others, return the name
+// that the add must leave untouched.
+pub fn copies(f: &mut Func) {
+    for mode in 0..3 {
+        build::clear(f);
+        let a = build::fresh(f, Class::Int);
+        let b = build::fresh(f, Class::Int);
+        let t = build::fresh(f, Class::Int);
+        build::push_result(f, a);
+        build::push_result(f, b);
+        f.params = Run { first: 0, len: 2 };
+        let entry = build::label(f);
+        build::start(f, entry);
+        build::push(f, Inst::Move { dst: t, src: Operand::Reg { reg: a } });
+        if mode != 0 {
+            let dst = if mode == 1 { a } else { t };
+            build::push(f, bin(BinOp::Add, Size::S64, dst, dst, b));
+        }
+        build::push_operand(f, Operand::Reg { reg: if mode == 2 { a } else { t } });
+        build::end(f, entry, Term::Return { values: Run { first: 0, len: 1 } });
+        let old = crate::select::with_folding(f, false).unwrap();
+        let new = function(f).unwrap();
+        if mode == 0 {
+            assert!(old.len() == 3 && new.len() == 1 && new[0] == 0xd65f03c0);
+        } else {
+            assert!(new.as_slice() == old.as_slice());
+        }
+    }
+}

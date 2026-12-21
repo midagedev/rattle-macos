@@ -168,7 +168,11 @@ with tempfile.TemporaryDirectory() as tmp:
         raise ValueError("MIR rollback differs from original")
     source_mir(root, original, restored, changed_only=True)
     print("Patched and restored combine.packed, retained 29 other MIR bodies")
-    lines = iter(subprocess.check_output([host], cwd=root, text=True).splitlines())
+    listing = subprocess.check_output([host], cwd=root, text=True).splitlines()
+    sizes = [len(row.split()) - 1 for row in listing if row.startswith("words ")]
+    if sizes != lengths:
+        raise ValueError(f"unexpected instruction counts {list(enumerate(sizes[46:72], 46))}")
+    lines = iter(listing)
     obj = root / "leaves.o"
     code = section(obj.read_bytes())
     symbols = subprocess.check_output(["nm", "-gU", obj], text=True)

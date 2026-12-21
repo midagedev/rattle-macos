@@ -180,3 +180,15 @@ register path. The 48 direct instructions are compared byte for byte
 with Apple clang. Another 48 leaves exercise register fallback, including
 zero, noncontiguous runs and a mask that fits X but not W. Both linkers
 run the same 9,600 new input pairs against baseline and a C reference.
+
+### Register copies in a single return block
+
+A fresh destination of a register move can share the source register.
+The selector records the physical register as shared. A later write
+through either name discards the trial and reruns the original allocation
+from the entry state. Branches and loops keep the original allocator.
+
+The Mid fixture checks that returning an unchanged copy of X0 reduces
+three words to RET. Two more cases write through the source or the copy
+and require exactly the instruction sequence of the original allocator.
+Run `python3 -B check.py` to exercise these before the two linker tests.
