@@ -92,8 +92,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
     and 60 baseline fallback calls. The [experimental compiler](rattle/tools/arm64-port/M6-native/)
     selected 30 functions in a test with 48 loop iterations and 197 Rust
-    comparisons. The [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-native/#assembler-diagnostics)
-    used baseline emission for all 127 remaining functions in the first run.
+    comparisons. On the [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-native/#assembler-diagnostics),
+    it now selects 3 of 127 functions. All three are rarely used byte conversions
+    in core. Direct calls matched Rust in 24 cases. No speedup has been established.
     [Arithmetic checks](rattle/tools/arm64-port/M7-immediate/) cover 30 direct
     ADD/SUB sequences and 26 register fallbacks. [Byte packing checks](rattle/tools/arm64-port/M7-pack/)
     compare 40 output bytes across six functions before and after selection.
