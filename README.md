@@ -115,6 +115,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   The [literal argument proof](rattle/tools/arm64-port/M7-execution/#changing-the-literal-argument)
   checks all 30 instruction fetches in separate signed builds for
   arguments 0, 1, 17 and 41. The verifier rejected 42 at the call site.
+  The [symbolic range proof](rattle/tools/arm64-port/M7-execution/Range.antt)
+  covers all inputs from 0 through 41 for the same instruction layout.
+  [MIR decoding](rattle/tools/arm64-port/M7-execution/#from-the-verdict-to-the-call)
+  checks the first eight records, including the two packed functions.
   All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the

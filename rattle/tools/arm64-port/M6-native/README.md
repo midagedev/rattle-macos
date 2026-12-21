@@ -18,6 +18,9 @@ Run `python3 -B "$port/M6-native/regression.py" "$work" --assembler`
 to check the archive, compiler modes, selection reports, integer results,
 C callbacks, constants and signed assembler. Omit `--assembler` for the
 smaller programs. The tests need rustc and Xcode Command Line Tools.
+Add `--proofs` with `ANTT` and the generated mounts available to check
+the native population counts, Mid objects and indexing rules.
+Set `M6_NATIVE_OBJECT` to a new file to keep the tested native object.
 
 The flag implies [M6-mir](../M6-mir/) and stages two additional crate
 roots in the archive before source ID generation. The same graph drives
@@ -55,8 +58,11 @@ Because this also extends the sign at the caller, a separate check
 removes the redundant extension after each call to `invert_signed` in a
 disposable object. The raw X6 result must still agree. Replacing the
 signed return with MOV W6, W0 must then fail specifically at i32::MAX.
-Division, a signedness change, three arguments and population count
-exercise fallback. The test checks the ARM64 object, the number of selected bodies and their X6 exits,
+The [population count selector](../M6-count/) uses V16 as scratch.
+It accepts only a complete four-instruction group and prevents branches
+into the middle. [AnTT checks](../M7-count/) cover the emitted groups
+in three leaves, including negative i32 inputs. Division, a signedness
+change and three arguments exercise fallback. The test checks the ARM64 object, the number of selected bodies and their X6 exits,
 links each mode with Darwin shims and compares exit code and both streams.
 
 The native compiler extends the M6-mir command gates to support
@@ -125,7 +131,7 @@ on [512 integer cases](../M6-differential/).
 A [separate calling convention test](../M6-abi/)
 ran 420 calls to [selected functions](../M6-o3/)
 and 60 baseline fallback calls. The [experimental compiler](../M6-native/)
-selected 30 functions in a test with 48 loop iterations and 197 Rust
+selected 33 functions in a test with 48 loop iterations and 217 Rust
 comparisons. On the [unmodified 17-crate assembler](../M6-forward/),
 it selected 3 of 127 whole functions and optimized parts of 84 others.
 The linked code checks cover 1,032 adjacent loads, 2,584
