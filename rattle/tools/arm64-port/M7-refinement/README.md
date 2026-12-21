@@ -1,25 +1,37 @@
-# ARM64 ZeroExtend and the upstream abstract machine
+# ARM64 ZeroExtend and SignExtend and the upstream abstract machine
 
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` here with Python 3.10+,
 rustc and the [bootstrap mounts](../M7-branches/README.md). The script
 generates the concrete theorems in a temporary directory. Checking just
-`src` checks the definitions alone.
+`src` omits the concrete emitter checks.
 
-The reference operation is `execute (ZeroExtend r w) 0 0 s` from
+The reference is `execute` for ZeroExtend and SignExtend from the original
 [Machine.antt](../../../compiler/backend/x86/assembler/specs/Machine.antt).
-The two dummy arguments are ignored by that instruction. The script checks
-that the mounted Machine, Instructions and Encoding modules match the
-checkout and imports them directly.
+These instructions ignore the two extra arguments, both set to zero. The
+script checks that the mounted Machine, Loaded, Instructions and Encoding
+modules match the checkout and imports the upstream model directly.
 
-For each of 15 destinations other than Rsp and each of Bits8, Bits16 and
-Bits32, the checker obtains one emitted instruction. Two theorems per case
-establish that the word has the expected unsigned bitfield encoding and
-that its decoded [register step](../M7-bitfield/src/Lib.antt) preserves
-`Matches`. This means that for arbitrary initially corresponding states,
-all 16 abstract general registers still agree after execution, including
-unchanged registers. The projected slot numbered 31 represents SP here.
-No checked instruction reads or writes that slot. Negative checks alias
-two register homes, change an abstract width and flip the signedness bit.
+The harness checks all 128 combinations of signedness, register and width.
+For each 8-, 16- or 32-bit extension it proves that the emitted bitfield
+word matches the expected encoding and the decoded
+[register step](../M7-bitfield/src/Lib.antt) preserves `Matches`. All 16
+abstract general registers still agree after execution from any initially
+corresponding states. Each signed case uses the general `signed-step`
+theorem to establish the 64-bit result bound. For Bits64 the script checks
+that no bytes were emitted and a shared identity theorem requires the
+original destination to fit in 64 bits.
+
+The upstream `InRange` and `CanExecute` predicates impose no additional
+restriction on Rsp for these operations. For narrower extensions, the
+emitter copies SP into X16, extends there and copies back. The proof checks
+both ADD-immediate prefixes including the zero immediate and decodes the
+register operands. Slot 31 denotes SP for these copies. X16 is scratch
+and outside the correspondence. This does not establish alignment, stack
+validity, or that a particular program may safely change SP.
+
+Six negative claims run together in a second uncached check. Each must
+fail in the expected declaration. They change the destination, width,
+encoding, signedness, identity bound and source of the final SP copy.
 
 ## Limits
 
@@ -32,6 +44,3 @@ two register homes, change an abstract width and flip the signedness bit.
   There is no proof here of processor execution, flags, memory, PC, code
   loading or control flow. The upstream abstract machine is a reference
   for the register result. Its x86 processor proof does not transfer.
-* Rsp needs a multi-instruction sequence through scratch register 16.
-  Bits64 emits no instruction and would require a register range
-  invariant to equate identity with reduction modulo 2^64.
