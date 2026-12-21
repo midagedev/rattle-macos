@@ -2,12 +2,13 @@
 from ArmOB use Graph, External, Payload, Rf, stlr_ldar, visible, A, L, Pair, W
 from A64Atomic use publish, observe, bits
 from FetchAdd use atomic
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, true, false, cond
 from std.Path use ◌≡◌, refl
 from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
+from DarwinMemory use Bytes, load
 
 -- Two MOVZ immediates and four ordered memory words from the object.
 pub record Code : Type 0 where
@@ -655,3 +656,165 @@ resolve_method witness storage thunk methods scratch arguments slots code method
     let addr : select_method witness methods scratch arguments slots - 8 ≡ storage =
         omega (method) in
     rw addr points
+
+-- Byte-level projection of the rattle_copy paths taken by the worker.
+-- Each chunk loads all its lanes before committing its store. For LDP
+-- and STP of Q30,Q31 this is one 32-byte transfer in private memory.
+abbrev pub chunk : Bytes → Bytes → ℕ → ℕ → ℕ → ℕ → Bytes
+chunk snapshot current s d pos size = λ i.
+    cond (leb (d + pos) i)
+        (cond (leb (d + pos + size) i) (current i) (snapshot (s + (i - d))))
+        (current i)
+
+abbrev pub Separate : ℕ → ℕ → ℕ → Type 0
+Separate s d n = (s + n ≤ d) ⊎ (d + n ≤ s)
+
+abbrev pub Moved : Bytes → Bytes → ℕ → ℕ → ℕ → Type 0
+Moved m out s d n =
+    ((i : ℕ) → i < n → out (d + i) ≡ m (s + i))
+    × ((i : ℕ) → i < d → out i ≡ m i)
+    × ((i : ℕ) → d + n ≤ i → out i ≡ m i)
+
+pub first_move : (m : Bytes) (s d n : ℕ) →
+    Moved m (chunk m m s d 0 n) s d n
+first_move m s d n = (λ i h. grind, λ i h. grind, λ i h. grind)
+
+pub extend_move : (m current snapshot : Bytes) (s d pos n : ℕ) →
+    Moved m current s d pos →
+    ((i : ℕ) → pos ≤ i → i < pos + n → snapshot (s + i) ≡ m (s + i)) →
+    Moved m (chunk snapshot current s d pos n) s d (pos + n)
+extend_move m current snapshot s d pos n (inside, left, right) valid =
+    (λ i h. grind (inside i, valid i),
+     λ i h. grind (left i h), λ i h. grind (right i omega))
+
+pub next_move : (m current : Bytes) (s d pos n : ℕ) →
+    Separate s d (pos + n) → Moved m current s d pos →
+    Moved m (chunk current current s d pos n) s d (pos + n)
+next_move m current s d pos n (inl low) moved =
+    extend_move m current current s d pos n moved (λ i start end. moved.1 (s + i) omega)
+next_move m current s d pos n (inr high) moved =
+    extend_move m current current s d pos n moved (λ i start end. moved.2 (s + i) omega)
+
+abbrev pub small_copy : Bytes → ℕ → ℕ → Bytes
+small_copy m s d = chunk m (chunk m m s d 0 8) s d 8 8
+
+abbrev pub wide_copy : Bytes → ℕ → ℕ → Bytes
+wide_copy m s d = chunk m m s d 0 32
+
+abbrev pub job_copy : Bytes → ℕ → ℕ → Bytes
+job_copy m s d =
+    let first = wide_copy m s d in
+    let second = chunk first first s d 32 8 in
+    chunk second second s d 40 8
+
+pub short_path : (m : Bytes) (s d : ℕ) → Moved m (small_copy m s d) s d 16
+short_path m s d =
+    extend_move m (chunk m m s d 0 8) m s d 8 8 (first_move m s d 8) (λ i a b. refl)
+
+pub long_path : (m : Bytes) (s d : ℕ) → Separate s d 48 →
+    Moved m (job_copy m s d) s d 48
+long_path m s d apart =
+    let first = wide_copy m s d in
+    let less : Separate s d 40 = elim apart [ | inl h ↦ inl omega | inr h ↦ inr omega ] in
+    let step = next_move m first s d 32 8 less (first_move m s d 32) in
+    next_move m (chunk first first s d 32 8) s d 40 8 apart step
+
+-- Unsigned SUBS X6,X6,X1 followed by CMP X6,X2 excludes the
+-- backward-copy branch in either disjoint ordering.
+abbrev pub FitsCopy : ℕ → ℕ → ℕ → Type 0
+FitsCopy s d n = (s + n < 2 ^ 64) × (d + n < 2 ^ 64) × Separate s d n
+
+pub forward_copy : (s d n : ℕ) → FitsCopy s d n → 0 < n →
+    n ≤ (d + 2 ^ 64 - s) % (2 ^ 64)
+forward_copy s d n (src, dst, inl low) positive = omega
+forward_copy s d n (src, dst, inr high) positive = omega
+
+-- Each taken forward branch displacement is relative to its own PC.
+abbrev pub bt : ℕ → ℕ → ℕ
+bt pc word = pc + 4 * (word / 32 % 524288)
+
+pub copy_control :
+    (offset 0xF100445F ≡ 17) × (bt 4 0x54000562 ≡ 176)
+    × (offset 0xF100205F ≡ 8) × (offset 0xF100805F ≡ 32)
+    × (offset 0xF102005F ≡ 128) × (bt 212 0x540001C3 ≡ 268)
+    × (bt 272 0x54000103 ≡ 304) × (bt 308 0x54000103 ≡ 340)
+    × (bt 344 0x54000103 ≡ 376) × (bt 380 0x54000103 ≡ 412)
+    × (4 * (0x17FFFFF8 % 67108864) + 32 ≡ 4 * 67108864)
+    × (0x54000562 % 32 ≡ 2) × (0x54000723 % 32 ≡ 3)
+copy_control = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub copy_lanes :
+    (base 0xAD407C3E ≡ 1) × (base 0xAD007C1E ≡ 0)
+    × (0xAD407C3E % 32 ≡ 30) × (0xAD407C3E / 1024 % 32 ≡ 31)
+    × (0xAD007C1E % 32 ≡ 30) × (0xAD007C1E / 1024 % 32 ≡ 31)
+    × (offset 0x91008000 ≡ 32) × (offset 0x91008021 ≡ 32) × (offset 0xD1008042 ≡ 32)
+    × (offset 0x91002000 ≡ 8) × (offset 0x91002021 ≡ 8) × (offset 0xD1002042 ≡ 8)
+    × (0xF85F8023 / 4096 % 512 + 8 ≡ 512) × (0xF81F8003 / 4096 % 512 + 8 ≡ 512)
+copy_lanes = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub copy_load : (k : ℕ) (m out : Bytes) (s d n i : ℕ) →
+    ((j : ℕ) → j < n → out (d + j) ≡ m (s + j)) → i + k ≤ n → load k out (d + i) ≡ load k m (s + i)
+unfolding load
+copy_load zero m out s d n i moved bound = refl
+copy_load (suc k) m out s d n i moved bound =
+    let tail = copy_load k m out s d n (i + 1) moved omega in
+    grind (moved i omega, tail)
+
+abbrev pub slots_at : Bytes → ℕ → Regs
+slots_at m addr = λ i. load 8 m (addr + i)
+
+pub slot_refinement : (m out : Bytes) (s d n i : ℕ) →
+    Moved m out s d n → i + 8 ≤ n →
+    slots_at out d i ≡ copy_slots n 0 (slots_at m s) (slots_at m d) i
+slot_refinement m out s d n i moved bound =
+    grind (copy_load 8 m out s d n i moved.0 bound)
+
+pub trace_word : (a b c d e f : ℕ) →
+    a ≡ b → b ≡ c → c ≡ d → d ≡ e → e ≡ f → a ≡ f
+trace_word a b c d e f ab bc cd de ef = grind
+
+-- After copying the 16-byte work record, deallocation may change any
+-- bytes outside the private work buffer, including the old heap job.
+pub worker_bytes : (m freed : Bytes) (s a b c d i : ℕ) →
+    let local_job = job_copy m s a in
+    let task = wide_copy local_job a b in
+    let work = small_copy task b c in
+    let out = small_copy freed c d in
+    FitsCopy s a 48 → FitsCopy a b 32 → FitsCopy b c 16 → FitsCopy c d 16 →
+    ((j : ℕ) → j < 16 → freed (c + j) ≡ work (c + j)) →
+    i + 8 ≤ 16 →
+    (slots_at out d i ≡ slots_at m s i)
+    × (48 ≤ (a + 2 ^ 64 - s) % (2 ^ 64))
+    × (32 ≤ (b + 2 ^ 64 - a) % (2 ^ 64))
+worker_bytes m freed s a b c d i first second third last private bound =
+    let local_job = job_copy m s a in
+    let task = wide_copy local_job a b in
+    let work = small_copy task b c in
+    let out = small_copy freed c d in
+    let done = copy_load 8 freed out c d 16 i (short_path freed c d).0 bound in
+    let saved = copy_load 8 work freed c c 16 i private bound in
+    let step3 = copy_load 8 task work b c 16 i (short_path task b c).0 bound in
+    let step2 = copy_load 8 local_job task a b 32 i (first_move local_job a b 32).0 omega in
+    let step1 = copy_load 8 m local_job s a 48 i (long_path m s a first.2).0 omega in
+    (trace_word (slots_at out d i) (slots_at freed c i) (slots_at work c i)
+        (slots_at task b i) (slots_at local_job a i) (slots_at m s i)
+        done saved step3 step2 step1, forward_copy s a 48 first omega,
+     forward_copy a b 32 second omega)
+
+-- The three sizes reach only the short path or one 32-byte Q pair
+-- followed by zero or two X transfers. The remainder tests skip all
+-- four- and one-byte tails. The separate forward guard is above.
+abbrev pub plan : ℕ → ℕ → ℕ → Type 0
+plan n pairs singles =
+    (offset 0xF100445F ≤ n) × (offset 0xF100805F ≤ n)
+    × (n < offset 0xF102005F)
+    × (pairs * offset 0xD1008042 ≤ n)
+    × (n - pairs * offset 0xD1008042 < offset 0xF100805F)
+    × (n ≡ pairs * offset 0xD1008042 + singles * offset 0xD1002042)
+
+pub copy_sizes :
+    (16 < offset 0xF100445F) × (offset 0xF100205F ≤ 16)
+    × plan 32 1 0 × plan 48 1 2
+    × (0 < offset 0xF100105F) × (0 < offset 0xF100045F)
+copy_sizes = (omega, omega, (omega, omega, omega, omega, omega, refl),
+    (omega, omega, omega, omega, omega, refl), omega, omega)

@@ -154,4 +154,19 @@ def dispatch(raw, start, thunk, body):
                 F85D83A6 F81983A6 F85883A0 F85C83A1 F85F83A2 F9401042 F85F8042 @rattle_copy
                 F85F83A6 F85D80C6 AA0603E7 F85883A0 F85F83A8 F9401108 F85F0108 F2670108 54000120 D503201F
                 F85F83A8 F9401108 F85F8108 F100211F 54000068 D503201F F9400000 D10423A1 F85903A8 F85F80E6 D63F00C0""")
+    # Only the blocks visited for 16, 32 and 48 disjoint bytes.
+    def copy_block(name, offset, pattern):
+        expected = pattern.split()
+        _, actual = body("rattle_copy", offset, len(expected))
+        exact(name, actual, ", ".join("0x" + word for word in expected))
+
+    copy_block("copy_small", 0, """F100445F 54000562 D503201F F100205F 54000123 D503201F
+               F9400026 AB020021 F85F8023 F9000006 AB020000 F81F8003 D65F03C0""")
+    copy_block("copy_entry", 176, """AA0003E6 EB0100C6 EB0200DF 54000723 D503201F
+               F100805F 54000343 D503201F F102005F 540001C3 D503201F""")
+    copy_block("copy_loops", 268, """F100805F 54000103 D503201F AD407C3E AD007C1E
+               91008000 91008021 D1008042 17FFFFF8 F100205F 54000103 D503201F
+               F9400026 F9000006 91002000 91002021 D1002042 17FFFFF8 F100105F 54000103""")
+    copy_block("copy_tail", 376, "F100045F 54000103")
+    copy_block("copy_ret", 412, "D65F03C0")
     return "".join(output)

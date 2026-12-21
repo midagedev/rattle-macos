@@ -1,10 +1,13 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and eighteen
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 23
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and fifteen
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 18
 more negative checks. Object mode also runs a native pthread check.
-It requires Apple Silicon, `nm`, `otool` and `clang`.
+It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
+object without compiling or running the probe, use
+`ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
+
 The checker runs all mutations in one AnTT invocation. Each mutation
 has its own theorem and private copies of changed dependencies. A
 separate control run first checks those copies without the edits. The
@@ -107,8 +110,33 @@ construction and reuse honor the selected actions, descriptors and code
 pointers, including unresolved cache and linking operations. It assumes
 Job, Task and work sizes of 48, 32 and 16 bytes respectively, both
 nested fields at offset zero, correct private scratch allocation and the
-copy and deallocation contracts. The worker is checked in instruction
+private-memory assumptions below. The worker is checked in instruction
 slices. The native pthread probe uses a substitute worker.
+
+## Copying the job and closure
+
+The checker follows each BL to `rattle_copy` and compares the instruction
+blocks for the worker's three sizes with the model. The inputs are
+byte-addressed regions in one memory. `FitsCopy` requires disjoint
+intervals and representable one-past pointers. `forward_copy` proves
+that unsigned subtraction selects the forward path in either order.
+
+* At 16 bytes the short path loads both eight-byte words before either
+  store. The byte proof also allows overlap for this path.
+* At 32 bytes the helper uses a pair of Q registers. At 48 it follows
+  the pair with two eight-byte moves. `copy_sizes` checks the counts
+  against the immediate fields and `copy_control` checks branch targets.
+* `Moved` specifies every copied byte and preservation before and after
+  the destination. `slot_refinement` relates eight-byte little-endian
+  loads to the slot model. `worker_bytes` composes all four operations.
+  The heap job can be reclaimed after the first three copies. Across
+  that call only the 16-byte private work buffer must retain its bytes.
+
+These results assume the decoded scalar and SIMD loads and stores move
+the indicated lanes, access succeeds, the buffers remain private and
+the worker supplies the measured layout and pointers. They do not cover
+the backward path, different byte counts, concurrent modification or a
+general instruction interpreter.
 
 ## Remaining assumptions
 

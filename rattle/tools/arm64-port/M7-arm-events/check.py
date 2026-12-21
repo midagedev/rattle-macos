@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check event proofs and optionally bind them to Quick Mach-O code."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -180,14 +181,16 @@ Lcallback:
 
 
 def main():
-    if len(sys.argv) > 2:
-        raise SystemExit("usage: check.py [quick.o]")
+    parser = argparse.ArgumentParser()
+    parser.add_argument("obj", nargs="?", type=Path)
+    parser.add_argument("--no-probe", action="store_true", help="omit the native pthread build")
+    args = parser.parse_args()
     os.nice(10)
     project = json.loads((HERE / "antt-project.json").read_text())
     project["mounts"] = {k: str((HERE / v).resolve()) for k, v in project["mounts"].items()}
     source = (HERE / "src/Lib.antt").read_text()
-    if len(sys.argv) == 2:
-        slices, emitted = extract(Path(sys.argv[1]))
+    if args.obj:
+        slices, emitted = extract(args.obj)
         source += emitted
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -211,7 +214,7 @@ def main():
                 print(f"Rejected {len(failure)} independent mutations", flush=True)
 
         check(source)
-        if len(sys.argv) == 2:
+        if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
             ("imm quick.payload_literal ≡ 42", "imm quick.payload_literal ≡ 41", "decode"),
@@ -232,9 +235,14 @@ def main():
             ("(capture 1 ≡ reader 2)", "(capture 1 ≡ reader 3)", "callback_job"),
             ("copy_slots 16 0 work final_area", "copy_slots 8 0 work final_area", "worker_arguments"),
             ("actual (12 / 4)", "actual (8 / 4)", "resolve_method"),
+            ("chunk second second s d 40 8", "chunk second second s d 40 4", "long_path"),
+            ("chunk m m s d 0 8) s d 8 8", "chunk m m s d 0 8) s d 8 7", "short_path"),
+            ("plan 48 1 2", "plan 48 1 1", "copy_sizes"),
+            ("bt 380 0x54000103 ≡ 412", "bt 380 0x54000103 ≡ 408", "copy_control"),
+            ("n ≤ (d + 2 ^ 64 - s)", "n + 1 ≤ (d + 2 ^ 64 - s)", "forward_copy"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
-        if len(sys.argv) == 2:
+        if args.obj:
             pc = re.search(r"writer_call : Calls (\d+)", source)[1]
             mutations.extend([
                 (f"writer_call : Calls {pc}", f"writer_call : Calls {int(pc)+4}", "writer_call"),
@@ -250,6 +258,9 @@ def main():
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
             for name, old, new in [
+                ("copy_loops", str(0xAD007C1E), str(0xAD00781E)),
+                ("copy_entry", str(0x54000723), str(0x54000722)),
+                ("copy_small", str(0xF81F8003), str(0xF81FC003)),
                 ("runner_method", "9, 7, 17, 12", "9, 7, 17, 8"),
                 ("dispatch_call", str(0xF85D80C6), str(0xF85E00C6)),
                 ("selected", "18446744073709551610", "18446744073709551609"),
@@ -263,6 +274,7 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "long_path": ["job_copy"], "short_path": ["small_copy"],
             "cas_read_only": ["rmw"], "retained": ["retry"],
             "preserved": ["resume"], "handoff": ["job", "packed"],
             "worker_arguments": ["copied"], "resolve_method": ["select_method"],
