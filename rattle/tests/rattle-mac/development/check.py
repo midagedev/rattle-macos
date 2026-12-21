@@ -27,8 +27,8 @@ def edit(path, text):
     tmp.replace(path)
 
 
-def execute(obj, expected):
-    run("cc", "-arch", "arm64", obj, "shim.o", "threads.o", "-o", "program")
+def execute(obj, expected, extra=()):
+    run("cc", "-arch", "arm64", obj, *extra, "shim.o", "threads.o", "-o", "program")
     run("./program", ok=expected)
 
 
@@ -60,7 +60,7 @@ def session(mode):
     compare_session(mode, cmd, cases)
 
 
-def compare_session(mode, cmd, cases):
+def compare_session(mode, cmd, cases, extra=()):
     Path("live.o").unlink(missing_ok=True)
     with open("errors", "wb") as log:
         p = sp.Popen([*cmd, "--output", "live.o", mode], stdin=sp.PIPE, stdout=sp.PIPE,
@@ -87,8 +87,8 @@ def compare_session(mode, cmd, cases):
                         if key not in output or location not in output:
                             raise ValueError(output)
                 else:
-                    execute("live.o", expected)
-                    execute("clean.o", expected)
+                    execute("live.o", expected, extra)
+                    execute("clean.o", expected, extra)
                 print(mode, i, expected, flush=True)
         finally:
             stop(p)

@@ -6,18 +6,29 @@ Tools, Homebrew Bash and a native compiler matching the checkout.
 ```sh
 export RATTLE_BIN=/absolute/path/to/rattle
 python3 -B tests/rattle-mac/development/check.py
+python3 -B tests/rattle-mac/development/callbacks.py --baseline
+# With a compiler built with --quick-arm64, also try its default mode
+python3 -B tests/rattle-mac/development/callbacks.py
 python3 -B tests/rattle-mac/development/proof.py
 export RATTLE_PREVIOUS_BIN=/absolute/path/to/older/rattle
 python3 -B tests/rattle-mac/development/compiler.py
 python3 -B tests/rattle-mac/development/graph.py
 ```
 
-All four tests reuse the two small [M4.3 source files](../../../tools/arm64-port/M4.3/crates)
+The tests reuse one or both of the small [M4.3 source files](../../../tools/arm64-port/M4.3/crates)
 in a private working directory. They run at low priority without the standard library.
 A first proof run may need to
 check the logic. Use the normal `RATTLE_PROVE_CACHE` to reuse checked logic.
 If the compiler was built from a separate matching source tree, set
 `RATTLE_PROVE_SOURCE` to that tree's inner `rattle/` directory for proof.py.
+
+## C callbacks
+
+The entry point calls C, which calls a Rattle export that has no Rattle callers.
+The export depends on a second crate. In both incremental and watch mode,
+compare the rebuilt program with a clean build after editing the dependency,
+introducing a name error and repairing it. The expected exits are 42, 41,
+a build failure and 42. The C object stays fixed across all rounds.
 
 ## Edit loop
 

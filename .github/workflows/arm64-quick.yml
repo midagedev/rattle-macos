@@ -16,6 +16,9 @@ on:
       - 'rattle/tools/release/install.sh'
       - 'rattle/tools/rattle-mac/**'
       - 'rattle/tests/rattle-mac/quick-c/**'
+      - 'rattle/tests/rattle-mac/development/callbacks.py'
+      - 'rattle/tests/rattle-mac/development/check.py'
+      - 'rattle/compiler/cli/rattle/src/build/executable.rt'
       - 'rattle/tests/rattle-mac/library/**'
       - 'rattle/tools/cargo/rattle-build/**'
       - 'rattle/compiler/cli/rattle/src/build/whole.rt'
@@ -86,6 +89,11 @@ jobs:
           rattle/tools/release/install.sh --quick --no-lib --from "$RUNNER_TEMP/clean/dist" --prefix "$prefix"
           export RATTLE_BIN="$prefix/bin/rattle"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/quick-c/check.sh
+      - name: Compare clean, incremental and watch builds with a C callback
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          python3 -B rattle/tests/rattle-mac/development/callbacks.py --baseline
+          python3 -B rattle/tests/rattle-mac/development/callbacks.py
       - name: Measure incremental rebuild with unchanged sources
         run: python3 rattle/tools/arm64-port/M5-quick/ci-build.py incremental
       - name: Collect native build diagnostics
