@@ -270,5 +270,32 @@ def dispatch(raw, start, thunk, body):
         (memmove m s d n) src dst (decoded_run m s d n)""")
     if at != 4 * len(words):
         raise ValueError("incomplete decoder coverage")
+    # A single image backs every fetch. Loaded checks the implicit PC
+    # after every word, including each block boundary and both returns.
+    raw_words = ", ".join(map(str, words))
+    output.append(f"\nabbrev pub copy_image_words : Image\ncopy_image_words = code_image [ {raw_words} ]\n")
+
+    def product(*fields):
+        return "(" + ", ".join(fields) + ")"
+
+    def loaded(count):
+        return "(refl, " * count + "refl" + ")" * count
+
+    def checked(count):
+        return product(loaded(count), "refl")
+
+    short = product(*([checked(10)] * 4), loaded(1))
+    loops = product(checked(3), checked(15), *([checked(9)] * 4), loaded(1))
+    emit("retained_program", "CopyImage copy_image_words",
+         product(checked(3), short, checked(5), loops, checked(2), loops))
+    emit("fetched_move", """(cpu : CopyCPU) (s d n : ℕ) →
+        s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+        (out : CopyCPU) × PathCPU copy_image_words (start_cpu cpu 0 s d n) out
+        × (out.pc ≡ cpu.x 30) × Moved cpu.ram out.ram s d n""",
+         """λ cpu s d n src dst.
+        let trace = full_trace copy_image_words s d n retained_program src dst cpu in
+        let moved = decoded_copy cpu.ram s d n src dst in
+        (trace.0, trace.1, trace.2,
+         subst (λ ram. Moved cpu.ram ram s d n) (sym trace.3) moved)""")
     check_copy(words)
     return "".join(output)

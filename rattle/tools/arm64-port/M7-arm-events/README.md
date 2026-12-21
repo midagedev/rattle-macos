@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 41
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 45
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 28
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 31
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -185,9 +185,32 @@ used by the direction test precedes all loads into the X6 data lane.
 Q30 and Q31 have a single 32-byte lane bank. Ordinary pointer updates
 use naturals on the bounded paths. Flag-setting arithmetic uses 64-bit
 wrapping. The proofs rely on these instruction semantics, accessible
-ranges and no concurrent interference. Sequential fetch from immutable
-code and chaining the checked entry, short path and loop blocks into a
-single machine trace remain outside the model.
+ranges and no concurrent interference.
+
+### One fetched path from entry to return
+
+Object mode generates one immutable `code_image` from the little-endian
+words of `rattle_copy`. Addresses in that image are byte offsets relative
+to its first instruction. `retained_program` checks every expected block
+at its actual offset using the same image, including both loop families,
+all short-copy exits and the return instructions.
+
+The generated theorem `fetched_move` starts with an arbitrary projected
+CPU, sets PC to zero and supplies destination, source and length in X0,
+X1 and X2. Under the same no-wrap bounds as `memmove_ok`, it constructs a
+finite `PathCPU` ending at the original X30 with the `Moved` postcondition.
+Every step uses the predecessor's PC to fetch and decode a word.
+`fetch_block` proves sequential fallthrough and stops the block on a taken
+branch. `follow` joins paths at the complete intermediate CPU. Induction
+over the iteration counts connects these paths to the two schedules,
+including the bypass below 32 bytes. The final memory equality transfers
+the result of `decoded_copy` to the fetched path.
+
+This is reachability in the projected instruction model. It assumes the
+measured words remain immutable and executable, that code and writable
+memory are separate, and that the caller supplies a valid return address.
+It does not prove placement by the loader, hardware equivalence of the
+decoder, or execution of the caller after return.
 
 ## Remaining assumptions
 

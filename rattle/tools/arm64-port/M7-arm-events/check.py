@@ -258,11 +258,18 @@ def main():
             ("(out.pc ≡ cpu.x 30)", "(out.pc ≡ cpu.x 29)", "return_edge"),
             ("(s + n) (d + n) n cpu.ram", "(s + n) d n cpu.ram", "ends_trace"),
             ("cond (forward_guard s d n) 196 416)", "cond (forward_guard s d n) 416 196)", "guard_trace"),
+            ("Loaded image pc ops → cpu.pc ≡ pc", "Loaded image pc ops → cpu.pc ≡ pc + 4", "fetch_block"),
+            ("Chain image b (pc + 36) s d total r tail", "Chain image b (pc + 40) s d total r tail", "loop_chain"),
+            ("Chain image b (pc + 60) s d total r tail", "Chain image b (pc + 56) s d total r tail", "bulk_chain"),
+            ("Begin image 0 s d n", "Begin image 4 s d n", "full_trace"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if args.obj:
             pc = re.search(r"writer_call : Calls (\d+)", source)[1]
             mutations.extend([
+                (str(0x54000723), str(0x54000722), "retained_program"),
+                (str(0xAD3C7C1E), str(0xAD3D7C1E), "retained_program"),
+                ("out.pc ≡ cpu.x 30", "out.pc ≡ cpu.x 29", "fetched_move"),
                 (f"writer_call : Calls {pc}", f"writer_call : Calls {int(pc)+4}", "writer_call"),
                 (str(0x54000081), str(0x54000080), "emitted"),
                 (str(0xC8DFFD06), str(0xF9400106), "emitted"),
@@ -302,6 +309,7 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "retained_program": ["copy_image_words"],
             "coverage": ["schedule"], "edge_limits": ["edge_width"], "edges_ok": ["edges"],
             "long_path": ["job_copy"], "short_path": ["small_copy"],
             "cas_read_only": ["rmw"], "retained": ["retry"],

@@ -6,7 +6,7 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, �
 from native.Bool use eqb, leb
 from native.Nat use mul-suc, mul-zero
 from std.Bool use Bool, true, false, cond
-from std.Path use ◌≡◌, refl, fun_ext, ap, sym, ◌∙◌
+from std.Path use ◌≡◌, refl, fun_ext, ap, sym, subst, ◌∙◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from DarwinMemory use Bytes, load
@@ -1164,6 +1164,7 @@ abbrev pub stops : CopyOp → CopyCPU → Bool
 stops (branch_if cc target) cpu = test_carry cc cpu.carry
 stops (branch_to target) cpu = true
 stops ret_copy cpu = true
+stops invalid_copy cpu = true
 stops _ cpu = false
 
 abbrev pub walk : List CopyOp → CopyCPU → CopyCPU
@@ -1598,3 +1599,373 @@ pub zero_return : (cpu : CopyCPU) (s d : ℕ) →
     let out = walk [ ret_copy ] (start_cpu cpu 172 s d 0) in
     (out.pc ≡ cpu.x 30) × (out.ram ≡ memmove cpu.ram s d 0)
 zero_return cpu s d = (refl, fun_ext λ i. grind)
+
+-- Immutable instruction words addressed by byte offset from the entry.
+abbrev pub Image : Type 0
+Image = ℕ → ℕ
+
+abbrev pub fetch_op : Image → ℕ → CopyOp
+fetch_op image pc = copy_op pc (image pc)
+
+abbrev pub Loaded : Image → ℕ → List CopyOp → Type 0
+Loaded image pc [] = pc ≡ pc
+Loaded image pc (op ∷ rest) = (fetch_op image pc ≡ op) × Loaded image (pc + 4) rest
+
+-- Each edge fetches using the predecessor PC. Concatenation requires
+-- equality of the complete intermediate CPU, including RAM and scratch.
+pub data PathCPU (image : Image) : CopyCPU → CopyCPU → Type 0 where
+    stay : {cpu : CopyCPU} → PathCPU image cpu cpu
+    fetched : {cpu out : CopyCPU} →
+        PathCPU image (copy_step (fetch_op image cpu.pc) cpu) out → PathCPU image cpu out
+
+pub join_cpu : (image : Image) (a b c : CopyCPU) →
+    PathCPU image a b → PathCPU image b c → PathCPU image a c
+join_cpu image a _ c stay right = right
+join_cpu image a b c (fetched tail) right =
+    fetched (join_cpu image (copy_step (fetch_op image a.pc) a) b c tail right)
+
+pub fallthrough : (op : CopyOp) (cpu : CopyCPU) → stops op cpu ≡ false →
+    (copy_step op cpu).pc ≡ cpu.pc + 4
+fallthrough (branch_if cc target) cpu no_jump = rw no_jump refl
+fallthrough (branch_to target) cpu impossible = grind
+fallthrough ret_copy cpu impossible = grind
+fallthrough (change b rn rd k) cpu h = refl
+fallthrough (move_x rm rd) cpu h = refl
+fallthrough (flagged b rn rm rd) cpu h = refl
+fallthrough (scalar_op true sz rn rt disp) cpu h = refl
+fallthrough (scalar_op false sz rn rt disp) cpu h = refl
+fallthrough (pair_op true rn rt rt2 disp) cpu h = refl
+fallthrough (pair_op false rn rt rt2 disp) cpu h = refl
+fallthrough (compare_imm rn k) cpu h = refl
+fallthrough nop_copy cpu h = refl
+fallthrough invalid_copy cpu h = grind
+
+pub fetch_block : (image : Image) (pc : ℕ) (ops : List CopyOp) (cpu : CopyCPU) →
+    Loaded image pc ops → cpu.pc ≡ pc → PathCPU image cpu (walk ops cpu)
+fetch_block image pc [] cpu loaded here = stay
+fetch_block image pc (op ∷ rest) cpu (head, tail) here =
+    let actual : fetch_op image cpu.pc ≡ op = ap (fetch_op image) here ∙ head in
+    let next = copy_step op cpu in
+    let more : PathCPU image next (walk (op ∷ rest) cpu) =
+        elim (split_bool (stops op cpu)) [
+            | inl done ↦ rw done stay
+            | inr run ↦ rw run (fetch_block image (pc + 4) rest next tail
+                (fallthrough op cpu run ∙ ap (λ k. k + 4) here))
+        ] in
+    fetched (rw actual more)
+
+abbrev pub Complete : Image → CopyCPU → Bytes → Type 0
+Complete image cpu goal =
+    (out : CopyCPU) × PathCPU image cpu out × (out.pc ≡ cpu.x 30) × (out.ram ≡ goal)
+
+abbrev pub Begin : Image → ℕ → ℕ → ℕ → ℕ → (Bytes → Bytes) → Type 0
+Begin image pc s d n goal = (cpu : CopyCPU) →
+    Complete image (start_cpu cpu pc s d n) (goal cpu.ram)
+
+abbrev pub Checked : Image → ℕ → List CopyOp → Type 0
+Checked image pc ops = Loaded image pc ops × (safe_block ops ≡ true)
+
+pub follow : (image : Image) (pc : ℕ) (ops : List CopyOp) (cpu : CopyCPU)
+    (target s d n : ℕ) (saved : Bytes) (goal : Bytes → Bytes) →
+    Checked image pc ops → cpu.pc ≡ pc → Round (walk ops cpu) target s d n saved →
+    Begin image target s d n goal → Complete image cpu (goal saved)
+follow image pc ops cpu target s d n saved goal (loaded, safe) here round cont =
+    let next = walk ops cpu in
+    let same = reenter next target s d n saved round in
+    let trace : Complete image next (goal next.ram) = rw (sym same) (cont next) in
+    (trace.0, join_cpu image cpu next trace.0 (fetch_block image pc ops cpu loaded here) trace.1,
+     trace.2 ∙ walk_lr ops cpu safe, trace.3 ∙ ap goal round.4)
+
+abbrev pub cursor : Bool → ℕ → ℕ → ℕ
+cursor b total n = cond b n (total - n)
+
+abbrev pub pending : Bool → List ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Bytes
+pending b xs s d total n m =
+    cond b (descend xs m s d) (ascend xs m s d (total - n))
+
+abbrev pub Chain : Image → Bool → ℕ → ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+Chain image b pc s d total n xs =
+    Begin image pc (s + cursor b total n) (d + cursor b total n) n (pending b xs s d total n)
+
+pub one_chain : (image : Image) (b : Bool) (pc w s d total n : ℕ) (xs : List ℕ) →
+    Checked image pc (loop_block b pc w) → LiveRound b (loop_block b pc w) pc w n →
+    w ≤ n → n ≤ total → span xs ≡ n - w →
+    Chain image b pc s d total (n - w) xs → Chain image b pc s d total n (w ∷ xs)
+unfolding ascend descend
+one_chain image false pc w s d total n xs loaded step fits upper rest cont cpu =
+    let p = total - n in
+    let input = start_cpu cpu pc (s + p) (d + p) n in
+    let m = chunk cpu.ram cpu.ram s d p w in
+    let next : total - (n - w) ≡ p + w = omega in
+    let sr : s + p + w ≡ s + (total - (n - w)) = omega in
+    let dr : d + p + w ≡ d + (total - (n - w)) = omega in
+    let round : Round (walk (loop_block false pc w) input) pc
+            (s + (total - (n - w))) (d + (total - (n - w))) (n - w) m =
+        rw (sym sr, sym dr) (step cpu s d p) in
+    let reached = follow image pc (loop_block false pc w) input pc
+        (s + (total - (n - w))) (d + (total - (n - w))) (n - w)
+        m (pending false xs s d total (n - w)) loaded refl round cont in
+    rw (sym next) reached
+one_chain image true pc w s d total n xs loaded step fits upper rest cont cpu =
+    let input = start_cpu cpu pc (s + n) (d + n) n in
+    let m = chunk cpu.ram cpu.ram s d (n - w) w in
+    let sr : s + n - w ≡ s + (n - w) = omega in
+    let dr : d + n - w ≡ d + (n - w) = omega in
+    let round : Round (walk (loop_block true pc w) input) pc
+            (s + (n - w)) (d + (n - w)) (n - w) m =
+        let h = step cpu s d in (h.0, h.1 ∙ dr, h.2 ∙ sr, h.3, h.4) in
+    rw rest (follow image pc (loop_block true pc w) input pc
+        (s + (n - w)) (d + (n - w)) (n - w) m (pending true xs s d total (n - w))
+        loaded refl round cont)
+
+pub four_chain : (image : Image) (b : Bool) (pc s d total n : ℕ) (xs : List ℕ) →
+    Checked image pc (bulk_block b pc) → LiveBulk b (bulk_block b pc) pc n →
+    128 ≤ n → n ≤ total → span xs ≡ n - 128 →
+    Chain image b pc s d total (n - 128) xs →
+    Chain image b pc s d total n (32 ∷ 32 ∷ 32 ∷ 32 ∷ xs)
+unfolding ascend descend span
+four_chain image false pc s d total n xs loaded step fits upper rest cont cpu =
+    let p = total - n in
+    let input = start_cpu cpu pc (s + p) (d + p) n in
+    let m = four_moves cpu.ram s d p (p + 32) (p + 64) (p + 96) in
+    let h = step cpu s d p in
+    let round : Round (walk (bulk_block false pc) input) pc
+            (s + (total - (n - 128))) (d + (total - (n - 128))) (n - 128) m =
+        (h.0, h.1 ∙ omega, h.2 ∙ omega, h.3, h.4) in
+    let reached = follow image pc (bulk_block false pc) input pc
+        (s + (total - (n - 128))) (d + (total - (n - 128))) (n - 128)
+        m (pending false xs s d total (n - 128)) loaded refl round cont in
+    let a : p + 32 + 32 ≡ p + 64 = omega in
+    let b : p + 64 + 32 ≡ p + 96 = omega in
+    let c : p + 96 + 32 ≡ total - (n - 128) = omega in
+    rw (a, b, c) reached
+four_chain image true pc s d total n xs loaded step fits upper rest cont cpu =
+    let input = start_cpu cpu pc (s + n) (d + n) n in
+    let m = four_moves cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 128) in
+    let h = step cpu s d in
+    let round : Round (walk (bulk_block true pc) input) pc
+            (s + (n - 128)) (d + (n - 128)) (n - 128) m =
+        (h.0, h.1 ∙ omega, h.2 ∙ omega, h.3, h.4) in
+    let a : 32 + span xs ≡ n - 96 = omega in
+    let b : 32 + (32 + span xs) ≡ n - 64 = omega in
+    let c : 32 + (32 + (32 + span xs)) ≡ n - 32 = omega in
+    rw (c, b, a, rest) (follow image pc (bulk_block true pc) input pc
+        (s + (n - 128)) (d + (n - 128)) (n - 128) m (pending true xs s d total (n - 128))
+        loaded refl round cont)
+
+pub loop_chain : (count w pc n r : ℕ) (image : Image) (b : Bool) (s d total : ℕ)
+    (tail : List ℕ) → Checked image pc (loop_block b pc w) →
+    n ≡ w * count + r → r < w → LaneWidth w → n ≤ total → span tail ≡ r →
+    Chain image b (pc + 36) s d total r tail →
+    Chain image b pc s d total n (repeat_chunk count w tail)
+unfolding repeat_chunk
+loop_chain zero w pc n r image b s d total tail loaded size small lane room valid cont cpu =
+    let same : r ≡ n = omega (mul-zero w) in
+    let after : Chain image b (pc + 36) s d total n tail = rw (sym same) cont in
+    let x = s + cursor b total n in
+    let y = d + cursor b total n in
+    follow image pc (loop_block b pc w) (start_cpu cpu pc x y n) (pc + 36)
+        x y n cpu.ram (pending b tail s d total n) loaded refl
+        (exit_loop cpu pc w x y n b (omega (same))) after
+loop_chain (suc k) w pc n r image b s d total tail loaded size small lane room valid cont cpu =
+    let prod = mul-suc w k in
+    let fits : w ≤ n = omega (prod) in
+    let fewer = loop_chain k w pc (n - w) r image b s d total tail loaded
+        (omega (prod)) small lane omega valid cont in
+    one_chain image b pc w s d total n (repeat_chunk k w tail) loaded
+        (live_round b pc w n lane fits) fits room (omega (repeat_span k w tail, prod)) fewer cpu
+
+pub bulk_chain : (count pc n r : ℕ) (image : Image) (b : Bool) (s d total : ℕ)
+    (tail : List ℕ) → Checked image pc (bulk_block b pc) →
+    n ≡ 128 * count + r → r < 128 → n ≤ total → span tail ≡ r →
+    Chain image b (pc + 60) s d total r tail →
+    Chain image b pc s d total n (repeat_chunk (4 * count) 32 tail)
+unfolding repeat_chunk
+bulk_chain zero pc n r image b s d total tail loaded size small room valid cont cpu =
+    let same : r ≡ n = omega in
+    let after : Chain image b (pc + 60) s d total n tail = rw (sym same) cont in
+    let x = s + cursor b total n in
+    let y = d + cursor b total n in
+    follow image pc (bulk_block b pc) (start_cpu cpu pc x y n) (pc + 60)
+        x y n cpu.ram (pending b tail s d total n) loaded refl
+        (exit_bulk cpu pc x y n b omega) after
+bulk_chain (suc k) pc n r image b s d total tail loaded size small room valid cont cpu =
+    let fewer = bulk_chain k pc (n - 128) r image b s d total tail loaded
+        omega small omega valid cont in
+    let four : 4 * suc k ≡ suc (suc (suc (suc (4 * k)))) = omega in
+    rw four (four_chain image b pc s d total n (repeat_chunk (4 * k) 32 tail) loaded
+        (live_bulk b pc n omega) omega room (omega (repeat_span (4 * k) 32 tail)) fewer cpu)
+
+abbrev pub LoopImage : Image → Bool → ℕ → Type 0
+LoopImage image b pc =
+    Checked image pc [ compare_imm 2 32, branch_if 3 (pc + 108), nop_copy ]
+    × Checked image (pc + 12) (bulk_block b (pc + 12))
+    × Checked image (pc + 72) (loop_block b (pc + 72) 32)
+    × Checked image (pc + 108) (loop_block b (pc + 108) 8)
+    × Checked image (pc + 144) (loop_block b (pc + 144) 4)
+    × Checked image (pc + 180) (loop_block b (pc + 180) 1)
+    × Loaded image (pc + 216) [ ret_copy ]
+
+pub finish_loops : (image : Image) (b : Bool) (pc s d total : ℕ) →
+    Loaded image pc [ ret_copy ] → Chain image b pc s d total 0 []
+unfolding ascend descend
+finish_loops image b pc s d total loaded cpu =
+    let input = start_cpu cpu pc (s + cursor b total 0) (d + cursor b total 0) 0 in
+    let result : pending b [] s d total 0 cpu.ram ≡ cpu.ram =
+        elim (split_bool b) [ | inl h ↦ rw h refl | inr h ↦ rw h refl ] in
+    (copy_step ret_copy input, fetch_block image pc [ ret_copy ] input loaded refl, refl, sym result)
+
+pub all_loops : (image : Image) (b : Bool) (pc s d n : ℕ) →
+    LoopImage image b pc → Chain image b pc s d n n (schedule n)
+unfolding span
+all_loops image b pc s d n (test, big, pairs, eights, fours, ones, exit) =
+    let one = repeat_chunk (n % 4) 1 [] in
+    let four = repeat_chunk (n % 8 / 4) 4 one in
+    let eight = repeat_chunk (n % 32 / 8) 8 four in
+    let pair = repeat_chunk (n % 128 / 32) 32 eight in
+    let sa : span one ≡ n % 4 = omega (repeat_span (n % 4) 1 []) in
+    let sb : span four ≡ n % 8 = omega (repeat_span (n % 8 / 4) 4 one, sa) in
+    let sc : span eight ≡ n % 32 = omega (repeat_span (n % 32 / 8) 8 four, sb) in
+    let sd : span pair ≡ n % 128 = omega (repeat_span (n % 128 / 32) 32 eight, sc) in
+    let advance_180 : pc + 180 + 36 ≡ pc + 216 = omega in
+    let advance_144 : pc + 144 + 36 ≡ pc + 180 = omega in
+    let advance_108 : pc + 108 + 36 ≡ pc + 144 = omega in
+    let advance_72 : pc + 72 + 36 ≡ pc + 108 = omega in
+    let advance_12 : pc + 12 + 60 ≡ pc + 72 = omega in
+    let end = finish_loops image b (pc + 216) s d n exit in
+    let a = loop_chain (n % 4) 1 (pc + 180) (n % 4) 0 image b s d n [] ones
+        omega omega (inr omega) omega refl (rw advance_180 end) in
+    let c4 = loop_chain (n % 8 / 4) 4 (pc + 144) (n % 8) (n % 4) image b s d n one fours
+        omega omega (inr omega) omega sa (rw advance_144 a) in
+    let c8 = loop_chain (n % 32 / 8) 8 (pc + 108) (n % 32) (n % 8) image b s d n four eights
+        omega omega (inr omega) omega sb (rw advance_108 c4) in
+    let c32 = loop_chain (n % 128 / 32) 32 (pc + 72) (n % 128) (n % 32) image b s d n eight pairs
+        omega omega (inl refl) omega sc (rw advance_72 c8) in
+    let c128 = bulk_chain (n / 128) (pc + 12) n (n % 128) image b s d n pair big
+        omega omega omega sd (rw advance_12 c32) in
+    let branch = cond (leb 32 n) (pc + 12) (pc + 108) in
+    let tail : Chain image b branch s d n n (schedule n) =
+        elim (split_bool (leb 32 n)) [
+            | inl enter ↦ rw enter c128
+            | inr bypass ↦
+                let skip = (pipeline b (pc + 12) n).5 (grind) in
+                let short : Chain image b (pc + 108) s d n n eight = subst (λ k. Chain image b (pc + 108) s d n k eight) skip.0 c8 in
+                rw (bypass, skip.1) short
+        ] in
+    λ cpu.
+        let x = s + cursor b n n in
+        let y = d + cursor b n n in
+        follow image pc [ compare_imm 2 32, branch_if 3 (pc + 108), nop_copy ]
+            (start_cpu cpu pc x y n) branch x y n cpu.ram (pending b (schedule n) s d n n)
+            test refl (bypass_pc cpu pc x y n) tail
+
+pub edge_chain : (image : Image) (pc w s d n smaller : ℕ) →
+    Checked image pc (edge_block pc w) → w ≤ 8 → s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    (n < w → Begin image (pc + 40) s d n (λ m. edges m s d n smaller)) →
+    Begin image pc s d n (λ m. edges m s d n (cond (leb w n) w smaller))
+edge_chain image pc w s d n smaller block size src dst cont cpu =
+    let input = start_cpu cpu pc s d n in
+    let ops = edge_block pc w in
+    elim (split_bool (leb w n)) [
+        | inl enough ↦
+            let end = return_edge cpu pc s d w n (grind) size src dst in
+            rw enough (walk ops input, fetch_block image pc ops input block.0 refl, end.0, end.1)
+        | inr skip ↦
+            let low : n < w = grind in
+            rw skip (follow image pc ops input (pc + 40) s d n cpu.ram
+                (λ m. edges m s d n smaller) block refl (skip_edge cpu pc s d w n low) (cont low))
+    ]
+
+abbrev pub ShortImage : Image → Type 0
+ShortImage image =
+    Checked image 12 (edge_block 12 8) × Checked image 52 (edge_block 52 4)
+    × Checked image 92 (edge_block 92 2) × Checked image 132 (edge_block 132 1)
+    × Loaded image 172 [ ret_copy ]
+
+pub short_chain : (image : Image) (s d n : ℕ) → ShortImage image →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    Begin image 12 s d n (λ m. edges m s d n (edge_width n))
+short_chain image s d n (a, b, c, e, stop) src dst =
+    let zero_case : Begin image 172 s d n (λ m. edges m s d n 0) =
+        λ cpu.
+            let input = start_cpu cpu 172 s d n in
+            let same : cpu.ram ≡ edges cpu.ram s d n 0 = fun_ext λ i. grind in
+            (copy_step ret_copy input, fetch_block image 172 [ ret_copy ] input stop refl, refl, same) in
+    let one = edge_chain image 132 1 s d n 0 e omega src dst (λ h. zero_case) in
+    let two = edge_chain image 92 2 s d n (cond (leb 1 n) 1 0) c omega src dst (λ h. one) in
+    let four = edge_chain image 52 4 s d n (cond (leb 2 n) 2 (cond (leb 1 n) 1 0))
+        b omega src dst (λ h. two) in
+    edge_chain image 12 8 s d n (cond (leb 4 n) 4 (cond (leb 2 n) 2 (cond (leb 1 n) 1 0)))
+        a omega src dst (λ h. four)
+
+abbrev pub EntryOps : List CopyOp
+EntryOps = [ compare_imm 2 17, branch_if 2 176, nop_copy ]
+
+abbrev pub GuardOps : List CopyOp
+GuardOps = [ move_x 0 6, flagged true 6 1 6, flagged true 6 2 31, branch_if 3 416, nop_copy ]
+
+abbrev pub EndOps : List CopyOp
+EndOps = [ flagged false 0 2 0, flagged false 1 2 1 ]
+
+abbrev pub CopyImage : Image → Type 0
+CopyImage image =
+    Checked image 0 EntryOps × ShortImage image × Checked image 176 GuardOps
+    × LoopImage image false 196 × Checked image 416 EndOps × LoopImage image true 424
+
+pub full_trace : (image : Image) (s d n : ℕ) → CopyImage image →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    Begin image 0 s d n (λ m. memmove m s d n)
+unfolding ascend descend
+full_trace image s d n (entry, short, guard, forward, ends, backward) src dst cpu =
+    let input = start_cpu cpu 0 s d n in
+    let first = entry_pc cpu s d n in
+    let front : Begin image 196 s d n (λ m. ascend (schedule n) m s d 0) =
+        let f = all_loops image false 196 s d n forward in
+        let x : s + cursor false n n ≡ s = omega in
+        let y : d + cursor false n n ≡ d = omega in
+        let k : n - n ≡ 0 = omega in
+        let path : (cpu : CopyCPU) → Complete image (start_cpu cpu 196 s d n)
+                (ascend (schedule n) cpu.ram s d (n - n)) =
+            subst (λ a. Begin image 196 a d n (pending false (schedule n) s d n n)) x
+                (subst (λ a. Begin image 196 (s + cursor false n n) a n (pending false (schedule n) s d n n)) y f) in
+        subst (λ a. Begin image 196 s d n (λ m. ascend (schedule n) m s d a)) k path in
+    let back : Begin image 416 s d n (λ m. descend (schedule n) m s d) =
+        λ u. follow image 416 EndOps (start_cpu u 416 s d n) 424 (s + n) (d + n) n
+            u.ram (λ m. descend (schedule n) m s d) ends refl (ends_trace u s d n src dst)
+            (all_loops image true 424 s d n backward) in
+    let large : Begin image 176 s d n (λ m. cond (forward_guard s d n)
+            (ascend (schedule n) m s d 0) (descend (schedule n) m s d)) = λ u.
+        let h = guard_trace u s d n in
+        let state = start_cpu u 176 s d n in
+        elim (split_bool (forward_guard s d n)) [
+            | inl go ↦
+                let loc : (walk GuardOps state).pc ≡ 196 = h.0 ∙ ap (λ b. cond b 196 416) go in
+                rw go (follow image 176 GuardOps state 196 s d n u.ram
+                    (λ m. ascend (schedule n) m s d 0) guard refl (loc, h.1, h.2, h.3, h.4) front)
+            | inr rev ↦
+                let loc : (walk GuardOps state).pc ≡ 416 = h.0 ∙ ap (λ b. cond b 196 416) rev in
+                rw rev (follow image 176 GuardOps state 416 s d n u.ram
+                    (λ m. descend (schedule n) m s d) guard refl (loc, h.1, h.2, h.3, h.4) back)
+        ] in
+    elim (split_bool (leb 17 n)) [
+        | inl big ↦
+            let loc : (walk EntryOps input).pc ≡ 176 = first.0 ∙ ap (λ b. cond b 176 12) big in
+            rw big (follow image 0 EntryOps input 176 s d n cpu.ram
+                (λ m. cond (forward_guard s d n) (ascend (schedule n) m s d 0)
+                    (descend (schedule n) m s d)) entry refl (loc, first.1, first.2, first.3, first.4) large)
+        | inr tiny ↦
+            let loc : (walk EntryOps input).pc ≡ 12 = first.0 ∙ ap (λ b. cond b 176 12) tiny in
+            rw tiny (follow image 0 EntryOps input 12 s d n cpu.ram
+                (λ m. edges m s d n (edge_width n)) entry refl (loc, first.1, first.2, first.3, first.4)
+                (short_chain image s d n short src dst))
+    ]
+
+-- The object harness supplies the complete little-endian word array.
+-- Misaligned and out-of-range fetches return an invalid encoding.
+abbrev pub word_at : List ℕ → ℕ → ℕ
+word_at [] i = 0
+word_at (word ∷ rest) zero = word
+word_at (word ∷ rest) (suc i) = word_at rest i
+
+abbrev pub code_image : List ℕ → Image
+code_image words pc = cond (eqb (pc % 4) 0) (word_at words (pc / 4)) 0
