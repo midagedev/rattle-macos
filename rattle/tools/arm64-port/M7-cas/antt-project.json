@@ -1,0 +1,10 @@
+{
+  "name": "WordCAS",
+  "mounts": {
+    "DarwinMemory": "../M7-memory",
+    "DarwinFrame": "../M7-frame-preservation",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, before, after, roundtrip, store, load
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, true, false
+from std.Path use refl, ◌≡◌
+
+abbrev pub bits : ℕ
+bits = 0xC8F0FC03
+
+pub fields :
+    (bits / 2097152 ≡ 1607) × (bits / 65536 % 32 ≡ 16)
+    × (bits / 1024 % 64 ≡ 63) × (bits / 32 % 32 ≡ 0) × (bits % 32 ≡ 3)
+fields = (refl, refl, refl, refl, refl)
+
+pub record Result : Type 0 where
+    pub observed : ℕ
+    pub ok : Bool
+    pub mem : Bytes
+
+abbrev pub cas : Bytes → ℕ → ℕ → ℕ → Result
+cas m a expected next =
+    let old = load 8 m a in
+    let match = eqb expected old in
+    record { observed = old; ok = match; mem = cond match (store 8 m a next) m }
+
+pub returned : (m : Bytes) (a expected next : ℕ) →
+    (cas m a expected next).observed ≡ load 8 m a
+returned m a expected next = refl
+
+pub success : (m : Bytes) (a expected next k : ℕ) →
+    expected ≡ load 8 m a → next < 256 ^ 8 →
+    let out = cas m a expected next in
+    (out.ok ≡ true) × (load 8 out.mem a ≡ next)
+    × (k < a → out.mem k ≡ m k) × (a + 8 ≤ k → out.mem k ≡ m k)
+success m a expected next k same fits =
+    let hit : eqb expected (load 8 m a) ≡ true = grind in
+    rw hit (refl, roundtrip 8 m a next fits, before 8 m a next k, after 8 m a next k)
+
+pub failure : (m : Bytes) (a expected next : ℕ) →
+    eqb expected (load 8 m a) ≡ false →
+    let out = cas m a expected next in
+    (out.ok ≡ false) × (out.mem ≡ m)
+failure m a expected next miss = rw miss (refl, refl)
