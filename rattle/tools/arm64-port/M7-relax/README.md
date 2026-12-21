@@ -30,3 +30,31 @@ boundary i + 1 in the [Rust layout oracle](../M6-layout/relax.rs).
 This proves arithmetic over unbounded indices and nonnegative widths.
 The Rust worklist, integer overflow checks, scheduling, complete fixed-point
 iteration, label validity and generation of veneers remain separate.
+
+## Minimality and progress
+
+`mandatory-span` covers both directions. It permits arbitrary changes
+outside the span, including shrinking, and requires only that widths
+inside do not decrease. An out-of-range short edge remains out of range.
+
+A `Round` can promote any subset of the failing short sites in one
+snapshot. Every change must carry a witness for an actual edge and a
+failed reach test. Non-branches keep their widths. `Feasible` checks each
+conditional site's width and the corresponding imm19 or imm26 reach.
+It assumes fixed targets and invertible conditions for wide branches.
+
+`forced` shows that every mandatory promotion also occurs in any feasible
+plan at least as wide as this snapshot. Induction over rounds in `below`
+extends that property to *all* feasible supersets of the starting plan.
+If the final snapshot is feasible, `minimal` proves pointwise least widths
+and minimum word count for every finite prefix. Starting with one word per
+branch gives the shortest plan in this model. Already-wide branches in
+the initial snapshot remain constraints. The comparison excludes edits
+that change the edge set, move sites or shrink initial lengths.
+
+`round-bound` proves that a prefix of N sites admits at most N consecutive
+rounds that each promote a site in that prefix. This excludes any final
+no-change validation pass. Verifying that an implementation schedules
+all necessary checks and returns a feasible plan remains separate.
+The cascade fixture proves that two promotions are unavoidable even
+though the first site starts exactly at the positive compact limit.

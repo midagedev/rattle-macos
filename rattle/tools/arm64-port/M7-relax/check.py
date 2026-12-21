@@ -28,6 +28,12 @@ CASES = {
     "half-open": ("span edited 1 3", "6", "15"),
     "signed": ("delta edited 4 1", "negative 6", "pos 6"),
     "empty": ("delta edited 2 3", "pos 0", "negative 1"),
+    "original-fit": ("short (pc cascade 0) (pc cascade 3)", "true", "false"),
+    "initial-miss": ("short (pc cascade 1) (pc cascade 4)", "false", "true"),
+    "new-miss": ("short (pc once 0) (pc once 3)", "false", "true"),
+    "still-mandatory": ("short (pc twice 1) (pc twice 4)", "false", "true"),
+    "unneeded": ("promote 1 0 262143", "1", "2"),
+    "cost": ("pc twice 4", "262147", "262146"),
     "before-site": ("pc (widen edited 1) 1", "7", "8"),
     "after-site": ("pc (widen edited 1) 4", "14", "13"),
 }
@@ -38,6 +44,24 @@ def fixtures(wrong):
 abbrev pub edited : Widths
 edited i = cond (eqb i 0) 7 (cond (eqb i 1) 1
     (cond (eqb i 2) 0 (cond (eqb i 3) 5 9)))
+
+abbrev pub cascade : Widths
+cascade i = cond (eqb i 2) 262141 (cond (eqb i 3) 2 1)
+
+abbrev pub once : Widths
+once = widen cascade 1
+
+abbrev pub twice : Widths
+twice = widen once 0
+
+-- Site 0 starts in range but is forced by the necessary promotion at 1.
+pub cascade-forced : (edge : Edge) (bound : Widths) →
+    edge 0 3 → edge 1 4 → Subplan cascade bound → Feasible edge bound →
+    (bound 0 ≡ 2) × (bound 1 ≡ 2)
+cascade-forced edge bound a b le ok =
+    let one = forced edge cascade bound 1 4 b le ok refl in
+    let lift : Subplan once bound = λ i. grind (one, le i) in
+    (forced edge once bound 0 3 a lift ok refl, one)
 """
     for name, (claim, expected, bad) in CASES.items():
         src += f"\npub probe-{name} : {claim} ≡ {bad if wrong else expected}\nprobe-{name} = refl\n"

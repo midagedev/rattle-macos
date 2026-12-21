@@ -89,24 +89,37 @@ pub monotone : (width p q : ℕ) → 1 ≤ width → width ≤ 2 →
     × (promote width p q ≡ 2 → promote 2 p q ≡ 2)
 monotone width p q low high = (grind, grind, λ h. grind, λ h. grind)
 
+-- Only growth inside [lo,lo+n) matters. Edits elsewhere may also shrink.
+pub inside-growth : (a b : Widths) (lo n : ℕ) →
+    ((i : ℕ) → lo ≤ i → i < lo + n → a i ≤ b i) → span a lo n ≤ span b lo n
+inside-growth a b lo zero h = omega
+inside-growth a b lo (suc n) h =
+    let before = inside-growth a b lo n (λ i left right. h i left omega) in
+    omega (before, h (lo + n) omega omega)
+
+pub mandatory-span : (a b : Widths) (lo n : ℕ) →
+    ((i : ℕ) → lo ≤ i → i < lo + n → a i ≤ b i) →
+    (short (pc a lo) (pc a (lo + n)) ≡ false →
+        short (pc b lo) (pc b (lo + n)) ≡ false)
+    × (short (pc a (lo + n)) (pc a lo) ≡ false →
+        short (pc b (lo + n)) (pc b lo) ≡ false)
+mandatory-span a b lo n h =
+    let bigger = inside-growth a b lo n h in
+    let left = split a lo n in
+    let right = split b lo n in
+    (λ bad. grind, λ bad. grind)
+
 pub expansion : (a b : Widths) (lo n : ℕ) →
     ((i : ℕ) → a i ≤ b i) → span a lo n ≤ span b lo n
-expansion a b lo zero growth = omega
-expansion a b lo (suc n) growth =
-    omega (expansion a b lo n growth, growth (lo + n))
+expansion a b lo n growth = inside-growth a b lo n (λ i l r. growth i)
 
--- Once compact reach fails, any further promotions keep it out of range.
 pub stays-wide : (a b : Widths) (lo n : ℕ) →
     ((i : ℕ) → a i ≤ b i) →
     (short (pc a lo) (pc a (lo + n)) ≡ false →
         short (pc b lo) (pc b (lo + n)) ≡ false)
     × (short (pc a (lo + n)) (pc a lo) ≡ false →
         short (pc b (lo + n)) (pc b lo) ≡ false)
-stays-wide a b lo n growth =
-    let bigger = expansion a b lo n growth in
-    let left = split a lo n in
-    let right = split b lo n in
-    (λ h. grind, λ h. grind)
+stays-wide a b lo n growth = mandatory-span a b lo n (λ i l r. growth i)
 
 -- Encoded B.cond displacement is signed imm19 in units of four bytes.
 pub compact-forward : (p n : ℕ) → short p (p + n) ≡ true →
@@ -183,3 +196,127 @@ fresh-proposal w i j small =
 pub existing-proposal : (p q : ℕ) →
     proposal false p q ≡ difference q (p + 1)
 existing-proposal p q = grind
+
+abbrev pub Subplan : Widths → Widths → Type 0
+Subplan a b = (i : ℕ) → a i ≤ b i
+
+pub mandatory : (a b : Widths) (src dst : ℕ) → Subplan a b →
+    short (pc a src) (pc a dst) ≡ false → short (pc b src) (pc b dst) ≡ false
+mandatory a b src dst le bad =
+    let fwd = (stays-wide a b src (dst - src) le).0 in
+    let back = (stays-wide a b dst (src - dst) le).1 in
+    let f : src ≤ dst → src + (dst - src) ≡ dst = λ h. omega in
+    let r : dst ≤ src → dst + (src - dst) ≡ src = λ h. omega in
+    grind (f, r, fwd, back)
+
+-- Edge i j marks a conditional branch at i to the fixed label j.
+abbrev pub Edge : Type 1
+Edge = ℕ → ℕ → Type 0
+
+abbrev pub Feasible : Edge → Widths → Type 0
+Feasible edge w = (i j : ℕ) → edge i j →
+    (1 ≤ w i) × (w i ≤ 2)
+    × (w i ≡ 1 → short (pc w i) (pc w j) ≡ true)
+    × (w i ≡ 2 → long (pc w i) (pc w j) ≡ true)
+
+-- Each changed site has a witness in the same pre-round layout. Other
+-- sites may be deferred, so this includes single changes and parallel batches.
+abbrev pub Round : Edge → Widths → Widths → Type 0
+Round edge a b = (i : ℕ) →
+    (a i ≤ b i) × (a i < b i → (j : ℕ) × edge i j × (a i ≡ 1)
+        × (b i ≡ 2) × (short (pc a i) (pc a j) ≡ false))
+
+pub forced : (edge : Edge) (a bound : Widths) (i j : ℕ) →
+    edge i j → Subplan a bound → Feasible edge bound →
+    short (pc a i) (pc a j) ≡ false → bound i ≡ 2
+forced edge a bound i j branch le ok bad =
+    let at = ok i j branch in
+    let fail = mandatory a bound i j le bad in
+    grind (at.0, at.1, at.2)
+
+pub round-below : (edge : Edge) (a b bound : Widths) →
+    Round edge a b → Subplan a bound → Feasible edge bound → Subplan b bound
+round-below edge a b bound step le ok i =
+    let changed : a i < b i → b i ≤ bound i = λ h.
+        let w = (step i).1 h in
+        let two = forced edge a bound i w.0 w.1 le ok w.4 in
+        omega (two, w.3) in
+    grind (changed, le i)
+
+pub below : (edge : Edge) (plans : ℕ → Widths) (bound : Widths) (n : ℕ) →
+    Subplan (plans 0) bound → Feasible edge bound →
+    ((t : ℕ) → t < n → Round edge (plans t) (plans (suc t))) →
+    Subplan (plans n) bound
+below edge plans bound zero base ok steps = base
+below edge plans bound (suc n) base ok steps =
+    round-below edge (plans n) (plans (suc n)) bound (steps n omega)
+        (below edge plans bound n base ok (λ t h. steps t omega)) ok
+
+pub progress : (edge : Edge) (plans : ℕ → Widths) (n : ℕ) →
+    ((t : ℕ) → t < n → Round edge (plans t) (plans (suc t))) →
+    (i : ℕ) → (plans 0 i ≤ plans n i) × (plans n i ≤ plans 0 i + 1)
+        × (plans 0 i ≡ 0 → plans n i ≡ 0)
+progress edge plans zero steps i = (omega, omega, λ h. omega)
+progress edge plans (suc n) steps i =
+    let prev = progress edge plans n (λ t h. steps t omega) i in
+    let move = steps n omega i in
+    let exact : plans n i < plans (suc n) i →
+            (plans n i ≡ 1) × (plans (suc n) i ≡ 2) =
+        λ h. ((move.1 h).2, (move.1 h).3) in
+    (omega (prev.0, move.0),
+     grind only (prev.1, prev.2, exact),
+     λ h. grind only (prev.2, exact, h))
+
+pub prefix : (a b : Widths) (n : ℕ) → Subplan a b → pc a n ≤ pc b n
+prefix a b zero le = omega
+prefix a b (suc n) le = omega (prefix a b n le, le n)
+
+abbrev pub Least : Edge → Widths → Widths → Type 0
+Least edge start final = Subplan start final × Feasible edge final ×
+    ((bound : Widths) → Subplan start bound → Feasible edge bound →
+        Subplan final bound × ((n : ℕ) → pc final n ≤ pc bound n))
+
+pub minimal : (edge : Edge) (plans : ℕ → Widths) (n : ℕ) →
+    ((t : ℕ) → t < n → Round edge (plans t) (plans (suc t))) →
+    Feasible edge (plans n) → Least edge (plans 0) (plans n)
+minimal edge plans n steps feasible =
+    (λ i. (progress edge plans n steps i).0, feasible,
+     λ bound base ok.
+        let le = below edge plans bound n base ok steps in
+        (le, λ k. prefix (plans n) bound k le))
+
+-- Bound the number of nonempty promotion rounds on a finite layout.
+pub strict-prefix : (a b : Widths) (k n : ℕ) → Subplan a b → k < n → a k < b k →
+    pc a n < pc b n
+strict-prefix a b k n le inside strict =
+    let lo = suc k in
+    let left = split a lo (n - lo) in
+    let right = split b lo (n - lo) in
+    let e : lo + (n - lo) ≡ n = omega in
+    let base : pc a lo < pc b lo = omega (prefix a b k le) in
+    grind (expansion a b lo (n - lo) le, e, base, left, right)
+
+pub budget : (a b : Widths) (n : ℕ) → ((i : ℕ) → b i ≤ a i + 1) →
+    pc b n ≤ pc a n + n
+budget a b zero cap = omega
+budget a b (suc n) cap = omega (budget a b n cap, cap n)
+
+abbrev pub Active : Edge → ℕ → Widths → Widths → Type 0
+Active edge count a b = Round edge a b × ((k : ℕ) × (k < count) × (a k < b k))
+
+pub active-cost : (edge : Edge) (plans : ℕ → Widths) (count n : ℕ) →
+    ((t : ℕ) → t < n → Active edge count (plans t) (plans (suc t))) →
+    pc (plans 0) count + n ≤ pc (plans n) count
+active-cost edge plans count zero steps = omega
+active-cost edge plans count (suc n) steps =
+    let h = steps n omega in
+    let inc = strict-prefix (plans n) (plans (suc n)) h.1.0 count
+        (λ i. (h.0 i).0) h.1.1 h.1.2 in
+    omega (inc, active-cost edge plans count n (λ t p. steps t omega))
+
+pub round-bound : (edge : Edge) (plans : ℕ → Widths) (count n : ℕ) →
+    ((t : ℕ) → t < n → Active edge count (plans t) (plans (suc t))) → n ≤ count
+round-bound edge plans count n steps =
+    let cap = budget (plans 0) (plans n) count
+        (λ i. (progress edge plans n (λ t h. (steps t h).0) i).1) in
+    omega (cap, active-cost edge plans count n steps)
