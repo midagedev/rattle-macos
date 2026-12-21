@@ -44,7 +44,7 @@ from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
 """
 payload = imports + (mir/"Payload.antt").read_text()
-machine = (here/"Run.antt").read_text() + "\n" + (here/"Stack.antt").read_text() + "\n" + (here/"Slide.antt").read_text()
+machine = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Stack.antt"))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -94,9 +94,11 @@ with tempfile.TemporaryDirectory() as temp:
             raise ValueError("spill move also changed control flow or the result")
         print("Rejected", name, flush=True)
     for theorem, before, after in [
-        ("slid-call", "0x100004050, 0x100004094,", "0x100004050, 0x100004098,"),
+        ("next-guard", "let ret : lr ≡ 0x100004094 + z", "let ret : lr ≡ 0x100004094"),
+        ("finish", "0x100004098, 0x10000409C ]", "0x100004098, 0x1000040A0 ]"),
+        ("slid-call", "0x10000404c, 0x100004050, 0x100004094,", "0x10000404c, 0x100004050, 0x100004098,"),
         ("slid-return", "3992 (0x100004094 + z)", "3992 0x100004094"),
-        ("slid-traps", "0x100004024, 0x1000041A0 ]", "0x100004024, 0x1000041A4 ]"),
+        ("slid-traps", "0x10000401C, 0x100004020, 0x100004024, 0x1000041A0 ]", "0x10000401C, 0x100004020, 0x100004024, 0x1000041A4 ]"),
     ]:
         if machine.count(before) != 1:
             raise ValueError(before)
@@ -107,7 +109,7 @@ with tempfile.TemporaryDirectory() as temp:
         print("Rejected wrong address in", theorem, flush=True)
     # Crossing a guard by one byte must invalidate the corresponding proof.
     for theorem, before, after in [
-        ("linked-return", "k + 208 ≤ s →\n    walk", "k + 207 ≤ s →\n    walk"),
+        ("linked-return", "k + 208 ≤ s →\n    run-at", "k + 207 ≤ s →\n    run-at"),
         ("inner-trap", "k + 96 ≤ s → s < k + 208", "k + 96 ≤ s → s < k + 209"),
         ("outer-trap", "k ≤ s → s < k + 96", "k ≤ s → s < k + 97"),
         ("enough", "k ≤ 3888", "k ≤ 3889"),

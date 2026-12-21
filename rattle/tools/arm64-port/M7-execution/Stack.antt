@@ -2,64 +2,86 @@
 abbrev pub outer : ℕ → ℕ → ℕ → Store → Store
 outer s f l m = write (write m (s - 16) f) (s - 8) l
 
-abbrev pub inner : ℕ → ℕ → ℕ → Store → Store
-inner s f l m = outer (s - 16 - 80) (s - 16) 0x100004094 (outer s f l m)
+abbrev pub inner : ℕ → ℕ → ℕ → ℕ → Store → Store
+inner z s f l m = outer (s - 16 - 80) (s - 16) (0x100004094 + z) (outer s f l m)
 
-abbrev pub at-parent : ℕ → ℕ → ℕ → ℕ → Store → Bool → Cpu
-at-parent s f l a m flag =
-    cpu 0x100004080 (s - 16) (s - 16) l a (s - 16 - 80) flag (outer s f l m)
+abbrev pub at-parent : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Bool → Cpu
+at-parent z s f l a m flag =
+    cpu (0x100004080 + z) (s - 16) (s - 16) l a (s - 16 - 80) flag (outer s f l m)
 
-abbrev pub at-child : ℕ → ℕ → ℕ → Store → Bool → Cpu
-at-child s f l m flag =
+abbrev pub at-child : ℕ → ℕ → ℕ → ℕ → Store → Bool → Cpu
+at-child z s f l m flag =
     let u = s - 16 - 80 - 16 in
-    cpu 0x100004020 u u 0x100004094 41 (u - 96) flag (inner s f l m)
+    cpu (0x100004020 + z) u u (0x100004094 + z) 41 (u - 96) flag (inner z s f l m)
 
-pub first-guard : (s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+pub first-guard : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     208 ≤ s → s < 2 ^ 63 → k ≤ s →
-    walk k (cpu 0x100004070 s f l a b g m) (take 4 child) ≡
-        at-parent s f l a m (leb (k + 96) s)
-first-guard s k f l a b g m room low top =
+    run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 4 child) ≡
+        at-parent z s f l a m (leb (k + 96) s)
+first-guard z s k f l a b g m room low top =
     let h : ge (s - 16 - 80) k ≡ leb (k + 96) s =
         grind (compare (s - 16 - 80) k omega omega) in
-    ap (at-parent s f l a m) h
+    let pc : 0x100004070 + z + 4 + 4 + 4 + 4 ≡ 0x100004080 + z = omega in
+    checked-trace z k (entry-at z s f l a b g m) [ 0x100004070, 0x100004074, 0x100004078, 0x10000407C ]
+        (refl, (omega, (omega, (omega, refl)))) ∙
+    ap (λ v. cpu v (s - 16) (s - 16) l a (s - 16 - 80) (ge (s - 16 - 80) k) (outer s f l m)) pc ∙
+    ap (at-parent z s f l a m) h
 
-pub next-guard : (s k f l a : ℕ) → (m : Store) →
+pub next-guard : (z s k f l a : ℕ) → (m : Store) → 0x1000041A4 + z ≤ 2 ^ 64 →
     208 ≤ s → s < 2 ^ 63 → k ≤ s →
-    walk k (at-parent s f l a m true) (take 8 child) ≡
-        at-child s f l m (leb (k + 208) s)
-next-guard s k f l a m room low top =
+    run-at z k (at-parent z s f l a m true) (take 8 child) ≡
+        at-child z s f l m (leb (k + 208) s)
+next-guard z s k f l a m space room low top =
     let h : ge (s - 16 - 80 - 16 - 96) k ≡ leb (k + 208) s =
         grind (compare (s - 16 - 80 - 16 - 96) k omega omega) in
-    ap (at-child s f l m) h
+    let u = s - 16 - 80 - 16 in
+    let lr = 0x100004080 + z + 4 + 4 + 4 + 4 + 4 in
+    let pc : target26 (0x100004080 + z + 4 + 4 + 4 + 4) 0x97FFFFE0 + 4 + 4 + 4 + 4 ≡ 0x100004020 + z = omega in
+    let ret : lr ≡ 0x100004094 + z = omega in
+    checked-trace z k (at-parent z s f l a m true)
+        [ 0x100004080, 0x100004088, 0x10000408C, 0x100004090, 0x100004010, 0x100004014, 0x100004018, 0x10000401C ]
+        (refl, (omega, (omega, (omega, (omega, (omega, (omega, (omega, refl)))))))) ∙
+    ap (λ v. cpu v u u lr 41 (u - 96) (ge (u - 96) k)
+        (outer (s - 16 - 80) (s - 16) lr (outer s f l m))) pc ∙
+    ap (λ v. cpu (0x100004020 + z) u u v 41 (u - 96) (ge (u - 96) k)
+        (outer (s - 16 - 80) (s - 16) v (outer s f l m))) ret ∙
+    ap (at-child z s f l m) h
 
-pub outer-trap : (s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+pub outer-trap : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    0x1000041A4 + z ≤ 2 ^ 64 →
     208 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 96 →
-    walk k (cpu 0x100004070 s f l a b g m) (take 7 child) ≡
+    run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 7 child) ≡
     cpu 1 (s - 16) (s - 16) l a (s - 16 - 80) false (outer s f l m)
-outer-trap s k f l a b g m room low top short =
+outer-trap z s k f l a b g m space room low top short =
     let no : leb (k + 96) s ≡ false = grind in
-    ap (λ t. walk k t (take 3 child))
-        (first-guard s k f l a b g m room low top ∙ ap (at-parent s f l a m) no)
+    ap (λ t. run-at z k t (take 3 child))
+        (first-guard z s k f l a b g m room low top ∙ ap (at-parent z s f l a m) no) ∙
+    checked-trace z k (at-parent z s f l a m false)
+        [ 0x100004080, 0x100004084, 0x1000041A0 ] (refl, (omega, (omega, refl)))
 
-pub reached-child : (s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+pub reached-child : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    0x1000041A4 + z ≤ 2 ^ 64 →
     208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s →
-    walk k (cpu 0x100004070 s f l a b g m) (take 12 child) ≡
-    at-child s f l m (leb (k + 208) s)
-reached-child s k f l a b g m room low fits =
+    run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 12 child) ≡
+    at-child z s f l m (leb (k + 208) s)
+reached-child z s k f l a b g m space room low fits =
     let yes : leb (k + 96) s ≡ true = grind in
-    ap (λ t. walk k t (take 8 child))
-        (first-guard s k f l a b g m room low omega ∙ ap (at-parent s f l a m) yes)
-        ∙ next-guard s k f l a m room low omega
+    ap (λ t. run-at z k t (take 8 child))
+        (first-guard z s k f l a b g m room low omega ∙ ap (at-parent z s f l a m) yes)
+        ∙ next-guard z s k f l a m space room low omega
 
-pub inner-trap : (s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+pub inner-trap : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    0x1000041A4 + z ≤ 2 ^ 64 →
     208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
     let u = s - 16 - 80 - 16 in
-    walk k (cpu 0x100004070 s f l a b g m) (take 15 child) ≡
-    cpu 1 u u 0x100004094 41 (u - 96) false (inner s f l m)
-inner-trap s k f l a b g m room low fits short =
+    run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 15 child) ≡
+    cpu 1 u u (0x100004094 + z) 41 (u - 96) false (inner z s f l m)
+inner-trap z s k f l a b g m space room low fits short =
     let no : leb (k + 208) s ≡ false = grind in
-    ap (λ t. walk k t (take 3 child))
-        (reached-child s k f l a b g m room low fits ∙ ap (at-child s f l m) no)
+    ap (λ t. run-at z k t (take 3 child))
+        (reached-child z s k f l a b g m space room low fits ∙ ap (at-child z s f l m) no) ∙
+    checked-trace z k (at-child z s f l m false)
+        [ 0x100004020, 0x100004024, 0x1000041A0 ] (refl, (omega, (omega, refl)))
 
 abbrev pub slot : ℕ → ℕ → ℕ
 slot fp d = fp + (512 - d) - 512
@@ -73,76 +95,97 @@ spill-two u m = write (spill-one u m) (slot u 32) 42
 pub same-slot : (m : Store) → (a v : ℕ) → write m a v a ≡ v
 same-slot m a v = grind
 
-pub after-child-loads : (s k f l : ℕ) → (m : Store) →
+pub after-child-loads : (z s k f l : ℕ) → (m : Store) →
     let u = s - 16 - 80 - 16 in
-    walk k (at-child s f l m true) (take 9 child) ≡
-    cpu 0x100004048 (u - 96) u 0x100004094 41 42 true (spill-two u (inner s f l m))
-after-child-loads s k f l m =
+    run-at z k (at-child z s f l m true) (take 9 child) ≡
+    cpu (0x100004048 + z) (u - 96) u (0x100004094 + z) 41 42 true (spill-two u (inner z s f l m))
+after-child-loads z s k f l m =
     let u = s - 16 - 80 - 16 in
-    let a = inner s f l m in
-    let first = λ (v : ℕ). cpu 0x10000403C (u - 96) u 0x100004094 41 v true (spill-one u a) in
-    let last = λ (v : ℕ). cpu 0x100004048 (u - 96) u 0x100004094 41 v true (spill-two u a) in
-    ap (λ t. walk k t (take 3 child)) (ap first (same-slot a (slot u 24) 41)) ∙
+    let a = inner z s f l m in
+    let first = λ (v : ℕ). cpu (0x10000403C + z) (u - 96) u (0x100004094 + z) 41 v true (spill-one u a) in
+    let last = λ (v : ℕ). cpu (0x100004048 + z) (u - 96) u (0x100004094 + z) 41 v true (spill-two u a) in
+    let pc : 0x100004020 + z + 4 + 4 + 4 + 4 + 4 + 4 + 4 ≡ 0x10000403C + z = omega in
+    let next : 0x10000403C + z + 4 + 4 + 4 ≡ 0x100004048 + z = omega in
+    ap (λ t. run-at z k t (take 3 child))
+        (checked-trace z k (at-child z s f l m true)
+            [ 0x100004020, 0x100004028, 0x10000402C, 0x100004030, 0x100004034, 0x100004038 ]
+            (refl, (omega, (omega, (omega, (omega, (omega, refl)))))) ∙
+         ap (λ p. cpu p (u - 96) u (0x100004094 + z) 41 ((spill-one u a) (slot u 24)) true (spill-one u a)) pc ∙
+         ap first (same-slot a (slot u 24) 41)) ∙
+    checked-trace z k (first 41) [ 0x10000403C, 0x100004040, 0x100004044 ] (refl, (omega, (omega, refl))) ∙
+    ap (λ p. cpu p (u - 96) u (0x100004094 + z) 41 ((spill-two u a) (slot u 32)) true (spill-two u a)) next ∙
         ap last (same-slot (spill-one u a) (slot u 32) 42)
 
-pub child-pair : (s f l : ℕ) → (m : Store) → 208 ≤ s →
+pub child-pair : (z s f l : ℕ) → (m : Store) → 208 ≤ s →
     let u = s - 16 - 80 - 16 in
-    let a = spill-two u (inner s f l m) in
-    (a u ≡ s - 16) × (a (u + 8) ≡ 0x100004094)
-child-pair s f l m room = (grind, grind)
+    let a = spill-two u (inner z s f l m) in
+    (a u ≡ s - 16) × (a (u + 8) ≡ (0x100004094 + z))
+child-pair z s f l m room = (grind, grind)
 
-abbrev pub final-map : ℕ → ℕ → ℕ → Store → Store
-final-map s f l m =
-    write (spill-two (s - 16 - 80 - 16) (inner s f l m)) (slot (s - 16) 24) 42
+abbrev pub final-map : ℕ → ℕ → ℕ → ℕ → Store → Store
+final-map z s f l m =
+    write (spill-two (s - 16 - 80 - 16) (inner z s f l m)) (slot (s - 16) 24) 42
 
-pub parent-pair : (s f l : ℕ) → (m : Store) → 208 ≤ s →
-    let a = final-map s f l m in
+pub parent-pair : (z s f l : ℕ) → (m : Store) → 208 ≤ s →
+    let a = final-map z s f l m in
     (a (s - 16) ≡ f) × (a (s - 16 + 8) ≡ l)
-parent-pair s f l m room = (grind, grind)
+parent-pair z s f l m room = (grind, grind)
 
-pub after-child-pop : (s k f l : ℕ) → (m : Store) → 208 ≤ s →
+pub after-child-pop : (z s k f l : ℕ) → (m : Store) → 208 ≤ s →
     let u = s - 16 - 80 - 16 in
-    walk k (at-child s f l m true) (take 11 child) ≡
-    cpu 0x100004050 (u + 16) (s - 16) 0x100004094 41 42 true (spill-two u (inner s f l m))
-after-child-pop s k f l m room =
+    run-at z k (at-child z s f l m true) (take 11 child) ≡
+    cpu (0x100004050 + z) (u + 16) (s - 16) (0x100004094 + z) 41 42 true (spill-two u (inner z s f l m))
+after-child-pop z s k f l m room =
     let u = s - 16 - 80 - 16 in
-    let a = spill-two u (inner s f l m) in
-    let pair = child-pair s f l m room in
-    ap (λ t. walk k t (take 2 child)) (after-child-loads s k f l m) ∙
-    ap (λ v. cpu 0x100004050 (u + 16) v (a (u + 8)) 41 42 true a) pair.0 ∙
-    ap (λ v. cpu 0x100004050 (u + 16) (s - 16) v 41 42 true a) pair.1
+    let a = spill-two u (inner z s f l m) in
+    let pair = child-pair z s f l m room in
+    let pc : 0x100004048 + z + 4 + 4 ≡ 0x100004050 + z = omega in
+    ap (λ t. run-at z k t (take 2 child)) (after-child-loads z s k f l m) ∙
+    checked-trace z k (cpu (0x100004048 + z) (u - 96) u (0x100004094 + z) 41 42 true a)
+        [ 0x100004048, 0x10000404C ] (refl, (omega, refl)) ∙
+    ap (λ p. cpu p (u + 16) (a u) (a (u + 8)) 41 42 true a) pc ∙
+    ap (λ v. cpu (0x100004050 + z) (u + 16) v (a (u + 8)) 41 42 true a) pair.0 ∙
+    ap (λ v. cpu (0x100004050 + z) (u + 16) (s - 16) v 41 42 true a) pair.1
 
-pub finish : (s k f l : ℕ) → (m : Store) → 208 ≤ s →
-    walk k (at-child s f l m true) (take 18 child) ≡
-    cpu l s f l 41 42 true (final-map s f l m)
-finish s k f l m room =
+pub finish : (z s k f l : ℕ) → (m : Store) → 208 ≤ s →
+    run-at z k (at-child z s f l m true) (take 18 child) ≡
+    cpu l s f l 41 42 true (final-map z s f l m)
+finish z s k f l m room =
     let u = s - 16 - 80 - 16 in
-    let a = spill-two u (inner s f l m) in
-    let z = final-map s f l m in
-    let pair = parent-pair s f l m room in
+    let a = spill-two u (inner z s f l m) in
+    let final = final-map z s f l m in
+    let pair = parent-pair z s f l m room in
     let sp : s - 16 + 16 ≡ s = omega in
-    let loaded = λ (v : ℕ). cpu 0x1000040A0 (u + 16) (s - 16) 0x100004094 41 v true z in
-    ap (λ t. walk k t (take 7 child)) (after-child-pop s k f l m room) ∙
-    ap (λ t. walk k t (take 3 child)) (ap loaded (same-slot a (slot (s - 16) 24) 42)) ∙
-    ap (λ v. cpu (z (s - 16 + 8)) (s - 16 + 16) v (z (s - 16 + 8)) 41 42 true z) pair.0 ∙
-    ap (λ v. cpu v (s - 16 + 16) f v 41 42 true z) pair.1 ∙
-    ap (λ v. cpu l v f l 41 42 true z) sp
+    let pc : 0x100004094 + z + 4 + 4 + 4 ≡ 0x1000040A0 + z = omega in
+    let loaded = λ (v : ℕ). cpu (0x1000040A0 + z) (u + 16) (s - 16) (0x100004094 + z) 41 v true final in
+    ap (λ t. run-at z k t (take 7 child)) (after-child-pop z s k f l m room) ∙
+    ap (λ t. run-at z k t (take 3 child))
+        (checked-trace z k (cpu (0x100004050 + z) (u + 16) (s - 16) (0x100004094 + z) 41 42 true a)
+            [ 0x100004050, 0x100004094, 0x100004098, 0x10000409C ] (refl, (refl, (omega, (omega, refl)))) ∙
+         ap (λ p. cpu p (u + 16) (s - 16) (0x100004094 + z) 41 (final (slot (s - 16) 24)) true final) pc ∙
+         ap loaded (same-slot a (slot (s - 16) 24) 42)) ∙
+    checked-trace z k (loaded 42) [ 0x1000040A0, 0x1000040A4, 0x1000040A8 ] (refl, (omega, (omega, refl))) ∙
+    ap (λ v. cpu (final (s - 16 + 8)) (s - 16 + 16) v (final (s - 16 + 8)) 41 42 true final) pair.0 ∙
+    ap (λ v. cpu v (s - 16 + 16) f v 41 42 true final) pair.1 ∙
+    ap (λ v. cpu l v f l 41 42 true final) sp
 
-pub linked-return : (s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+pub linked-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    0x1000041A4 + z ≤ 2 ^ 64 →
     s < 2 ^ 63 → k + 208 ≤ s →
-    walk k (cpu 0x100004070 s f l a b g m) (take 30 child) ≡
-    cpu l s f l 41 42 true (final-map s f l m)
-linked-return s k f l a b g m low fits =
+    run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 30 child) ≡
+    cpu l s f l 41 42 true (final-map z s f l m)
+linked-return z s k f l a b g m space low fits =
     let yes : leb (k + 208) s ≡ true = grind in
-    ap (λ t. walk k t (take 18 child))
-        (reached-child s k f l a b g m omega low omega ∙ ap (at-child s f l m) yes)
-        ∙ finish s k f l m omega
+    ap (λ t. run-at z k t (take 18 child))
+        (reached-child z s k f l a b g m space omega low omega ∙ ap (at-child z s f l m) yes)
+        ∙ finish z s k f l m omega
 
-pub linked-mir : (s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+pub linked-mir : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    0x1000041A4 + z ≤ 2 ^ 64 →
     s < 2 ^ 63 → k + 208 ≤ s →
-    let out = walk k (cpu 0x100004070 s f l a b g m) (take 30 child) in
+    let out = run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 30 child) in
     evaluate (argument caller) (increment callee) ≡ some (int u8 (pos out.acc))
-linked-mir s k f l a b g m low fits =
+linked-mir z s k f l a b g m space low fits =
     subst⁻¹ (λ (t : Cpu). evaluate (argument caller) (increment callee) ≡ some (int u8 (pos t.acc)))
-        (linked-return s k f l a b g m low fits)
+        (linked-return z s k f l a b g m space low fits)
         (decoded-add caller callee 41 1 0xB10004C6 refl refl omega encoding)

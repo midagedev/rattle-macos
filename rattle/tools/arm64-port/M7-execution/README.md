@@ -39,11 +39,16 @@ With 208 available bytes, `slid-return` gives the full state, including
 the shifted return address left on the stack by the child. The `slid-mir`
 theorem connects the returned X6 to the decoded MIR. With 95 and 207
 available bytes, `slid-traps` checks both routes to the breakpoint.
-The two proofs vary the stack and the image slide separately.
+These three checks use a fixed SP as a reference. The general
+`linked-return`, `linked-mir`, `outer-trap` and `inner-trap` theorems
+compose the same checked fetches in shorter blocks. The stack base, limit
+and common image slide vary together. Each block proves the next physical
+PC, including the backward BL, both branches to the breakpoint and the
+return via the saved, shifted LR.
 
 ## Scope
 
-The variable-stack proof uses a zero slide. The arithmetic model does not
+The arithmetic model does not
 require alignment. Actual execution assumes an ABI-aligned SP and accessible
 storage for the register saves before each guard. An unmapped page may
 fault before BRK.
