@@ -244,8 +244,9 @@ imm-{i} = {proof}
     model = constants.run(tmp, model)
     model = logic.run(tmp, model)
     model = logic.registers(tmp, model, names)
-    model = arithmetic.run(tmp, model, names)
-    model = carry.run(tmp, model, names)
+    seeds = {}
+    model = arithmetic.run(tmp, model, names, seeds)
+    model = carry.run(tmp, model, names, seeds)
     path = src / "Lib.antt"
     path.write_text(model)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
@@ -304,6 +305,9 @@ imm-{i} = {proof}
     for label, flip in [("chain-adc-rax-rax", 1 << 30), ("chain-sbb-rdi-rsi", 65536)]:
         claim = re.search(rf"^pub {label} : .*?\) (\d+) .*\n{label} = .*", model, re.M)
         mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), label))
+    for label in ("arith-sub-rsi-rdi", "chain-sbb-rsi-rax"):
+        claim = re.search(rf"^pub {label} : .* false$", model, re.M).group()
+        mutations.append((claim, claim.replace(" false", " true"), label))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
     mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:

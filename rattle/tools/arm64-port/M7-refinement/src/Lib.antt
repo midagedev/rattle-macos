@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb
-from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign
+from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
 from native.Nat use mod-lt, div-add-mod, div-div-eq-div-mul, mul_assoc, pow-suc, div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
@@ -792,3 +792,71 @@ sbb-reg d n w h =
 
 pub carry-transition : (c : Bool) → normalized true false c ≡ not c
 carry-transition c = polarity true false c
+
+-- Carry-producing instructions establish a reusable invariant, including
+-- eligibility to consume Below in the next upstream instruction.
+abbrev pub Bounded : Core → Type 0
+Bounded s = (j : Register) → s.register j < 2 ^ 64
+
+abbrev pub Live : Core → (ℕ → ℕ) → Bool → Bool → Type 0
+Live s regs direct c = Matches s regs × Bounded s × (is_known Below s.flags ≡ true)
+    × (test Below s.flags ≡ cond direct c (not c))
+
+abbrev pub Starts : Instruction → ℕ → Bool → Type 0
+Starts ins w direct = (s : Core) (regs : ℕ → ℕ) → Matches s regs → Bounded s →
+    Live (execute ins 0 0 s) (arith-step w regs) direct (leb (2 ^ 64) (total w regs))
+
+pub start-add : (d n : Register) (w : ℕ) → arith-fields 0xAB000000 d n (home d) w →
+    Starts (Alu Add d (Reg n)) w true
+start-add d n w h s regs agree bound =
+    let t = add-reg d n w h in
+    (t.0 s regs agree (bound d) (bound n), λ j. grind (bound j), refl, ap (test Below) (t.1 s regs agree))
+
+pub start-sub : (d n : Register) (w : ℕ) → arith-fields 0xEB000000 d n (home d) w →
+    Starts (Alu Sub d (Reg n)) w false
+start-sub d n w h s regs agree bound =
+    let t = sub-reg d n w h in
+    (t.0 s regs agree (bound d) (bound n), λ j. grind (bound j), refl, ap (test Below) (t.1 s regs agree))
+
+pub start-cmp : (d n : Register) (w : ℕ) → arith-fields 0xEB000000 d n 31 w →
+    Starts (Alu Cmp d (Reg n)) w false
+start-cmp d n w h s regs agree bound =
+    let t = cmp-reg d n w h in
+    (t.0 s regs agree (bound d) (bound n), bound, refl,
+     grind (h.0, h.2, h.4, agree d, agree n, bound d, bound n))
+
+abbrev pub Continues : Instruction → ℕ → Bool → Type 0
+Continues ins w adding = (s : Core) (regs : ℕ → ℕ) (direct c : Bool) →
+    Live s regs direct c →
+    let t = chained w regs direct c in
+    Live (execute ins 0 0 s) (put (w % 32) (t % 2 ^ 64) regs) adding (leb (2 ^ 64) t)
+
+pub next-adc : (d n : Register) (w : ℕ) → arith-fields 0xBA000000 d n (home d) w →
+    Continues (Alu Adc d (Reg n)) w true
+next-adc d n w h s regs direct c prior =
+    let t = adc-reg d n w h in
+    (t.0 s regs direct c prior.0 (prior.1 d) (prior.1 n) prior.3,
+     λ j. grind (prior.1 j), refl, ap (test Below) (t.1 s regs direct c prior.0 prior.3))
+
+pub next-sbb : (d n : Register) (w : ℕ) → arith-fields 0xFA000000 d n (home d) w →
+    Continues (Alu Sbb d (Reg n)) w false
+next-sbb d n w h s regs direct c prior =
+    let t = sbb-reg d n w h in
+    (t.0 s regs direct c prior.0 (prior.1 d) (prior.1 n) prior.3,
+     λ j. grind (prior.1 j), refl,
+     ap (test Below) (t.1 s regs direct c prior.0 (prior.1 d) (prior.1 n) prior.3))
+
+abbrev pub PathResult : (Core → Core) → ((ℕ → ℕ) → ℕ → ℕ) →
+    Bool → ((ℕ → ℕ) → Bool) → Type 0
+PathResult reference native-step direct carry = (s : Core) (regs : ℕ → ℕ) →
+    Matches s regs → Bounded s → Live (reference s) (native-step regs) direct (carry regs)
+
+pub append : (reference : Core → Core) (run : (ℕ → ℕ) → ℕ → ℕ)
+    (direct : Bool) (carry : (ℕ → ℕ) → Bool) (ins : Instruction) (w : ℕ) (adding : Bool) →
+    PathResult reference run direct carry → Continues ins w adding →
+    let amount = λ (regs : ℕ → ℕ). chained w (run regs) direct (carry regs) in
+    PathResult (λ s. execute ins 0 0 (reference s))
+        (λ regs. put (w % 32) (amount regs % 2 ^ 64) (run regs))
+        adding (λ regs. leb (2 ^ 64) (amount regs))
+append reference run direct carry ins w adding first next s regs agree bound =
+    next (reference s) (run regs) direct (carry regs) (first s regs agree bound)

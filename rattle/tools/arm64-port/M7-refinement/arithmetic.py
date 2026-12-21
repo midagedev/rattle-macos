@@ -53,7 +53,7 @@ def expected(name, x, y):
     return (x if name == "Cmp" else z), flags
 
 
-def run(tmp, model, names):
+def run(tmp, model, names, seeds):
     rows = iter(subprocess.check_output([tmp/"emit", "arith"], text=True).splitlines())
     cases = []
     assembly = [".text", ".globl _arithprobe", "_arithprobe:"]
@@ -76,10 +76,12 @@ def run(tmp, model, names):
                 if d != 31 and src != "Rsp":
                     label = f"arith-{name.lower()}-{dst.lower()}-{src.lower()}"
                     model += f"""
-pub {label} : Corresponds (Alu {name} {dst} (Reg {src})) {word} {dst} {src}
-{label} = ({name.lower()}-reg {dst} {src} {word}
-    (refl, refl, refl, refl, refl, omega, omega)).0
+pub {label} : Starts (Alu {name} {dst} (Reg {src})) {word} {str(name == "Add").lower()}
+{label} = start-{name.lower()} {dst} {src} {word}
+    (refl, refl, refl, refl, refl, omega, omega)
 """
+                if d == 0 and n == 1:
+                    seeds[name] = code
                 if d == 0 and n in (0, 1):
                     cases.append((name, n))
                     assembly += [f".long {word}", "ret", ".balign 16",

@@ -5,7 +5,7 @@ import platform
 import re
 import subprocess
 
-from arithmetic import VALUES, SIGN
+from arithmetic import VALUES, SIGN, expected as seed_result
 from constants import ALL
 from logic import HOMES
 
@@ -60,7 +60,8 @@ def expected(adding, x, y, cf):
     return z, flags
 
 
-def run(tmp, model, names):
+def run(tmp, model, names, seeds):
+    emitted = {}
     rows = iter(subprocess.check_output([tmp/"emit", "carry"], text=True).splitlines())
     cases = []
     asm = [".text", ".globl _chainprobe", "_chainprobe:"]
@@ -88,11 +89,12 @@ def run(tmp, model, names):
                     if mode == "AddLike" and "Rsp" not in (dst, src):
                         label = f"chain-{op.lower()}-{dst.lower()}-{src.lower()}"
                         model += f"""
-pub {label} : Chain (Alu {op} {dst} (Reg {src})) {word} {dst} {src}
-{label} = ({op.lower()}-reg {dst} {src} {word}
-    (refl, refl, refl, refl, refl, omega, omega)).0
+pub {label} : Continues (Alu {op} {dst} (Reg {src})) {word} {str(adding).lower()}
+{label} = next-{op.lower()} {dst} {src} {word}
+    (refl, refl, refl, refl, refl, omega, omega)
 """
                     if d == 0 and n in (0, 1) and mode in ("AddLike", "SubLike"):
+                        emitted[op, direct, n] = code
                         cases.append((adding, direct, n))
                         for flags in (False, True):
                             asm.append("cmn x2,x3" if direct else "cmp x2,x3")
@@ -106,6 +108,20 @@ pub {label} : Chain (Alu {op} {dst} (Reg {src})) {word} {dst} {src}
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         print("Native carry execution skipped outside Apple Silicon macOS", flush=True)
         return model
+    # Each three-instruction path reuses X0 after every write. The final
+    # carry consumer reads X0 twice. CFINV may appear at either boundary.
+    paths = []
+    asm.extend([".globl _paths", "_paths:"])
+    for seed, first in seeds.items():
+        for middle in OPCODES:
+            for last in OPCODES:
+                code = first + emitted[middle, seed == "Add", 1] + emitted[last, middle == "Adc", 0]
+                paths.append((seed, middle, last))
+                for flags in (False, True):
+                    asm.extend(f".long {word}" for word in code)
+                    if flags:
+                        asm.extend(["mrs x0,nzcv", "lsr x0,x0,#28"])
+                    asm.extend(["ret", ".balign 32"])
     (tmp/"chains.s").write_text("\n".join(asm)+"\n")
     subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", "chains.s",
                     "-o", "chains.dylib"], cwd=tmp, check=True)
@@ -123,4 +139,16 @@ pub {label} : Chain (Alu {op} {dst} (Reg {src})) {word} {dst} {src}
                     if actual != expected(adding, x, y if n else x, cf):
                         raise ValueError((adding, direct, n, x, y, cf))
     print(f"Checked {len(cases)*2*len(VALUES)**2} native carry results and NZCV", flush=True)
+    addr = ctypes.cast(lib.paths, ctypes.c_void_p).value
+    pair = ctypes.CFUNCTYPE(*([ctypes.c_uint64]*3))
+    for i, (seed, middle, last) in enumerate(paths):
+        result, nzcv = pair(addr+64*i), pair(addr+64*i+32)
+        for x in VALUES:
+            for y in VALUES:
+                a, f = seed_result(seed, x, y)
+                b, g = expected(middle == "Adc", a, y, ((f >> 1) & 1) ^ (seed != "Add"))
+                target = expected(last == "Adc", b, b, ((g >> 1) & 1) ^ (middle != "Adc"))
+                if (result(x, y), nzcv(x, y)) != target:
+                    raise ValueError((seed, middle, last, x, y))
+    print(f"Checked {len(paths)*len(VALUES)**2} paths with emitted carry producers", flush=True)
     return model

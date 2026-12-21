@@ -216,6 +216,24 @@ or CMP instructions. For 1,296 cases the returned value and all NZCV
 bits must agree with a signed and unsigned Python calculation. The CPU
 must support CFINV for these tests.
 
+### Establishing the first carry
+
+The `Starts` proofs for all 675 ordinary ADD/SUB/CMP words take arbitrary
+initial flags. They establish `Live`, which combines register agreement,
+64-bit bounds, permission to read Below, and the correct polarity of C.
+Each of the 450 ordinary ADC/SBB words satisfies `Continues`, consuming
+and re-establishing this invariant. The `append` lemma therefore extends
+a proved path by one more operation without a fresh carry assumption.
+This rule applies to straight-line chains with no intervening flag writes
+or control transfers. It models normalization as conditional inversion
+and tests the assembler's decision to emit CFINV separately.
+
+The harness concatenates actual producer and consumer sequences for all
+12 combinations of ADD/SUB/CMP followed by two operations chosen from
+ADC/SBB. The first consumer reads the producer's destination and the last
+reads its own destination twice. The 972 Apple Silicon cases verify the
+final register and all NZCV bits without a synthetic initial carry.
+
 ## Extensions
 
 The harness checks all 128 combinations of signedness, register and width.
@@ -236,9 +254,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Thirty-three negative claims run together in a second uncached check. Each must
+Thirty-five negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Two reverse the carry polarity of a producer or consumer.
 Three change carry inversion, the ADC opcode and an SBB source.
 Three change ADD flag generation, CMP destination and borrow polarity.
 Two change the register source for an alias and an SP operation.
