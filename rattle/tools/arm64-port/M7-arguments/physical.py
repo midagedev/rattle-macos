@@ -77,3 +77,43 @@ original-entry sp parent link x d initial = refl
     old = f"edit (edit x 29 parent) ({a[11]} % 32) (args 0)"
     new = f"edit (edit x 29 parent) ({a[11] + 1} % 32) (args 0)"
     return checks + proof, [(old, new, "physical-entry")]
+
+
+def plan(words, mixed):
+    _, _, a, b = words
+    count = 16 if mixed else 9
+    kinds = "(ltb i 9) || (eqb i 15)" if mixed else "false"
+    claims = f"""
+abbrev pub signature : ℕ → Bool
+signature i = {kinds}
+"""
+    bad = []
+    for i in range(count):
+        read = b[7+2*i]
+        if mixed and i < 8:
+            write = f"{a[12+2*i]} % 32"
+            fetch = f"{read} / 32 % 32"
+        elif i < count - (2 if mixed else 3):
+            write = f"8 + {a[19+i if mixed else 11+i]} % 32"
+            fetch = f"8 + {read} / 65536 % 32"
+        else:
+            write = f"14 + unsigned-offset {a[6+2*i]} / 8"
+            fetch = f"14 + (unsigned-offset {read} - 16) / 8"
+        claims += f"""
+pub plan-{i} : (slot signature {i} ≡ {write}) × (slot signature {i} ≡ {fetch})
+unfolding used
+plan-{i} = (refl, refl)
+"""
+        if i == count-1:
+            old = f"slot signature {i} ≡ {fetch}"
+            bad.append((old, old + " + 1", f"plan-{i}"))
+    claims += f"""
+pub plan-replay : (sp parent link : ℕ) (args initial x d : ℕ → ℕ) (m : Bytes) →
+    let bank = allocate signature args initial {count} in
+    let stack = pack ({count} - used signature {count} - 6) sp (word-bank bank) m in
+    physical sp parent link args x d m ≡
+        planned-save signature bank {count} (sp - 16) (enter sp parent link stack)
+unfolding used allocate pack planned-save
+plan-replay sp parent link args initial x d m = refl
+"""
+    return claims, bad

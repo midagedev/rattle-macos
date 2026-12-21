@@ -59,7 +59,11 @@ with tempfile.TemporaryDirectory() as tmp:
     model += "\n" + (here/"mixed.antt").read_text()
     model += "\n" + (here/"guards.antt").read_text()
     model += "\n" + (here/"failure.antt").read_text()
+    model += "\n" + (here/"plan.antt").read_text()
     mutations = [
+        ("cond (ltb f 8) (suc f) f", "cond (ltb f 9) (suc f) f", "counts"),
+        ("edit (allocate kinds args bank n) (slot kinds n) (args n)",
+         "edit (allocate kinds args bank n) (slot kinds n) (args (suc n))", "allocated"),
         ("cond (eqb i position) value (args i)", "cond (eqb i position) value (args position)", "changed-slot"),
         ("(load 8 out (parent - 24) ≡ code)", "(load 8 out (parent - 32) ≡ code + 1)", "error-exit"),
         ("cond (ge low limit) 0 3", "cond (ge low limit) 3 0", "classify"),
@@ -120,6 +124,9 @@ with tempfile.TemporaryDirectory() as tmp:
         replay, wrong = physical.evidence(object_words, args.mixed)
         extra += replay
         bad += wrong
+        allocation, invalid = physical.plan(object_words, args.mixed)
+        extra += allocation
+        bad += invalid
         bridge, errors = failure.from_caller(object_words, args.mixed)
         extra += bridge
         bad += errors

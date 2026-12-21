@@ -1,0 +1,138 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Tags 0..7 name D registers, 8..13 name X registers, 14+k names stack word k.
+-- Only scalar Float arguments can consume a vector slot. Extra floats
+-- consume the same stream of word slots as integer arguments.
+abbrev pub advance : Bool → ℕ → ℕ
+advance floating f = cond floating (cond (ltb f 8) (suc f) f) f
+
+unfoldable pub used : (ℕ → Bool) → ℕ → ℕ
+used kinds zero = 0
+used kinds (suc i) = advance (kinds i) (used kinds i)
+
+abbrev pub choose : Bool → ℕ → ℕ → ℕ
+choose floating f w = cond (ltb f (advance floating f)) f (8 + w)
+
+abbrev pub slot : (ℕ → Bool) → ℕ → ℕ
+slot kinds i = choose (kinds i) (used kinds i) (i - used kinds i)
+
+pub counts : (kinds : ℕ → Bool) (n : ℕ) → (used kinds n ≤ 8) × (used kinds n ≤ n)
+unfolding used
+counts kinds zero = (omega, omega)
+counts kinds (suc n) =
+    let prior = counts kinds n in
+    (grind (prior.0), grind (prior.1))
+
+-- Both allocation frontiers stay beyond all earlier allocations.
+pub earlier-slot : (kinds : ℕ → Bool) (n i : ℕ) → i < n →
+    (slot kinds i < used kinds n) ⊎
+    ((8 ≤ slot kinds i) × (slot kinds i < 8 + (n - used kinds n)))
+unfolding used
+earlier-slot kinds zero i never = absurd omega
+earlier-slot kinds (suc n) i valid =
+    let bounded = counts kinds n in
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      | inl earlier ↦ elim (earlier-slot kinds n i earlier) [
+        | inl d ↦ inl (grind)
+        | inr x ↦ inr (x.0, grind (x.1, bounded.1))
+      ]
+      | inr last ↦ rw last (grind (bounded.0, bounded.1))
+    ]
+
+pub distinct : (kinds : ℕ → Bool) (i n : ℕ) → i < n →
+    (slot kinds i < slot kinds n) ⊎ (slot kinds n < slot kinds i)
+distinct kinds i n small =
+    let bounded = counts kinds n in
+    elim (earlier-slot kinds n i small) [
+      | inl d ↦ inl (grind (bounded.0))
+      | inr x ↦ grind (x.0, x.1, bounded.0)
+    ]
+
+unfoldable pub allocate : (ℕ → Bool) → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → ℕ
+allocate kinds args bank zero = bank
+allocate kinds args bank (suc n) =
+    edit (allocate kinds args bank n) (slot kinds n) (args n)
+
+pub allocated : (kinds : ℕ → Bool) (args bank : ℕ → ℕ) (n i : ℕ) →
+    i < n → allocate kinds args bank n (slot kinds i) ≡ args i
+unfolding allocate
+allocated kinds args bank zero i never = absurd omega
+allocated kinds args bank (suc n) i valid =
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      | inl earlier ↦
+        let prior = allocated kinds args bank n i earlier in
+        elim (distinct kinds i n earlier) [
+          | inl lo ↦ grind
+          | inr hi ↦ grind
+        ]
+      | inr last ↦ grind
+    ]
+
+abbrev pub word-bank : (ℕ → ℕ) → ℕ → ℕ
+word-bank bank j = bank (8 + j)
+
+abbrev pub planned-read : ℕ → (ℕ → ℕ) → Bytes → ℕ → ℕ
+planned-read fp bank m tag =
+    cond (ltb tag 8) (bank tag) (receive fp (word-bank bank) m (tag - 8))
+
+pub planned-fetch : (kinds : ℕ → Bool) (args initial : ℕ → ℕ) (n i sp : ℕ) (m current : Bytes) →
+    let bank = allocate kinds args initial n in
+    let k = n - used kinds n - 6 in
+    16 ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp (word-bank bank) m p) →
+    i < n → args i < 2 ^ 64 →
+    planned-read (sp - 16) bank current (slot kinds i) ≡ args i
+planned-fetch kinds args initial n i sp m current room align limit saved valid fits =
+    let bank = allocate kinds args initial n in
+    let k = n - used kinds n - 6 in
+    let tag = slot kinds i in
+    let held = allocated kinds args initial n i valid in
+    elim (earlier-slot kinds n i valid) [
+      | inl vec ↦ grind ((counts kinds n).0)
+      | inr gp ↦
+        let actual : word-bank bank (tag - 8) ≡ args i = grind (gp.0) in
+        let got = handoff k sp (word-bank bank) (word-bank bank) m current room align limit
+            (λ j ok. refl) saved (tag - 8) (omega (gp.1)) (rw actual fits) in
+        grind (gp.0, got ∙ actual)
+    ]
+
+unfoldable pub planned-save : (ℕ → Bool) → (ℕ → ℕ) → ℕ → ℕ → Bytes → Bytes
+planned-save kinds bank zero fp m = m
+planned-save kinds bank (suc n) fp m =
+    let prev = planned-save kinds bank n fp m in
+    store 8 prev (local fp n) (planned-read fp bank prev (slot kinds n))
+
+pub planned-above : (kinds : ℕ → Bool) (bank : ℕ → ℕ) (n fp : ℕ) (m : Bytes) →
+    16 + 8 * n ≤ fp → (p : ℕ) → fp ≤ p → planned-save kinds bank n fp m p ≡ m p
+unfolding planned-save
+planned-above kinds bank zero fp m room p high = refl
+planned-above kinds bank (suc n) fp m room p high =
+    let prev = planned-save kinds bank n fp m in
+    after 8 prev (local fp n) (planned-read fp bank prev (slot kinds n)) p omega
+        ∙ planned-above kinds bank n fp m omega p high
+
+pub planned-spills : (kinds : ℕ → Bool) (args initial : ℕ → ℕ) (n t sp : ℕ) (m current : Bytes) →
+    let bank = allocate kinds args initial n in
+    let k = n - used kinds n - 6 in
+    t ≤ n → 32 + 8 * t ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp (word-bank bank) m p) →
+    Copies t (sp - 16) args (planned-save kinds bank t (sp - 16) current)
+unfolding planned-save
+planned-spills kinds args initial n zero sp m current count room align limit same i never fits = absurd omega
+planned-spills kinds args initial n (suc t) sp m current count room align limit same i valid fits =
+    let bank = allocate kinds args initial n in
+    let fp = sp - 16 in
+    let prev = planned-save kinds bank t fp current in
+    let value = planned-read fp bank prev (slot kinds t) in
+    let cases : (i < t) ⊎ (i ≡ t) = omega in
+    elim cases [
+      | inl earlier ↦ load_after 8 8 prev (local fp t) value (local fp i) omega
+          ∙ planned-spills kinds args initial n t sp m current omega omega align limit same i earlier fits
+      | inr last ↦
+        let actual = planned-fetch kinds args initial n t sp m prev omega align limit
+            (λ p low high. planned-above kinds bank t fp current omega p omega ∙ same p low high)
+            omega (rw (← last) fits) in
+        let small : value < 256 ^ 8 = rw (actual, ← last) fits in
+        rw last (roundtrip 8 prev (local fp t) value small ∙ actual)
+    ]

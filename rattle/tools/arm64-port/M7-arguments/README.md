@@ -240,3 +240,35 @@ The proof uses the opcode and frame shapes checked separately for these
 two objects. Extraction, instruction semantics, valid stack and code
 addresses, and taking the successful guard path remain assumptions. It does not prove a general
 allocator, upper SIMD lanes, or IEEE behavior for arbitrary bit patterns.
+
+### Scalar allocation plans
+
+`plan.antt` models the scalar cases of baseline's `Slots::next` and
+`next_word` for any finite sequence of word and float arguments. The
+number of vector slots already used determines both cursors. The word
+cursor equals the prefix length minus the vector count. A float after
+the eighth uses a word slot. An integer never takes a vector slot, even
+when the word registers are full. Tags 0–7 denote D0–D7, 8–13 denote
+X0–X5, and 14 + k denotes the word at call-site SP + 8k.
+
+* `earlier-slot` and `distinct` prove by induction that the next slot
+  cannot alias a previously assigned one. `allocated` shows that later
+  arguments preserve every earlier value in the plan.
+* `planned-fetch` reads the corresponding register or packed stack word.
+  `planned-spills` then proves each argument can be read back at
+  FP − (24 + 8i), even after all later local stores. It requires alignment,
+  adequate room, a non-wrapping outgoing area and unchanged incoming
+  stack bytes. A value read back as a word must fit in 64 bits.
+* For both objects, `plan-i` checks the computed location against both
+  the caller destination and the callee source. `plan-replay` proves
+  equality of the entire memory after the physical transfer and the
+  plan's byte-level spills, for arbitrary values and initial registers.
+  The signatures come from `app.rt` and `mixed.rt` and are specified in
+  the test generator.
+
+This covers scalar argument allocation. The plan uses mathematical
+counters, so the compiler's offset and size limits still apply to real
+calls. The proof does not cover multiword arguments, arbitrary local
+layouts, or allocation of temporaries across a function. Agreement with
+the compiler is checked on the two emitted sequences. The general proof
+is about the modeled rule.
