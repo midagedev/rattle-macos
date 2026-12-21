@@ -90,3 +90,36 @@ patch(root / "compiler/cli/rattle/src/notes.rt", "pub fn of_build(", [
     ("O3 declined {} of {} functions, which aren't optimized",
      "O3 declined {} of {} functions for whole-function selection")])
 runpy.run_path(str(here / "enable-whole.py"))["stage"](work)
+runpy.run_path(str(here / "enable-report.py"))["stage"](work)
+
+# Give only the experimental object route a lane context with native
+# Boolean results. Leave compile_crate_noting and its contracts untouched.
+steps = backend / "build/src/steps.rt"
+source = steps.read_text()
+original = source.split("pub fn compile_crate_noting<level l>(", 1)[1]
+body = original.split("\n{\n", 1)[1].split("\n}\n", 1)[0]
+context = "    let mut context = context::of_bodies(crates, rewrite.limits(), pool);"
+if body.count(context) != 1 or not body.endswith("    Ok(Pieces::new(pieces))"):
+    raise ValueError("review object lane setup")
+body = body.replace(context, context + "\n    context.native_bools = true;")
+steps.write_text(source + """
+
+// Experimental unproved ARM64 object emission only.
+pub fn compile_mac_pieces(
+    crates: &[Bodies],
+    rewrite: &Rewrite,
+    fallbacks: &mut Vec<Fallback>,
+    workers: &mut Vec<Worker>,
+    pool: &Pool,
+) -> Result<Pieces, BuildError> {
+    let uses_copies = true;
+""" + body + "\n}\n")
+patch(backend / "build/src/lib.rt", "pub use steps::{", [
+    ("compile_crate, compile_crate_noting,", "compile_crate, compile_crate_noting, compile_mac_pieces,")])
+patch(backend / "build/objects/src/optimize.rt", "let rewrite = rewrite.ok_or", [
+    ("let pieces = compile_crate_noting(crates, &rewrite, true, &mut fallbacks, workers, pool)?;",
+     """let pieces = if native_mac {
+        backend::compile_mac_pieces(crates, &rewrite, &mut fallbacks, workers, pool)?
+    } else {
+        compile_crate_noting(crates, &rewrite, true, &mut fallbacks, workers, pool)?
+    };""")])
