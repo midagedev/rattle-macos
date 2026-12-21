@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, bit_or, ◌*◌, ◌%◌, ◌/◌
+from RattleIeee.Arithmetic use add, mul, mul_add
+from RattleIeee.Bits use of_bits, to_bits
+from RattleIeee.Float use binary32
+from native.Bool use eqb
+from std.Bool use cond, ◌&&◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+
+abbrev pub plus : ℕ → ℕ → ℕ
+plus x y = to_bits binary32 (add binary32 (of_bits binary32 x) (of_bits binary32 y))
+
+abbrev pub product : ℕ → ℕ → ℕ
+product x y = to_bits binary32 (mul binary32 (of_bits binary32 x) (of_bits binary32 y))
+
+pub signed-zero : plus 0x80000000 0x80000000 ≡ 0x80000000
+signed-zero = refl
+
+pub exact : plus 0x3F800000 0x40000000 ≡ 0x40400000
+exact = refl
+
+pub separate : plus (product 0x3F800001 0xBF7FFFFF) 0x3F800001 ≡ 0x34000000
+separate = refl
+
+pub fused : to_bits binary32 (mul_add binary32 (of_bits binary32 0x3F800001)
+    (of_bits binary32 0xBF7FFFFF) (of_bits binary32 0x3F800001)) ≡ 0x33800001
+fused = refl
+
+-- Scalar S encoding of float_two. The projected state is S0 and S1.
+abbrev pub raw : ℕ → ℕ → ℕ → ℕ → ℕ
+raw op d n m = bit_or (bit_or (bit_or (bit_or 0x1E200800 (m * 65536))
+    (op * 4096)) (n * 32)) d
+
+abbrev pub times : ℕ
+times = 0x1E210801
+
+abbrev pub accumulate : ℕ
+accumulate = 0x1E202820
+
+pub encoding : (raw 0 1 0 1 ≡ times) × (raw 2 0 1 0 ≡ accumulate)
+encoding = (refl, refl)
+
+-- Only accept the two modeled opcodes and register assignments.
+abbrev pub read : ℕ → ℕ → ℕ → ℕ
+read r x y = cond (eqb r 0) x y
+
+abbrev pub step : ℕ → ℕ → ℕ → ℕ × ℕ
+step w x y =
+    let n = read (w / 32 % 32) x y in
+    let m = read (w / 65536 % 32) x y in
+    let r = cond (eqb (w / 4096 % 16) 0) (product n m) (plus n m) in
+    cond (eqb (w % 32) 0) (r, y) (x, r)
+
+abbrev pub run : ℕ → ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ)
+run fpcr first second x y =
+    let p = step first x y in
+    cond (eqb fpcr 0x02000000 && eqb first times && eqb second accumulate)
+        (some (step second p.0 p.1)) none
+
+pub ordered : (x y : ℕ) → run 0x02000000 times accumulate x y
+    ≡ some (plus (product x y) x, product x y)
+ordered x y = refl
+
+pub reject-fz : (x y : ℕ) → run 0x03000000 times accumulate x y ≡ none
+reject-fz x y = refl
