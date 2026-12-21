@@ -4,6 +4,7 @@ from A64Atomic use publish, observe, bits
 from FetchAdd use atomic
 from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use eqb, leb
+from native.Nat use mul-suc, mul-zero
 from std.Bool use Bool, true, false, cond
 from std.Path use ◌≡◌, refl
 from std.List use List, [], ◌∷◌
@@ -818,3 +819,183 @@ pub copy_sizes :
     × (0 < offset 0xF100105F) × (0 < offset 0xF100045F)
 copy_sizes = (omega, omega, (omega, omega, omega, omega, omega, refl),
     (omega, omega, omega, omega, omega, refl), omega, omega)
+
+-- General memmove projection. A schedule contains the sizes of the
+-- consecutive load/store pairs, ordered as executed in both directions.
+unfoldable pub repeat_chunk : ℕ → ℕ → List ℕ → List ℕ
+repeat_chunk zero width tail = tail
+repeat_chunk (suc n) width tail = width ∷ repeat_chunk n width tail
+
+unfoldable pub span : List ℕ → ℕ
+span [] = 0
+span (w ∷ rest) = w + span rest
+
+pub repeat_span : (n w : ℕ) (tail : List ℕ) →
+    span (repeat_chunk n w tail) ≡ w * n + span tail
+unfolding repeat_chunk span
+repeat_span zero w tail = omega (mul-zero w)
+repeat_span (suc n) w tail = omega (repeat_span n w tail, mul-suc w n)
+
+-- The 128-byte body has four interleaved LDP/STP pairs. In particular,
+-- it does not snapshot all 128 bytes before the first store.
+abbrev pub schedule : ℕ → List ℕ
+schedule n =
+    repeat_chunk (4 * (n / 128)) 32
+    (repeat_chunk (n % 128 / 32) 32
+    (repeat_chunk (n % 32 / 8) 8
+    (repeat_chunk (n % 8 / 4) 4
+    (repeat_chunk (n % 4) 1 []))))
+
+pub coverage : (n : ℕ) → span (schedule n) ≡ n
+unfolding span
+coverage n =
+    let bytes = repeat_chunk (n % 4) 1 [] in
+    let fours = repeat_chunk (n % 8 / 4) 4 bytes in
+    let eights = repeat_chunk (n % 32 / 8) 8 fours in
+    let pairs = repeat_chunk (n % 128 / 32) 32 eights in
+    omega (repeat_span (n % 4) 1 [], repeat_span (n % 8 / 4) 4 bytes,
+           repeat_span (n % 32 / 8) 8 fours, repeat_span (n % 128 / 32) 32 eights,
+           repeat_span (4 * (n / 128)) 32 pairs)
+
+unfoldable pub ascend : List ℕ → Bytes → ℕ → ℕ → ℕ → Bytes
+ascend [] m s d pos = m
+ascend (w ∷ rest) m s d pos =
+    ascend rest (chunk m m s d pos w) s d (pos + w)
+
+unfoldable pub descend : List ℕ → Bytes → ℕ → ℕ → Bytes
+descend [] m s d = m
+descend (w ∷ rest) m s d =
+    descend rest (chunk m m s d (span rest) w) s d
+
+-- A forward store can overlap the source if the destination is lower.
+-- Unread bytes then lie entirely beyond the previous stores.
+abbrev pub SafeFront : ℕ → ℕ → ℕ → Type 0
+SafeFront s d n = (d ≤ s) ⊎ (s + n ≤ d)
+
+pub ascending : (xs : List ℕ) (m current : Bytes) (s d pos n : ℕ) →
+    pos + span xs ≡ n → SafeFront s d n → Moved m current s d pos →
+    Moved m (ascend xs current s d pos) s d n
+unfolding ascend span
+ascending [] m current s d pos n total safe moved =
+    let done : n ≡ pos = omega in rw done moved
+ascending (w ∷ rest) m current s d pos n total safe moved =
+    let next = chunk current current s d pos w in
+    let valid : (i : ℕ) → pos ≤ i → i < pos + w → current (s + i) ≡ m (s + i) =
+        λ i start end. elim safe [
+            | inl low ↦ moved.2 (s + i) omega
+            | inr high ↦ moved.1 (s + i) omega
+        ] in
+    ascending rest m next s d (pos + w) n omega safe
+        (extend_move m current current s d pos w moved valid)
+
+abbrev pub Suffix : Bytes → Bytes → ℕ → ℕ → ℕ → ℕ → Type 0
+Suffix m current s d pos n =
+    ((i : ℕ) → pos ≤ i → i < n → current (d + i) ≡ m (s + i))
+    × ((i : ℕ) → i < d + pos → current i ≡ m i)
+    × ((i : ℕ) → d + n ≤ i → current i ≡ m i)
+
+pub prepend_move : (m current : Bytes) (s d pos w n : ℕ) →
+    s ≤ d → pos + w ≤ n → Suffix m current s d (pos + w) n →
+    Suffix m (chunk current current s d pos w) s d pos n
+prepend_move m current s d pos w n order room (inside, left, right) =
+    (λ i lo hi. grind (inside i, left (s + i)),
+     λ i before. grind (left i omega), λ i after. grind (right i after))
+
+pub descending : (xs : List ℕ) (m current : Bytes) (s d n : ℕ) →
+    span xs ≤ n → s ≤ d → Suffix m current s d (span xs) n →
+    Moved m (descend xs current s d) s d n
+unfolding descend span
+descending [] m current s d n room order (inside, left, right) =
+    (λ i hi. inside i omega hi, λ i lo. left i omega, right)
+descending (w ∷ rest) m current s d n room order (inside, left, right) =
+    let old : Suffix m current s d (span rest + w) n =
+        (λ i lo hi. inside i omega hi, λ i lo. left i omega, right) in
+    descending rest m (chunk current current s d (span rest) w) s d n omega order
+        (prepend_move m current s d (span rest) w n order omega old)
+
+-- Below 17 the first and last loads precede both stores. The two
+-- spans can overlap each other and can overlap the destination.
+abbrev pub edge_width : ℕ → ℕ
+edge_width n = cond (leb 8 n) 8
+    (cond (leb 4 n) 4 (cond (leb 2 n) 2 (cond (leb 1 n) 1 0)))
+
+abbrev pub edges : Bytes → ℕ → ℕ → ℕ → ℕ → Bytes
+edges m s d n w = chunk m (chunk m m s d 0 w) s d (n - w) w
+
+pub edge_limits : (n : ℕ) → n < 17 →
+    (edge_width n ≤ n) × (n ≤ 2 * edge_width n)
+edge_limits n small = (grind, grind)
+
+pub edges_ok : (m : Bytes) (s d n w : ℕ) → w ≤ n → n ≤ 2 * w →
+    Moved m (edges m s d n w) s d n
+edges_ok m s d n w fits covers = (λ i h. grind, λ i h. grind, λ i h. grind)
+
+abbrev pub forward_guard : ℕ → ℕ → ℕ → Bool
+forward_guard s d n = leb n ((d + 2 ^ 64 - s) % (2 ^ 64))
+
+pub split_bool : (b : Bool) → (b ≡ true) ⊎ (b ≡ false)
+split_bool true = inl refl
+split_bool false = inr refl
+
+pub safe_front : (s d n : ℕ) → s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    forward_guard s d n ≡ true → SafeFront s d n
+safe_front s d n src dst forward =
+    elim (split_bool (leb d s)) [
+        | inl low ↦ inl (grind)
+        | inr high ↦ inr (grind)
+    ]
+
+pub safe_back : (s d n : ℕ) → s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    forward_guard s d n ≡ false → (s ≤ d) × (d < s + n)
+safe_back s d n src dst backward = (grind, grind)
+
+abbrev pub memmove : Bytes → ℕ → ℕ → ℕ → Bytes
+memmove m s d n = cond (leb 17 n)
+    (cond (forward_guard s d n) (ascend (schedule n) m s d 0) (descend (schedule n) m s d))
+    (edges m s d n (edge_width n))
+
+pub memmove_ok : (m : Bytes) (s d n : ℕ) → s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    Moved m (memmove m s d n) s d n
+memmove_ok m s d n src dst =
+    let total = coverage n in
+    let initial : Moved m m s d 0 = (λ i impossible. grind, λ i h. refl, λ i h. refl) in
+    let final : Suffix m m s d (span (schedule n)) n =
+        (λ i lo hi. grind (total), λ i h. refl, λ i h. refl) in
+    elim (split_bool (leb 17 n)) [
+        | inl large ↦ elim (split_bool (forward_guard s d n)) [
+            | inl go ↦ rw (large, go) (ascending (schedule n) m m s d 0 n
+                (omega (total)) (safe_front s d n src dst go) initial)
+            | inr back ↦ rw (large, back) (descending (schedule n) m m s d n
+                (omega (total)) (safe_back s d n src dst back).0 final)
+        ]
+        | inr small ↦
+            let bounds = edge_limits n (grind) in
+            rw small (edges_ok m s d n (edge_width n) bounds.0 bounds.1)
+    ]
+
+-- Signed 7-bit pair offsets, scaled by the 16-byte Q width.
+abbrev pub back_offset : ℕ → ℕ
+back_offset word = 16 * (128 - word / 32768 % 128)
+
+pub reverse_pairs :
+    (back_offset 0xAD7F7C3E ≡ 32) × (back_offset 0xAD3F7C1E ≡ 32)
+    × (back_offset 0xAD7E7C3E ≡ 64) × (back_offset 0xAD3E7C1E ≡ 64)
+    × (back_offset 0xAD7D7C3E ≡ 96) × (back_offset 0xAD3D7C1E ≡ 96)
+    × (back_offset 0xAD7C7C3E ≡ 128) × (back_offset 0xAD3C7C1E ≡ 128)
+    × (offset 0xD1020000 ≡ 128) × (offset 0xD1020021 ≡ 128)
+    × (offset 0xD1020042 ≡ 128)
+reverse_pairs = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub reverse_branches :
+    (bt 188 0x54000723 ≡ 416) × (bt 428 0x54000343 ≡ 532)
+    × (bt 440 0x540001C3 ≡ 496) × (bt 500 0x54000103 ≡ 532)
+    × (bt 536 0x54000103 ≡ 568) × (bt 572 0x54000103 ≡ 604)
+    × (bt 608 0x54000103 ≡ 640)
+    × (4 * (0x17FFFFF2 % 67108864) + 56 ≡ 4 * 67108864)
+reverse_branches = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub edge_branches :
+    (bt 16 0x54000123 ≡ 52) × (bt 56 0x54000123 ≡ 92)
+    × (bt 96 0x54000123 ≡ 132) × (bt 136 0x54000123 ≡ 172)
+    × (offset 0xF100085F ≡ 2) × (0x54000123 % 32 ≡ 3)
+edge_branches = (refl, refl, refl, refl, refl, refl)

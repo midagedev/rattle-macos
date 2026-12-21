@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 23
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 30
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 18
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 21
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -115,28 +115,40 @@ slices. The native pthread probe uses a substitute worker.
 
 ## Copying the job and closure
 
-The checker follows each BL to `rattle_copy` and compares the instruction
-blocks for the worker's three sizes with the model. The inputs are
-byte-addressed regions in one memory. `FitsCopy` requires disjoint
-intervals and representable one-past pointers. `forward_copy` proves
-that unsigned subtraction selects the forward path in either order.
+The checker follows each BL to `rattle_copy` and checks all 161 words
+through the helper's final return. The AnTT theorem `memmove_ok` covers
+arbitrary byte counts with source and destination in the same memory.
+Both one-past pointers must fit in 64 bits. The destination may be lower,
+higher, identical or partially overlapping. `Moved` requires the original
+source bytes throughout the destination and unchanged bytes everywhere
+else.
 
-* At 16 bytes the short path loads both eight-byte words before either
-  store. The byte proof also allows overlap for this path.
-* At 32 bytes the helper uses a pair of Q registers. At 48 it follows
-  the pair with two eight-byte moves. `copy_sizes` checks the counts
-  against the immediate fields and `copy_control` checks branch targets.
-* `Moved` specifies every copied byte and preservation before and after
-  the destination. `slot_refinement` relates eight-byte little-endian
-  loads to the slot model. `worker_bytes` composes all four operations.
+* For 0–16 bytes, `edges_ok` models both loads before either store. It
+  permits overlap between the first and last spans. Zero length has no
+  effect.
+* For longer copies, `safe_front` and `safe_back` use the unsigned
+  difference of the pointers to justify the chosen order. `ascending`
+  and `descending` induct over load/store pairs. Each pair loads from
+  the memory left by the preceding store. The 128-byte loop uses four
+  32-byte pairs. `coverage` proves that the loops and scalar tail together
+  transfer the requested length exactly.
+* `slot_refinement` relates eight-byte little-endian loads to the slot
+  model. `worker_bytes` composes the four concrete worker operations.
   The heap job can be reclaimed after the first three copies. Across
   that call only the 16-byte private work buffer must retain its bytes.
 
-These results assume the decoded scalar and SIMD loads and stores move
-the indicated lanes, access succeeds, the buffers remain private and
-the worker supplies the measured layout and pointers. They do not cover
-the backward path, different byte counts, concurrent modification or a
-general instruction interpreter.
+[copy_trace.py](copy_trace.py) executes the retained instructions in a
+restricted Python interpreter. It compares every load and store address,
+width and order against the schedule, checks access bounds and compares
+the entire final memory against a snapshot copy. The 6,293 cases cover
+lengths 0 through 272 plus 511, 512, 513 and 1025 with multiple shifts.
+
+The formal proof covers the projected operations. The connection from
+the instruction stream to this schedule uses exact word checks, selected
+field and branch proofs, and the finite trace tests. Complete instruction
+decoding and control flow for arbitrary lengths remain trusted. The proof
+assumes accessible ranges, ordinary scalar and SIMD lane semantics, no
+concurrent interference and the supplied worker layouts.
 
 ## Remaining assumptions
 

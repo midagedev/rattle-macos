@@ -2,6 +2,8 @@
 """Bind the fixture's Quick recipe links, relocation pairs and worker slices."""
 import struct
 
+from copy_trace import check_copy
+
 
 def dispatch(raw, start, thunk, body):
     def get(fmt, offset):
@@ -154,10 +156,13 @@ def dispatch(raw, start, thunk, body):
                 F85D83A6 F81983A6 F85883A0 F85C83A1 F85F83A2 F9401042 F85F8042 @rattle_copy
                 F85F83A6 F85D80C6 AA0603E7 F85883A0 F85F83A8 F9401108 F85F0108 F2670108 54000120 D503201F
                 F85F83A8 F9401108 F85F8108 F100211F 54000068 D503201F F9400000 D10423A1 F85903A8 F85F80E6 D63F00C0""")
-    # Only the blocks visited for 16, 32 and 48 disjoint bytes.
+    # All instruction words through the final backward RET. The final
+    # three alignment words before rattle_fill are not instructions.
+    checked = set()
     def copy_block(name, offset, pattern):
         expected = pattern.split()
         _, actual = body("rattle_copy", offset, len(expected))
+        checked.update(range(offset, offset + 4 * len(expected), 4))
         exact(name, actual, ", ".join("0x" + word for word in expected))
 
     copy_block("copy_small", 0, """F100445F 54000562 D503201F F100205F 54000123 D503201F
@@ -169,4 +174,22 @@ def dispatch(raw, start, thunk, body):
                F9400026 F9000006 91002000 91002021 D1002042 17FFFFF8 F100105F 54000103""")
     copy_block("copy_tail", 376, "F100045F 54000103")
     copy_block("copy_ret", 412, "D65F03C0")
+    copy_block("copy_edges", 52, """F100105F 54000123 D503201F B9400026 AB020021 B85FC023 B9000006 AB020000 B81FC003 D65F03C0
+               F100085F 54000123 D503201F 79400026 AB020021 785FE023 79000006 AB020000 781FE003 D65F03C0
+               F100045F 54000123 D503201F 39400026 AB020021 385FF023 39000006 AB020000 381FF003 D65F03C0 D65F03C0""")
+    copy_block("copy_bulk", 220, """AD407C3E AD007C1E AD417C3E AD017C1E AD427C3E AD027C1E
+               AD437C3E AD037C1E 91020000 91020021 D1020042 17FFFFF2""")
+    copy_block("copy_fours", 348, "D503201F B9400026 B9000006 91001000 91001021 D1001042 17FFFFF8")
+    copy_block("copy_ones", 384, "D503201F 39400026 39000006 91000400 91000421 D1000442 17FFFFF8")
+    copy_block("copy_reverse", 416, """AB020000 AB020021 F100805F 54000343 D503201F F102005F 540001C3 D503201F
+               AD7F7C3E AD3F7C1E AD7E7C3E AD3E7C1E AD7D7C3E AD3D7C1E AD7C7C3E AD3C7C1E
+               D1020000 D1020021 D1020042 17FFFFF2 F100805F 54000103 D503201F AD7F7C3E AD3F7C1E
+               D1008000 D1008021 D1008042 17FFFFF8 F100205F 54000103 D503201F F85F8026 F81F8006
+               D1002000 D1002021 D1002042 17FFFFF8 F100105F 54000103 D503201F B85FC026 B81FC006
+               D1001000 D1001021 D1001042 17FFFFF8 F100045F 54000103 D503201F 385FF026 381FF006
+               D1000400 D1000421 D1000442 17FFFFF8 D65F03C0""")
+    if checked != set(range(0, 644, 4)):
+        raise ValueError("missing copy instructions")
+    _, words = body("rattle_copy", 0, 161)
+    check_copy(words)
     return "".join(output)

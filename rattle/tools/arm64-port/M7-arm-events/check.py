@@ -240,6 +240,13 @@ def main():
             ("plan 48 1 2", "plan 48 1 1", "copy_sizes"),
             ("bt 380 0x54000103 ≡ 412", "bt 380 0x54000103 ≡ 408", "copy_control"),
             ("n ≤ (d + 2 ^ 64 - s)", "n + 1 ≤ (d + 2 ^ 64 - s)", "forward_copy"),
+            ("repeat_chunk (4 * (n / 128)) 32", "repeat_chunk (3 * (n / 128)) 32", "coverage"),
+            ("s ≤ d → pos + w ≤ n", "d ≤ s → pos + w ≤ n", "prepend_move"),
+            ("(s ≤ d) × (d < s + n)", "(s < d) × (d < s + n)", "safe_back"),
+            ("cond (leb 8 n) 8", "cond (leb 8 n) 4", "edge_limits"),
+            ("chunk m (chunk m m s d 0 w)", "chunk (chunk m m s d 0 w) (chunk m m s d 0 w)", "edges_ok"),
+            ("back_offset 0xAD3C7C1E ≡ 128", "back_offset 0xAD3C7C1E ≡ 96", "reverse_pairs"),
+            ("bt 188 0x54000723 ≡ 416", "bt 188 0x54000723 ≡ 420", "reverse_branches"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if args.obj:
@@ -258,6 +265,9 @@ def main():
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
             for name, old, new in [
+                ("copy_reverse", str(0xAD3F7C1E), str(0xAD3E7C1E)),
+                ("copy_bulk", str(0xD1020042), str(0xD1010042)),
+                ("copy_edges", str(0x785FE023), str(0x785FF023)),
                 ("copy_loops", str(0xAD007C1E), str(0xAD00781E)),
                 ("copy_entry", str(0x54000723), str(0x54000722)),
                 ("copy_small", str(0xF81F8003), str(0xF81FC003)),
@@ -274,6 +284,7 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "coverage": ["schedule"], "edge_limits": ["edge_width"], "edges_ok": ["edges"],
             "long_path": ["job_copy"], "short_path": ["small_copy"],
             "cas_read_only": ["rmw"], "retained": ["retry"],
             "preserved": ["resume"], "handoff": ["job", "packed"],
