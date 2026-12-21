@@ -73,3 +73,19 @@ preserves wide sub field n d m x a b fits reg dst value =
 pub left-add : (wide x m : ℕ) → effect wide 0 m x ≡ effect wide 0 x m
 left-add wide x m = ap (λ v. v % cond (eqb wide 0) 4294967296 18446744073709551616)
     (let p : m + x ≡ x + m = omega in p)
+
+-- Register fallback for the fixture. MOVZ X16 writes the low halfword
+-- and optional MOVK X16, LSL #16 replaces the next halfword.
+abbrev pub half : ℕ → ℕ
+half w = w / 32 % 65536
+
+abbrev pub literal : ℕ → ℕ → ℕ
+literal lo hi = half lo + 65536 * half hi
+
+abbrev pub reg-op : ℕ → ℕ → ℕ → ℕ
+reg-op w x m =
+    let wide = w / 2147483648 % 2 in
+    let sub = w / 1073741824 % 2 in
+    let v = x % cond (eqb wide 0) 4294967296 18446744073709551616 in
+    let read = λ (r : ℕ). cond (eqb r 16) m v in
+    effect wide sub (read (w / 32 % 32)) (read (w / 65536 % 32))

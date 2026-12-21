@@ -13,10 +13,12 @@ The index distinguishes width, operation and literal position. Addition can
 swap operands. Subtraction with a literal on the left needs the register path.
 AnTT checks the index, instruction fields and wrapping arithmetic in the local
 model. The object test binds 30 concrete words to that model for every input
-value and checks the start of 26 register sequences in Python. The M6 harness
+value and checks 26 complete register sequences. For the latter it checks the MOVZ,
+optional MOVK, source order, arithmetic word and RET. The register model
+reads the literal from the emitted halfwords and truncates the input to
+the register width. The M6 harness
 compares execution with baseline and a C oracle.
 
 Symbol extraction, mapping fixture indices to source operations and the
-correspondence of the model to the processor remain trusted. The theorem
-covers a single immediate operation. The fallback sequences and the general
-MIR selector still need proofs.
+correspondence of the model to the processor remain trusted. The register proofs cover these concrete sequences. The general MIR
+selector and its register allocation still need proofs.
