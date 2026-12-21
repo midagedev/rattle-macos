@@ -73,18 +73,51 @@ def fetches(data, expected, idx, fields, trace):
     return [image, reader, *lines]
 
 
-def facts(data, expected, trace):
+def checked_fetches(expected, idx, fields, permission, entry, start):
+    file, size, vm, span, off, addr, length = fields
+    maximum, initial = permission
+    args = " ".join(map(str, fields))
+    lines = []
+    for j, (pc, word) in enumerate(sorted(expected.items())):
+        lines.append(f"""
+pub allowed-{j} : (slide : ℕ) → {vm} + {span} + slide ≤ 2 ^ 64 → slide % 4 ≡ 0 →
+    checked-word image {file} {size} {vm} {initial} {maximum} slide ({pc} + slide) ≡ some {word}
+allowed-{j} slide fits aligned =
+    checked-fetch image {args} {pc} {word} {initial} {maximum} mapped-{idx}
+        refl refl omega omega refl slide fits aligned (fetch-{j} slide fits)
+""")
+    target = vm + entry
+    number = sorted(expected).index(target)
+    lines.append(f"""
+pub main-entry : (slide : ℕ) → {vm} + {span} + slide ≤ 2 ^ 64 → slide % 4 ≡ 0 →
+    ({file} + 0 ≡ 0) × ({off} ≤ {entry}) × ({entry} + 3 < {off} + {length})
+    × (translate {file} {vm} slide {entry} ≡ {start} + slide)
+    × (checked-word image {file} {size} {vm} {initial} {maximum} slide
+       (translate {file} {vm} slide {entry}) ≡ some {expected[target]})
+main-entry slide fits aligned =
+    let pc : translate {file} {vm} slide {entry} ≡ {target} + slide = omega in
+    (refl, omega, omega, omega, rw pc (allowed-{number} slide fits aligned))
+""")
+    return lines
+
+
+def facts(data, expected, trace, *, checked=False, start=None):
     magic, cpu, _, kind, count, length = struct.unpack_from("<6I", data)
     if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 2) or 32 + length > len(data):
         raise ValueError("expected a thin arm64 executable")
     pos = 32
+    entries, permissions = [], []
     backed, sections, segments, text = [], [], [], []
     for _ in range(count):
         cmd, width = struct.unpack_from("<II", data, pos)
         if width < 8 or width % 8 or pos + width > 32 + length:
             raise ValueError("invalid load command")
+        if cmd == 0x80000028 and checked:  # LC_MAIN
+            if width != 24:
+                raise ValueError("invalid LC_MAIN width")
+            entries.append(struct.unpack_from("<Q", data, pos + 8)[0])
         if cmd == 0x19:  # LC_SEGMENT_64
-            name, vm, span, file, size, _, _, n, flags = struct.unpack_from("<16s4Q4I", data, pos + 8)
+            name, vm, span, file, size, maximum, initial, n, flags = struct.unpack_from("<16s4Q4I", data, pos + 8)
             if width != 72 + 80*n or flags & 1:
                 raise ValueError("unsupported segment layout")
             segments.append((vm, span, file, size))
@@ -97,6 +130,7 @@ def facts(data, expected, trace):
                 if attrs & 255 not in (1, 12, 18):  # zero-fill, GB zero-fill, TLS zero-fill
                     if name.rstrip(b"\0") == b"__TEXT" and label.rstrip(b"\0") == b"__text":
                         text.append(len(backed))
+                        permissions.append((maximum, initial))
                     backed.append((file, size, vm, span, off, addr, length_s))
         pos += width
     if pos != 32 + length or not backed:
@@ -113,7 +147,22 @@ def facts(data, expected, trace):
         args = " ".join(map(str, fields))
         lines.append(f"pub mapped-{i} : Mapped {args}\nmapped-{i} = map-section {args} omega omega omega omega")
     idx, = text
+    if checked:
+        if len(entries) != 1:
+            raise ValueError("expected one LC_MAIN command")
+        entry, = entries
+        file, size, vm, span, off, addr, length = backed[idx]
+        if file or entry < off or entry + 4 > off + length or entry + 4 > len(data):
+            raise ValueError("entry outside file-backed __text")
+        expected = dict(expected)
+        expected.setdefault(vm + entry, struct.unpack_from("<I", data, entry)[0])
+        if not trace:
+            expected.setdefault(addr, struct.unpack_from("<I", data, off)[0])
+        if start is None:
+            start = vm + entry
     lines.extend(fetches(data, expected, idx, backed[idx], trace))
+    if checked:
+        lines.extend(checked_fetches(expected, idx, backed[idx], permissions[0], entry, start))
     for tag, intervals in [
         ("vm", [(v, s) for v, s, _, _ in segments]),
         ("file", [(f, b) for _, _, f, b in segments]),

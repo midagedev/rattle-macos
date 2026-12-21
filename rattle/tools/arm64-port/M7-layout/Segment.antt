@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A fetch under the initial RX policy for the supported __TEXT layout.
+-- Reject the zero-fill tail, unaligned PCs, and accesses across either
+-- file-backed boundary. The range certificate supplies the 64-bit bound.
+abbrev pub checked-word : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option ℕ
+checked-word m file bytes vm initial maximum slide pc =
+    cond (eqb initial 5) (cond (eqb maximum 5)
+    (cond (eqb (pc % 4) 0) (cond (ltb pc (vm + slide)) none
+    (cond (ltb (pc + 3) (vm + slide + bytes))
+        (some (little (loaded m file vm slide) pc)) none)) none) none) none
+
+pub checked-fetch : (m : Bytes) (file bytes vm span off addr size pc w initial maximum : ℕ) →
+    Mapped file bytes vm span off addr size → initial ≡ 5 → maximum ≡ 5 →
+    addr ≤ pc → pc + 3 < addr + size → pc % 4 ≡ 0 →
+    (slide : ℕ) → vm + span + slide ≤ 2 ^ 64 → slide % 4 ≡ 0 →
+    little (loaded m file vm slide) (pc + slide) ≡ w →
+    checked-word m file bytes vm initial maximum slide (pc + slide) ≡ some w
+checked-fetch m file bytes vm span off addr size pc w initial maximum mapped init max
+    first last aligned slide fits even fetched =
+    let index = pc - addr + 3 in
+    let high = mapped.4 slide index fits omega in
+    let ok : eqb ((pc + slide) % 4) 0 ≡ true = grind in
+    let lo : ltb (pc + slide) (vm + slide) ≡ false = grind (mapped.2) in
+    let hi : ltb (pc + slide + 3) (vm + slide + bytes) ≡ true =
+        grind (mapped.2, high.0, high.3) in
+    rw (init, max, ok, lo, hi, fetched) refl
+
+pub no-tail-fetch : (m : Bytes) (file bytes vm slide pc : ℕ) →
+    vm + slide + bytes ≤ pc + 3 →
+    checked-word m file bytes vm 5 5 slide pc ≡ none
+no-tail-fetch m file bytes vm slide pc outside =
+    let hi : ltb (pc + 3) (vm + slide + bytes) ≡ false = grind in
+    grind (hi)

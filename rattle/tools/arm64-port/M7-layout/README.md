@@ -21,8 +21,10 @@ byte, permit a one-byte overrun or allow adjacent ranges to overlap.
 
 The Python parser, sorting and coverage of the generated declarations
 are trusted. The proof assumes conventional low-address segment mapping
-and a common nonnegative slide. It does not model loader permissions,
-page remapping, zero initialization, fixups or signature enforcement.
+and a common nonnegative slide. The checked fetches below constrain
+the initial Mach-O protection metadata. Page remapping, changes to
+permissions, zero initialization, fixups and enforcement by the loader
+remain outside the model.
 
 ## From file bytes to instruction fetch
 
@@ -30,13 +32,14 @@ page remapping, zero initialization, fixups or signature enforcement.
 and reassembles them in little-endian order at the slid PC. Given the
 unstripped M7-path executable, the checker recognizes `mylib::next.thunk`
 and requires the [M7-compose](../M7-compose/) symbol addresses. It copies
-132 actual bytes into one sparse AnTT image indexed by file offset.
+the 132 trace bytes and the LC_MAIN instruction into one sparse AnTT
+image indexed by file offset.
 AnTT checks 15 caller words, 17 callee words and the overflow breakpoint
 against the constants extracted from the trace and increment models.
 Every equation holds for any common slide that keeps the segment in
 range. A real ARM64 fetch also requires aligned code and a compatible
-slide. Other executables without that symbol exercise a single word at
-the start of the text section as a mapping smoke test.
+slide. Other executables without that symbol exercise the first text word and
+the LC_MAIN instruction as a mapping smoke test.
 
 Two extra negative tests flip a bit in the first modeled file byte and
 omit the slide from the inverse mapping. The executable stays unchanged.
@@ -70,3 +73,35 @@ final payload are preserved, and fetching at that PC produces the expected
 caller instruction. Mutations corrupt the restored LR or shift the RET or
 continuation fetch by one word. The intervening callee instructions and
 the execution of the continuation remain separate obligations.
+
+## Entry point and checked instruction access
+
+The standalone checker requires one LC_MAIN and a zero-based file
+mapping for `__TEXT`. It reads the 64-bit entryoff from the signed image
+and checks that the complete instruction lies in `__TEXT,__text`. For the
+unstripped trace, `main-entry` proves that translating this file position
+under a common slide produces the independently resolved `_start`
+address plus that slide. The command-line smoke fixture only uses the
+load command, so no such independent symbol equality is claimed there.
+
+`checked-word` accepts only the RX profile (both initial and maximum
+permissions equal 5), a four-byte aligned PC and a complete four-byte
+read within the file-backed segment. `checked-fetch` lifts an ordinary
+word equality through those conditions. `no-tail-fetch` rules out any
+word extending into zero-fill or beyond the mapping. The generated
+`allowed-i` theorems apply this model to every projected instruction
+and every four-byte aligned slide that keeps the segment in range.
+The test changes the entry address, both permission checks, required
+alignment and the last-byte boundary independently. These assertions
+check file metadata and the modeled reads. They assume an unchanged
+mapping and do not model the actions of dyld before control reaches
+the entry point.
+
+The shared `facts` generator defaults to the original raw fetch model
+for M7-execution. The standalone M7-layout check requests the additional
+entry and permission obligations explicitly.
+
+Both the positive pass and the mutation pass run without the AnTT
+cache. The second pass appends independently named copies of each
+mutated definition and its affected theorem. The checker requires a
+diagnostic naming every expected failing theorem.
