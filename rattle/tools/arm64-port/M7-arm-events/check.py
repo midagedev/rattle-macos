@@ -197,16 +197,18 @@ def main():
 
         def check(text, failure=None):
             (root / "src/Lib.antt").write_text(text)
-            run = subprocess.run([os.environ["ANTT"], "check", "-j", "1", "--no-cache", "src"],
+            run = subprocess.run([os.environ["ANTT"], "check", "-j", "1", "--no-cache", "--no-advice", "src/Lib.antt"],
                                  cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             if failure is None:
                 if run.returncode or "0 rejected, 0 with holes" not in run.stdout:
                     raise RuntimeError(run.stdout)
                 print(run.stdout.splitlines()[0], flush=True)
-            elif run.returncode != 1 or f"in `{failure}`" not in run.stdout:
-                raise RuntimeError(f"expected rejection in {failure}: {run.stdout[:1000]}")
             else:
-                print("Rejected mutation in", failure, flush=True)
+                rejected = re.findall(r"in `(bad-[a-zA-Z0-9_-]+)`", run.stdout)
+                if (run.returncode != 1 or set(rejected) != set(failure)
+                        or f"{len(failure)} rejected, 0 with holes" not in run.stdout):
+                    raise RuntimeError(f"missing {set(failure)-set(rejected)}: {run.stdout[:1500]} {run.stdout[-800:]}")
+                print(f"Rejected {len(failure)} independent mutations", flush=True)
 
         check(source)
         if len(sys.argv) == 2:
@@ -257,11 +259,32 @@ def main():
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
-        for old, new, failure in mutations:
-            if old == new or source.count(old) != 1:
+        # Isolate each mutation in its own declaration and clone only
+        # the definitions between the edit and the affected theorem.
+        # The unmutated clones must first pass with the identical names.
+        dependencies = {
+            "cas_read_only": ["rmw"], "retained": ["retry"],
+            "preserved": ["resume"], "handoff": ["job", "packed"],
+            "worker_arguments": ["copied"], "resolve_method": ["select_method"],
+            "add_pair": ["writes", "rmw"],
+        }
+        controls, negatives, labels = [], [], []
+        for i, (old, new, failure) in enumerate(mutations):
+            names = dependencies.get(failure, []) + [failure]
+            blocks = []
+            for name in names:
+                block, = (b for b in source.split("\n\n") if f"pub {name} :" in b)
+                blocks.append(block)
+            original = "\n\n".join(blocks)
+            if old == new or original.count(old) != 1:
                 raise RuntimeError(old)
-        for old, new, failure in mutations:
-            check(source.replace(old, new), failure)
+            pattern = r"\b(" + "|".join(names) + r")\b"
+            prefix = f"bad-{i}-"
+            controls.append(re.sub(pattern, prefix + r"\1", original))
+            negatives.append(re.sub(pattern, prefix + r"\1", original.replace(old, new)))
+            labels.append(prefix + failure)
+        check(source + "\n\n" + "\n\n".join(controls))
+        check(source + "\n\n" + "\n\n".join(negatives), labels)
 
 
 if __name__ == "__main__":

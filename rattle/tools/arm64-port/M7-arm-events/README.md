@@ -5,6 +5,10 @@ negative checks. Append an unstripped arm64 `quick.o` from the
 [M5 atomic fixture](../M5-quick/atomic.rt) for the object check and fifteen
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`.
+The checker runs all mutations in one AnTT invocation. Each mutation
+has its own theorem and private copies of changed dependencies. A
+separate control run first checks those copies without the edits. The
+negative run must reject exactly the named theorems.
 
 ## What is checked
 
