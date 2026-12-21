@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bind the V16 population-count theorem to clang and optional M6-native symbols."""
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,37 @@ def probes(root):
     return dict(zip(params, words, strict=True))
 
 
+def intermediate(root):
+    # Start with deliberately dirty upper lanes. Store all 128 bits without
+    # changing V16 between the four instructions under test.
+    asm = ['.text', '.p2align 2']
+    for w, move in [(32, 'fmov s16,w0'), (64, 'fmov d16,x0')]:
+        asm.extend([f'.globl _trace{w}', f'_trace{w}:', 'movi v16.16b,#255',
+                    move, 'str q16,[x1]', 'cnt v16.8b,v16.8b', 'str q16,[x1,#16]',
+                    'addv b16,v16.8b', 'str q16,[x1,#32]', 'fmov x0,d16',
+                    'str q16,[x1,#48]', 'ret'])
+    library = root/'trace.dylib'
+    subprocess.run(['clang', '-arch', 'arm64', '-dynamiclib', '-x', 'assembler',
+                    '-', '-o', library], input='\n'.join(asm)+'\n', text=True, check=True)
+    lib = ctypes.CDLL(str(library))
+    inputs = [0, 2**64-1, 0xffffffff00000000, 0x0123456789abcdef]
+    inputs.extend(b << (i*8) for i in range(8) for b in range(256))
+    for width in (32, 64):
+        fn = getattr(lib, f'trace{width}')
+        fn.argtypes = [ctypes.c_uint64, ctypes.c_void_p]
+        fn.restype = ctypes.c_uint64
+        for x in inputs:
+            buf = ctypes.create_string_buffer(64)
+            value = fn(x, buf)
+            low = x % (1 << width)
+            first = low.to_bytes(16, 'little')
+            second = bytes(b.bit_count() for b in first)
+            third = low.bit_count().to_bytes(16, 'little')
+            if value != low.bit_count() or buf.raw != first + second + third + third:
+                raise ValueError((width, x, value, buf.raw.hex()))
+    print(f'{len(inputs)*2} native V16 traces passed')
+
+
 def artifact(obj):
     symbols = subprocess.check_output(['nm', '-n', obj], text=True)
     code = bytes(section(obj.read_bytes()))
@@ -64,6 +96,7 @@ def run(obj):
         root = Path(tmp)
         (root/'antt-project.json').write_text(json.dumps(project))
         (root/'src').mkdir()
+        intermediate(root)
         cases = probes(root)
         positive = ''.join(witness(f'native-{w}-{n}-{d}', w, n, d, seq)
                            for (w, n, d), seq in cases.items())

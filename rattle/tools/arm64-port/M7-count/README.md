@@ -65,8 +65,19 @@ Twenty-one invalid witnesses exercise the register bounds, operand
 fields, transfer widths and fixed CNT and ADDV forms. The companion
 [M6-count](../M6-count) probe runs the selector and the actual instructions.
 
-The mapping of the four instructions to the local semantics is assumed.
-The model fuses the two vector operations, assumes ordinary enabled
-Advanced SIMD and relies on V16 being available as scratch. The object
+The stepwise model reads the source and destination fields of each word.
+It constructs the packed CNT result and proves the value of every active
+byte and the zero upper lanes. ADDV reads the packed bytes separately.
+Its reduction leaves only the low byte. The resulting integer and vector
+register maps equal the earlier fused model for all inputs. Every artifact
+certificate includes this equality.
+
+The native probe starts V16 with all bits set, records its entire 128 bits
+after each instruction and checks the final integer. It exercises every
+possible byte in each low lane, plus four boundary or mixed inputs, for
+4,104 traces across the two widths.
+
+The mapping from instruction classes to their local semantics remains
+assumed. The check requires enabled Advanced SIMD and V16 as scratch. The object
 check covers the four-word window. Surrounding ABI conversions, control
 flow, the MIR lowering and the linker remain outside this theorem.

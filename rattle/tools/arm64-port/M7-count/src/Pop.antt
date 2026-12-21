@@ -5,7 +5,7 @@ from RattleLemmas.Proofs.Bits.Counting use count_ones_parts, count_ones-zero, co
 from native.Nat use pow-suc
 from native.Bool use eqb
 from std.Bool use cond, false
-from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
 
 -- CNT counts each low byte independently. Traverse lanes from low to
 -- high, accumulating the ADDV sum before reduction modulo 256.
@@ -60,9 +60,130 @@ run width a z g v =
     let after = put v (a % 32) (lanes 8 x % 256) in
     (put g (z % 32) (after (z / 32 % 32) % 2 ^ 64), after)
 
+-- Packed register semantics, lane zero in the least significant byte.
+unfoldable pub cnt : ℕ → ℕ → ℕ
+cnt zero x = 0
+cnt (suc n) x = count_ones (x % 256) + 256 * cnt n (x / 256)
+
+unfoldable pub byte : ℕ → ℕ → ℕ
+byte zero x = x % 256
+byte (suc i) x = byte i (x / 256)
+
+pub high : (n x : ℕ) → cnt n x < 256 ^ n
+unfolding cnt
+high zero x = omega
+high (suc n) x = omega (count_ones-le 8 (x % 256) omega, high n (x / 256), pow-suc 256 n)
+
+pub lane : (n i x : ℕ) → i < n → byte i (cnt n x) ≡ count_ones (byte i x)
+unfolding cnt byte
+lane zero i x small = omega
+lane (suc n) zero x small = omega (count_ones-le 8 (x % 256) omega)
+lane (suc n) (suc i) x small =
+    let rest : cnt (suc n) x / 256 ≡ cnt n (x / 256) =
+        omega (count_ones-le 8 (x % 256) omega) in
+    rw rest (lane n i (x / 256) omega)
+
+-- ADDV B reads all eight bytes of its input and truncates the sum.
+unfoldable pub horizontal : ℕ → ℕ → ℕ
+horizontal zero x = 0
+horizontal (suc n) x = x % 256 + horizontal n (x / 256)
+
+pub reduce : (n x : ℕ) → horizontal n (cnt n x) ≡ lanes n x
+unfolding horizontal cnt lanes
+reduce zero x = refl
+reduce (suc n) x =
+    let rest : cnt (suc n) x / 256 ≡ cnt n (x / 256) =
+        omega (count_ones-le 8 (x % 256) omega) in
+    let low : cnt (suc n) x % 256 ≡ count_ones (x % 256) % 256 = omega in
+    rw (low, rest, reduce n (x / 256)) refl
+
+pub zero_lane : (n i x : ℕ) → n < suc i → x < 256 ^ n → byte i x ≡ 0
+unfolding byte
+zero_lane zero zero x ge bound = omega
+zero_lane zero (suc i) x ge bound = zero_lane zero i (x / 256) omega omega
+zero_lane (suc n) zero x ge bound = omega
+zero_lane (suc n) (suc i) x ge bound =
+    zero_lane n i (x / 256) omega (omega (pow-suc 256 n))
+
+abbrev pub bits : ℕ → ℕ
+bits a = cond (eqb (a / 2147483648) 0) 32 64
+
+abbrev pub into : ℕ → Regs → Regs → Regs
+into a g v = put v (a % 32) (g (a / 32 % 32) % 2 ^ bits a)
+
+abbrev pub counted : ℕ → Regs → Regs
+counted b v = put v (b % 32) (cnt 8 (v (b / 32 % 32)))
+
+abbrev pub reduced : ℕ → Regs → Regs
+reduced c v = put v (c % 32) (horizontal 8 (v (c / 32 % 32)) % 256)
+
+abbrev pub outof : ℕ → Regs → Regs → Regs
+outof z g v = put g (z % 32) (v (z / 32 % 32) % 2 ^ 64)
+
+abbrev pub steps : ℕ → ℕ → ℕ → ℕ → Regs → Regs → Regs × Regs
+steps a b c z g v =
+    let first = into a g v in
+    let second = counted b first in
+    let third = reduced c second in
+    (outof z g third, third)
+
+pub overwrite : (v : Regs) (x y : ℕ) →
+    put (put v 16 x) 16 y ≡ put v 16 y
+overwrite v x y = fun_ext λ i. grind
+
+pub fuse : (a b c z : ℕ) (g v : Regs) → a % 32 ≡ 16 →
+    b ≡ 0x0e205a10 → c ≡ 0x0e31ba10 →
+    steps a b c z g v ≡ run (bits a) a z g v
+fuse a b c z g v dest first second =
+    let x = g (a / 32 % 32) % 2 ^ bits a in
+    let mid : counted b (into a g v) ≡ put v 16 (cnt 8 x) =
+        rw (first, dest) (overwrite v x (cnt 8 x)) in
+    let last : reduced c (counted b (into a g v)) ≡ put v 16 (lanes 8 x % 256) =
+        ap (reduced c) mid ∙ rw (second, ← reduce 8 x)
+           (overwrite v (cnt 8 x) (horizontal 8 (cnt 8 x) % 256)) in
+    let final : reduced c (counted b (into a g v)) ≡ put v (a % 32) (lanes 8 x % 256) =
+        last ∙ ap (λ j. put v j (lanes 8 x % 256)) (sym dest) in
+    ap (λ regs. (outof z g regs, regs)) final
+
+abbrev pub Transitions : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Regs → Regs → Type 0
+Transitions width n a b c z g v =
+    let first = into a g v in
+    let second = counted b first in
+    let third = reduced c second in
+    let x = g n % 2 ^ width in
+    (first 16 ≡ x) × (first 16 < 2 ^ width)
+    × (second 16 < 2 ^ 64)
+    × ((i : ℕ) → i < 8 → byte i (second 16) ≡ count_ones (byte i x))
+    × ((i : ℕ) → 8 < suc i → byte i (second 16) ≡ 0)
+    × (third 16 ≡ count_ones x) × (third 16 < 256)
+    × ((i : ℕ) → 0 < i → byte i (third 16) ≡ 0)
+    × (steps a b c z g v ≡ run width a z g v)
+
+pub transitions : (width n a b c z : ℕ) (g v : Regs) →
+    bits a ≡ width → 2 ^ width < 2 ^ 64 + 1 →
+    a / 32 % 32 ≡ n → a % 32 ≡ 16 → b ≡ 0x0e205a10 → c ≡ 0x0e31ba10 →
+    Transitions width n a b c z g v
+transitions width n a b c z g v w bound src dest b16 c16 =
+    let x = g n % 2 ^ width in
+    let first = into a g v in
+    let second = counted b first in
+    let third = reduced c second in
+    let fits : x < 2 ^ 64 = omega in
+    let input : first 16 ≡ x = rw (dest, src, w) refl in
+    let packed : second 16 ≡ cnt 8 x = rw (b16, input) refl in
+    let scalar : third 16 ≡ horizontal 8 (cnt 8 x) % 256 = rw (c16, packed) refl in
+    let same : third 16 ≡ count_ones x = rw (scalar, reduce 8 x, sum 8 x fits)
+        (omega (count_ones-le 64 x fits)) in
+    let bounded : second 16 < 2 ^ 64 = omega (high 8 x) in
+    (input, omega, bounded, (λ i h. rw packed (lane 8 i x h)),
+        (λ i h. zero_lane 8 i (second 16) h bounded),
+        same, omega, (λ i h. zero_lane 1 i (third 16) omega omega),
+        fuse a b c z g v dest b16 c16 ∙ ap (λ k. run k a z g v) w)
+
 abbrev pub Site : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
 Site width n d a b c z =
     (a ≡ front width n) × (b ≡ 0x0e205a10) × (c ≡ 0x0e31ba10) × (z ≡ back d)
+    × ((g v : Regs) → Transitions width n a b c z g v)
     × ((g v : Regs) →
         let out = run width a z g v in
         let result = count_ones (g n % 2 ^ width) in
@@ -75,7 +196,8 @@ pub certify : (width n d a b c z : ℕ) →
     a ≡ front width n → a / 32 % 32 ≡ n → a % 32 ≡ 16 →
     b ≡ 0x0e205a10 → c ≡ 0x0e31ba10 → z ≡ back d → Site width n d a b c z
 certify width n d a b c z valid bound rn rd f src dest cnt reduce last =
-    (f, cnt, reduce, last, λ g v.
+    let decoded : bits a ≡ width = grind in
+    (f, cnt, reduce, last, (λ g v. transitions width n a b c z g v decoded bound src dest cnt reduce), λ g v.
         let x = g n % 2 ^ width in
         let ends = fields n d rn rd in
         let fits : x < 2 ^ 64 = omega in
