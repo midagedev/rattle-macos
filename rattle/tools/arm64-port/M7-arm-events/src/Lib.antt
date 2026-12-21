@@ -2,7 +2,7 @@
 from ArmOB use Graph, External, Payload, Rf, stlr_ldar, visible, A, L, Pair, W
 from A64Atomic use publish, observe, bits
 from FetchAdd use atomic
-from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, true, false, cond
 from std.Path use ◌≡◌, refl
@@ -582,3 +582,76 @@ callback_job pc sp status target caller_sp mem caller callee heap regs temp prep
         λ i bound. grind (job_ptr, apart, visible_job i bound) in
     let h = handoff caller_sp mem caller callee heap regs temp worker in
     (job_ptr, delivered.3, contents, grind (contents 0 omega, h.5), grind (contents 1 omega, h.6))
+
+-- The Quick table format uses 16-bit units and byte-relative recipe
+-- links. Method step 7 writes slot 4 from argument 3, method index 0.
+pub dispatch_fields :
+    (0x71 % 16 ≡ 1) × (0x71 / 16 ≡ 2 + 5)
+    × (0x0A ≡ 4 * 2 + 2) × (0x0E ≡ 4 * 3 + 2)
+    × (0x0C ≡ 4 * 3 + 0) × (0x11 ≡ 4 * 4 + 1)
+    × (0xF85D80C6 / 4096 % 512 + 8 * (4 + 1) ≡ 512)
+    × (0xF85F80E6 / 4096 % 512 + 8 ≡ 512)
+    × (base 0xD63F00C0 ≡ 6)
+dispatch_fields = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- The links carry signed 64-bit differences. The plain method recipe
+-- has a SUBTRACTOR + UNSIGNED pair: normalize the stored -6 addend at
+-- field offset 6, yielding the address of the thunk pointer.
+abbrev pub Leads : ℕ → ℕ → ℕ → Type 0
+Leads pc disp dst = ((pc + disp) % (2 ^ 64) ≡ dst)
+
+abbrev pub Plain : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Plain recipe sub addend storage pointer thunk =
+    (recipe ≡ sub) × ((6 + addend) % (2 ^ 64) ≡ 0)
+    × ((recipe + 6 + addend + storage + 2 ^ 64 - sub) % (2 ^ 64) ≡ storage)
+    × (pointer ≡ thunk)
+
+-- Worker path through rattle_copy. Model a complete 64-bit slot only
+-- if all eight bytes are covered by the copy. The two relevant field
+-- offsets are zero in Job.task and Task.work. The final copy survives
+-- deallocation because the previous one is already in private memory.
+abbrev pub copy_slots : ℕ → ℕ → Regs → Regs → Regs
+copy_slots bytes start src dst =
+    λ i. cond (leb (i + 8) bytes) (src (start + i)) (dst i)
+
+abbrev pub copied : Regs → Regs → Regs → Regs → Regs → Regs
+copied block job_area task_area work_area final_area =
+    let local_job = copy_slots 48 0 block job_area in
+    let task = copy_slots 32 0 local_job task_area in
+    let work = copy_slots 16 0 task work_area in
+    copy_slots 16 0 work final_area
+
+pub worker_arguments : (block job_area task_area work_area final_area worker : Regs)
+    (payload flag : ℕ) → block 0 ≡ payload → block 8 ≡ flag →
+    let out = unpack (copied block job_area task_area work_area final_area) worker in
+    (out 0 ≡ payload) × (out 1 ≡ flag)
+worker_arguments block job_area task_area work_area final_area worker payload flag p f = (p, f)
+
+-- Both scalar paths converge at the indirect call when the closure is
+-- larger than eight bytes. The skipped LDR would replace its pointer.
+pub worker_branches :
+    (0 + 4 * (0x54000120 / 32 % 524288) ≡ 36)
+    × (24 + 4 * (0x54000068 / 32 % 524288) ≡ 36)
+    × (0x54000120 % 32 ≡ 0) × (0x54000068 % 32 ≡ 8)
+    × (offset 0xF100211F < 16)
+worker_branches = (refl, refl, refl, refl, omega)
+
+-- Interpret the data-dependent operands of this recipe path. Methods
+-- map an implementation and method number to its descriptor pointer.
+-- The code word is eight bytes before that pointer.
+abbrev pub select_method : ℕ → Regions → Regs → Regs → Regs → ℕ
+select_method witness methods scratch arguments slots =
+    let produced = setreg scratch (10 / 4) witness in
+    let actual = setreg arguments 3 (produced (10 / 4)) in
+    let method = methods (actual (12 / 4)) 0 in
+    let filled = setreg slots (17 / 4) method in
+    filled 4
+
+pub resolve_method : (witness storage thunk : ℕ) (methods : Regions)
+    (scratch arguments slots code : Regs) →
+    methods witness 0 ≡ storage + 8 → code storage ≡ thunk →
+    code (select_method witness methods scratch arguments slots - 8) ≡ thunk
+resolve_method witness storage thunk methods scratch arguments slots code method points =
+    let addr : select_method witness methods scratch arguments slots - 8 ≡ storage =
+        omega (method) in
+    rw addr points

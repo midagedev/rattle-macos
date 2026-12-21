@@ -12,10 +12,12 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "M7-writes"))
 from measure import section
+from dispatch import dispatch
 
 
 def extract(obj):
-    code = section(obj.read_bytes())
+    raw = obj.read_bytes()
+    code = section(raw)
     symbols = subprocess.check_output(["nm", "-n", obj], text=True)
     entries = [(int(a, 16), name) for a, name in re.findall(
         r"^([0-9a-fA-F]+) [tT] (.+)$", symbols, re.M)]
@@ -84,7 +86,8 @@ def extract(obj):
     branch, = struct.unpack_from("<I", code, call)
     _, add = body("atomic::add", 0, 3)
     _, attempt = body("atomic::attempt", 0, 7)
-    return (keep, request, entry, invoke), f"""
+    verified = dispatch(raw, start, thunk_pc, body)
+    return (keep, request, entry, invoke), verified + f"""
 pub runtime : Bootstrap {request_pc+20} {callback} {keep} {request} {entry} {invoke}
 runtime = (refl, refl, refl, refl, refl)
 
@@ -225,6 +228,8 @@ def main():
             ("mov temp 0xAA1303E1 1", "mov temp 0xAA1403E1 1", "spawned"),
             ("(target ≡ pc + 144)", "(target ≡ pc + 140)", "callback_args"),
             ("(capture 1 ≡ reader 2)", "(capture 1 ≡ reader 3)", "callback_job"),
+            ("copy_slots 16 0 work final_area", "copy_slots 8 0 work final_area", "worker_arguments"),
+            ("actual (12 / 4)", "actual (8 / 4)", "resolve_method"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if len(sys.argv) == 2:
@@ -242,11 +247,18 @@ def main():
                 (str(0x10000482), str(0x10000462), "runtime"),
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
+            for name, old, new in [
+                ("runner_method", "9, 7, 17, 12", "9, 7, 17, 8"),
+                ("dispatch_call", str(0xF85D80C6), str(0xF85E00C6)),
+                ("selected", "18446744073709551610", "18446744073709551609"),
+            ]:
+                line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
+                mutations.append((line, line.replace(old, new, 1), name))
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
         for old, new, failure in mutations:
-            if source.count(old) != 1:
+            if old == new or source.count(old) != 1:
                 raise RuntimeError(old)
         for old, new, failure in mutations:
             check(source.replace(old, new), failure)

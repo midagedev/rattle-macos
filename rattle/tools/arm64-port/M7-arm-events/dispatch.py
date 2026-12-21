@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Bind the fixture's Quick recipe links, relocation pairs and worker slices."""
+import struct
+
+
+def dispatch(raw, start, thunk, body):
+    def get(fmt, offset):
+        return struct.unpack_from("<" + fmt, raw, offset)
+
+    # Names alone cannot select between several monomorphizations.
+    pos = 32
+    for _ in range(get("I", 16)[0]):
+        cmd, size = get("II", pos)
+        if cmd == 25:  # LC_SEGMENT_64 in this MH_OBJECT
+            sections = [get("16s16sQQ8I", pos + 72 + i * 80)
+                        for i in range(get("I", pos + 64)[0])]
+        elif cmd == 2:  # LC_SYMTAB
+            symbols, count, strings, length = get("4I", pos + 8)
+        pos += size
+
+    def info(index):
+        if index >= count:
+            raise ValueError("bad relocation symbol")
+        name, kind, section, _, addr = get("IBBHQ", symbols + index * 16)
+        if name >= length or kind & 0x0e != 0x0e:
+            raise ValueError("expected defined symbol")
+        return raw[strings + name:strings + length].split(b"\0", 1)[0].decode(), section, addr
+
+    def rels(section):
+        _, _, _, _, _, _, offset, n, *_ = sections[section - 1]
+        result = {}
+        for i in range(n):
+            pc, flags = get("II", offset + 8 * i)
+            result.setdefault(pc, []).append((flags >> 24, flags & 0xffffff))
+        return result
+
+    text, data = rels(1), rels(3)
+    text_offset = sections[0][4]
+    if (sections[0][2] or sections[0][0].rstrip(b"\0") != b"__text"
+            or sections[2][0].rstrip(b"\0") != b"__data"):
+        raise ValueError("review section layout")
+
+    def target(table, pc, kinds, name, section, which=0):
+        refs = table.get(pc, [])
+        if [kind for kind, _ in refs] != kinds:
+            raise ValueError(f"unexpected relocation at {pc:#x}")
+        index = refs[which][1]
+        label, sec, addr = info(index)
+        if label != name or sec != section:
+            raise ValueError(f"expected {name} in section {section}")
+        return addr
+
+    def pair(pc, name, section, reg):
+        high = target(text, pc, [0x3d], name, section)
+        low = target(text, pc + 4, [0x4c], name, section)
+        if high != low or get("II", text_offset + pc) != (0x90000000 + reg, 0x91000000 + 33 * reg):
+            raise ValueError("bad PAGE21/PAGEOFF12 base")
+        return high
+
+    def label(addr, name):
+        if (name, 1, addr) not in defined:
+            raise ValueError(f"missing {name} at {addr:#x}")
+
+    defined = {info(i) for i in range(count) if get("B", symbols + 16*i + 4)[0] & 14 == 14}
+    output = []
+
+    def emit(name, statement, proof="refl"):
+        output.append(f"\npub {name} : {statement}\n{name} = {proof}\n")
+
+    def exact(name, words, expected):
+        actual = ", ".join(map(str, words))
+        emit(name, f"let actual : List ℕ = [ {actual} ] in actual ≡ [ {expected} ]")
+
+    def units(name, pc, expected):
+        slots = expected.split()
+        exact(name, get(f"{len(slots)}H", text_offset + pc), ", ".join(slots))
+
+    def link(name, pc, symbol):
+        disp, = get("Q", text_offset + pc)
+        dest = (pc + disp) % (1 << 64)
+        label(dest, symbol)
+        emit(name, f"Leads {pc} {disp} {dest}")
+        return dest
+
+    shortcut = "std::thread::try_start.shortcut"
+    table = pair(start + 0x48, shortcut, 5, 1)
+    for offset in (0x128, 0x178):
+        if pair(start + offset, shortcut, 5, 3) != table:
+            raise ValueError("different shortcut on spawn path")
+    recipe = pair(start + 0x70, "std::thread::try_start", 1, 0)
+    _, cold = body("std::thread::try_start", 0x50, 8, at=start)
+    exact("cold_check", cold, "0xCA0600C6, 0xEA0600DF, 0xD3407CC6, 0xC8DFFC26, 0xAA0603E3, 0xEA03007F, 0x540000A1, 0xD503201F")
+    pc, call = body("std::thread::try_start", 0x78, 1, at=start)
+    init, = (a for label, sec, a in defined if label == "_table_0" and sec == 1)
+    emit("cold_init", f"Calls {pc} {call[0]} {init}", "(refl, omega, refl)")
+    units("starter_header", recipe, "1 0 1 0 0 0 0 8 65 2")
+    units("starter_second", recipe+28, "15 15 49 6")
+    units("witness_register", recipe+44, "3 33 10")
+    witness = link("witness_link", recipe+50, "atomic::main::closure-3::FnOnce")
+    units("worker_apply", recipe+58, "113 14")
+    run = link("run_link", recipe+62, "std::thread::run")
+    units("worker_sources", recipe+70, "3 2 3 10 6 0 14")
+    units("runner_header", run, "0 5 7")
+    worker = link("worker_pc", run+6, "std::thread::run.thunk")
+    if pair(worker+60, "std::thread::run", 1, 0) != run:
+        raise ValueError("different run table at callback")
+    units("runner_first", run+14, "8 65 2")
+    units("runner_second", run+28, "4 8 81 9")
+    units("runner_third", run+44, "0 4 8 49 13")
+    units("runner_method", run+62, "9 7 17 12 0")
+    units("witness_header", witness, "4 0 3 3 1 0 10 20 22 24")
+    units("method_apply", witness+48, "0 33 0")
+    closure = "atomic::main::closure-3::FnOnce::call_once"
+    plain = link("method_link", witness+54, closure)
+    units("plain_header", plain, "1 0 1")
+    sub = target(text, plain+6, [0x1e, 0x0e], closure, 1)
+    storage = target(text, plain+6, [0x1e, 0x0e], closure, 3, 1)
+    index = storage - sections[2][2]
+    ptr = target(data, index, [0x0e], closure + ".thunk", 1)
+    addend, = get("Q", text_offset+plain+6)
+    if get("Q", sections[2][4]+index) != (0,):
+        raise ValueError("nonzero thunk addend")
+    emit("selected", f"Plain {plain} {sub} {addend} {storage} {ptr} {thunk}",
+         "(refl, refl, refl, refl)")
+
+    for base, size in ((recipe, 84), (run, 70), (witness, 62), (plain, 6)):
+        if any(base <= a < base + size for a in text):
+            raise ValueError("unexpected relocation in recipe")
+    emit("resolved_thunk", f"""(methods : Regions) (scratch arguments slots code : Regs) →
+        methods {witness} 0 ≡ {storage} + 8 → code {storage} ≡ {ptr} →
+        code (select_method {witness} methods scratch arguments slots - 8) ≡ {thunk}""",
+         f"resolve_method {witness} {storage} {ptr}")
+
+    def slice_words(name, offset, pattern):
+        words = pattern.split()
+        pc, actual = body("std::thread::run.thunk", offset, len(words), at=worker)
+        expected = []
+        for i, word in enumerate(words):
+            if word.startswith("@"):
+                symbol = word[1:]
+                dest, = (a for label, sec, a in defined if label == symbol and sec == 1)
+                emit(f"{name}_call_{i}", f"Calls {pc+4*i} {actual[i]} {dest}", "(refl, omega, refl)")
+                expected.append(str(actual[i]))
+            else:
+                expected.append("0x" + word)
+        exact(name, actual, ", ".join(expected))
+
+    slice_words("worker_input", 0x1c, "AA0003E6 F81E83A6 AA0703E6 F85F00C1 F100003F 540000C1 D503201F AA0603E1")
+    slice_words("worker_table", 0x44, "@_table_0 F81F83A6 F85F83A3 F85F0063")
+    slice_words("job_task", 0x13c, """F85E83A6 F81A83A6 F85A83A1 F85B03A0 F85F83A2 F85E8042 F85F8042 @rattle_copy
+                F85B03A1 F85F83A4 F85E8084 F85D0091 AB110021 F85E03A0 F85F83A2 F85F0042 F85F8042 @rattle_copy""")
+    slice_words("work_copy", 0x1a8, "F85E03A1 F85F83A4 F85F0084 F85D0091 AB110021 F85C83A0 F85F83A2 F9401042 F85F8042 @rattle_copy")
+    slice_words("dispatch_call", 0x1f4, """F85E83A6 F81A03A6 F85F83A7 F85E00E7 F85A03A0 @alloc::alloc::deallocate_one.thunk
+                F85D83A6 F81983A6 F85883A0 F85C83A1 F85F83A2 F9401042 F85F8042 @rattle_copy
+                F85F83A6 F85D80C6 AA0603E7 F85883A0 F85F83A8 F9401108 F85F0108 F2670108 54000120 D503201F
+                F85F83A8 F9401108 F85F8108 F100211F 54000068 D503201F F9400000 D10423A1 F85903A8 F85F80E6 D63F00C0""")
+    return "".join(output)

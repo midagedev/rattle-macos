@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and sixteen
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and eighteen
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and twelve
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and fifteen
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`.
 
@@ -11,7 +11,7 @@ It requires Apple Silicon, `nm`, `otool` and `clang`.
 * The harness reads the little-endian words of instruction slices from Mach-O
   text. It selects duplicate symbols by call destination, checks symbol
   bounds, and rejects overlapping text relocations in fixed slices.
-  The external call is checked separately. AnTT checks six direct BL
+  The external call is checked separately. AnTT checks direct BL
   destinations using the measured instruction addresses. It equates
   the publisher and poller including their entries, two helpers, and RMW
   prefixes with the model. Layout changes require review.
@@ -72,6 +72,40 @@ It requires Apple Silicon, `nm`, `otool` and `clang`.
   descriptor, worker, stack storage and epilogues. It omits VM setup,
   detach, TLS initialization and the switch to a Rattle stack.
 
+## Selecting the generic worker
+
+[dispatch.py](dispatch.py) follows symbol indices through the object.
+The fixture contains three functions named `std::thread::run.thunk`.
+Two specialized functions have the same name as the generic one.
+Choosing by name or picking the first occurrence would check a different
+worker. In the retained Quick object the generic entry is at 0xafe0.
+Addresses are read from the object on every run.
+
+1. The shortcut PAGE21 and PAGEOFF12 pairs agree on the initial check
+   and both loads before spawning. The cold call to `_table_0` names the
+   measured `try_start` recipe. The worker's own initialization names the
+   same `run` recipe as the starter's relative link.
+2. The checker uses the [upstream table format](../../../compiler/backend/abi/tables/model/src/Encoding.antt).
+   A 16-bit recipe unit selects the witness in temporary register 2.
+   The fourth argument to `run` is that witness. Method step 7 selects
+   method zero of argument 3 and writes slot 4. The code reads that
+   slot at offset -40. AnTT checks the concrete units, relative links,
+   the abstract operand selection and the plain recipe's relocation
+   arithmetic. The paired SUBTRACTOR and UNSIGNED relocations lead to
+   the data word pointing at the same closure thunk used by `handoff`.
+3. The checked worker slices include the job spill, four calls to
+   `rattle_copy`, deallocation, the two size-test branches and the final
+   indirect call. `worker_arguments` tracks the two live pointer slots
+   through the copies. The 16-byte closure is passed indirectly.
+
+The model specializes the format to these recipes. It assumes that table
+construction and reuse honor the selected actions, descriptors and code
+pointers, including unresolved cache and linking operations. It assumes
+Job, Task and work sizes of 48, 32 and 16 bytes respectively, both
+nested fields at offset zero, correct private scratch allocation and the
+copy and deallocation contracts. The worker is checked in instruction
+slices. The native pthread probe uses a substitute worker.
+
 ## Remaining assumptions
 
 The graph projects two threads through a terminating iteration with two
@@ -82,10 +116,8 @@ and large enough for the accesses, without address wraparound. Stack
 saves and transfers model entire 64-bit slots by their byte offsets.
 The allocator supplies a fresh 48-byte job in X19. The runtime sets up
 a separate header region and preserves X20 and X28 until the header
-stores. Callback initialization preserves X19. The dynamic descriptor
-must select the intended worker. The generic worker has to deliver the
-first two job words to the closure thunk before their storage is reused.
-The proof does not interpret that worker or the Darwin scheduler.
+stores. Callback initialization preserves X19. The Darwin scheduler and the
+operations between checked slices remain outside the proof.
 
 The projected paths omit allocator calls, shortcut initialization,
 failure cleanup and unrelated registers. These omitted operations and
