@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from A64Offset use packed, shifted, word
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌, refl, ap
+
+-- One register and one literal. The operation bit selects SUB, and
+-- the low bit places the literal on the left.
+abbrev pub key : ℕ → ℕ → ℕ → ℕ
+key wide sub left = 4 * wide + 2 * sub + left
+
+pub no-collision : (a b c x y z : ℕ) →
+    a ≤ 1 → b ≤ 1 → c ≤ 1 → x ≤ 1 → y ≤ 1 → z ≤ 1 →
+    key a b c ≡ key x y z → (a ≡ x) × (b ≡ y) × (c ≡ z)
+no-collision a b c x y z p q r s t u h = (omega, omega, omega)
+
+abbrev pub allowed : ℕ → Bool
+allowed k = ltb (k % 4) 3
+
+pub ordered : (wide sub left : ℕ) → wide ≤ 1 → sub ≤ 1 → left ≤ 1 →
+    allowed (key wide sub left) ≡ true → sub ≡ 1 → left ≡ 0
+ordered wide sub left a b c accepted minus = grind
+
+abbrev pub encode : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+encode wide sub field n d = wide * 2147483648 + word sub field n d
+
+abbrev pub magnitude : ℕ → ℕ
+magnitude w =
+    let m = w / 1024 % 4096 in
+    cond (eqb (w / 4194304 % 2) 0) m (m * 4096)
+
+pub fields : (wide sub field n d : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    field < 8192 → n < 31 → d < 31 →
+    let w = encode wide sub field n d in
+    (w / 2147483648 ≡ wide) × (w / 1073741824 % 2 ≡ sub) ×
+    (w / 8388608 % 128 ≡ 34) × (w / 1024 % 8192 ≡ field) ×
+    (w / 32 % 32 ≡ n) × (w % 32 ≡ d)
+fields wide sub field n d a b c e f = (omega, omega, omega, omega, omega, omega)
+
+pub direct-value : (wide sub m n d : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    m < 4096 → n < 31 → d < 31 →
+    magnitude (encode wide sub m n d) ≡ m
+direct-value wide sub m n d a b small reg dst =
+    let w = encode wide sub m n d in
+    let flag : eqb (w / 4194304 % 2) 0 ≡ true = grind in
+    rw flag omega
+
+pub shifted-value : (wide sub m n d : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    4096 ≤ m → m < 16777216 → m % 4096 ≡ 0 → n < 31 → d < 31 →
+    magnitude (encode wide sub (packed m) n d) ≡ m
+shifted-value wide sub m n d a b lo hi aligned reg dst =
+    let w = encode wide sub (packed m) n d in
+    let flag : eqb (w / 4194304 % 2) 0 ≡ false = grind in
+    rw flag (omega (shifted m lo hi aligned).2)
+
+abbrev pub effect : ℕ → ℕ → ℕ → ℕ → ℕ
+effect wide sub x m =
+    let modulus = cond (eqb wide 0) 4294967296 18446744073709551616 in
+    cond (eqb sub 0) ((x + m) % modulus) ((x + modulus - m) % modulus)
+
+abbrev pub execute : ℕ → ℕ → ℕ
+execute w x = effect (w / 2147483648) (w / 1073741824 % 2) x (magnitude w)
+
+pub preserves : (wide sub field n d m x : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    field < 8192 → n < 31 → d < 31 →
+    magnitude (encode wide sub field n d) ≡ m →
+    execute (encode wide sub field n d) x ≡ effect wide sub x m
+preserves wide sub field n d m x a b fits reg dst value =
+    let info = fields wide sub field n d a b fits reg dst in
+    rw (info.0, info.1, value) refl
+
+pub left-add : (wide x m : ℕ) → effect wide 0 m x ≡ effect wide 0 x m
+left-add wide x m = ap (λ v. v % cond (eqb wide 0) 4294967296 18446744073709551616)
+    (let p : m + x ≡ x + m = omega in p)

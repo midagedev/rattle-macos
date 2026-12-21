@@ -9,6 +9,7 @@ on:
       - 'rattle/tools/arm64-port/M6-o3/**'
       - 'rattle/tools/arm64-port/M6-narrow/**'
       - 'rattle/tools/arm64-port/M7-shifts/**'
+      - 'rattle/tools/arm64-port/M7-immediate/**'
       - 'rattle/compiler/backend/codegen/optimizing/**'
       - 'rattle/compiler/cli/src/arguments.rt'
       - 'rattle/tools/arm64-port/M7-compact/**'
@@ -79,6 +80,7 @@ jobs:
           export M6_O3_OBJECT="$RUNNER_TEMP/o3-leaves.o"
           python3 -B rattle/tools/arm64-port/M6-o3/check.py
           python3 -B rattle/tools/arm64-port/M7-shifts/check.py
+          python3 -B rattle/tools/arm64-port/M7-immediate/check.py
       - name: Link C and Rust against single- and multi-crate Rattle archives
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"

@@ -1,0 +1,9 @@
+{
+  "name": "A64Immediate",
+  "mounts": {
+    "A64Offset": "../M7-offset",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}
