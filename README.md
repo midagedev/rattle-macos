@@ -35,6 +35,8 @@ The ARM64 code generator, linker and runtime are still trusted.
 the old one serves requests, migrate sessions one at a time and roll back. This experimental
 demo runs in a separate host. AnTT checks the [migration model](hotswap/README.md#the-theorems).
 
+[Compare Apple Silicon ports](rattle/docs/MACOS-PORTS.md) · Installation, native O3, libraries and proof coverage in this fork, xymoxy and roscopeco.
+
 ## Apple Silicon TODO
 
 Work in this order. Add a baseline comparison for each new Quick operation.
