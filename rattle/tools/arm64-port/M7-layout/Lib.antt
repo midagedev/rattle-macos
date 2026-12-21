@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌
+from std.Path use ◌≡◌
+
+abbrev pub translate : ℕ → ℕ → ℕ → ℕ → ℕ
+translate file vm slide pos = vm + slide + (pos - file)
+
+abbrev pub Mapped : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Mapped file bytes vm span off addr size =
+    (file ≤ off) × (off + size ≤ file + bytes) × (vm ≤ addr)
+    × (addr + size ≤ vm + span)
+    × ((slide i : ℕ) → vm + span + slide ≤ 2 ^ 64 → i < size →
+        (off + i < file + bytes)
+        × (translate file vm slide (off + i) ≡ addr + slide + i)
+        × (addr + slide + i < 2 ^ 64)
+        × (file + (addr + slide + i - (vm + slide)) ≡ off + i))
+
+pub map-section : (file bytes vm span off addr size : ℕ) →
+    file ≤ off → off + size ≤ file + bytes → bytes ≤ span →
+    addr + file ≡ vm + off → Mapped file bytes vm span off addr size
+map-section file bytes vm span off addr size first last room base =
+    (first, last, omega, omega, λ slide i fits inside. (omega, omega, omega, omega))
+
+abbrev pub Separate : ℕ → ℕ → ℕ → Type 0
+Separate left size right =
+    (left + size ≤ right)
+    × ((slide i j : ℕ) → i < size → left + slide + i < right + slide + j)
+
+pub disjoint : (left size right : ℕ) → left + size ≤ right → Separate left size right
+disjoint left size right ordered = (ordered, λ slide i j valid. omega)
