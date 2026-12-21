@@ -113,5 +113,8 @@ with tempfile.TemporaryDirectory() as temp:
     if native != baseline or baseline[0] != 42:
         raise ValueError((native, baseline))
     signed_mutation(work, checks)
+    if path := os.environ.get("M6_NATIVE_OBJECT"):
+        with Path(path).open("xb") as saved:
+            saved.write((work / "native.o").read_bytes())
     print(f"{len(selected_names)} native leaves, {len(fallback_names)} fallbacks, "
           f"48 loop iterations and {len(checks.splitlines())} rustc comparisons passed.")

@@ -29,7 +29,9 @@ cases = [
     ("ctz64", "x: u64", "u64", "x.trailing_zeros() as u64", True),
     ("swap32", "x: i32", "i32", "x.swap_bytes()", True),
     ("swap64", "x: u64", "u64", "x.swap_bytes()", True),
-    ("pop32", "x: u32", "u32", "x.count_ones()", False),
+    ("pop32", "x: u32", "u32", "x.count_ones()", True),
+    ("pop64", "x: u64", "u64", "x.count_ones() as u64", True),
+    ("pop_signed", "x: i32", "i32", "x.count_ones() as i32", True),
     ("halfword", "x: u64, y: u32", "u32", "((x >> (y * 16)) & 0xffff) as u32", True),
     ("change_sign", "x: u32", "i64", "x as i64", False),
 ]
