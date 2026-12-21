@@ -1,15 +1,27 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Rattle.mir.specs.Internal.Grammar use
-    binary_op, function_ref, int_ty, mode, operand, rvalue, statement, ty
+    binary_op, entry, function, function_ref, generics, int_ty, mode, operand, rvalue, statement, ty
 from Rattle.mir.specs.Internal.Parser use
-    Bytes, Reads, byte, counted_bytes, four_bytes, items, list, one_of, pair, raw, return,
+    Bytes, Reads, Raw, byte, counted_bytes, four_bytes, items, list, one_of, pair, raw, return,
     take_bytes, u32, u64, ◌>>=◌
 from Rattle.mir.types use
     body-Statement as Statement, operator-BinaryOp as BinaryOp, operator-Mode as Mode,
     rvalue-FunctionRef as FunctionRef, rvalue-Operand as Operand, rvalue-Rvalue as Rvalue,
     ty-IntTy as IntTy, ty-Ty as Ty
-from std.List use [], ◌∷◌
-from std.Path use refl
+from Rattle.mir.specs.Types.BodyStatement use Statement as Stmt
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌≡◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, zero, suc
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, true, not, xor, ◌&&◌
+from std.Option use Option, some, none
+from native.List use drop, take, length
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Syntax use add, strict, u8
+from RattleLanguage.Value use Value, int
+from RattleIntegers.Integer use pos
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w64
 
 abbrev pub caller : Bytes
 caller = CALLER_BYTES
@@ -17,16 +29,50 @@ caller = CALLER_BYTES
 abbrev pub callee : Bytes
 callee = CALLEE_BYTES
 
+abbrev pub body-of : Bytes → Raw
+body-of bytes = (function.run bytes).0.body
+
+abbrev pub framed : Bytes → ℕ → Type 0
+framed bytes n = ((function.run bytes).1 ≡ []) × ((body-of bytes).count ≡ 2)
+    × (length (body-of bytes).bytes ≡ n)
+
+pub boundaries : framed caller 31 × framed callee 23
+unfolding function generics entry ty int_ty one_of byte return ◌>>=◌ u32 take_bytes list items raw counted_bytes four_bytes
+boundaries = ((refl, refl, refl), (refl, refl, refl))
+
 pub call : Reads (pair statement statement)
     (Statement.Call 0 (FunctionRef.Function 0xB9CAE8C7B1528F83 [])
         [ Operand.Constant (Ty.Int IntTy.U8) 41 ],
-     Statement.Return (Operand.Copy 0)) caller []
-unfolding pair statement function_ref operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes
+     Statement.Return (Operand.Copy 0)) (body-of caller).bytes []
+unfolding function generics entry pair statement function_ref operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes
 call = refl
 
-pub increment : Reads (pair statement statement)
+pub incremented : Reads (pair statement statement)
     (Statement.Assign 1 (Rvalue.Binary (BinaryOp.Add Mode.Strict) (Ty.Int IntTy.U8)
         (Operand.Copy 0) (Operand.Constant (Ty.Int IntTy.U8) 1)),
-     Statement.Return (Operand.Copy 1)) callee []
-unfolding pair statement rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes
-increment = refl
+     Statement.Return (Operand.Copy 1)) (body-of callee).bytes []
+unfolding function generics entry pair statement rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes
+incremented = refl
+
+abbrev pub typed-arg : Stmt → Option ℕ
+typed-arg (Statement.Call _ _ (Operand.Constant (Ty.Int IntTy.U8) x ∷ [])) = some x
+typed-arg _ = none
+
+abbrev pub typed-inc : Stmt → Option ℕ
+typed-inc (Statement.Assign _ (Rvalue.Binary (BinaryOp.Add Mode.Strict) (Ty.Int IntTy.U8)
+    (Operand.Copy _) (Operand.Constant (Ty.Int IntTy.U8) k))) = some k
+typed-inc _ = none
+
+abbrev pub first-statement : Bytes → Stmt
+first-statement bytes = ((pair statement statement).run (body-of bytes).bytes).0.0
+
+EXECUTION
+
+pub typed-agreement :
+    (typed-arg (first-statement caller) ≡ argument caller)
+    × (typed-inc (first-statement callee) ≡ increment callee)
+    × (done.pc ≡ 12288) × (done.sp ≡ 4096) × (done.fp ≡ 8192) × (done.lr ≡ 12288)
+    × (evaluate (typed-arg (first-statement caller)) (typed-inc (first-statement callee))
+        ≡ some (int u8 (pos done.acc)))
+unfolding std.Bool.xor
+typed-agreement = rw (call, incremented) (refl, refl, refl, refl, refl, refl, refl)

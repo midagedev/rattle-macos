@@ -46,29 +46,39 @@ def probe(path):
         from test_boundary import APP, LIB
         caller, callee = APP[22:], LIB[24:]
     text = (HERE / 'Probe.antt').read_text()
-    for key, payload, size in [('CALLER', caller, 31), ('CALLEE', callee, 23)]:
-        prefix = bytes([3]) + size.to_bytes(4, 'little')
-        if payload[-size-5:-size] != prefix:
-            raise ValueError(f'unexpected {key} statement list')
-        text = text.replace(key + '_BYTES', '[ ' + ', '.join(map(str, payload[-size:])) + ' ]')
-    return text
+    for key, payload in [('CALLER', caller), ('CALLEE', callee)]:
+        text = text.replace(key + '_BYTES', '[ ' + ', '.join(map(str, payload)) + ' ]')
+    if path:
+        from execution_source import program
+        return text.replace('EXECUTION', program(path))
+    return text.split('EXECUTION')[0]
 
 
-def reject_wrong_argument(work, command):
-    original = (work / 'Probe.antt').read_text()
-    wrong = original.replace('IntTy.U8) 41', 'IntTy.U8) 42')
-    if original == wrong:
-        raise ValueError('missing literal in statement proof')
+def reject_changes(work, command):
+    source = work / 'Probe.antt'
+    original = source.read_text()
+    cases = [
+        ('IntTy.U8) 41', 'IntTy.U8) 42', ('call = refl', '`42` (expected)', '`41` (found)')),
+        ('3, 31, 0, 0, 0, 4', '3, 30, 0, 0, 0, 4',
+         ('boundaries =', '(function.run caller).1 ≡ []', 'length (body-of caller).bytes ≡ 31')),
+    ]
+    if 'pub typed-agreement :' in original:
+        cases.append(('32, 5, 128, 210', '64, 5, 128, 210',
+                      ('typed-agreement =', '`43` (expected)', '`42` (found)')))
     try:
-        (work / 'Probe.antt').write_text(wrong)
-        result = subprocess.run(command, cwd=work, text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT)
+        for old, new, expected in cases:
+            # The first occurrence is in the actual input, before Payload's prefixes.
+            changed = original.replace(old, new, 1)
+            if changed == original:
+                raise ValueError(f'missing mutation target {old}')
+            source.write_text(changed)
+            result = subprocess.run(command, cwd=work, text=True, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT)
+            if result.returncode <= 0 or not all(part in result.stdout for part in ('Probe.antt:', *expected)):
+                raise RuntimeError('missing the expected proof failure\n' + result.stdout)
+            print('Rejected mutation in', expected[0].split()[0], flush=True)
     finally:
-        (work / 'Probe.antt').write_text(original)
-    expected = ('Probe.antt:', 'call = refl', '`42` (expected)', '`41` (found)')
-    if result.returncode <= 0 or not all(part in result.stdout for part in expected):
-        raise RuntimeError('missing the expected literal mismatch\n' + result.stdout)
-    print('Rejected a false claim that the caller passes 42')
+        source.write_text(original)
 
 
 def main():
@@ -76,7 +86,7 @@ def main():
     for name in ('compiler', 'logic', 'std', 'work'):
         parser.add_argument('--' + name, required=True, type=lambda p: Path(p).resolve())
     parser.add_argument('--artifacts', type=Path)
-    parser.add_argument('--mutation', action='store_true', help='also check a wrong typed literal')
+    parser.add_argument('--mutation', action='store_true', help='also reject incorrect proof inputs')
     a = parser.parse_args()
     work = a.work
     # Never trust the presence of old outputs, or write into an input cache.
@@ -124,7 +134,7 @@ def main():
                     args.extend(['--antt', f'{prefix}{key}={path}'])
         run('contracts', name, work / f'{name}.contracts', *args, src)
         if name == 'mir' and a.mutation:
-            reject_wrong_argument(work, [a.compiler, 'contracts', '--crate-name', name,
+            reject_changes(work, [a.compiler, 'contracts', '--crate-name', name,
                                          '--threads', '1', '--output', work / 'wrong.contracts',
                                          *args, src])
         roots[name] = work
@@ -133,6 +143,8 @@ def main():
         if path.stat().st_size == 0:
             raise ValueError(path)
     print('Checked native MIR Grammar on the caller and callee statements')
+    if a.artifacts:
+        print('Matched both typed operands to the 30-step execution and restored registers')
 
 
 if __name__ == '__main__':

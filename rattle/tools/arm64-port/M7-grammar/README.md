@@ -23,15 +23,32 @@ of the MIR spec root. Rattle generates `Rattle.mir.types` from the actual
 MIR crate during contracts checking.
 
 With `--artifacts`, the [MIR boundary checker](../M7-mir-step/boundary.py)
-compares the proof and compilation inputs before selecting the statement
-lists. Omit the flag to use the recorded byte fixtures. The Python extraction
-of these byte ranges is trusted. The upstream parser is total even on
-malformed input. Equality to a typed result does not establish that every
-encoding of that result is canonical. This check does not prove the compiler
-crates' implementation bodies or join the contracts to the executable proof.
+compares the proof and compilation inputs and supplies two complete function
+payloads. `Grammar.function` locates the packed bodies. The `boundaries` proof
+checks the function parsers leave no remainder, both lists contain two
+statements and their decoded body lengths are 31 and 23 bytes. The two
+`Reads` proofs consume those bodies exactly. They recover a direct call to
+item `0xB9CAE8C7B1528F83` with U8 literal 41, a strict U8 addition of 1,
+and both returns.
 
-The two `Reads` proofs consume all 31 caller and 23 callee statement bytes.
-They recover a direct call to item `0xB9CAE8C7B1528F83` with U8 literal 41,
-a strict U8 addition of 1, and the two return statements. Pass `--mutation`
-to check that changing the expected argument to 42 fails at the caller
-proof with the specific 42 versus 41 mismatch.
+[execution_source.py](execution_source.py) checks all 33 instruction words
+from the executable against the shared layout model. It stages the concrete
+CPU and fetch definitions from [Run.antt](../M7-execution/Run.antt), their
+branch and flag definitions, and the existing MIR projections and evaluator
+from [Payload.antt](../M7-mir-step/Payload.antt). It renames the comparison
+overflow predicate to avoid a collision with the trap bytes. The native
+`typed-agreement` theorem rewrites with both typed parser results. It checks
+that their literals equal the execution proof's projections, and that strict
+MIR evaluation agrees with X6 after 30 instructions at the fixed initial
+state. It also checks the return PC and restored SP, FP and LR.
+
+Omitting `--artifacts` selects recorded MIR fixtures and skips the machine
+proof. Use `--mutation` to require rejection of a wrong literal and a shortened
+statement frame. With artifacts this also tests a wrong MOVZ immediate in
+the input to AnTT, after the Python instruction comparison.
+
+Python still selects the two function records and reads the Mach-O text
+section. The upstream parser is total even on malformed input. This result
+is specific to the checked payloads and the static byte-addressed fetch in
+`Run.antt`. It leaves general input validity, implementation bodies, loader
+mapping, rebasing, runtime and hardware outside this theorem.
