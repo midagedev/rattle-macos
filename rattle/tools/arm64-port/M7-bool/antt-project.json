@@ -22,7 +22,13 @@
     "RattleListing": "../../../build/mounts/listing",
     "RattleMachine": "../../../logic/semantics/machine",
     "RattleMiniX86": "../../../bootstrap/backend",
-    "A64Branches": "../M7-branches"
+    "A64Branches": "../M7-branches",
+    "RattleFunction": "../../../compiler/backend/refinement/function",
+    "RattleInstances": "../../../compiler/backend/refinement/instances",
+    "RattleLists": "../../../compiler/base/lists",
+    "RattleMemory": "../../../logic/semantics/memory",
+    "RattleTrees": "../../../logic/semantics/trees",
+    "A64Flags": "../M7-flags"
   },
   "native-extensions": [
     "nat",

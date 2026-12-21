@@ -1,12 +1,19 @@
 -- SPDX-License-Identifier: Apache-2.0
+use RattleIeee.Float as Ieee
 from A64Branches use holds, opposite, condition-range
 from RattleMiniA64.A64.Encoding use condition_code
-from RattleMiniA64.A64.Instructions use Condition, Eq, Ne, Hs, Lo, Hi, Ls, Ge, Lt, Gt, Le, invert
+from RattleMiniA64.A64.Instructions use Condition, Eq, Ne, Hs, Lo, Hi, Ls, Ge, Lt, Gt, Le, Vs, Vc, invert
 from RattleMiniA64.Code use is_always
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌
-from native.Bool use eqb
-from std.Bool use Bool, true, false, cond, not
-from std.Path use refl, ◌≡◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌-◌, ◌<◌
+from A64Flags use sign, diff, overflow, equality, unsigned-order, signed-order
+from Rattle.assembler.specs.Machine use test as source-test, compared, carried, Core, execute, compared_floats
+from Rattle.assembler.specs.Instructions use
+    Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15,
+    Condition as Source, Set, ZeroExtend, Bits8, Equal, NotEqual, AboveOrEqual, Below, Above, BelowOrEqual,
+    GreaterOrEqual, Less, Greater, LessOrEqual, Parity, NoParity
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond, not, ◌||◌, ◌&&◌
+from std.Path use refl, ◌≡◌, ap, ◌∙◌, sym
 
 pub record Flags : Type 0 where
     pub n : Bool
@@ -105,6 +112,12 @@ cc-2 = certify Hs refl
 pub cc-3 : Equivalent 3 0x1a9f27f1 0xb3401e26 0xd3401cc6 0x1a9f27e6
 cc-3 = certify Lo refl
 
+pub cc-6 : Equivalent 6 0x1a9f77f1 0xb3401e26 0xd3401cc6 0x1a9f77e6
+cc-6 = certify Vs refl
+
+pub cc-7 : Equivalent 7 0x1a9f67f1 0xb3401e26 0xd3401cc6 0x1a9f67e6
+cc-7 = certify Vc refl
+
 pub cc-8 : Equivalent 8 0x1a9f97f1 0xb3401e26 0xd3401cc6 0x1a9f97e6
 cc-8 = certify Hi refl
 
@@ -122,3 +135,156 @@ cc-12 = certify Gt refl
 
 pub cc-13 : Equivalent 13 0x1a9fc7f1 0xb3401e26 0xd3401cc6 0x1a9fc7e6
 cc-13 = certify Le refl
+
+abbrev pub physical : Register → ℕ
+physical Rax = 6
+physical Rcx = 3
+physical Rdx = 2
+physical Rbx = 19
+physical Rsp = 31
+physical Rbp = 29
+physical Rsi = 1
+physical Rdi = 0
+physical R8 = 4
+physical R9 = 5
+physical R10 = 7
+physical R11 = 8
+physical R12 = 20
+physical R13 = 21
+physical R14 = 28
+physical R15 = 27
+
+pub scratch : (r : Register) → eqb (physical r) 17 ≡ false
+scratch Rax = refl
+scratch Rcx = refl
+scratch Rdx = refl
+scratch Rbx = refl
+scratch Rsp = refl
+scratch Rbp = refl
+scratch Rsi = refl
+scratch Rdi = refl
+scratch R8 = refl
+scratch R9 = refl
+scratch R10 = refl
+scratch R11 = refl
+scratch R12 = refl
+scratch R13 = refl
+scratch R14 = refl
+scratch R15 = refl
+
+-- A source register never denotes X17. The argument direct describes
+-- whether current C holds CF directly (AddLike/Logic) or its complement.
+abbrev pub resolve : Source → Bool → ℕ
+resolve Equal direct = 0
+resolve NotEqual direct = 1
+resolve Below direct = cond direct 2 3
+resolve AboveOrEqual direct = cond direct 3 2
+resolve Parity direct = 6
+resolve NoParity direct = 7
+resolve Above direct = 8
+resolve BelowOrEqual direct = 9
+resolve GreaterOrEqual direct = 10
+resolve Less direct = 11
+resolve Greater direct = 12
+resolve LessOrEqual direct = 13
+
+abbrev pub word : ℕ → ℕ → ℕ
+word k d = 0x1a9f07e0 + 4096 * (2 * (k / 2) + (1 - k % 2)) + d
+
+abbrev pub Fold : ℕ → Type 0
+Fold k = Equivalent k (word k 17) 0xb3401e26 0xd3401cc6 (word k 6)
+
+pub selected : (cc : Source) (direct : Bool) → Fold (resolve cc direct)
+selected Equal _ = cc-0
+selected NotEqual _ = cc-1
+selected Below true = cc-2
+selected Below false = cc-3
+selected AboveOrEqual true = cc-3
+selected AboveOrEqual false = cc-2
+selected Parity _ = cc-6
+selected NoParity _ = cc-7
+selected Above _ = cc-8
+selected BelowOrEqual _ = cc-9
+selected GreaterOrEqual _ = cc-10
+selected Less _ = cc-11
+selected Greater _ = cc-12
+selected LessOrEqual _ = cc-13
+
+pub visible : (cc : Source) (direct : Bool) (s : State) (r : Register) →
+    let k = resolve cc direct in
+    (original s (word k 17) 0xb3401e26 0xd3401cc6).reg (physical r)
+        ≡ (csinc s (word k 6)).reg (physical r)
+visible cc direct s r = ((selected cc direct).6 s).2 (physical r) (scratch r)
+
+abbrev pub subtract : ℕ → ℕ → Flags
+subtract x y = record {
+    n = sign (diff x y); z = eqb (diff x y) 0;
+    c = leb (2 ^ 64) (2 ^ 64 + x - y); v = overflow x y }
+
+abbrev pub integer : Source → Bool
+integer Parity = false
+integer NoParity = false
+integer _ = true
+
+pub cmp-source : (cc : Source) (x y : ℕ) → integer cc ≡ true →
+    x < 2 ^ 64 → y < 2 ^ 64 →
+    test (subtract x y) (resolve cc false) ≡ source-test cc (compared x y)
+cmp-source Equal x y valid a b = (equality x y a b).0
+cmp-source NotEqual x y valid a b = (equality x y a b).1
+cmp-source Below x y valid a b = (unsigned-order x y a b).1
+cmp-source AboveOrEqual x y valid a b = (unsigned-order x y a b).0
+cmp-source Above x y valid a b = (unsigned-order x y a b).2
+cmp-source BelowOrEqual x y valid a b = (unsigned-order x y a b).3
+cmp-source GreaterOrEqual x y valid a b = (signed-order x y a b).0
+cmp-source Less x y valid a b = (signed-order x y a b).1
+cmp-source Greater x y valid a b = (signed-order x y a b).2
+cmp-source LessOrEqual x y valid a b = (signed-order x y a b).3
+cmp-source Parity x y valid a b = grind
+cmp-source NoParity x y valid a b = grind
+
+pub materialize : (cc : Source) (x y : ℕ) (s : State) → integer cc ≡ true →
+    x < 2 ^ 64 → y < 2 ^ 64 → s.flags ≡ subtract x y →
+    (csinc s (word (resolve cc false) 6)).reg (physical Rax)
+        ≡ bit (source-test cc (compared x y))
+materialize cc x y s valid a b same =
+    ((selected cc false).6 s).1 ∙ ap bit (rw same (cmp-source cc x y valid a b))
+
+pub carry-source : (f : Flags) →
+    (test f (resolve Below true) ≡ source-test Below (carried f.c))
+    × (test f (resolve AboveOrEqual true) ≡ source-test AboveOrEqual (carried f.c))
+carry-source f = (refl, refl)
+
+-- On the two combined CF/ZF predicates Flags.condition emits CFINV
+-- first if C currently denotes carry rather than no-borrow.
+abbrev pub cfinv : Flags → Flags
+cfinv f = record { n = f.n; z = f.z; c = not f.c; v = f.v }
+
+pub combined : (f : Flags) →
+    (test (cfinv f) (resolve Above true) ≡ (not f.c && not f.z))
+    × (test (cfinv f) (resolve BelowOrEqual true) ≡ (f.c || f.z))
+combined f = (refl, grind)
+
+pub unordered : (x y : Ieee.Float) (f : Flags) → f.v ≡ (Ieee.is_nan x || Ieee.is_nan y) →
+    (test f (resolve Parity false) ≡ source-test Parity (compared_floats x y))
+    × (test f (resolve NoParity false) ≡ source-test NoParity (compared_floats x y))
+unordered x y f pf = (pf, ap not pf)
+
+abbrev pub source-pair : Source → Core → Core
+source-pair cc s = execute (ZeroExtend Rax Bits8) 0 0 (execute (Set cc Rax) 0 0 s)
+
+pub low-result : (x : ℕ) (b : Bool) →
+    (x / 256 * 256 + bit b) % 256 ≡ bit b
+low-result x true = omega
+low-result x false = omega
+
+pub source-result : (cc : Source) (s : Core) →
+    (source-pair cc s).register Rax ≡ bit (source-test cc s.flags)
+source-result cc s = low-result (s.register Rax) (source-test cc s.flags)
+
+pub cmp-execute : (cc : Source) (x y : ℕ) (s : State) (u : Core) →
+    integer cc ≡ true → x < 2 ^ 64 → y < 2 ^ 64 →
+    s.flags ≡ subtract x y → u.flags ≡ compared x y →
+    (csinc s (word (resolve cc false) 6)).reg (physical Rax)
+        ≡ (source-pair cc u).register Rax
+cmp-execute cc x y s u valid a b flags known =
+    materialize cc x y s valid a b flags ∙ sym (source-result cc u ∙ rw known refl)
