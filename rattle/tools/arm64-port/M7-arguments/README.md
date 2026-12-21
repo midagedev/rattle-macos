@@ -59,3 +59,15 @@ outgoing area cleanup equation. It reads 42 from the last local slot, the
 caller FP from the saved frame and the BL continuation from the LR slot
 after all nine spills. The conclusion is about bytes at prologue exit.
 It does not assume a caller may read a released frame.
+
+## Successful comparison path
+
+The extended reader compares the full callee body in the object and linked
+program. It guards the CMP/CSET/BFXIL/UBFX idiom and branch shape. For
+all eight comparisons, AnTT checks each argument LDUR, literal, temporary
+STUR and LDUR, plus the combined conditional and unconditional branch
+distance. The projected semantics store a Boolean at FP−104 through FP−160.
+`all-taken` reads each tested argument from the current byte image and
+proves that the reloaded Boolean is zero. `branch-path` discharges its
+premises using the actual literals and the nine-word prologue proof.
+The short-circuit failure branches are not required for this input.

@@ -24,7 +24,7 @@ def read(path):
         return offset, struct.unpack_from(f"<{count}I", code, offset)
 
     main, a = body("main", 27)
-    nine, b = body("nine", 25)
+    nine, b = body("nine", 141)
     for words in (a, b):
         if (words[:2] != (0xA9BF7BFD, 0x910003FD) or
                 words[3:5] != (0xEB1B00DF, 0x5400004A) or
@@ -124,3 +124,47 @@ linked-handoff start base m room word aligned fits =
         (f"load 8 saved (fp - (512 - {target} / 4096", f"load 8 saved (fp - (512 - {target+32768} / 4096", "linked-handoff"),
         ("(load 8 saved (fp + 8) ≡ lr)", "(load 8 saved (fp + 8) ≡ lr + 4)", "linked-handoff"),
     ]
+
+
+def comparisons(main, nine, a, b):
+    result = ""
+    mutations = []
+    for i in range(8):
+        start = 25 + i*13 + (3 if i >= 6 else 0)
+        row = b[start:start+12]
+        distance = 16 if i in (5, 7) else 13
+        # The false path is not taken. Pin both local edges, including NOP.
+        if row[2:5] != (0x1A9F07F1, 0xB3401E26, 0xD3401CC6) or row[7:11] != (
+                0xF10000DF, 0x54000060, 0xD503201F, 0x14000002):
+            raise ValueError(("review predicate", i))
+        result += f"""
+pub test-{i} : ({row[0]} ≡ 0xF84003A6 + (512 - (24 + 8 * {i})) * 4096)
+    × ({row[1]} ≡ 0xF10000DF + {i+1} * 1024)
+    × ({row[5]} ≡ 0xF80003A6 + (512 - (104 + 8 * {i})) * 4096)
+    × ({row[6]} ≡ 0xF84003A6 + (512 - (104 + 8 * {i})) * 4096)
+    × ({row[11]} / 2 ^ 26 ≡ 5)
+    × (8 + ({row[8]} / 32 % 524288) + ({row[11]} % 2 ^ 26) ≡ {distance})
+test-{i} = (refl, refl, refl, refl, refl, refl)
+"""
+        if i == 5:
+            mutations.append((f"({row[11]} % 2 ^ 26) ≡ 16)\ntest-5",
+                              f"({row[11]-1} % 2 ^ 26) ≡ 16)\ntest-5", "test-5"))
+    result += f"""
+pub literals : (i : ℕ) → i < 8 → parameters i ≡ suc i
+literals i small = grind
+
+abbrev pub at-entry : ℕ → ℕ → ℕ → Bytes → Bytes
+at-entry sp parent link m =
+    save 9 (sp - 16) registers (enter sp parent link (pack 3 sp parameters m))
+
+pub branch-path : (sp parent link : ℕ) (m : Bytes) →
+    240 ≤ sp → sp % 16 ≡ 0 → outgoing sp 3 ≤ 2 ^ 64 →
+    parent < 2 ^ 64 → link < 2 ^ 64 →
+    Taken 8 (sp - 16) (at-entry sp parent link m)
+branch-path sp parent link m room align limit fits ret =
+    let live : (i : ℕ) → i < 6 → registers i ≡ parameters i = λ i valid. grind in
+    let fact = nine sp parent link parameters registers m room align limit live ret fits in
+    all-taken (sp - 16) (at-entry sp parent link m) omega
+        (λ i valid. fact.0 i omega (omega (literals i valid)) ∙ literals i valid)
+"""
+    return result, mutations

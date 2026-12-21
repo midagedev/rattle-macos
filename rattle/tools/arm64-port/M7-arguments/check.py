@@ -54,6 +54,8 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     model = (here/"src/Lib.antt").read_text()
     mutations = [
+        ("cond (eqb x y) 0 1", "cond (eqb x y) 1 0", "matches"),
+        ("104 + 8 * i", "96 + 8 * i", "protected"),
         ("(24 + 8 * i)", "(24 + 4 * i)", "spills"),
         ("load 8 result (sp - 8) ≡ lr", "load 8 result (sp - 16) ≡ lr", "nine"),
         ("(args (6 + k))\n\npub recover", "(args (5 + k))\n\npub recover", "recover"),
@@ -73,6 +75,9 @@ with tempfile.TemporaryDirectory() as tmp:
         extra, bad = fixture.evidence(*object_words)
         combined, more = fixture.combined(*object_words)
         extra += combined
+        path, failures = fixture.comparisons(*object_words)
+        extra += path
+        bad += failures
         bad += more
         model += extra
         mutations += bad

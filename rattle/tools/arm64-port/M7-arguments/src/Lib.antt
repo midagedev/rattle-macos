@@ -4,7 +4,7 @@ from DarwinMemory use Bytes, load, store, roundtrip, load_before, load_after, be
 from DarwinFrameBytes use read_same
 from std.Path use ◌≡◌, refl, ◌∙◌
 from std.Logic use inl, inr, ◌⊎◌
-from native.Bool use ltb
+from native.Bool use ltb, eqb
 from std.Bool use cond
 
 -- Six scalar words travel in X0..X5. The stack tail starts at SP.
@@ -151,3 +151,45 @@ immediate w = w / 1024 % 4096
 
 abbrev pub literal : ℕ → ℕ
 literal w = w / 32 % 65536
+
+-- CMP, CSET NE, low-byte insertion, then extraction.
+abbrev pub different : ℕ → ℕ → ℕ
+different x y = (x / 256 * 256 + cond (eqb x y) 0 1) % 256
+
+pub matches : (x y : ℕ) → (different x y ≡ 0 → x ≡ y) × (x ≡ y → different x y ≡ 0)
+matches x y = (λ h. grind, λ h. grind)
+
+abbrev pub scratch : ℕ → ℕ → ℕ
+scratch fp i = fp - (104 + 8 * i)
+
+unfoldable pub comparisons : ℕ → ℕ → Bytes → Bytes
+comparisons zero fp m = m
+comparisons (suc n) fp m =
+    let prev = comparisons n fp m in
+    let x = load 8 prev (local fp n) in
+    store 8 prev (scratch fp n) (different x (suc n))
+
+-- Each branch tests its own just-written temporary, before the next store.
+abbrev pub Taken : ℕ → ℕ → Bytes → Type 0
+Taken n fp m = (i : ℕ) → i < n → load 8 (comparisons (suc i) fp m) (scratch fp i) ≡ 0
+
+pub protected : (n fp : ℕ) (m : Bytes) → 160 ≤ fp → n ≤ 8 →
+    (p : ℕ) → fp - 96 ≤ p → comparisons n fp m p ≡ m p
+unfolding comparisons
+protected zero fp m room count p high = refl
+protected (suc n) fp m room count p high =
+    let prev = comparisons n fp m in
+    let x = load 8 prev (local fp n) in
+    after 8 prev (scratch fp n) (different x (suc n)) p omega
+        ∙ protected n fp m room omega p high
+
+pub all-taken : (fp : ℕ) (m : Bytes) → 160 ≤ fp →
+    ((i : ℕ) → i < 8 → load 8 m (local fp i) ≡ suc i) → Taken 8 fp m
+unfolding comparisons
+all-taken fp m room values i valid =
+    let prev = comparisons i fp m in
+    let x = load 8 prev (local fp i) in
+    let found = read_same 8 m prev (local fp i)
+        (λ p low high. protected i fp m room omega p omega) ∙ values i valid in
+    let pass = (matches x (suc i)).1 found in
+    roundtrip 8 prev (scratch fp i) (different x (suc i)) (omega pass) ∙ pass
