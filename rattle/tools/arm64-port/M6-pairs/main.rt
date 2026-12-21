@@ -20,7 +20,7 @@ fn main() {
         let offset = if large { 24u32 } else { 20 };
         words.extend_from_slice(&[0xeb1b00df, 0x5400004a, 0x14000000, 0x910000df]);
         let start = words.len();
-        words.extend_from_slice(&[0xaa0003e6, 0xf81e83a6, 0xaa0103e6, 0xf81e03a6, 0x94000000, 0xd65f03c0]);
+        words.extend_from_slice(&[0xaa0003e6, 0xf81e83a6, 0xaa0103e6, 0xf81e03a6, 0x94000000, 0x910003bf, 0xa8c17bfd, 0xd65f03c0]);
         let end = start + 4;
         let relocs = vec![overflow(offset), overflow(offset+24)];
         let old = as_code(&words, relocs.clone());
@@ -71,7 +71,8 @@ fn main() {
                 assert!(pairs::optimize(&as_code(&bad, vec![overflow(offset)])).is_none());
             }
         }
-        for branch in [0xd61f0000u32, 0xd63f0000, 0xd65f0000] {
+        for branch in [0xd61f0000u32, 0xd63f0000, 0xd65f0000, 0xd65f03c0,
+                       0x14000002, 0x14000003, 0xaa0003fd, 0x2a0003fd, 0xc8fdfc00, 0xf84087a0] {
             let mut bad = words.clone();
             bad[end] = branch;
             assert!(pairs::optimize(&as_code(&bad, vec![overflow(offset)])).is_none());

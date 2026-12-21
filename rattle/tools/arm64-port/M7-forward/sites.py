@@ -60,6 +60,26 @@ def branches(code):
         yield i, i + (field & (sign-1)) - (field & sign)
 
 
+def indexed_changes(old, new, starts):
+    """Recognize only the separate M7-indexed transformation."""
+    for a, end in zip(starts, starts[1:]):
+        if end-a < 11:
+            continue
+        frame = old[a+2] >> 10 & 4095
+        for i in range(a+7, end-3):
+            m = old[i]
+            if m & 0xffe0001f != 0x92800011:
+                continue
+            distance = (m >> 5 & 65535)+1
+            dst = old[i+3] & 31
+            if not 256 < distance <= frame or distance % 8 or dst not in (0, 1, 6):
+                continue
+            expected = 0xd503201f if dst == 6 else 0xaa0603e0 | dst
+            if (old[i:i+4] == (m, 0xf8316ba6, m, 0xf8716ba0 | dst)
+                    and new[i:i+4] == (m, 0xf8316ba6, 0xd503201f, expected)):
+                yield a, i
+
+
 def sites(directory):
     _, old, rel, names = text(directory / "old.o", 1)
     _, new, new_rel, new_names = text(directory / "native.o", 1)
@@ -89,6 +109,19 @@ def sites(directory):
             skip.update(range(a+7, a+11))
     if +paired:
         raise ValueError(f"missing packed prologues: {+paired}")
+    indexed = Counter((name, int(n)) for n, name in re.findall(
+        r"^native-local indexed (\d+) (.+)$", (directory / "native.log").read_text(), re.M))
+    excluded = Counter()
+    for entry, i in indexed_changes(old, new, starts):
+        if exe[i:i+4] != new[i:i+4]:
+            raise ValueError("linked indexed rewrite mismatch")
+        excluded[entry] += 1
+        skip.update((i+2, i+3))
+    for a, n in excluded.items():
+        key, = [k for k in indexed if k[0] in names[a] and k[1] == n and indexed[k]]
+        indexed[key] -= 1
+    if +indexed:
+        raise ValueError(f"missing indexed rewrites: {+indexed}")
     counts = Counter()
     proofs = {}
     for i, (l, w) in enumerate(zip(old, new)):
@@ -134,7 +167,8 @@ def sites(directory):
         expected[key] -= 1
     if +expected:
         raise ValueError(f"missing sites: {+expected}")
-    print(f"Separated {len(skip)//4} packed prologues")
+    indexed_count = sum(excluded.values())
+    print(f"Separated {(len(skip)-2*indexed_count)//4} packed prologues and {indexed_count} indexed sites")
     print(f"{sum(counts.values())} sites in {len(counts)} functions, {len(proofs)} distinct tuples")
     for words, pc in proofs.items():
         args = " ".join(map(str, words))

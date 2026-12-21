@@ -15,6 +15,8 @@ def run(root, module='pairs', main=HERE/'main.rt'):
     source.parent.mkdir()
     shutil.copyfile(main, source)
     shutil.copyfile(HERE.parent/'M6-native'/f'{module}.rt', source.parent/f'{module}.rt')
+    if module != "pairs":
+        shutil.copyfile(HERE.parent/"M6-native/pairs.rt", source.parent/"pairs.rt")
     crates = root/'probe.crates'
     o3 = HERE.parent/'M6-o3'
     rows = []

@@ -54,3 +54,14 @@ optimization, inlining and generated runtime code. Both O3 versions
 were faster on this fixture. The paired timings do not establish a
 separate speedup from local forwarding or paired spills. The Apple-linked
 O3 text was 718,608 bytes against 354,288 bytes for baseline.
+
+For a retained comparison, run
+`python3 -B M6-forward/check.py --assembler "$DIR"` to replay the current
+pairing and forwarding code on the original function bodies without
+rebuilding the compiler. This requires the two unstripped objects
+`old.o` and `native.o`. The probe reconstructs the overflow relocation
+on resolved instructions. It does not recreate the other pre-link
+relocations. It excludes separate indexed rewrites by exact byte pattern.
+On compare56 it reproduced all 84 affected functions byte for byte.
+The standalone probe also exercises 10,368 slot/register combinations and
+31 negative controls, including the [shared body guards](../M6-pairs/README.md).

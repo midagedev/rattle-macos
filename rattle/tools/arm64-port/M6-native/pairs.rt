@@ -8,25 +8,96 @@ fn word(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i+1], b[i+2], b[i+3]])
 }
 
-// No local entry to the prologue or spill sequence. RET uses the caller's
-// link register. Reject indirect dispatch, including authenticated branches.
-fn safe_tail(b: &[u8], end: usize) -> bool {
+// Only accept the baseline classes whose sole possible GPR destination is
+// Rd, or a checked memory form with no writeback. X29 and W29 alias.
+fn preserves_fp(w: u32) -> bool {
+    if w == 0xd503201f || w == 0 { return true; } // NOP or trap
+    if w & 31 == 29 { return false; }
+    let op = w >> 21;
+    if matches!(op,
+        0x071 | 0x0d4 | 0x358 | 0x480 | 0x488 | 0x489 | 0x494 | 0x495 | 0x497 | 0x49a |
+        0x49b | 0x4d4 | 0x4d6 | 0x4d8 | 0x4de | 0x4f3 | 0x550 | 0x558 | 0x580 | 0x588 |
+        0x58a | 0x592 | 0x593 | 0x5d0 | 0x650 | 0x680 | 0x688 | 0x689 | 0x692 | 0x694 |
+        0x695 | 0x69a | 0x69b | 0x6d6 | 0x750 | 0x758 | 0x759 | 0x780 | 0x788 | 0x78a |
+        0x792 | 0x793 | 0x795 | 0x7d0) { return true; }
+    if w & 0x3f800000 == 0x39000000 // STR/LDR unsigned
+        || w & 0x3fa00c00 == 0x38000000 // STUR/LDUR
+        || w & 0x3fa00c00 == 0x38200800 // register offset
+        || w & 0xffc00000 == 0xa9000000 { return true; } // STP offset
+    match w & 0xffe0fc00 {
+        0xc8e0fc00 | 0x88e0fc00 => (w >> 16) & 31 != 29, // CASAL also writes Rs
+        0xf8e00000 | 0xf8e08000 | 0xc8c0fc00 | 0x88c0fc00 | 0xc880fc00 | 0x8880fc00 => true,
+        _ => false,
+    }
+}
+
+fn branch_target(w: u32, i: usize) -> Option<i64> {
+    let (field, sign) = if w & 0x7c000000 == 0x14000000 {
+        (w & 0x3ffffff, 1u32 << 25)
+    } else if w >> 24 == 0x54 || w & 0x7e000000 == 0x34000000 {
+        ((w >> 5) & 0x7ffff, 1u32 << 18)
+    } else if w & 0x7e000000 == 0x36000000 {
+        ((w >> 5) & 0x3fff, 1u32 << 13)
+    } else { return None; };
+    Some(i as i64 + 4 * ((field ^ sign) as i64 - sign as i64))
+}
+
+// Use only after safe_body has validated instruction and relocation widths.
+pub fn blocked(old: &Code) -> Vec<bool> {
+    let b = old.bytes();
+    let mut result = vec![false; b.len() / 4];
+    for r in old.relocations() {
+        for i in (r.offset() as usize / 4)..(r.end() as usize / 4) { result[i] = true; }
+    }
+    for i in 0..(b.len() / 4) {
+        if let Some(target) = branch_target(word(b, i*4), i*4) {
+            if target >= 0 && target < b.len() as i64 { result[target as usize / 4] = true; }
+        }
+    }
+    result
+}
+
+// Called only after matching the prologue. Before linking, only the
+// assembler's branch and address relocations are allowed. The external
+// ABI must preserve FP on return and enter at symbol boundaries.
+pub fn safe_body(old: &Code, failure: usize, end: usize) -> bool {
+    let b = old.bytes();
+    if b.len() > 0xffffffff || b.len() % 4 != 0 || end > b.len() { return false; }
+    let mut overflow = false;
+    for r in old.relocations() {
+        let pos = r.offset() as usize;
+        if pos < end {
+            if overflow || pos != failure || r.field() != Field::Branch26
+                || r.target() != Symbol::Runtime(Runtime::Overflow) { return false; }
+            overflow = true;
+        } else {
+            if pos % 4 != 0 || r.end() > b.len() as u64 { return false; }
+            let w = word(b, pos);
+            match r.field() {
+                Field::Branch26 => if w & 0x7c000000 != 0x14000000 { return false; },
+                Field::AdrpAdd => if w & 0x9f000000 != 0x90000000
+                    || word(b, pos+4) & 0xffc00000 != 0x91000000 { return false; },
+                _ => return false,
+            }
+        }
+    }
+    if !overflow { return false; }
     let mut i = end;
     while i < b.len() {
         let w = word(b, i);
-        if w & 0xfe000000 == 0xd6000000 && w != 0xd65f03c0 { return false; }
-        let branch = if w & 0x7c000000 == 0x14000000 {
-            Some((w & 0x3ffffff, 1u32 << 25)) // B or BL
-        } else if w & 0xff000000 == 0x54000000 || w & 0x7e000000 == 0x34000000 {
-            Some(((w >> 5) & 0x7ffff, 1u32 << 18)) // B.cond or CBZ/CBNZ
-        } else if w & 0x7e000000 == 0x36000000 {
-            Some(((w >> 5) & 0x3fff, 1u32 << 13)) // TBZ/TBNZ
-        } else { None };
-        if let Some((field, sign)) = branch {
-            let delta = ((field ^ sign) as i64) - sign as i64;
-            let target = i as i64 + 4 * delta;
-            if target >= 0 && target < end as i64 { return false; }
-        }
+        if let Some(target) = branch_target(w, i) {
+            if target >= 0 && target < b.len() as i64 {
+                let to = target as usize;
+                if to < end || word(b, to) == 0xd65f03c0 || word(b, to) == 0xa8c17bfd {
+                    return false;
+                }
+            }
+        } else if w == 0xa8c17bfd {
+            if i < end+4 || word(b, i-4) != 0x910003bf || i+4 >= b.len()
+                || word(b, i+4) != 0xd65f03c0 { return false; }
+        } else if w == 0xd65f03c0 {
+            if i < end+8 || word(b, i-4) != 0xa8c17bfd { return false; }
+        } else if !preserves_fp(w) { return false; }
         i += 4;
     }
     true
@@ -51,14 +122,7 @@ pub fn optimize(old: &Code) -> Option<Code> {
         || word(b, start+8) != 0xaa0103e6 || word(b, start+12) != 0xf81e03a6 {
         return None;
     }
-    let mut overflow = false;
-    for r in old.relocations() {
-        if r.offset() as usize >= end { continue; }
-        if overflow || r.offset() as usize != cmp + 8 || r.field() != Field::Branch26
-            || r.target() != Symbol::Runtime(Runtime::Overflow) { return None; }
-        overflow = true;
-    }
-    if !overflow || !safe_tail(b, end) { return None; }
+    if !safe_body(old, cmp + 8, end) { return None; }
     let pair = memory::pair(Access::Store, Bytes::Eight, PairIndex::Offset, 1, 0, 29, 124);
     let mut bytes = b[..start].to_vec();
     for w in [pair, 0xaa0103e6, 0xd503201f, 0xd503201f] {

@@ -65,3 +65,17 @@ The local test compiler based on source ID `58b1c74de8b7055f` with both
 passes enabled paired 44 entries at +28 bytes in the original workload.
 These comprised 30 heap, 8 assembler, 4 alloc, 1 arm64_encode and 1
 compact. Three complete leaves were selected separately.
+
+## Shared body guards
+
+Both local passes require exactly one overflow edge in the matched
+prologue. In the body they accept only aligned Branch26 and AdrpAdd
+relocations on matching opcodes, as emitted by the baseline assembler.
+They conservatively scan all words for possible X29 changes, including
+W29 writes, CASAL's expected register and memory writeback. Only a
+MOV SP,X29 followed by LDP X29,X30,[SP],#16 and RET can restore X29.
+Direct jumps into the restore or RET and unrecognized instruction
+classes disable the optimization. This prevents accepting a synthetic
+RET through a hand-written X30 that bypasses a spill. Call preservation,
+valid SP movement and the absence of hidden external entries still rely
+on baseline generation and the ABI.

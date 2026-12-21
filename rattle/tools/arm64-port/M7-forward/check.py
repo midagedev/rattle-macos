@@ -35,6 +35,8 @@ def main():
     # Tripwire for drift between the model and the implementation.
     code = " ".join((HERE.parent / "M6-native/forward.rt").read_text().split())
     for guard in (
+        "!crate::pairs::safe_body(old, 20, 28)",
+        "let blocked = crate::pairs::blocked(old);",
         "blocked[i] || blocked[i-1] || store & 0xfff07fe0 != 0xf81003a0",
         "512 - ((store >> 12) & 511) > frame",
         "(store ^ 0x00400000) >> 5 != load >> 5",

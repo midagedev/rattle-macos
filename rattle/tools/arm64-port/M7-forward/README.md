@@ -78,3 +78,7 @@ indirect or exceptional transfers, nonreturning overflow and traps,
 and calls that return to the next instruction with X29 preserved. The
 walk does not track temporary SP changes or prove private stack ownership,
 callee behavior or the semantics of the separate prologue packing pass.
+
+When the separate indexed pass is present, this checker excludes its
+exact four-word patterns after matching linked bytes and per-function
+trace counts. Their semantics are outside the adjacent-load proof.
