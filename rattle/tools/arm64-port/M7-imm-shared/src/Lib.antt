@@ -1,0 +1,144 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, bit_or as bor, bit_and as band, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bits use bit_and-eq-zero, bit_or-eq-add, bit_and-two-pow-sub-one
+from native.Bool use eqb, ltb
+from std.Bool use cond, true, false
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Ty, u64, u32, i32, bit_or, bit_and, shr, strict
+from RattleLanguage.Value use Value, int
+from RattleLanguage.Operators use binary_value, cast_value
+from RattleLanguage.Options use bind
+from A64Offset use packed
+from A64InstructionStep use magnitude, plain
+from A64Immediate use encode, magnitude as operand, execute, effect, preserves, direct-value
+
+-- Exactly the shift, checked cast and OR of the shared typed def-use tree.
+abbrev pub right : ℕ → Option Value
+right x = binary_value (shr strict) (int u64 (pos x)) (int i32 (pos 12))
+
+abbrev pub narrow : ℕ → Option Value
+narrow x = bind (right x) (cast_value (Ty.int u32))
+
+abbrev pub high : ℕ → Option Value
+high x = bind (narrow x) (binary_value bit_or (int u32 (pos 4096)))
+
+abbrev pub low : ℕ → Option Value
+low x = bind (binary_value bit_and (int u64 (pos x)) (int u64 (pos 4095)))
+    (cast_value (Ty.int u32))
+
+pub shift : (x : ℕ) → right x ≡ some (int u64 (pos (x / 4096)))
+shift x = refl
+
+pub cast : (x : ℕ) → x < 16777216 → narrow x ≡ some (int u32 (pos (x / 4096)))
+cast x small = grind
+
+pub join : (q : ℕ) → q < 4096 →
+    binary_value bit_or (int u32 (pos 4096)) (int u32 (pos q))
+    ≡ some (int u32 (pos (4096 + q)))
+join q small =
+    let bits : bor 4096 q ≡ 4096 + q =
+        bit_or-eq-add 4096 q (bit_and-eq-zero 12 4096 q refl small) in
+    grind (bits)
+
+pub shared : (x : ℕ) → x < 16777216 → high x ≡ some (int u32 (pos (packed x)))
+shared x small = rw (cast x small) (join (x / 4096) omega)
+
+pub mask : (x : ℕ) → x < 16777216 → low x ≡ some (int u32 (pos (x % 4096)))
+mask x small =
+    let h : band x 4095 ≡ x % 4096 = bit_and-two-pow-sub-one 12 x in
+    grind (h)
+
+-- The paths surrounding the expression differ. Split projects both fields,
+-- whereas arith selects a single field only if it suffices.
+abbrev pub arith : ℕ → Option Value
+arith x = cond (ltb x 4096) (cast_value (Ty.int u32) (int u64 (pos x)))
+    (cond (eqb (band x 4095) 0) (cond (ltb x 16777216) (high x) none) none)
+
+abbrev pub split-arith : ℕ → Option (Value × Value)
+split-arith x = cond (ltb x 16777216)
+    (bind (high x) λ h. bind (low x) λ l. some (h, l)) none
+
+pub direct : (x : ℕ) → x < 4096 → arith x ≡ some (int u32 (pos x))
+direct x small = grind
+
+pub aligned : (x : ℕ) → 4096 ≤ x → x < 16777216 → x % 4096 ≡ 0 →
+    arith x ≡ some (int u32 (pos (packed x)))
+aligned x lo hi multiple =
+    let bits : band x 4095 ≡ x % 4096 = bit_and-two-pow-sub-one 12 x in
+    grind (bits, shared x hi)
+
+pub unaligned : (x : ℕ) → 4096 ≤ x → 0 < x % 4096 → arith x ≡ none
+unaligned x lo part =
+    let bits : band x 4095 ≡ x % 4096 = bit_and-two-pow-sub-one 12 x in
+    grind (bits)
+
+pub reject : (x : ℕ) → 16777216 ≤ x → (arith x ≡ none) × (split-arith x ≡ none)
+reject x large = (grind, grind)
+
+pub split : (x : ℕ) → x < 16777216 →
+    split-arith x ≡ some (int u32 (pos (packed x)), int u32 (pos (x % 4096)))
+split x small =
+    let guard : ltb x 16777216 ≡ true = grind in
+    rw (guard, shared x small, mask x small) refl
+
+-- ADD/SUB sh:imm12 high is also valid when its magnitude is zero.
+pub high-decoded : (x : ℕ) → x < 16777216 →
+    (packed x < 8192) × (magnitude (packed x) ≡ x / 4096 * 4096)
+high-decoded x small = (omega, grind)
+
+pub reconstruct : (x : ℕ) → x < 16777216 →
+    magnitude (packed x) + magnitude (x % 4096) ≡ x
+reconstruct x small = omega ((high-decoded x small).1, plain (x % 4096) omega)
+
+pub operand-high : (wide sub x n d : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    x < 16777216 → n < 31 → d < 31 →
+    operand (encode wide sub (packed x) n d) ≡ x / 4096 * 4096
+operand-high wide sub x n d w op small rn rd =
+    let tag : eqb (encode wide sub (packed x) n d / 4194304 % 2) 0 ≡ false = grind in
+    rw tag omega
+
+pub pair : (wide sub x n d v : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    x < 16777216 → n < 31 → d < 31 →
+    let hi = encode wide sub (packed x) n d in
+    let lo = encode wide sub (x % 4096) d d in
+    execute lo (execute hi v) ≡ effect wide sub v x
+pair wide sub x n d v w op small rn rd =
+    let a = preserves wide sub (packed x) n d (x / 4096 * 4096) v w op
+        (high-decoded x small).0 rn rd (operand-high wide sub x n d w op small rn rd) in
+    let b = preserves wide sub (x % 4096) d d (x % 4096)
+        (effect wide sub v (x / 4096 * 4096)) w op omega rd rd
+        (direct-value wide sub (x % 4096) d d w op omega rd rd) in
+    rw (a, b) grind
+
+pub shared-single : (x f : ℕ) → arith x ≡ some (int u32 (pos f)) →
+    (x < 16777216) × (x < 4096 → f ≡ x)
+    × (4096 ≤ x → (x % 4096 ≡ 0) × (f ≡ packed x))
+shared-single x f ok =
+    let limit : x < 16777216 = grind (reject x) in
+    (limit, λ h. grind (direct x h),
+     λ h. let zero : x % 4096 ≡ 0 = grind (unaligned x h) in
+        (zero, grind (aligned x h limit zero)))
+
+pub single-result : (wide sub x f n d v : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    arith x ≡ some (int u32 (pos f)) → n < 31 → d < 31 →
+    execute (encode wide sub f n d) v ≡ effect wide sub v x
+single-result wide sub x f n d v w op returned rn rd =
+    let shape = shared-single x f returned in
+    let short : x < 4096 → operand (encode wide sub f n d) ≡ x =
+        λ h. rw (shape.1 h) (direct-value wide sub x n d w op h rn rd) in
+    let large : 4096 ≤ x → operand (encode wide sub f n d) ≡ x =
+        λ h. rw (shape.2 h).1 (omega (operand-high wide sub x n d w op shape.0 rn rd, (shape.2 h).0)) in
+    preserves wide sub f n d x v w op (grind (shape.1, shape.2, (high-decoded x shape.0).0))
+        rn rd (grind (short, large))
+
+pub split-result : (wide sub x h l n d v : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    split-arith x ≡ some (int u32 (pos h), int u32 (pos l)) → n < 31 → d < 31 →
+    execute (encode wide sub l d d) (execute (encode wide sub h n d) v)
+        ≡ effect wide sub v x
+split-result wide sub x h l n d v w op returned rn rd =
+    let limit : x < 16777216 = grind (reject x) in
+    let high-ok : h ≡ packed x = grind (split x limit) in
+    let low-ok : l ≡ x % 4096 = grind (split x limit) in
+    rw (high-ok, low-ok) (pair wide sub x n d v w op limit rn rd)

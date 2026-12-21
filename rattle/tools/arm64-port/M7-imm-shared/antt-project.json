@@ -1,0 +1,19 @@
+{
+  "name": "A64SharedImmediate",
+  "mounts": {
+    "RattleLanguage": "../../../logic/semantics/language",
+    "RattleIntegers": "../../../logic/semantics/integers",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native",
+    "RattleIeee": "../../../logic/semantics/ieee",
+    "RattleLemmas": "../../../compiler/lemmas",
+    "A64Immediate": "../M7-immediate",
+    "A64Offset": "../M7-offset",
+    "A64InstructionStep": "../M7-instruction-step"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}
