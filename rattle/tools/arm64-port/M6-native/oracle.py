@@ -16,7 +16,11 @@ cases = [
     ("le", "x: i64, y: i64", "i64", "if x <= y { x } else { y }", True),
     ("ge", "x: i32, y: i32", "i32", "if x >= y { x } else { y }", True),
     ("xor_signed", "x: i32, y: i32", "i32", "x ^ y", True),
-    ("three", "x: i32, y: i32, z: i32", "i32", "x ^ y ^ z", False),
+    ("three", "x: i32, y: i32, z: i32", "i32", "x ^ y ^ z", True),
+    ("four", "x: u64, y: u64, z: u64, a: u64", "u64", "(x ^ y) | (z & a)", True),
+    ("five", "x: i32, y: i32, z: i32, a: i32, b: i32", "i32", "((x ^ y) & z) | (a ^ b)", True),
+    ("six", "x: u64, y: u64, z: u64, a: u64, b: u64, c: u64", "u64", "((x | y) & (z ^ a)) ^ (b | c)", True),
+    ("seven", "x: i32, y: i32, z: i32, a: i32, b: i32, c: i32, d: i32", "i32", "x ^ y ^ z ^ a ^ b ^ c ^ d", False),
     ("quotient", "x: i64, y: i64", "i64", "x / y", False),
     ("widen_signed", "x: i32", "i64", "x as i64", True),
     ("widen_unsigned", "x: u32", "u64", "x as u64", True),
@@ -62,8 +66,8 @@ def generate(work):
                 if name == "quotient" and i == 1:
                     y = "-3i64"
                 args.append(y)
-            if "z:" in signature:
-                args.append("42i32")
+            for j in range(2, len(signature.split(","))):
+                args.append(values[(i+j) % len(values)] if i else f"{17*j+1}{ty}")
             call = f"{name}({', '.join(args)})"
             # Demand canonical sign extension at the internal ABI boundary.
             calls.append(f"({call} as i64)" if result == "i32" else call)

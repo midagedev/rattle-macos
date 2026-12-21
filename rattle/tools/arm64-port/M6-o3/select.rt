@@ -330,7 +330,7 @@ pub fn function(f: &mid::Func) -> Option<Vec<u32>> {
 }
 
 pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
-    if f.nblocks > 64 || f.ninsts > 4096 || f.area != 0 || f.nregs > 64 || !matches!(f.params.len, 1 | 2)
+    if f.nblocks > 64 || f.ninsts > 4096 || f.area != 0 || f.nregs > 64 || !matches!(f.params.len, 1 | 2 | 3 | 4 | 5 | 6)
         || !mid_func::shape::fits(f) {
         return None;
     }
@@ -338,15 +338,14 @@ pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
         if f.classes[i] != ids::Class::Int { return None; }
     }
     let p = f.params.first as usize;
-    let homes = if f.params.len == 1 {
-        let id = f.results[p].id as usize;
-        if id >= 64 { return None; }
-        let mut one = [16u32; 64];
-        one[id] = 0;
-        one
-    } else {
-        arguments([f.results[p], f.results[p + 1]])?
-    };
+    // The internal integer ABI maps RDI through R9 to X0 through X5.
+    // X6 is scratch in the frame check. Never assign an input there.
+    let mut homes = [16u32; 64];
+    for i in 0..f.params.len as usize {
+        let id = f.results[p + i].id as usize;
+        if id >= 64 || homes[id] != 16 { return None; }
+        homes[id] = i as u32;
+    }
     let mut reached = [false; 64];
     let mut words = Vec::new();
     if !walk(f, ids::ENTRY, &mut reached, &mut words, homes, folds, [0; 64], 0)? {
