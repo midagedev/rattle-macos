@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor
-from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less
+from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
 from native.Nat use mod-lt, div-add-mod, div-div-eq-div-mul, mul_assoc, pow-suc, div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
@@ -10,8 +10,8 @@ from RattleLemmas.Bits use count_low_ones, count_trailing_zeros
 from RattleLemmas.Proofs.Bits.Counting use count_trailing_zeros_even, count_trailing_zeros_odd
 from RattleLemmas.Proofs.Numbers use odd_or_even
 from std.Logic use inl, inr
-from native.Bool use eqb, ltb
-from std.Bool use Bool, true, false, cond, ◌||◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use not, xor, ◌&&◌, Bool, true, false, cond, ◌||◌
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
 
 abbrev pub home : Register → ℕ
@@ -663,3 +663,66 @@ pub xor-reg : (d n : Register) (w : ℕ) → reg-fields 0xCA000000 d n w →
     Refines ins (reg-step w) × ((s : Core) → (execute ins 0 0 s).flags ≡ unknown_flags)
 xor-reg d n w h =
     (λ s regs agree j. grind (agree j, agree d, agree n, h.0, h.2, h.3, h.4), λ s. refl)
+
+-- Unshifted X register ADDS/SUBS. CMP is SUBS with Rd = XZR.
+abbrev pub arith-fields : ℕ → Register → Register → ℕ → ℕ → Type 0
+arith-fields base d n target w =
+    (w / 2097152 ≡ base / 2097152) × (w / 1024 % 64 ≡ 0)
+    × (w / 32 % 32 ≡ home d) × (w % 32 ≡ target) × (w / 65536 % 32 ≡ home n)
+    × (home d < 31) × (home n < 31)
+
+abbrev pub left : ℕ → (ℕ → ℕ) → ℕ
+left w regs = regs (w / 32 % 32)
+
+abbrev pub right : ℕ → (ℕ → ℕ) → ℕ
+right w regs = regs (w / 65536 % 32)
+
+abbrev pub total : ℕ → (ℕ → ℕ) → ℕ
+total w regs = cond (eqb (w / 1073741824 % 2) 1)
+    (2 ^ 64 + left w regs - right w regs) (left w regs + right w regs)
+
+abbrev pub arith-step : ℕ → (ℕ → ℕ) → ℕ → ℕ
+arith-step w regs = cond (eqb (w % 32) 31) regs (put (w % 32) (total w regs % 2 ^ 64) regs)
+
+abbrev pub Corresponds : Instruction → ℕ → Register → Register → Type 0
+Corresponds ins w d n = (s : Core) (regs : ℕ → ℕ) →
+    Matches s regs → s.register d < 2 ^ 64 → s.register n < 2 ^ 64 →
+    Matches (execute ins 0 0 s) (arith-step w regs)
+
+pub add-reg : (d n : Register) (w : ℕ) → arith-fields 0xAB000000 d n (home d) w →
+    let ins = Alu Add d (Reg n) in
+    Corresponds ins w d n × ((s : Core) (regs : ℕ → ℕ) → Matches s regs →
+        (execute ins 0 0 s).flags ≡ carried (leb (2 ^ 64) (total w regs)))
+add-reg d n w h =
+    (λ s regs agree a b j. grind (agree d, agree n, agree j, h.0, h.2, h.3, h.4, h.5),
+     λ s regs agree. grind (agree d, agree n, h.0, h.2, h.4))
+
+pub sub-reg : (d n : Register) (w : ℕ) → arith-fields 0xEB000000 d n (home d) w →
+    let ins = Alu Sub d (Reg n) in
+    Corresponds ins w d n × ((s : Core) (regs : ℕ → ℕ) → Matches s regs →
+        (execute ins 0 0 s).flags ≡ carried (not (leb (2 ^ 64) (total w regs))))
+sub-reg d n w h =
+    (λ s regs agree a b j. grind (agree d, agree n, agree j, h.0, h.2, h.3, h.4, h.5),
+     λ s regs agree. grind (agree d, agree n, h.0, h.2, h.4))
+
+pub cmp-reg : (d n : Register) (w : ℕ) → arith-fields 0xEB000000 d n 31 w →
+    let ins = Alu Cmp d (Reg n) in
+    Corresponds ins w d n × ((s : Core) (regs : ℕ → ℕ) → Matches s regs →
+        (execute ins 0 0 s).flags ≡ compared (left w regs) (right w regs))
+cmp-reg d n w h =
+    (λ s regs agree a b j. grind (agree j, h.3),
+     λ s regs agree. grind (agree d, agree n, h.2, h.4))
+
+abbrev pub negative-bit : ℕ → Bool
+negative-bit x = leb (2 ^ 63) x
+
+pub cmp-nzcv : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    let t = 2 ^ 64 + x - y in
+    let z = eqb (t % 2 ^ 64) 0 in
+    let carry = leb (2 ^ 64) t in
+    let n = negative-bit (t % 2 ^ 64) in
+    let v = xor (negative-bit x) (negative-bit y) && xor (negative-bit x) n in
+    (test Equal (compared x y) ≡ z) × (test Below (compared x y) ≡ not carry)
+    × (test Less (compared x y) ≡ xor n v)
+unfolding xor
+cmp-nzcv x y a b = (grind, grind, grind)

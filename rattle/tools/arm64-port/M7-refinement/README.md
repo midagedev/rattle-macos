@@ -173,6 +173,28 @@ On Apple Silicon, the X0/X0 and X0/X1 variants execute with six values
 for each input, for 216 result and zero-condition checks. The native
 tests never overwrite SP.
 
+## ADD, SUB and CMP with register operands
+
+For ordinary registers, the AnTT model checks the unshifted X instruction
+fields and proves register correspondence for each of the 675 words.
+The two inputs must be 64-bit values. ADD exposes the arithmetic carry,
+SUB exposes its inverse as borrow, and CMP uses XZR and leaves the
+registers unchanged. For CMP, the reference comparison agrees with Z,
+not-C and N xor V for equality, unsigned below and signed less respectively.
+Only the flags exposed by the reference are required of ADD and SUB.
+
+The harness tests the exact `arith` helper and compares 768 emitted
+sequences and assembler flag modes including SP. When SP is the source
+a copy via X17 is required. When SP is the left operand the helper uses
+the extended-register form. ADD and SUB writing SP set the tracked flags
+to Unknown. These SP cases are byte and metadata comparisons only and
+callers must not depend on preserved arithmetic flags there.
+
+On Apple Silicon the X0/X1 and X0/X0 cases each run for 81 input
+combinations, including wrapping and signed extrema. The harness reads
+NZCV using MRS and compares all four flags with integer arithmetic,
+as well as checking X0, for 486 cases.
+
 ## Extensions
 
 The harness checks all 128 combinations of signedness, register and width.
@@ -193,9 +215,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Twenty-seven negative claims run together in a second uncached check. Each must
+Thirty negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Three change ADD flag generation, CMP destination and borrow polarity.
 Two change the register source for an alias and an SP operation.
 Three change the TST destination, ORR opcode and EOR register.
 Two change the period search and the population bound.
