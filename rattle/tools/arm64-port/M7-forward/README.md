@@ -1,7 +1,7 @@
 # Adjacent stack forwarding on Apple Silicon
 
 Run `ANTT=/path/to/antt python3 -B check.py`. The checker runs AnTT on
-the model, then requires nine named negative controls to fail. It also
+the model, then requires ten named negative controls to fail. It also
 checks the spelling of the guards in [forward.rt](../M6-native/forward.rt)
 and cross-checks the integer encodings for all 512 immediate fields and
 32 store registers with X29 as base, and all 324 permitted MOV pairs.
@@ -43,7 +43,7 @@ checker matches the function symbol and frame prologue, rejects direct
 branch targets, symbols and text relocations overlapping either word,
 and rejects non-RET indirect branches in the containing linked function.
 It compares both words with the executable and reconciles per-function
-counts with the compiler trace. AnTT instantiates `certify` once per
+counts with the compiler trace. AnTT applies `from_entry` to `certify` once per
 distinct store, old load, frame size and linked replacement tuple. The
 statement uses the actual replacement as an independent input.
 
@@ -52,7 +52,29 @@ functions reduced to 856 certificates. All passed, and the additional
 control flipping a bit in a linked replacement was rejected. The 44
 packed prologues are outside that count.
 
-These checks assume matching section placement relative to the beginning
-of text, accurate symbols and no hidden indirect or exceptional entry.
-They do not prove that the prologue dominates each site, that X29 remains
-valid along every path or that the other transformations preserve behavior.
+## Frame pointer along the linked control flow
+
+For each affected function, `frame.py` starts after the checked seven-word
+prologue. It checks the failure branch targets `_overflow` and follows
+both arms of every supported conditional in the body to a fixed point.
+The checker rejects incoming direct branches from outside to the interior,
+back edges into the prologue, unknown reachable operations, writes to
+X29 or W29 and base writeback. A frame restore must immediately precede
+RET. Every forwarding pair must be reached. Linked changes outside
+relocations are rejected throughout each affected function.
+
+On compare56 the walk visited 60,566 instruction positions. Eight synthetic
+negative controls exercise register clobbers, writeback, frame exits,
+calls and back edges. The AnTT theorem `stable` carries frame-pointer
+equality across any finite path with preserving steps, including loops.
+`from_entry` uses the entry SP alignment and available space to derive the
+site bounds from X29 = entry SP − 16. A mutation allowing a one-byte
+change per step fails.
+
+The executable decoder and control-flow walk are trusted Python checks.
+AnTT assumes their per-step preservation result. This also assumes valid
+symbols, matching text placement, entry through the prologue, no hidden
+indirect or exceptional transfers, nonreturning overflow and traps,
+and calls that return to the next instruction with X29 preserved. The
+walk does not track temporary SP changes or prove private stack ownership,
+callee behavior or the semantics of the separate prologue packing pass.

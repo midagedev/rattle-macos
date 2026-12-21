@@ -27,6 +27,8 @@ def check(directory, source, rejected=()):
 
 
 def main():
+    from frame import check_walk
+    check_walk()
     parser = argparse.ArgumentParser()
     parser.add_argument("--assembler", type=Path, help="directory with matched assembler objects")
     args = parser.parse_args()
@@ -57,6 +59,7 @@ def main():
                 raise ValueError((src, dst))
 
     mutations = [
+        ("stable", "fp (suc i) ≡ fp i", "fp (suc i) ≡ fp i + 1"),
         ("decode", "0xf81", "0xf80"),
         ("decode", "1024 ≡ 29", "1024 ≡ 30"),
         ("decode", "0x400000", "0x400000 + 32768"),

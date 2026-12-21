@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 from DarwinMemory use Bytes, store, load, roundtrip
-from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use eqb
 from std.Bool use cond
 from std.Path use refl, ◌≡◌, fun_ext
@@ -88,3 +88,23 @@ pub certify : (s l f w : ℕ) →
     w ≡ replacement (s % 32) (l % 32) → Site s l f w
 certify s l f w hi lo pair inside a b emitted m r valid aligned fits =
     rw emitted (equivalent m r s l f hi lo pair inside valid aligned a b fits)
+
+-- One step can summarize a returning ABI call. The trace begins at
+-- the successful prologue exit. Only prefixes reaching a site matter.
+pub stable : (fp : ℕ → ℕ) (n : ℕ) →
+    ((i : ℕ) → i < n → fp (suc i) ≡ fp i) → fp n ≡ fp 0
+stable fp zero step = refl
+stable fp (suc n) step =
+    let prev = stable fp n (λ i h. step i omega) in
+    omega (step n omega, prev)
+
+abbrev pub FromEntry : ℕ → ℕ → ℕ → ℕ → Type 0
+FromEntry s l f w = (m : Bytes) (r : Regs) (sp n : ℕ) (fp : ℕ → ℕ) →
+    f + 16 ≤ sp → sp % 16 ≡ 0 → fp 0 ≡ sp - 16 →
+    ((i : ℕ) → i < n → fp (suc i) ≡ fp i) → r 29 ≡ fp n →
+    r (s % 32) < 2 ^ 64 → original m r s l ≡ linked m r s w
+
+pub from_entry : (s l f w : ℕ) → Site s l f w → FromEntry s l f w
+from_entry s l f w site m r sp n fp room aligned entry step current fits =
+    let same = stable fp n step in
+    site m r omega omega fits

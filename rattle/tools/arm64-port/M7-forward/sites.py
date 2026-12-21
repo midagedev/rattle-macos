@@ -6,6 +6,8 @@ import re
 import struct
 import subprocess
 
+from frame import walk
+
 
 def text(path, kind):
     data = path.read_bytes()
@@ -44,8 +46,7 @@ def text(path, kind):
     return base, code, blocked, symbols
 
 
-def targets(code):
-    result = set()
+def branches(code):
     for i, w in enumerate(code):
         if w & 0x7c000000 == 0x14000000:
             field, width = w, 26
@@ -56,8 +57,7 @@ def targets(code):
         else:
             continue
         sign = 1 << (width-1)
-        result.add(i + (field & (sign-1)) - (field & sign))
-    return result
+        yield i, i + (field & (sign-1)) - (field & sign)
 
 
 def sites(directory):
@@ -67,7 +67,12 @@ def sites(directory):
     if len(old) != len(new) or rel != new_rel or names != new_names or len(exe) < len(new):
         raise ValueError("expected matching object layout")
     starts = sorted(names) + [len(old)]
-    blocked = rel | live_rel | set(symbols) | set(names) | targets(old) | targets(exe)
+    edges = list(branches(exe))
+    blocked = rel | live_rel | set(symbols) | set(names)
+    blocked.update(dest for _, dest in edges)
+    blocked.update(dest for _, dest in branches(old))
+    overflow, = [i for i, labels in symbols.items() if "_overflow" in labels]
+    active = set()
     expected = Counter((name, int(n)) for n, name in re.findall(
         r"^native-local forward (\d+) (.+)$", (directory / "native.log").read_text(), re.M))
     # M6-native also packs an argument pair in some prologues. Only
@@ -103,12 +108,25 @@ def sites(directory):
                     or any(x & 0xfe000000 == 0xd6000000 and x != 0xd65f03c0
                            for x in exe[a:end])):
                 raise ValueError(f"unexpected frame or indirect control transfer at {4*a:#x}")
+            if any(exe[j] != new[j] and j not in rel for j in range(a, end)):
+                raise ValueError(f"unexplained linked change in function at {4*a:#x}")
+            active.update(walk(exe, a, end, overflow))
+        if i-1 not in active or i not in active:
+            raise ValueError(f"site outside active frame at {4*i:#x}")
         frame = old[a+2] >> 10 & 4095
         s = old[i-1]
         if not frame or frame % 16 or new[i-1] != s or exe[i-1:i+1] != (s, w):
             raise ValueError(f"invalid frame or changed linked pair at {4*i:#x}")
         counts[a] += 1
         proofs.setdefault((s, l, frame, w), base+4*i)
+    for src, dest in edges:
+        if not 0 <= dest < len(old):
+            continue
+        index = bisect.bisect_right(starts, dest)-1
+        a, end = starts[index:index+2]
+        if a in counts and dest != a and not a <= src < end:
+            raise ValueError(f"external branch into body at {4*dest:#x}")
+    print(f"{len(active)} linked instruction positions reached in active frames")
     if not counts:
         raise ValueError("no forwarded instructions")
     for a, n in counts.items():
@@ -120,5 +138,5 @@ def sites(directory):
     print(f"{sum(counts.values())} sites in {len(counts)} functions, {len(proofs)} distinct tuples")
     for words, pc in proofs.items():
         args = " ".join(map(str, words))
-        yield (f"pub site-{pc:x} : Site {args}\n"
-               f"site-{pc:x} = certify {args} refl refl refl omega omega omega refl\n")
+        yield (f"pub site-{pc:x} : FromEntry {args}\n"
+               f"site-{pc:x} = from_entry {args} (certify {args} refl refl refl omega omega omega refl)\n")
