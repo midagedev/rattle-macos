@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from DarwinMemory use Bytes, load, store, roundtrip, load_before, before, after
+from DarwinFrameBytes use read_same
+from std.Path use ◌≡◌, refl, ◌∙◌
+from std.Logic use inl, inr, ◌⊎◌
+from native.Bool use ltb
+from std.Bool use cond
+
+-- Six scalar words travel in X0..X5. The stack tail starts at SP.
+abbrev pub outgoing : ℕ → ℕ → ℕ
+outgoing sp i = sp + i * 8
+
+abbrev pub incoming : ℕ → ℕ → ℕ
+incoming fp i = fp + 16 + i * 8
+
+unfoldable pub pack : ℕ → ℕ → (ℕ → ℕ) → Bytes → Bytes
+pack zero sp args m = m
+pack (suc k) sp args m = store 8 (pack k sp args m) (outgoing sp k) (args (6 + k))
+
+pub recover : (k sp : ℕ) (args : ℕ → ℕ) (m : Bytes) (i : ℕ) →
+    i < k → args (6 + i) < 2 ^ 64 →
+    load 8 (pack k sp args m) (outgoing sp i) ≡ args (6 + i)
+unfolding pack
+recover zero sp args m i never fits = absurd omega
+recover (suc k) sp args m i valid fits =
+    let cases : (i < k) ⊎ (i ≡ k) = omega in
+    elim cases [
+      | inl earlier ↦ load_before 8 8 (pack k sp args m) (outgoing sp k) (args (6 + k))
+                            (outgoing sp i) omega ∙ recover k sp args m i earlier fits
+      | inr last ↦ rw (← last) (roundtrip 8 (pack i sp args m) (outgoing sp i) (args (6 + i)) fits)
+    ]
+
+pub outside : (k sp : ℕ) (args : ℕ → ℕ) (m : Bytes) (p : ℕ) →
+    (p < sp → pack k sp args m p ≡ m p) × (outgoing sp k ≤ p → pack k sp args m p ≡ m p)
+unfolding pack
+outside zero sp args m p = (λ h. refl, λ h. refl)
+outside (suc k) sp args m p =
+    let prev = outside k sp args m p in
+    (λ h. before 8 (pack k sp args m) (outgoing sp k) (args (6 + k)) p omega ∙ prev.0 h,
+     λ h. after 8 (pack k sp args m) (outgoing sp k) (args (6 + k)) p omega ∙ prev.1 omega)
+
+abbrev pub receive : ℕ → (ℕ → ℕ) → Bytes → ℕ → ℕ
+receive fp regs m i = cond (ltb i 6) (regs i) (load 8 m (incoming fp (i - 6)))
+
+-- The callee may have changed memory outside the outgoing arguments,
+-- including the complete new frame and the FP/LR pair.
+pub handoff : (k sp : ℕ) (args regs : ℕ → ℕ) (m current : Bytes) →
+    16 ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 →
+    ((i : ℕ) → i < 6 → regs i ≡ args i) →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp args m p) →
+    (i : ℕ) → i < 6 + k → args i < 2 ^ 64 →
+    receive (sp - 16) regs current i ≡ args i
+handoff k sp args regs m current room aligned limit live preserved i valid fits =
+    let cases : (i < 6) ⊎ (6 ≤ i) = omega in
+    elim cases [
+      | inl register ↦ grind (live i register)
+      | inr stacked ↦
+        let j = i - 6 in
+        let same : 6 + j ≡ i = omega in
+        let stable = read_same 8 (pack k sp args m) current (outgoing sp j)
+                       (λ p low high. preserved p omega omega) in
+        let value = recover k sp args m j omega (rw same fits) in
+        grind (stable, value, same)
+    ]
+
+pub addresses : (sp k i : ℕ) → 16 ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 → i < k →
+    (incoming (sp - 16) i ≡ outgoing sp i) × (outgoing sp i % 8 ≡ 0)
+    × (outgoing sp i + 8 ≤ 2 ^ 64) × ((sp - 16) % 16 ≡ 0)
+addresses sp k i room aligned fits valid = (omega, omega, omega, omega)
