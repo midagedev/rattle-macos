@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{imm, memory};
+use arm64_encode::memory::Literal;
+
+fn main() -> u8 {
+    for field in 0u32..524288 {
+        let n = if field < 262144 { field as i64 } else { field as i64 - 524288 };
+        let delta = n * 4;
+        if imm::branch19(delta) != Some(field) { return 1; }
+        if imm::branch19(delta+1).is_some() || imm::branch19(delta+2).is_some()
+            || imm::branch19(delta+3).is_some() { return 2; }
+        for rt in 0u32..32 {
+            let payload = field * 32 + rt;
+            if memory::load_literal(Literal::W, rt, field) != 0x18000000 + payload { return 3; }
+            if memory::load_literal(Literal::X, rt, field) != 0x58000000 + payload { return 4; }
+            if memory::load_literal(Literal::Sw, rt, field) != 0x98000000 + payload { return 5; }
+            if memory::load_literal(Literal::S, rt, field) != 0x1c000000 + payload { return 6; }
+            if memory::load_literal(Literal::D, rt, field) != 0x5c000000 + payload { return 7; }
+            if memory::load_literal(Literal::Q, rt, field) != 0x9c000000 + payload { return 8; }
+        }
+    }
+    for d in [-9223372036854775807i64 - 1, -1048580, -1048577, 1048576, 9223372036854775807] {
+        if imm::branch19(d).is_some() { return 9; }
+    }
+    0
+}

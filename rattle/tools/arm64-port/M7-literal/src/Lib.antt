@@ -1,0 +1,123 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, Valid, load, store, roundtrip
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, refl
+from native.Nat use pow-suc
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, cond, true, false, ◌&&◌
+
+-- Opcodes are indexed by V and opc, with opc = 3 excluded.
+abbrev pub encode : ℕ → ℕ → ℕ → ℕ → ℕ
+encode vec opc rt imm = (24 + 4 * vec + 64 * opc) * 16777216 + imm * 32 + rt
+
+abbrev pub imm19 : ℕ → ℕ
+imm19 w = w / 32 % 524288
+
+abbrev pub target : ℕ → ℕ → ℕ
+target pc w = (2 ^ 64 + pc + ((imm19 w + 262144) % 524288) * 4 - 1048576) % (2 ^ 64)
+
+pub fields : (v op r k : ℕ) → v < 2 → op < 3 → r < 32 → k < 524288 →
+    let w = encode v op r k in
+    (w < 2 ^ 32) × (w / 1073741824 ≡ op) × (w / 67108864 % 2 ≡ v) ×
+    (w / 134217728 % 8 ≡ 3) × (w / 16777216 % 4 ≡ 0) ×
+    (w % 32 ≡ r) × (imm19 w ≡ k)
+fields v op r k vector valid reg small = (omega, omega, omega, omega, omega, omega, omega)
+
+pub forward : (pc k w : ℕ) → pc < 2 ^ 64 → k < 262144 → imm19 w ≡ k →
+    target pc w ≡ (pc + k * 4) % (2 ^ 64)
+forward pc k w fits valid bits = rw bits omega
+
+pub backward : (pc k w : ℕ) → pc < 2 ^ 64 → 0 < k → k ≤ 262144 → imm19 w ≡ 524288 - k →
+    target pc w ≡ (2 ^ 64 + pc - k * 4) % (2 ^ 64)
+backward pc k w fits positive valid bits = rw bits omega
+
+abbrev pub accepts : ℕ → ℕ → Bool
+accepts pc dest = leb pc (dest + 1048576) && ltb dest (pc + 1048576) && eqb (pc % 4) (dest % 4)
+
+pub rejectedLow : (pc dest : ℕ) → dest + 1048576 < pc → accepts pc dest ≡ false
+rejectedLow pc dest h = grind
+
+pub rejectedHigh : (pc dest : ℕ) → pc + 1048576 ≤ dest → accepts pc dest ≡ false
+rejectedHigh pc dest h = grind
+
+pub unaligned : (pc dest : ℕ) → eqb (pc % 4) (dest % 4) ≡ false → accepts pc dest ≡ false
+unaligned pc dest different = grind
+
+pub reachable : (pc dest w : ℕ) → dest < 2 ^ 64 → pc ≤ dest + 1048576 →
+    dest < pc + 1048576 → pc % 4 ≡ dest % 4 →
+    imm19 w ≡ (dest + 2097152 - pc) / 4 % 524288 →
+    (accepts pc dest ≡ true) × (target pc w ≡ dest)
+reachable pc dest w small lo hi aligned bits = (grind, rw bits omega)
+
+abbrev pub sign32 : ℕ → ℕ
+sign32 x = cond (ltb x (2 ^ 31)) x (x + 2 ^ 64 - 2 ^ 32)
+
+pub positive : (x : ℕ) → x < 2 ^ 31 → sign32 x ≡ x
+positive x ok = grind
+
+pub negative : (x : ℕ) → 2 ^ 31 ≤ x → x < 2 ^ 32 →
+    (sign32 x < 2 ^ 64) × (sign32 x % (2 ^ 32) ≡ x) × (sign32 x / (2 ^ 32) ≡ 4294967295)
+negative x hi fits = (grind, grind, grind)
+
+-- Raw little-endian bytes. The FP loads transfer bits without arithmetic.
+abbrev pub value : Bytes → ℕ → ℕ → ℕ
+value ram pc w =
+    let a = target pc w in
+    let op = w / 1073741824 in
+    cond (eqb op 0) (load 4 ram a)
+        (cond (eqb op 1) (load 8 ram a)
+             (cond (eqb (w / 67108864 % 2) 0) (sign32 (load 4 ram a)) (load 16 ram a)))
+
+pub kinds : (m : Bytes) (pc r k : ℕ) → r < 32 → k < 524288 →
+    let a = target pc (encode 0 0 r k) in
+    (value m pc (encode 0 0 r k) ≡ load 4 m a) ×
+    (value m pc (encode 0 1 r k) ≡ load 8 m a) ×
+    (value m pc (encode 0 2 r k) ≡ sign32 (load 4 m a)) ×
+    (value m pc (encode 1 0 r k) ≡ load 4 m a) ×
+    (value m pc (encode 1 1 r k) ≡ load 8 m a) ×
+    (value m pc (encode 1 2 r k) ≡ load 16 m a)
+kinds m pc r k reg bits =
+    let w = fields 0 0 r k omega omega reg bits in
+    let x = fields 0 1 r k omega omega reg bits in
+    let sw = fields 0 2 r k omega omega reg bits in
+    let s = fields 1 0 r k omega omega reg bits in
+    let d = fields 1 1 r k omega omega reg bits in
+    let q = fields 1 2 r k omega omega reg bits in
+    (rw w.1 refl, rw (x.1, x.6, w.6) refl, rw (sw.1, sw.2, sw.6, w.6) refl,
+     rw (s.1, s.6, w.6) refl, rw (d.1, d.6, w.6) refl, rw (q.1, q.2, q.6, w.6) refl)
+
+-- Separate GPR and SIMD banks. Rt=31 is ZR only in the integer bank.
+abbrev pub writes : ℕ → ℕ → ℕ → Bool
+writes w bank i =
+    eqb (w / 67108864 % 2) bank && eqb (w % 32) i && ltb i (31 + bank)
+
+abbrev pub step : Bytes → ℕ → ℕ → (ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ
+step m pc w regs bank i = cond (writes w bank i) (value m pc w) (regs bank i)
+
+pub hit : (m : Bytes) (pc w bank i : ℕ) (regs : ℕ → ℕ → ℕ) →
+    w / 67108864 % 2 ≡ bank → w % 32 ≡ i → i < 31 + bank →
+    step m pc w regs bank i ≡ value m pc w
+hit m pc w bank i regs group dest visible = grind
+
+pub otherBank : (m : Bytes) (pc w bank i : ℕ) (regs : ℕ → ℕ → ℕ) →
+    eqb (w / 67108864 % 2) bank ≡ false → step m pc w regs bank i ≡ regs bank i
+otherBank m pc w bank i regs different = grind
+
+pub otherRegister : (m : Bytes) (pc w bank i : ℕ) (regs : ℕ → ℕ → ℕ) →
+    eqb (w % 32) i ≡ false → step m pc w regs bank i ≡ regs bank i
+otherRegister m pc w bank i regs different = grind
+
+pub discard : (m : Bytes) (pc w bank i : ℕ) (regs : ℕ → ℕ → ℕ) →
+    w / 67108864 % 2 ≡ 0 → w % 32 ≡ 31 → step m pc w regs bank i ≡ regs bank i
+discard m pc w bank i regs integer zr = grind
+
+pub lane : (m : Bytes) (pc w : ℕ) (regs : ℕ → ℕ → ℕ) →
+    w / 67108864 % 2 ≡ 1 → w % 32 ≡ 31 → step m pc w regs 1 31 ≡ value m pc w
+lane m pc w regs simd last = hit m pc w 1 31 regs simd last omega
+
+-- All upper bits of a narrower destination vanish on a successful
+-- zero-extending load. The bound also discharges the LDRSW input range.
+pub width : (n : ℕ) (m : Bytes) (a : ℕ) → Valid m → load n m a < 256 ^ n
+unfolding load
+width zero m a valid = omega
+width (suc n) m a valid = omega (valid a, width n m (a + 1) valid, pow-suc 256 n)
