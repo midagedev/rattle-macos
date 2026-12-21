@@ -5,8 +5,9 @@
 The [MIR compiler](../M6-mir/) feeds the baseline ARM64 generator after
 whole-program optimization. The [native experiment](../M6-native/) adds
 instruction selection inside the compiler. A 48-iteration program exercised
-seven selected functions and two baseline functions, including division.
-The test checks direct calls, X6 returns and behavior against baseline.
+18 selected functions and three fallback leaves, including division.
+The test checks direct calls, signed X6 returns and behavior against
+baseline. It includes 87 checks against Rust.
 Both routes require an experimental build. The default guard still applies.
 
 ## Reproduce the target mismatch
@@ -120,8 +121,8 @@ On the December 21 experimental build the programs agreed on exit and both
 output streams. The selector reported zero replacements. Only two
 `arm64_encode` text symbols survived as separate definitions in the optimized
 object, `imm::bitmask` and `imm::materialize`. Neither has the two matching
-integer inputs and result required by this selector. This run exercises
-fallback. Use the seven-function fixture above to check actual selection.
+integer inputs and result required by that version of the selector. This run exercises
+fallback. Use the native fixture above to check actual selection.
 
 The linked text grew from 354,288 to 740,432 bytes in this program. Check
 the inlining policy and baseline emission of optimized MIR before considering

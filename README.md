@@ -87,8 +87,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     A [separate calling convention test](rattle/tools/arm64-port/M6-abi/)
     ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
     and 60 baseline fallback calls. The [experimental compiler](rattle/tools/arm64-port/M6-native/)
-    now selects seven functions in a 48-iteration test. Broader coverage
-    and build-mode checks remain open.
+    selected 18 functions in a test with 48 loop iterations and 87 Rust
+    comparisons. Broader coverage and build-mode checks remain open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
