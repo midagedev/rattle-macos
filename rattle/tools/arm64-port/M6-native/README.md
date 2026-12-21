@@ -1,17 +1,25 @@
 # Experimental ARM64 selection inside the compiler
 
-Use a completed [M6-mir](../M6-mir/) work directory built with the same
-bootstrap compiler and cache. Keep its archive, output objects and cached
-image. Choose a fresh destination on the same machine. The build reuses
-the selfbuild store, so give it exclusive use of the cache while building.
+From the repository root, choose a fresh work directory and the native
+bootstrap compiler. Use the same release cache as for other native builds.
 
 ```sh
 port=rattle/tools/arm64-port
-python3 "$port/M6-native/build.py" "$work" "$work-native" "$cache" "$STAGE1B"
-export RATTLE_BIN="$work-native/rattle"
+work=$(mktemp -d)
+bash rattle/tools/release/build-native.sh --work "$work" --compiler "$STAGE1B" \
+  --m6-native-arm64 --no-bundle
+export RATTLE_BIN="$work/dist/rattle-aarch64-macos"
+python3 -B "$port/M6-native/archive.py" "$work"
 python3 -B "$port/M6-native/check.py"
 python3 -B "$port/M6-mir/check.py"
 ```
+
+The flag implies [M6-mir](../M6-mir/) and stages two additional crate
+roots in the archive before source ID generation. The same graph drives
+the bootstrap hash and selfbuild. The archive check recomputes the
+source ID from the manifest and checks the generated constant, BUILDINFO
+and binary. Pass a second path to an earlier MIR-only work directory to
+compare codegen, compiler_source and rattle cache keys.
 
 Only the copied archive changes. In this compiler,
 `build --unproved --target aarch64-macos -O3 --whole-program --notes`
@@ -33,6 +41,4 @@ links each mode with Darwin shims and compares exit code and both streams.
 This experiment depends on the M6-mir command gates. It adds no proof,
 no separate compilation and no general register allocator. It assumes
 the internal calling convention, the graph loader's zeroed scratch
-invariant and compatible bootstrap, image and shim inputs. The archive
-inherits M6-mir's generated source ID. Keep the binary local and use a
-fresh program cache. It is unsuitable for distribution.
+invariant and compatible bootstrap, image and shim inputs.

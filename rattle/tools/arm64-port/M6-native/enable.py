@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Patch only a scratch copy of an M6-mir build."""
+# SPDX-License-Identifier: Apache-2.0
+"""Enable native O3 in a fresh native build archive after M6-mir."""
 from pathlib import Path
 import sys
 
@@ -10,6 +11,8 @@ manifest = work / "tree.crates"
 src = root / "compiler/backend/codegen/src"
 if (root / "../.git").exists() or root.resolve() != root or str(root) not in manifest.read_text():
     raise SystemExit("expected an isolated, repathed archive")
+if (root / "build/compiler/cli/source-hash/src/lib.rt").exists():
+    raise SystemExit("stage before generating compiler_source")
 if (src / "native.rt").exists():
     raise SystemExit("already enabled")
 
@@ -38,22 +41,39 @@ patch(src / "lib.rt", "mod callees;", [("mod code;", "mod native;\nmod adapter;\
 (src / "select.rt").write_bytes((here / "../M6-o3/select.rt").read_bytes())
 adapter = (here / "../M6-abi/adapter.rt").read_text()
 (src / "adapter.rt").write_text(adapter.replace(", wrong: bool", "").replace("if wrong { 1 } else { 0 }", "0"))
-rows = manifest.read_text().splitlines()
-for i, line in enumerate(rows):
-    if line.startswith("codegen "):
-        rows[i] += " to_mid mid mid_func ids machine arm64_encode o3_load o3_eval"
-for line in (here / "../M6-o3/crates").read_text().splitlines():
-    if line.startswith(("o3_load ", "o3_eval ")):
-        rows.append(line.replace("../../../", str(root) + "/"))
-# selfbuild expects dependencies before their consumers.
-entries = {row.split()[0]: row for row in rows}
-ordered = {}
-def visit(name):
-    if name in ordered:
-        return
-    for dep in entries[name].split()[2:]:
-        visit(dep)
-    ordered[name] = entries[name]
-for name in entries:
-    visit(name)
-manifest.write_text("\n".join(ordered.values()) + "\n")
+
+# Use the same graph for target edits, hash_compiler, both manifests and
+# selfbuild. The two helper modules can compile as standalone crate roots.
+backend = root / "compiler/backend"
+opt = "codegen/optimizing/"
+
+
+def deps(labels):
+    return "".join(f'        "//compiler/backend/{label}",\n' for label in labels)
+
+
+def helper(name, source, labels):
+    crate = backend / opt / name
+    (crate / "src").mkdir(parents=True)
+    (crate / "src/lib.rt").write_bytes((backend / opt / source).read_bytes())
+    (crate / "BUILD.bazel").write_text(
+        'load("//bazel:rules.bzl", "rattle_library")\n\n'
+        f'rattle_library(\n    name = "{name}",\n    proves_on_build = False,\n'
+        '    deps = [\n' + deps(labels) + '        "//library/std",\n    ],\n)\n'
+    )
+
+
+helper("o3_load", "passes/src/load.rt", [
+    opt + "ir/ids", opt + "ir/mid", opt + "ir/mid_func", opt + "ir/refusal",
+    "codegen/common/graph:o3_graph", "hooks",
+])
+helper("o3_eval", "passes/simplify/src/values/eval.rt", [
+    "x86/machine", opt + "ir/mid", opt + "support",
+])
+extra = deps([
+    opt + "lowering:to_mid", opt + "ir/mid", opt + "ir/mid_func", opt + "ir/ids",
+    "x86/machine", "arm64/encode:arm64_encode", opt + "o3_load", opt + "o3_eval",
+])
+patch(src.parent / "BUILD.bazel", "    deps = [", [
+    ('        "//library/std",', '        "//library/std",\n' + extra.rstrip()),
+])

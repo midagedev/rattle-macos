@@ -46,6 +46,7 @@
 #   --jobs N            compiler processes (default 4); --cargo-jobs N (default 4)
 #   --slot DIR          a lock folder held while compiler processes run (selfbuild's --slot; default none)
 #   --cargo-slot DIR    a lock folder held while Cargo runs (default none)
+#   --m6-native-arm64   opt in to native O3 integer leaves (implies --m6-mir-arm64)
 #   --m6-mir-arm64      opt in to unproved O3 MIR passes with baseline Mach-O emission
 #   --m6-arm64          experimental ARM64 scaled products (implies --quick-arm64)
 #   --quick-arm64       experimental ARM64 Quick with baseline fallback
@@ -57,7 +58,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 usage() { sed -n '5,/^# The caller/p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 repo= commit=HEAD work= compiler= cache=${RATTLE_RELEASE_CACHE:-$HOME/Library/Caches/rattle-release}
-antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0
+antt= seed_cargo= seed_commit= jobs=4 cargo_jobs=4 slot= cargo_slot= bundle=1 compact=0 quick_arm64=0 m6_arm64=0 m6_mir=0 m6_native=0
 while [ $# -gt 0 ]; do
   case $1 in
     --work) work=$2; shift 2 ;;
@@ -72,6 +73,7 @@ while [ $# -gt 0 ]; do
     --cargo-jobs) cargo_jobs=$2; shift 2 ;;
     --slot) slot=$2; shift 2 ;;
     --cargo-slot) cargo_slot=$2; shift 2 ;;
+    --m6-native-arm64) m6_native=1; m6_mir=1; shift ;;
     --m6-mir-arm64) m6_mir=1; shift ;;
     --m6-arm64) m6_arm64=1; quick_arm64=1; shift ;;
     --quick-arm64) quick_arm64=1; shift ;;
@@ -130,6 +132,11 @@ fi
 if [ "$m6_mir" = 1 ]; then
   say "experimental ARM64 whole-program MIR optimization"
   python3 "$R/tools/arm64-port/M6-mir/enable.py" "$work"
+fi
+if [ "$m6_native" = 1 ]; then
+  say "experimental native ARM64 O3 integer leaves"
+  python3 "$R/tools/arm64-port/M6-native/enable.py" "$work"
+  "$M42/gen-crates.sh" "$R" > "$work/tree.crates"
 fi
 if [ "$compact" = 1 ]; then
   say "experimental compact baseline with wide retry"
@@ -358,6 +365,7 @@ fi
   echo "quick_arm64 $quick_arm64"
   echo "m6_arm64 $m6_arm64"
   echo "m6_mir_arm64 $m6_mir"
+  echo "m6_native_arm64 $m6_native"
   echo "bootstrap_compiler_sha256 $csha"
   echo "antt_sha256 $(sha "$antt")"
   echo "image_key $image_key"
