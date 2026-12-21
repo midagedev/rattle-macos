@@ -184,6 +184,10 @@ def dispatch(raw, start, thunk, body, linked=None):
     type_units("capture_inputs", recipe + 28, 2)
     type_units("run_inputs", recipe + 70, 3)
     type_units("run_prefix", run, 16)
+    type_units("runner_program", run, 61)
+    if any(run <= a < run + 122 for a in text):
+        raise ValueError("unexpected relocation in worker program")
+    emit("run_ready", "ReachedReady runner_program", "λ root answers locals m. (refl, refl, refl, refl, refl)")
     output.append("""
 abbrev pub measured_layout : List ℕ
 measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc type_claim
@@ -626,23 +630,30 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
         from linked import linked_tables
         unit, unit_size = linked_tables(
             linked.read_bytes(), raw, sections, defined, starter, recipe, run, worker, table,
-            [(recipe, 84), (run, 112), (witness, 62), (capture, 40), (job, 70), (child, 40),
+            [(recipe, 84), (run, 122), (witness, 62), (capture, 40), (job, 70), (child, 40),
              (task, 54), (claim, 96), (arc, 34), (option, 40)], emit, exact)
         emit("linked_snapshot", f"""(m : Bytes) (fp root j t f slide : ℕ) →
             j < 2 ^ 64 → t < 2 ^ 64 → load 8 m ({unit} + slide - 8) ≡ {unit_size} →
             ColdSlots m fp root j t f ({unit} + slide) → table_view m fp ≡ measured_layout""",
              f"""λ m fp root j t f slide jf tf const filled.
             installed_view m fp root j t f ({unit} + slide) jf tf const filled ∙ sym layout_values""")
-        emit("linked_chain", f"""(cpu : CopyCPU) (root j t f slide : ℕ) → {frozen}
-            FrameInput fp size → TableDomain m fp size → j < 2 ^ 64 → t < 2 ^ 64 →
-            load 8 m ({unit} + slide - 8) ≡ {unit_size} → ColdSlots m fp root j t f ({unit} + slide) →
+        emit("linked_chain", f"""(cpu : CopyCPU) (root slide : ℕ) (initial : Bytes) (answers locals : Regs) → {frozen}
+            let done = execute_runner runner_program root answers locals initial in
+            FrameInput fp size → TableDomain m fp size → answers 16 < 2 ^ 64 → answers 8 < 2 ^ 64 →
+            load 8 m ({unit} + slide - 8) ≡ {unit_size} → InitialRunner initial root →
+            RootReads done.ram m root → load 8 m (fp - 8) ≡ root →
+            load 8 m (root + 24) ≡ {unit} + slide → LayoutReturns m done.requested →
             s + 48 < 2 ^ 64 → load 8 m (s + 32) < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
             (pair : {pair}) × (work : {work_result}) ×
             ((post : CopyCPU) → let call = free_input copy_image_words work.0 in
                 FreeReturns call post (work_sp fp) → FinalTableStable m post.ram fp →
                 FinalResult copy_image_words call post {final_pc} fp s (work_sp fp) (final_sp fp size)
                     {deallocator} m)""",
-             f"""λ cpu root j t f slide. {frozen} λ input domain jf tf const filled.
-            recipe_chain cpu input domain (linked_snapshot m fp root j t f slide jf tf const filled)""")
+             f"""λ cpu root slide initial answers locals. {frozen}
+            λ input domain jf tf const fresh seen ptr arg layouts.
+            let filled = from_runner runner_program initial m root fp ({unit} + slide)
+                answers locals run_ready fresh jf seen ptr arg layouts in
+            recipe_chain cpu input domain (linked_snapshot m fp root (answers 16) (answers 8)
+                (load 8 m (root + 32)) slide jf tf const filled)""")
     check_copy(words)
     return "".join(output)

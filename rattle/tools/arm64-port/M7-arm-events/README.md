@@ -1,14 +1,14 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 67
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 70
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 65
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 69
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-nine additional negative checks (141 total). This mode reads the two
+twelve additional negative checks (151 total). This mode reads the two
 Mach-O files without executing them.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
@@ -182,12 +182,39 @@ offset. `installed_slot` proves the result after one or more attempts,
 including a loss to another installer of the same value. The resulting
 snapshot supplies the entire copy chain.
 
-The per-slot histories are explicit premises. The proof does not yet
-derive those histories from a continuous execution of the recipe
-interpreter, establish memory ordering between different slots, or
-prove that each installer computes the same value. The opcode and branch
-checks cover selected blocks. The frame and CASAL projections assume
-their instruction semantics and valid aligned addresses.
+### Reaching the ready slot
+
+`run_ready` evaluates the 61 measured 16-bit units of the generic
+worker recipe. The bounded interpreter starts at the offset in unit 7.
+It implements the selected apply, method, layout and end operations.
+At each step it reads the low opcode nibble and advances by four units
+plus the high-bit item count. The linked checks cover the corresponding
+advance sequences, entry to the term interpreter, operand selection and
+branches to construct, fetch, put and layout.
+
+| Unit | Operation | Result |
+| ---: | --- | --- |
+| 8 | Construct Task | Temporary register 0 |
+| 16 | Construct Job | Root slot 2 |
+| 25, 32, 36, 43 | Three applications and one method | Root slots 3–6 |
+| 51 | Request four layouts | Task, closure, Job and unit |
+| 59 | Fetch temporary register 0 and publish | Root slot 1, the ready word |
+
+`runner_histories` derives both root slot histories from two initially
+empty words. The byte proof checks that the four intervening CASALs
+preserve the Job pointer and the empty ready word, and that the final
+publication preserves Job. `layout_requests` proves which pointers the
+layout operation receives. `from_runner` uses the seven descriptor
+word histories for those requests to supply the cold installation
+premises of `linked_chain`.
+
+This is a sequential projection of a cold, uncontended installation.
+The values returned by construct and method calls, the layout helper's
+writes and the visibility of the four root reads are still premises.
+The worker tests the ready word using an ordinary LDUR. The proof
+does not infer acquire semantics from that check. It does not establish
+cross-thread publication, the hot path, or continuous execution of every
+instruction inside the runtime helpers.
 
 ## Copying the job and closure
 

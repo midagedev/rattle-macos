@@ -2939,3 +2939,162 @@ dispatch_inputs m fp recipe root x2 x3 ret valid rfit tfit lfit =
         load_after 8 8 c (fp - 40) x3 (fp - 24) omega ∙
         load_after 8 8 b (fp - 32) x2 (fp - 24) omega ∙ roundtrip 8 a (fp - 24) root omega),
      roundtrip 8 d (fp - 8) ret omega)
+
+-- A bounded small interpreter for the selected function table. The
+-- oracle supplies only the return values of construct and run_step.
+pub record Runner : Type 0 where
+    pub cursor : ℕ
+    pub regs : Regs
+    pub ram : Bytes
+    pub requested : List ℕ
+    pub finished : Bool
+
+abbrev pub run_put : Runner → ℕ → ℕ → ℕ → Runner
+run_put state root dst val =
+    let i = dst / 4 in
+    cond (eqb (dst % 4) 2) (record state { regs = setreg state.regs i val })
+        (record state { ram = fill_once state.ram (slot_address root i) val })
+
+abbrev pub run_fetch : Runner → ℕ → ℕ → ℕ
+run_fetch state root src =
+    let i = src / 4 in
+    cond (eqb (src % 4) 2) (state.regs i)
+    (cond (eqb (src % 4) 1) (load 8 state.ram (slot_address root i))
+        (load 8 state.ram (root + 8 * (3 + i))))
+
+abbrev pub request_layouts : ℕ → List ℕ → ℕ → Runner → ℕ → List ℕ
+request_layouts zero units pos state root = []
+request_layouts (suc n) units pos state root =
+    run_fetch state root (word_at units pos) ∷ request_layouts n units (pos + 1) state root
+
+abbrev pub run_turns : ℕ → List ℕ → ℕ → Regs → Runner → Runner
+run_turns zero units root answers state = state
+run_turns (suc n) units root answers state =
+    let pc = state.cursor in
+    let op = word_at units pc % 16 in
+    let count = word_at units pc / 16 in
+    let arg = word_at units (pc + 1) in
+    let next = record state { cursor = pc + count + 4 } in
+    cond (eqb op 0)
+        (run_put (record state { finished = true }) root 5 (run_fetch state root arg))
+        (cond (eqb op 10)
+            (run_turns n units root answers (record next {
+                requested = request_layouts count units (pc + 4) state root }))
+            (cond (cond (eqb op 1) true (eqb op 7))
+                (run_turns n units root answers (run_put next root arg (answers pc)))
+                state))
+
+abbrev pub execute_runner : List ℕ → ℕ → Regs → Regs → Bytes → Runner
+execute_runner units root answers locals m =
+    run_turns 8 units root answers (record {
+        cursor = word_at units 7; regs = locals; ram = m; requested = []; finished = false })
+
+abbrev pub other_slots : Bytes → ℕ → Regs → Bytes
+other_slots m root answers =
+    let a = fill_once m (slot_address root 3) (answers 25) in
+    let b = fill_once a (slot_address root 4) (answers 32) in
+    let c = fill_once b (slot_address root 5) (answers 36) in
+    fill_once c (slot_address root 6) (answers 43)
+
+abbrev pub worker_slots : Bytes → ℕ → Regs → Bytes
+worker_slots m root answers =
+    let job_put = fill_once m (slot_address root 2) (answers 16) in
+    fill_once (other_slots job_put root answers) (slot_address root 1) (answers 8)
+
+abbrev pub ReachedReady : List ℕ → Type 0
+ReachedReady units = (root : ℕ) (answers locals : Regs) (m : Bytes) →
+    let end = execute_runner units root answers locals m in
+    let jobs = other_slots (fill_once m (slot_address root 2) (answers 16)) root answers in
+    (end.finished ≡ true) × (end.cursor ≡ 59) × (end.regs 0 ≡ answers 8)
+    × (end.ram ≡ worker_slots m root answers)
+    × (end.requested ≡ [ answers 8, load 8 jobs (root + 32),
+        load 8 jobs (root - 24), load 8 jobs (root + 24) ])
+
+pub after_fill : (m : Bytes) (a v b : ℕ) → a + 8 ≤ b →
+    load 8 (fill_once m a v) b ≡ load 8 m b
+after_fill m a v b safe =
+    elim (split_bool (eqb (load 8 m a) 0)) [
+        inl match_ok ↦ rw match_ok (load_after 8 8 m a v b safe)
+      | inr mismatch ↦ rw mismatch refl ]
+
+pub before_fill : (m : Bytes) (a v b : ℕ) → b + 8 ≤ a →
+    load 8 (fill_once m a v) b ≡ load 8 m b
+before_fill m a v b safe =
+    elim (split_bool (eqb (load 8 m a) 0)) [
+        inl match_ok ↦ rw match_ok (load_before 8 8 m a v b safe)
+      | inr mismatch ↦ rw mismatch refl ]
+
+pub past_other_slots : (m : Bytes) (root b : ℕ) (answers : Regs) →
+    56 ≤ root → root - 24 ≤ b →
+    load 8 (other_slots m root answers) b ≡ load 8 m b
+past_other_slots m root b answers valid ok =
+    let a = fill_once m (slot_address root 3) (answers 25) in
+    let c = fill_once a (slot_address root 4) (answers 32) in
+    let d = fill_once c (slot_address root 5) (answers 36) in
+    after_fill d (slot_address root 6) (answers 43) b omega ∙
+    after_fill c (slot_address root 5) (answers 36) b omega ∙
+    after_fill a (slot_address root 4) (answers 32) b omega ∙
+    after_fill m (slot_address root 3) (answers 25) b omega
+
+abbrev pub InitialRunner : Bytes → ℕ → Type 0
+InitialRunner m root = (56 ≤ root) × (load 8 m (root - 16) ≡ 0)
+    × (load 8 m (root - 24) ≡ 0)
+
+abbrev pub RootReads : Bytes → Bytes → ℕ → Type 0
+RootReads m ram root = (load 8 ram (root - 16) ≡ load 8 m (root - 16))
+    × (load 8 ram (root - 24) ≡ load 8 m (root - 24))
+    × (load 8 ram (root + 32) ≡ load 8 m (root + 32))
+    × (load 8 ram (root + 24) ≡ load 8 m (root + 24))
+
+pub runner_histories : (m ram : Bytes) (root : ℕ) (answers : Regs) →
+    InitialRunner m root → RootReads (worker_slots m root answers) ram root →
+    SlotSeen ram root 1 (answers 8) × SlotSeen ram root 2 (answers 16)
+runner_histories m ram root answers (valid, empty_t, empty_j) seen =
+    let first = fill_once m (root - 24) (answers 16) in
+    let more = other_slots first root answers in
+    let no_task = past_other_slots first root (root - 16) answers valid omega ∙
+        after_fill m (root - 24) (answers 16) (root - 16) omega ∙ empty_t in
+    let kept = before_fill more (root - 16) (answers 8) (root - 24) omega ∙
+        past_other_slots first root (root - 24) answers valid omega in
+    ((more, empty_slot no_task, seen.0), (m, empty_slot empty_j, seen.1 ∙ kept))
+
+abbrev pub LayoutReturns : Bytes → List ℕ → Type 0
+LayoutReturns ram requests =
+    let t = word_at requests 0 in
+    let f = word_at requests 1 in
+    let j = word_at requests 2 in
+    SlotSeen ram j 0 48 × SlotSeen ram t 0 32 × SlotSeen ram f 0 16
+    × SlotSeen ram j 5 0 × SlotSeen ram j 6 32
+    × SlotSeen ram t 5 0 × SlotSeen ram t 6 16
+
+pub layout_requests : (units : List ℕ) (m ram : Bytes) (root : ℕ) (answers locals : Regs) →
+    let end = execute_runner units root answers locals m in
+    ReachedReady units → InitialRunner m root → answers 16 < 2 ^ 64 →
+    RootReads end.ram ram root →
+    end.requested ≡ [ answers 8, load 8 ram (root + 32), answers 16, load 8 ram (root + 24) ]
+layout_requests units m ram root answers locals reached initial fit observed =
+    let path = reached root answers locals m in
+    let seen : RootReads (worker_slots m root answers) ram root = rw (sym path.3) observed in
+    let first = fill_once m (root - 24) (answers 16) in
+    let more = other_slots first root answers in
+    let valid = initial.0 in
+    let arg1 = seen.2 ∙ after_fill more (root - 16) (answers 8) (root + 32) omega in
+    let arg0 = seen.3 ∙ after_fill more (root - 16) (answers 8) (root + 24) omega in
+    let j = past_other_slots first root (root - 24) answers valid omega ∙
+        publish_slot m (root - 24) (answers 16) fit (inl initial.2) in
+    path.4 ∙ (rw (arg1, arg0, j) refl)
+
+pub from_runner : (units : List ℕ) (m ram : Bytes) (root fp unit_addr : ℕ) (answers locals : Regs) →
+    let end = execute_runner units root answers locals m in
+    ReachedReady units → InitialRunner m root → answers 16 < 2 ^ 64 →
+    RootReads end.ram ram root → load 8 ram (fp - 8) ≡ root →
+    load 8 ram (root + 24) ≡ unit_addr → LayoutReturns ram end.requested →
+    ColdSlots ram fp root (answers 16) (answers 8) (load 8 ram (root + 32)) unit_addr
+from_runner units m ram root fp unit_addr answers locals reached initial fit observed ptr arg0 results =
+    let path = reached root answers locals m in
+    let seen : RootReads (worker_slots m root answers) ram root = rw (sym path.3) observed in
+    let histories = runner_histories m ram root answers initial seen in
+    let requests = layout_requests units m ram root answers locals reached initial fit observed in
+    let given = rw requests at results in
+    (ptr, histories.0, histories.1, refl, arg0,
+        given.0, given.1, given.2, given.3, given.4, given.5, given.6)

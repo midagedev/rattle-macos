@@ -220,6 +220,10 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("root - 24) ≡ 0", "root - 32) ≡ 0", "runner_histories"),
+            ("answers 8, load 8 ram (root + 32)", "answers 8, load 8 ram (root + 24)",
+             "layout_requests"),
+            ("root - 24 ≤ b", "root - 32 ≤ b", "past_other_slots"),
             ("cond (eqb (load 8 m a) 0", "cond (eqb (load 8 m a) 1", "publish_slot"),
             ("SlotSeen ram j 6 32", "SlotSeen ram j 5 32", "installed_view"),
             ("next - 16) ≡ root", "next - 24) ≡ root", "dispatch_inputs"),
@@ -385,6 +389,13 @@ def main():
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 disp = re.search(r"Leads \d+ (\d+) ", line).group(1)
                 mutations.append((f" {disp} ", f" {int(disp) + 2} ", name))
+            program, = (line for line in source.splitlines() if line.startswith("runner_program = ["))
+            words = [int(w) for w in re.findall(r"\d+", program)]
+            for index, replacement in ((8, 49), (17, 13), (57, 13), (60, 6)):
+                changed = words.copy()
+                changed[index] = replacement
+                mutations.append((program, f"runner_program = [ {', '.join(map(str, changed))} ]",
+                                  "run_ready"))
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
@@ -396,6 +407,9 @@ def main():
                     ("loaded_entry", 0xF81F03A0, 0xF81F03A1),
                     ("nonplain_target", 0xC8F0FE20, 0xC8F0FC20),
                     ("linked_fill", 0xC8F0FE20, 0xC8F07E20),
+                    ("term_advance", 0xB1001021, 0xB1000C21),
+                    ("layout_items", 0x79400021, 0x79400421),
+                    ("ready_operand", 0xD2800031, 0xD2800051),
                     ("field_base", 0xB1001421, 0xB1001021),
                     ("size_source", 0xD2800001, 0xD2800021)):
                 mutations.append((str(old), str(new), name))
@@ -405,6 +419,8 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "run_ready": ["runner_program"],
+            "runner_histories": ["InitialRunner"],
             "publish_slot": ["fill_once"],
             "installed_view": ["ColdSlots"],
             "final_table_size": ["FinalTableStable"],
