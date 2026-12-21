@@ -32,7 +32,7 @@ float | word | Lane transfers | move_high insert_d extract_d |
 memory | helper | Address and opcode fields | scale access_bits nine index_bits ordered |
 memory | word | Scaled memory | load_store_scaled | pages
 memory | word | Signed displacement | load_store_unscaled | compose
-memory | word | Indexed and selected forms | load_store_post load_store_pre load_store_reg load_store_offset |
+memory | word | Indexed and selected forms | load_store_post load_store_pre load_store_reg load_store_offset | addressing
 memory | word | Literal loads | load_literal | literal
 memory | word | Pair memory | pair | compose
 memory | word | Acquire and release | load_acquire store_release | atomic
@@ -43,6 +43,6 @@ imm | helper | Logical bitmasks | ones low rotate bitmask bitmask_value | refine
 imm | helper | Immediate arithmetic | arith split_arith | offset
 imm | helper | Constant materialization | half wide_moves materialize | refinement
 imm | helper | Signed fields and branch offsets | fits_signed signed_field words branch26 branch19 branch14 adr adrp | branches addends pages
-imm | helper | Memory offsets | offset_form pair |
+imm | helper | Memory offsets | offset_form pair | addressing
 imm | helper | Floating point immediates | float8 float8_single |
 lib | helper | Fields, registers and conditions | field reg sf size_bits cond_bits invert shift_bits extend_bits ftype |

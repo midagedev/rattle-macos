@@ -144,6 +144,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
     Relate atomic operations and thread synchronization to the ARM64 memory model.
+    [Indexed loads and stores](rattle/tools/arm64-port/M7-addressing/) cover four addressing modes.
+    [Exclusive access](rattle/tools/arm64-port/M7-exclusive/) models one address and width.
     [Atomic increments](rattle/tools/arm64-port/M7-fetch-add/) and
     [acquire/release visibility](rattle/tools/arm64-port/M7-rmw-sync/) cover selected operations.
   - [ ] **M7.5 — Linking.** Prove that [relocations](rattle/tools/arm64-port/M7-relocations/README.md)
@@ -159,7 +161,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     covers shared symbols and thread cleanup dependencies.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. Extend the [arithmetic proofs](rattle/tools/arm64-port/M6-proof/README.md)
-    to the emitted instructions.
+    to the emitted instructions. [Assembler examples](rattle/tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
+    show how to find a candidate in Clang output and check the corresponding
+    [bit insertion](rattle/tools/arm64-port/M7-insert/) or [bit clear](rattle/tools/arm64-port/M7-bic/) rule in AnTT.
   - [ ] **M7.8 — End-to-end proof.** Compose these results from the exact MIR accepted
     by the verifier to the linked bytes and their execution. State the trusted assumptions
     and identify which backends the theorem covers.
