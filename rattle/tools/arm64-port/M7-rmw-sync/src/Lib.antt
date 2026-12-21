@@ -1,0 +1,218 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Atomic use publish, observe, bits, release, acquire, State, cas, old, byte, successful, failed
+from FetchAdd use atomic, ticket, observed, limit
+from DarwinMemory use Bytes, Valid, load
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, cond, true, false
+from std.Path use refl, ◌≡◌
+
+-- One coherence index per payload location. Zero is the initial version.
+abbrev pub View : Type 0
+View = ℕ → ℕ
+
+abbrev pub initial : View
+initial p = 0
+
+abbrev pub join : View → View → View
+join x y p = cond (leb (x p) (y p)) (y p) (x p)
+
+pub left : (x y : View) (p : ℕ) → x p ≤ join x y p
+left x y p = grind
+
+pub right : (x y : View) (p : ℕ) → y p ≤ join x y p
+right x y p = grind
+
+pub least : (x y : View) (p k : ℕ) → x p ≤ k → y p ≤ k → join x y p ≤ k
+least x y p h g = grind
+
+-- The history is per synchronization object. A read selects a particular
+-- modification, never just a value. The release stamp is its payload view.
+pub record Write : Type 0 where
+    pub index : ℕ
+    pub value : ℕ
+    pub stamp : View
+
+abbrev pub commit : Bool → Write → View → ℕ → Write
+commit rel prior local v = record {
+    index = suc prior.index; value = v; stamp = cond rel local initial
+}
+
+abbrev pub receive : Bool → View → Write → View
+receive acq local source = cond acq (join local source.stamp) local
+
+abbrev pub stlr : Write → View → ℕ → Write
+stlr = commit (eqb (release publish) 0x3227FF)
+
+abbrev pub ldar : View → Write → View
+ldar = receive (eqb (acquire observe) 0x3237FF)
+
+pub handoff : (prior : Write) (writer reader : View) (flag p : ℕ) →
+    let after = ldar reader (stlr prior writer flag) in
+    (writer p ≤ after p) × (reader p ≤ after p)
+handoff prior writer reader flag p = (right reader writer p, left reader writer p)
+
+-- AcqRel LDADDAL W6,W16,[X0] reads the immediately prior modification.
+-- A zero destination would suppress its acquire behavior.
+abbrev pub add_acquire : Bool
+add_acquire = cond (eqb (atomic % 32) 31) false (eqb (atomic / 8388608 % 2) 1)
+
+abbrev pub add_release : Bool
+add_release = eqb (atomic / 4194304 % 2) 1
+
+abbrev pub increment : Write → View → Write
+increment prior local =
+    let imported = receive add_acquire local prior in
+    commit add_release prior imported ((prior.value + 1) % limit)
+
+unfoldable pub chain : ℕ → Write → (ℕ → View) → Write
+chain zero seed actors = seed
+chain (suc n) seed actors = increment (chain n seed actors) (actors n)
+
+-- Every modification is distinct even if the old 32-bit values wrap.
+pub history : (n : ℕ) (seed : Write) (actors : ℕ → View) (p : ℕ) → seed.value < limit →
+    let out = chain n seed actors in
+    (out.index ≡ seed.index + n) × (out.value ≡ (seed.value + n) % limit)
+    × (seed.stamp p ≤ out.stamp p)
+unfolding chain
+history zero seed actors p fits = (omega, omega, omega)
+history (suc n) seed actors p fits =
+    let prev = history n seed actors p fits in
+    let carried = right (actors n) (chain n seed actors).stamp p in
+    (omega (prev.0), omega (prev.1), omega (prev.2, carried))
+
+pub correspondence : (n : ℕ) (seed : Write) (actors : ℕ → View) (m : Bytes) (a : ℕ) →
+    Valid m → seed.value ≡ load 4 m a → seed.value < limit →
+    (chain n seed actors).value ≡ ticket n m a
+correspondence n seed actors m a good same fits =
+    omega ((history n seed actors a fits).1, observed n m a good, same)
+
+-- Every earlier participant contributes. No version strictly greater than
+-- all the inputs can be introduced by the join itself.
+pub contributor : (n : ℕ) (seed : Write) (actors : ℕ → View) (p i : ℕ) →
+    i < n → actors i p ≤ (chain n seed actors).stamp p
+unfolding chain
+contributor zero seed actors p i h = omega
+contributor (suc n) seed actors p i h =
+    let prev = contributor n seed actors p i in
+    let newest = left (actors n) (chain n seed actors).stamp p in
+    let carried = right (actors n) (chain n seed actors).stamp p in
+    grind (prev, newest, carried)
+
+pub upper : (n : ℕ) (seed : Write) (actors : ℕ → View) (p k : ℕ) →
+    seed.stamp p ≤ k → ((i : ℕ) → i < n → actors i p ≤ k) →
+    (chain n seed actors).stamp p ≤ k
+unfolding chain
+upper zero seed actors p k first all = first
+upper (suc n) seed actors p k first all =
+    let prior = upper n seed actors p k first (λ i h. all i omega) in
+    least (actors n) (chain n seed actors).stamp p k (all n omega) prior
+
+-- A read of the counter picks this exact version. The next relaxed
+-- payload read must select a version at least as recent as its view.
+pub latest : (n : ℕ) (seed : Write) (actors : ℕ → View) (reader : View)
+    (p i sampled last : ℕ) → i < n →
+    let post = receive add_acquire reader (chain n seed actors) in
+    post p ≤ sampled → sampled ≤ last → actors i p ≡ last → sampled ≡ last
+latest n seed actors reader p i sampled last before visible cap current =
+    omega (contributor n seed actors p i before, right reader (chain n seed actors).stamp p)
+
+-- When a different thread overwrites the word without acquiring from
+-- the old modification, even a matching released value is insufficient.
+abbrev pub empty : Write
+empty = record { index = 0; value = 0; stamp = initial }
+
+abbrev pub marked : View
+marked p = 7
+
+pub same_flag :
+    let first = stlr empty marked 1 in
+    let later = stlr first initial 1 in
+    (first.value ≡ later.value) × (first.index < later.index)
+    × (ldar initial first 0 ≡ 7) × (ldar initial later 0 ≡ 0)
+same_flag = (refl, omega, refl, refl)
+
+-- CASALB acquires on both outcomes. Only a match publishes a modification.
+abbrev pub cas_read : View → Write → View
+cas_read = receive (eqb (bits / 4194304 % 2) 1)
+
+abbrev pub cas_write : State → View → Write → Write
+cas_write s local previous =
+    cond (eqb (byte (s.regs 16)) (old s))
+        (commit (eqb (bits / 32768 % 2) 1) previous (cas_read local previous) (byte (s.regs 3)))
+        previous
+
+pub cas_hit : (s : State) (local : View) (previous : Write) (p : ℕ) →
+    previous.value ≡ old s → byte (s.regs 16) ≡ old s →
+    let result = cas_write s local previous in
+    (result.index ≡ suc previous.index) × (result.value ≡ (cas s).mem (s.regs 0))
+    × (local p ≤ result.stamp p) × (previous.stamp p ≤ result.stamp p)
+cas_hit s local previous p source hit =
+    let match : eqb (byte (s.regs 16)) (old s) ≡ true = grind in
+    rw match (refl, grind (successful s hit), left local previous.stamp p, right local previous.stamp p)
+
+pub cas_miss : (s : State) (local : View) (previous : Write) (p : ℕ) →
+    previous.value ≡ old s → ¬ (byte (s.regs 16) ≡ old s) →
+    (cas_write s local previous ≡ previous)
+    × ((address : ℕ) → (cas s).mem address ≡ s.mem address)
+    × (previous.stamp p ≤ cas_read local previous p)
+    × (local p ≤ cas_read local previous p)
+cas_miss s local previous p source missed =
+    let mismatch : eqb (byte (s.regs 16)) (old s) ≡ false = grind in
+    (rw mismatch refl, failed s missed, right local previous.stamp p, left local previous.stamp p)
+
+-- Plain endpoints do not enforce the message transfer.
+pub weak_writer : ldar initial (commit false empty marked 1) 0 ≡ 0
+weak_writer = refl
+
+pub weak_reader : receive false initial (stlr empty marked 1) 0 ≡ 0
+weak_reader = refl
+
+-- A worker with the second ticket acquires the first worker's view, then
+-- forwards the combined information via a separate 64-bit release flag.
+pub relay : (n : ℕ) (seed : Write) (actors : ℕ → View) (worker reader : View)
+    (flag : Write) (p i : ℕ) → i < n →
+    let imported = receive add_acquire worker (chain n seed actors) in
+    let delivered = ldar reader (stlr flag imported 1) in
+    (actors i p ≤ delivered p) × (worker p ≤ delivered p)
+relay n seed actors worker reader flag p i earlier =
+    let previous = chain n seed actors in
+    let local = receive add_acquire worker previous in
+    let hop = handoff flag local reader 1 p in
+    (omega (hop.0, contributor n seed actors p i earlier, right worker previous.stamp p),
+     omega (hop.0, left worker previous.stamp p))
+
+-- The same payload reaches a failed CASALB reading the successful CASALB
+-- publication. No acquire is inferred from a matching value alone.
+pub via_cas : (writer reader : State) (source : Write) (outgoing incoming : View)
+    (p : ℕ) → source.value ≡ old writer → byte (writer.regs 16) ≡ old writer →
+    let publication = cas_write writer outgoing source in
+    publication.value ≡ old reader → ¬ (byte (reader.regs 16) ≡ old reader) →
+    (outgoing p ≤ cas_read incoming publication p)
+    × (cas_write reader incoming publication ≡ publication)
+via_cas writer reader source outgoing incoming p begin match read miss =
+    let win = cas_hit writer outgoing source p begin match in
+    let lost = cas_miss reader incoming (cas_write writer outgoing source) p read miss in
+    (omega (win.2, lost.2), lost.0)
+
+-- Variant used by the second native path. An AcqRel RMW imports the
+-- preceding writers' views, then passes them to a byte CAS consumer.
+pub relay_cas : (n : ℕ) (seed : Write) (actors : ℕ → View) (worker incoming : View)
+    (source : Write) (writer reader : State) (p i : ℕ) → i < n →
+    source.value ≡ old writer → byte (writer.regs 16) ≡ old writer →
+    let imported = receive add_acquire worker (chain n seed actors) in
+    let publication = cas_write writer imported source in
+    publication.value ≡ old reader → ¬ (byte (reader.regs 16) ≡ old reader) →
+    let delivered = cas_read incoming publication in
+    (actors i p ≤ delivered p) × (worker p ≤ delivered p)
+relay_cas n seed actors worker incoming source writer reader p i earlier begin match read miss =
+    let prev = chain n seed actors in
+    let local = receive add_acquire worker prev in
+    let passed = via_cas writer reader source local incoming p begin match read miss in
+    (omega (passed.0, contributor n seed actors p i earlier, right worker prev.stamp p),
+     omega (passed.0, left worker prev.stamp p))
+
+-- A strictly newer relaxed payload observation is legal if another
+-- writer advanced that location after publication.
+pub newer : (ldar initial (stlr empty marked 1) 0 < 8) × (8 ≤ 8)
+newer = (omega, omega)

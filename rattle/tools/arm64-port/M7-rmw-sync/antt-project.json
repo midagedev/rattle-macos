@@ -1,0 +1,12 @@
+{
+  "name": "RmwSync",
+  "mounts": {
+    "A64Atomic": "../M7-atomic",
+    "FetchAdd": "../M7-fetch-add",
+    "DarwinMemory": "../M7-memory",
+    "DarwinFrame": "../M7-frame-preservation",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}
