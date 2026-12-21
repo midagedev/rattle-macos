@@ -1,0 +1,59 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes
+from PlanCheck use check, checked, sound, row
+from StackSlots use Registers
+from SpillSet use Map, spill, restore
+from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use all_below, eqb, ltb
+from std.Bool use Bool, true, cond, ◌&&◌
+from std.Path use ◌≡◌
+
+-- Pinned STP/LDP pair at FP = incoming SP - 16. One X register
+-- has a shorter live range through an adjacent STUR/LDUR pair.
+abbrev pub local : ℕ → ℕ
+local sub = sub / 1024 % 4096
+
+abbrev pub distance : ℕ → ℕ
+distance st = 512 - (st / 4096 % 512)
+
+abbrev pub registers : ℕ → Map
+registers st i = cond (eqb i 0) 29 (cond (eqb i 1) 30 (st % 32))
+
+abbrev pub slots : ℕ → ℕ → Map
+slots sub st i =
+    let fp = local sub / 8 in
+    cond (eqb i 0) fp (cond (eqb i 1) (fp + 1) (fp - distance st / 8))
+
+abbrev pub blocks : ℕ → ℕ
+blocks sub = local sub / 16 + 1
+
+abbrev pub validate : ℕ → ℕ → ℕ → Bool
+validate sub st ld =
+    eqb sub (0xD10003A6 + 1024 * local sub) &&
+    eqb (local sub % 16) 0 &&
+    eqb st (0xF80003A0 + 4096 * (512 - distance st) + st % 32) &&
+    eqb ld (st + 0x00400000) &&
+    ltb (distance st) 257 && ltb (distance st) (local sub + 1) &&
+    eqb (distance st % 8) 0 &&
+    all_below 3 (row (blocks sub) (registers st) (slots sub st))
+
+pub accepts : (sp sub st ld : ℕ) → validate sub st ld ≡ true →
+    sp % 16 ≡ 0 → local sub + 16 ≤ sp → sp < 2 ^ 64 →
+    check sp (blocks sub) 3 (registers st) (slots sub st) ≡ true
+accepts sp sub st ld valid aligned room fits = grind
+
+pub actual_slot : (sp sub st ld : ℕ) → validate sub st ld ≡ true →
+    local sub + 16 ≤ sp →
+    sp - 16 * blocks sub + 8 * slots sub st 2 ≡ sp - 16 - distance st
+actual_slot sp sub st ld valid room = grind
+
+pub allocation : (sp sub st ld : ℕ) (valid : validate sub st ld ≡ true)
+    (aligned : sp % 16 ≡ 0) (room : local sub + 16 ≤ sp) (fits : sp < 2 ^ 64)
+    (initial current : Registers) (m : Bytes) →
+    initial (st % 32) < 256 ^ 8 →
+    let proof = accepts sp sub st ld valid aligned room fits in
+    let p = checked sp (blocks sub) 3 (registers st) (slots sub st) proof in
+    restore p current (spill p initial m 3) 3 (st % 32) ≡ initial (st % 32)
+allocation sp sub st ld valid aligned room fits initial current m bits =
+    sound sp (blocks sub) 3 (registers st) (slots sub st)
+        (accepts sp sub st ld valid aligned room fits) initial current m 2 omega bits
