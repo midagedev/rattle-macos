@@ -25,12 +25,11 @@ Only the copied archive changes. In this compiler,
 `build --unproved --target aarch64-macos -O3 --whole-program --notes`
 runs the M6-mir passes and builds baseline definitions first. Before the
 Mach-O link, the experimental path matches named functions by item ID
-against those definitions. Each candidate must have one or
+against those definitions. The integer selector accepts one or
 two u32, u64, i32 or i64 parameters. Each must match the return type,
 widen from i32 to i64 or use a pair of unsigned widths. A u64 input
 can feed a u32 return. As in Rattle, an exact cast requires a
-representable value. Truncation must be explicit. Other signatures
-use baseline. A successful lowering uses
+representable value. Truncation must be explicit. The integer path uses
 the compiler's MIR-to-Mid translation, graph loader and constant evaluator,
 the [selector](../M6-o3/) and the [X6 adapter](../M6-abi/). The adapter
 keeps the original declaration, frame, overflow guard and relocation.
@@ -84,6 +83,58 @@ encoder crate. The former has five arguments including a mutable output
 slice. The latter returns an option. The separate diagnostic run selected
 all five retained encoder functions among 140 functions. Its 420 BL
 sites count unique instruction locations.
+
+## One-register byte arrays
+
+`pack.rt` is a separate late optimization over the emitted baseline body.
+It recognizes conversions in either direction between u32 and [u8; 4],
+or u64 and [u8; 8]. The MIR signature must be monomorphic. No symbol
+names enter selection. Each input byte gets a distinct one-hot tag.
+The pass follows byte-aligned shifts, zero extensions, bitwise OR and
+frame-private loads and stores. A zero tag means a known zero, and an
+all-ones tag marks an unknown. Any unsupported instruction, out-of-frame
+access or unrecognized final byte order leaves the baseline body intact.
+The adapter validates the guard and the sole relocation before replacing
+the body. The new body transfers the result to X6, using REV for the
+opposite byte order.
+
+This relies on the little-endian Rattle ABI. X0 holds the argument.
+An array uses only its low bytes, so a four-byte array result ignores
+padding. A u32 result must have zero upper bits. X3, X17 and flags are
+caller-clobbered. The frame is private and a successful guard permits
+its accesses. The pass assumes the original backend and ABI are correct.
+
+```sh
+python3 -B "$port/M6-native/packing.py" "$RATTLE_BIN" --work "$work/packing"
+python3 -B "$port/M5-quick/compare-std.py" "$RATTLE_BIN" --native-o3
+# Use the directory printed by compare-std.py.
+python3 -B "$port/M6-native/byte_calls.py" "$comparison/native.o"
+```
+
+The first command compares generated Rattle byte conversions with rustc
+in native and baseline modes. It requires a duplicate-lane fallback and
+checks that replacing REV with NOP breaks the program. Omit `--work`
+for temporary output. To replay the input alongside the optimized code,
+supply a second compiler built with only `--m6-mir-arm64` as shown below.
+
+```sh
+python3 -B "$port/M6-native/packing.py" "$RATTLE_BIN" --candidate "$MIR_BIN" --work "$work/replay"
+python3 -B "$port/M7-pack/check.py" "$work/replay/native.o" "$work/replay/candidate.o"
+```
+
+The candidate uses the same generated source and whole-program O3 flags.
+Its report must confirm zero machine replacements. It comes from a separate
+compiler build, so the replay checks both objects and their matching guards.
+It assumes both compilers apply the same MIR transformations. The ordinary
+`--baseline` object skips those transformations.
+
+The assembler comparison uses the unmodified
+17-crate input. Its three core byte helpers are cold. Running the program
+alone can miss all three. The final command links each original object
+again with a separate entry point and checks the symbol offsets after
+linking. It calls all three helpers directly via X0/X6, including a
+nonzero padding test for the gather argument. This probes the actual
+machine code even on a host that takes the fast little-endian path.
 
 ## CLI mode checks
 

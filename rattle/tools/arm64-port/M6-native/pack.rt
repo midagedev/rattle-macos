@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: Apache-2.0
+// Late selection for one-register byte arrays. Validate the entire emitted
+// body. The shared adapter checks the frame prefix and overflow relocation.
+use arm64_encode::{branch, data, Size};
+use mir::{Function, IntTy, Term, Ty};
+
+fn width(function: &Function<'_>, ty: Ty) -> Option<usize> {
+    let Ty::Term(i) = ty else { return None; };
+    let mut terms = function.generics.terms.clone();
+    let n = match terms.nth(i as usize)? {
+        Term::FixedArray(Ty::Int(IntTy::U8), n) => n,
+        Term::FixedArray(Ty::Term(element), n) => {
+            let Term::Type(Ty::Int(IntTy::U8)) = function.generics.terms.clone().nth(element as usize)? else { return None; };
+            n
+        }
+        Term::Array(element, length) => {
+            let Term::Type(Ty::Int(IntTy::U8)) = function.generics.terms.clone().nth(element as usize)? else { return None; };
+            let Term::Const(n) = function.generics.terms.clone().nth(length as usize)? else { return None; };
+            n
+        }
+        _ => return None,
+    };
+    if !matches!(n, 4 | 8) { return None; }
+    Some(n as usize)
+}
+
+fn word(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i], b[i+1], b[i+2], b[i+3]])
+}
+
+// A byte's one-hot tag identifies its source lane. Zero means all bits
+// clear. All tags set means unknown. OR on tags models OR on expressions:
+// an OR of distinct inputs can never be mistaken for a single source.
+fn lanes(b: &[u8]) -> Option<u64> {
+    if b.len() < 44 || b.len() > 1024 || b.len() % 4 != 0 { return None; }
+    // baseline/src/function.rt appends Ud2, encoded as UDF #0 after RET.
+    if word(b, b.len() - 4) != branch::udf(0) { return None; }
+    let end = b.len() - 16;
+    if word(b, end) != 0x910003bf || word(b, end+4) != 0xa8c17bfd || word(b, end+8) != branch::ret() {
+        return None;
+    }
+    let frame = ((word(b, 8) >> 10) & 4095) as usize;
+    let mut stack = [255u8; 256];
+    let mut x = u64::MAX;
+    let mut other = u64::MAX;
+    let mut shift = 64u32;
+    let mut i = 28;
+    while i < end {
+        let w = word(b, i);
+        i += 4;
+        match w {
+            0xaa0003e6 => x = 0x8040201008040201, // mov x6, x0
+            0xd3407cc6 => x &= 0xffffffff,
+            0xd3401cc6 => x &= 0xff,
+            0x9ac324c6 if shift < 64 => x >>= shift,
+            0x9ac320c6 if shift < 64 => x <<= shift,
+            0xaa1100c6 => x |= other, // orr x6, x6, x17
+            0xea0600df => {} // tst x6, x6. No flag readers are admitted.
+            _ if w & 0xffc003ff == 0xd10003a6 => x = u64::MAX, // sub x6, fp, #imm
+            _ if w & 0xffe0001f == 0xd2800003 => {
+                shift = (w >> 5) & 65535;
+                if shift % 8 != 0 { return None; }
+            }
+            _ => {
+                // Only unscaled, non-writeback accesses into this frame.
+                let op = w & 0xffe00fff;
+                let size = match op {
+                    0x380003a6 | 0x384003a6 => 1usize,
+                    0xf80003a6 | 0xf84003a6 | 0xf84003b1 => 8usize,
+                    _ => return None,
+                };
+                let distance = 512 - ((w >> 12) & 511) as usize;
+                if distance > 256 || distance > frame || distance < size { return None; }
+                let offset = 256 - distance;
+                if op == 0x380003a6 || op == 0xf80003a6 {
+                    for j in 0..size { stack[offset+j] = ((x >> (j*8)) & 255) as u8; }
+                } else {
+                    let mut value = 0u64;
+                    for j in 0..size { value |= (stack[offset+j] as u64) << (j*8); }
+                    if op == 0xf84003b1 { other = value; } else { x = value; }
+                }
+            }
+        }
+    }
+    Some(x)
+}
+
+pub fn select(function: &Function<'_>, b: &[u8]) -> Option<Vec<u32>> {
+    if function.parameters.len() != 1 { return None; }
+    let input = function.parameters.clone().next()?;
+    let (array, integer, packing) = match (input, function.result) {
+        (Ty::Term(_), Ty::Int(t)) => (input, t, false),
+        (Ty::Int(t), Ty::Term(_)) => (function.result, t, true),
+        _ => return None,
+    };
+    let (size, same, reverse) = match (width(function, array)?, integer) {
+        (4, IntTy::U32) => (Size::W, 0x08040201u64, 0x01020408u64),
+        (8, IntTy::U64) => (Size::X, 0x8040201008040201u64, 0x0102040810204080u64),
+        _ => return None,
+    };
+    let mut result = lanes(b)?;
+    // Array padding in X6 is unspecified. Integer returns need canonical high bits.
+    if packing && integer == IntTy::U32 { result &= 0xffffffff; }
+    let mut words = Vec::new();
+    if result == reverse {
+        words.push(data::one_source(size, data::OneSource::Rev, 0, 0));
+    } else if result != same {
+        return None;
+    } else if integer == IntTy::U32 {
+        words.push(data::mov_reg(Size::W, 0, 0));
+    }
+    words.push(branch::ret());
+    Some(words)
+}

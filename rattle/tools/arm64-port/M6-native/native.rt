@@ -4,12 +4,15 @@ use object::{Definition, Contents, Symbol};
 use layout::{ItemMap, Layouts};
 use mir::{IntTy, Ty};
 
-// Only named, monomorphic leaves with one or two plain integer inputs.
-fn choose(named: &crate::Named<mir::PackedFunction>, f: &mut mid::Func,
+// Only named, monomorphic leaves with one or two inputs.
+fn choose(old: &object::Code, named: &crate::Named<mir::PackedFunction>, f: &mut mid::Func,
           signatures: &mut ids::Signatures, limits: limits::CompilationConfig) -> Result<(Vec<u32>, bool), &'static str> {
     let function = named.item().get();
     if function.generics.parameter_count != 0 { return Err("generic"); }
     if !matches!(function.parameters.len(), 1 | 2) { return Err("arity"); }
+    if let Some(words) = crate::pack::select(&function, old.bytes()) {
+        return Ok((words, false));
+    }
     if !matches!(function.result, Ty::Int(IntTy::U32 | IntTy::U64 | IntTy::I32 | IntTy::I64)) {
         return Err("result-type");
     }
@@ -57,7 +60,7 @@ pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::
                 if trace { eprintln!("native-arm64 data {}", name); }
                 continue;
             };
-            let (words, signed32) = match choose(named, funcs.first_mut().unwrap(),
+            let (words, signed32) = match choose(old, named, funcs.first_mut().unwrap(),
                                                 sigs.first_mut().unwrap(), limits) {
                 Ok(selected) => selected,
                 Err(reason) => {

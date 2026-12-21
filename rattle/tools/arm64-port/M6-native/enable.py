@@ -36,7 +36,8 @@ patch(root / "compiler/backend/build/src/generate.rt", "fn mac_object(", [
 patch(root / "compiler/cli/rattle/src/build/whole.rt", "experimental ARM64 O3 MIR:", [
     ('baseline emission, 0 optimized machine functions",\n            built.rewrites',
      'native selection, {} optimized machine functions",\n            built.rewrites, built.optimized')])
-patch(src / "lib.rt", "mod callees;", [("mod code;", "mod native;\nmod adapter;\nmod select;\nmod code;")])
+patch(src / "lib.rt", "mod callees;", [("mod code;", "mod native;\nmod pack;\nmod adapter;\nmod select;\nmod code;")])
+(src / "pack.rt").write_bytes((here / "pack.rt").read_bytes())
 (src / "native.rt").write_bytes((here / "native.rt").read_bytes())
 (src / "select.rt").write_bytes((here / "../M6-o3/select.rt").read_bytes())
 adapter = (here / "../M6-abi/adapter.rt").read_text()

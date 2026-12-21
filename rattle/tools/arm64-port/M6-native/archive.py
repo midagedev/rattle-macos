@@ -49,7 +49,7 @@ def verify(work, control=None):
         raise ValueError("compiler lacks staged source ID")
     # Model a stale source list without mutating the build archive.
     for name, modules in {"o3_load": ["lib"], "o3_eval": ["lib"],
-                          "codegen": ["adapter", "native", "select"]}.items():
+                          "codegen": ["adapter", "native", "pack", "select"]}.items():
         for module in modules:
             subset = [line for line in records[name] if not line.endswith(f"/src/{module}.rt\n")]
             if source_id({**records, name: subset}) == expected:
