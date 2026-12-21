@@ -46,6 +46,9 @@
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
 #   --o3, -O3              imply --prove; compile the verdict's exact MIR with the experimental LLVM
 #                          ARM64 backend at O3. Unsupported lowering fails instead of producing a stub.
+#   --unproved-o3          compile the Rattle crates' MIR with the same LLVM backend, without a proof, and link C
+#                          crates with it. No verdict covers the program, and LLVM isn't told of any proof's facts.
+#                          Only numbers and pointers may cross extern "C"; Rust crates are refused
 # Environment: RATTLE_BIN (default: `rattle` on PATH), RUSTC (default Homebrew's rustc), CARGO, CC, OBJCOPY,
 #   MACHO_EXEC (the writer's driver, for --self-link with a `rattle` that has no `link --executable`),
 #   RATTLE_STORE and RATTLE_LIB (above),
@@ -57,7 +60,7 @@ tree=$(cd "$here/../.." && pwd)
 LIBS=core,os,access,heap,global,alloc,std
 
 usage() { sed -n '5,/^#   RATTLE_PROVE\./p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
-crates= out= jobs=2 store= lib=${RATTLE_LIB:-} work= library=$tree/library slot=none self_link=0 check=0 prove=0 quick=0 o3=0 run_args= run_timeout=120
+crates= out= jobs=2 store= lib=${RATTLE_LIB:-} work= library=$tree/library slot=none self_link=0 check=0 prove=0 quick=0 o3=0 unproved_o3=0 run_args= run_timeout=120
 axioms=() link_options=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -77,6 +80,7 @@ while [ $# -gt 0 ]; do
     --quick) quick=1; shift ;;
     --prove) prove=1; shift ;;
     --o3 | -O3) prove=1; o3=1; shift ;;
+    --unproved-o3) unproved_o3=1; shift ;;
     -h | --help) usage ;;
     -*) echo "error: unknown option $1" >&2; usage ;;
     *) [ -z "$crates" ] || { echo "error: one CRATES file only" >&2; exit 2; }; crates=$1; shift ;;
@@ -178,6 +182,14 @@ if [ $check = 1 ] || [ "$n_rust" -gt 0 ] || grep -rlqs 'extern "Rust"' $(q 'prin
   RUSTC=${RUSTC:-$( [ -x /opt/homebrew/bin/rustc ] && echo /opt/homebrew/bin/rustc || command -v rustc)}
   [ -n "$RUSTC" ] || die "no rustc: brew install rust, or set RUSTC"
   say "$("$RUSTC" --version) ($("$RUSTC" -vV | grep '^LLVM'))"
+fi
+
+if [ "$unproved_o3" = 1 ]; then
+  [ "$prove" = 0 ] || die "--unproved-o3 cannot be combined with --prove or --o3"
+  [ "$n_rust" = 0 ] || die "--unproved-o3 cannot link Rust crates"
+  [ "$self_link" = 0 ] && [ ${#axioms[@]} = 0 ] && [ ${#link_options[@]} = 0 ] ||
+    die "--unproved-o3 does not support --self-link, --axiom or --link-option"
+  case $work in *[[:space:]]*) die "--unproved-o3 needs a --work folder without spaces" ;; esac
 fi
 
 # --- 0. --prove: the driver proves the Rattle crates, and OUT is built from what it proved --------------------
@@ -519,6 +531,36 @@ if [ "$n_c" -gt 0 ]; then
     c_objects+=("$o")
   done < <(q 'print("\n".join("%s\t%s\t%s" % (r["name"], f, " ".join(r["cflags"])) for r in p["c"] for f in r["files"]))')
   say "phase c $(since "$t") s (${#c_objects[@]} objects)"
+fi
+
+# --- --unproved-o3: every crate's MIR, then LLVM, which also links -------------------------------------------
+if [ "$unproved_o3" = 1 ]; then
+  [ -z "$rust_importers" ] || die "--unproved-o3 cannot link \`extern \"Rust\"\` blocks: $rust_importers"
+  t=$(now)
+  llvm_dir=$work/llvm
+  optimized=$llvm_dir/$(basename "$out")
+  mkdir -p "$llvm_dir" || die "cannot create $llvm_dir"
+  rm -f "$out" "$optimized" "$optimized.report.json"
+  mirs=()
+  while IFS=$'\t' read -r name root; do
+    opts=(); while IFS= read -r line; do opts+=("$line"); done < <(deps_options "$name")
+    "$RATTLE_BIN" mir --library-crates $LIBS --crate-name "$name" --target aarch64-macos ${opts[@]+"${opts[@]}"} \
+      --output "$llvm_dir/$name.mir" "$root" > "$llvm_dir/$name.mir.log" 2>&1 ||
+      { tail -20 "$llvm_dir/$name.mir.log" >&2; die "rattle mir $name failed"; }
+    mirs+=("$llvm_dir/$name.mir")
+  done < <(q 'print("\n".join("%s\t%s" % (r["name"], r["root"]) for r in p["rattle"]))')
+  say "phase mir $(since "$t") s"
+  t=$(now)
+  MIR2LL_FLAGS=--strict RT_CACHE="$llvm_dir/runtime" LINK_OBJECTS="${c_objects[*]-}" \
+    "$tree/tools/variant-b-llvm/build.sh" "$optimized" macos-arm64 O3 "${mirs[@]}" > "$work/llvm.log" 2>&1 ||
+    { tail -20 "$work/llvm.log" >&2; die "LLVM O3 could not compile the program; see $work/llvm.log"; }
+  cp "$optimized" "$out" && codesign -v "$out" 2> "$work/codesign.log" ||
+    { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
+  say "phase llvm O3 $(since "$t") s ($work/llvm.log)"
+  say "unproved: $out was compiled by experimental LLVM O3, and no verdict covers it; built in $(since "$t_all") s"
+  [ $check = 1 ] || exit 0
+  check_with_rustc
+  exit 0
 fi
 
 # --- the runtime's C half, once per content (P5.2 changes shim.c); under --prove, the driver's -----------
