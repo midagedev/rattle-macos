@@ -33,7 +33,11 @@ invalid body instructions, including out-of-range edges and a call.
 For a small independent check, run
 `RATTLE_BIN=/path/to/rattle python3 -B guards.py [native.o ...]`.
 It compiles only the adapter's two pure predicates with the baseline
-compiler and checks all 4096 immediate frame sizes. Optional inputs are existing zero-based Mach-O objects from
+compiler and checks all 4096 immediate frame sizes. Apple's assembler
+supplies the 288 LSL, LSR and ASR immediate cases. Zero-count LSL and
+LSR coincide in each width. For one register pair the test also sweeps
+all 32,768 combinations of width, signedness, N, immr and imms. Only
+the 286 distinct shift words, UXTB and SXTW may pass. Optional inputs are existing zero-based Mach-O objects from
 M6-native. The test replays the data instructions and frame-size words
 of recognized selected leaves. It never executes input objects. This
 probe complements the full adapter test and does not check control flow

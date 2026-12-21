@@ -42,6 +42,22 @@ def replay(path):
     return words, frames
 
 
+def assembled_shifts():
+    # Use Apple's assembler as an independent positive oracle for all
+    # 288 immediate shifts. LSL #0 and LSR #0 have identical encodings.
+    lines = [f"{op} {reg}3, {reg}4, #{count}"
+             for reg, width in (("w", 32), ("x", 64))
+             for op in ("lsl", "lsr", "asr") for count in range(width)]
+    with tempfile.TemporaryDirectory() as tmp:
+        obj = Path(tmp)/"shifts.o"
+        subprocess.run(["clang", "-arch", "arm64", "-x", "assembler", "-c", "-", "-o", obj],
+                       input="\n".join(lines) + "\n", text=True, check=True)
+        words = struct.unpack("<288I", section(obj.read_bytes()))
+    if len(set(words)) != 286:
+        raise ValueError("unexpected immediate shift aliases")
+    return set(words)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("object", type=Path, nargs="*")
@@ -59,6 +75,13 @@ def main():
     for r in range(18, 32):
         for w in (0xAA0003E0, 0xD2800000, 0x91000000, 0x93407C00, 0x5AC00800, 0x1A9F17E0):
             bad.add(w | r)
+    good.update(assembled_shifts())
+    good.update((0x53001C83, 0x93407C83))  # UXTB W3,W4 and SXTW X3,W4
+    # sf/N mismatch, illegal W counts, signed wrapping forms, unrelated
+    # bitfield extracts, SP/ZR encodings and protected destinations.
+    bad.update((0x53407C00, 0xD300FC00, 0x13407C00, 0x9300FC00,
+                0x53207C00, 0x531F8000, 0x13010000, 0x93410000,
+                0x53010800, 0xD3410800, 0xD340FFE0, 0xD340FFFD))
     frames = {0xD10003A6, 0xD13FC3A6}
     for path in args.object:
         words, prefix = replay(path)
@@ -72,6 +95,16 @@ def main():
         if frame_word(0xd10003a6 | (k << 10)) != (k % 16 == 0) { return 4; }
         k += 1;
     }""")
+    # Sweep every combination of sf, N, signedness, immr and imms.
+    # 286 unique shift aliases plus UXTB W and SXTW X are permitted.
+    tests.append("""    let mut field = 0u32;
+    let mut accepted = 0u32;
+    while field < 32768 {
+        let op = 0x13000083 | ((field & 8191) << 10) | ((field >> 13) << 30);
+        if data_word(op) { accepted += 1; }
+        field += 1;
+    }
+    if accepted != 288 { return 6; }""")
     tests += ["if frame_word(0xd14003a6) || frame_word(0xd10003bf) { return 5; }"]
     with tempfile.TemporaryDirectory() as tmp:
         rt = Path(tmp)/"probe.rt"
