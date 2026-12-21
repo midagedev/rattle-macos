@@ -111,7 +111,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   checks executable permissions and [reads back the final stack bytes](rattle/tools/arm64-port/M7-execution/#byte-view-of-the-linked-stack). The [linked callee](rattle/tools/arm64-port/M7-execution/#the-linked-function-in-isolation)
   has a separate proof for every input allowed by its contract.
   The [literal argument proof](rattle/tools/arm64-port/M7-execution/#changing-the-literal-argument)
-  varies one instruction while keeping the remaining 29 fetches fixed.
+  checks all 30 instruction fetches in separate signed builds for
+  arguments 0, 17 and 41. The verifier rejected 42 at the call site.
   All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the

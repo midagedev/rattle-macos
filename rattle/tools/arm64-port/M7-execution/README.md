@@ -83,8 +83,24 @@ callee's source contract can further restrict that range. The proof
 fetches six instructions from the linked image, supplies the seventh
 word from the literal, then fetches the remaining 23 instructions.
 `literal-linked` proves that specializing to 41 gives exactly the run
-with all 30 fetches from the original executable. This does not claim
-that other binaries were emitted, signed or accepted by the verifier.
+with all 30 fetches from the original executable.
+
+To check another argument, run the following from this directory with
+the [native path prerequisites](../M7-path/).
+
+```sh
+python3 -B ../M7-path/check.py --literal 17
+```
+
+This builds a separate signed program with `--prove`, replays all nine
+crates, and compares the interpreter and native exit code. The fixture
+matcher permits only the argument byte to change in the caller body.
+AnTT receives the unmodified verdict prefix and linked bytes. It checks
+all 30 fetches for the successful return, then rejects an adjacent fetch,
+a different MOVZ value and a different MIR argument. The original
+41 test still runs the additional trap and byte-level stack checks.
+The source contract permits 0 through 41. Each run covers one build
+with this layout, not arbitrary compilations of the same source.
 
 ## Execution
 

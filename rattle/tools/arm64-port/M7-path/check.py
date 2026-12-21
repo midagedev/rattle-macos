@@ -100,6 +100,16 @@ def check(work):
                         root/"tests/rattle-mac/prove-std.crates", "--prove", "-o", exe], check=True)
     if exe.read_bytes() != (proof/"p").read_bytes() or not (proof/"p.mir").stat().st_size:
         raise ValueError("missing verdict MIR or changed driver executable")
+    objects = replay(work)
+    obj = work/"linked.o"
+    subprocess.run([compiler, "link", "--unproved", "--crate-name", "app", "--target",
+                    "aarch64-macos", "--output", obj, *objects], check=True)
+    check_artifacts(work)
+
+
+def replay(work):
+    proof = work/"p.build/prove"
+    compiler = os.environ["RATTLE_BIN"]
     roots, objects = [], []
     for line in (proof/"objects.tsv").read_text().splitlines():
         if line.startswith("crate\t"):
@@ -113,10 +123,7 @@ def check(work):
             objects.append(Path(directory)/f"{name}.rto")
     end = work/"end"
     subprocess.run([compiler, "interpret", "--crate-name", "app", "--output", end, *roots], check=True)
-    obj = work/"linked.o"
-    subprocess.run([compiler, "link", "--unproved", "--crate-name", "app", "--target",
-                    "aarch64-macos", "--output", obj, *objects], check=True)
-    check_artifacts(work)
+    return objects
 
 
 def check_artifacts(work):
@@ -169,6 +176,30 @@ def check_execution(exe, end):
     print("Interpreter and signed executable returned 42. Checked three branch encodings plus the relocated calls.")
 
 
+def check_literal(work, n):
+    if not 0 <= n < 42:
+        raise ValueError("mylib::next requires n < 42")
+    shutil.copytree(here.parent/"M4.3/crates", work/"crates")
+    app = work/"crates/app/src/main.rt"
+    source = app.read_text()
+    if source.count("mylib::next(41)") != 1:
+        raise ValueError("unexpected fixture source")
+    app.write_text(source.replace("mylib::next(41)", f"mylib::next({n})"))
+    manifest = work/"test.crates"
+    manifest.write_text((root/"tests/rattle-mac/prove-std.crates").read_text().replace(
+        "../../tools/arm64-port/M4.3/crates/", "crates/"))
+    subprocess.run(["/opt/homebrew/bin/bash", root/"tools/rattle-mac/build.sh",
+                    manifest, "--prove", "-o", work/"p"], check=True)
+    replay(work)
+    subprocess.run([sys.executable, "-B", here.parent/"M7-execution/check.py",
+                    work, "--literal", str(n)], check=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp))
+        if len(sys.argv) == 1:
+            check(Path(tmp))
+        elif len(sys.argv) == 3 and sys.argv[1] == "--literal":
+            check_literal(Path(tmp), int(sys.argv[2]))
+        else:
+            raise SystemExit("usage: check.py [--literal N]")

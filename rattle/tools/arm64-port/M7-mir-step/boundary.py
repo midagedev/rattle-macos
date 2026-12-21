@@ -115,7 +115,7 @@ def read_crate(data, version, limits):
     return items
 
 
-def compare(items, crates):
+def compare(items, crates, literal=41):
     all_items = {}
     for crate, unit in crates.items():
         if all_items.keys() & unit.keys():
@@ -136,13 +136,19 @@ def compare(items, crates):
         if key not in crates[crate]:
             raise ValueError("missing fixture item")
         kind, label, body = items[key]
+        # Pin the original body except for the one u8 argument. The replay
+        # and the AnTT parser both consume the original, unmodified bytes.
+        if crate == "app":
+            if not 0 <= literal < 42 or body[47:48] != bytes([literal]):
+                raise ValueError("unexpected caller literal")
+            body = body[:47] + bytes([41]) + body[48:]
         record = label + struct.pack("<I", len(body)) + body
         if kind != "function" or name != label or sha256(record).hexdigest() != digest:
             raise ValueError("unexpected MIR fixture")
     print(f"Matched all {len(items)} verdict items against {len(all_items)} replay items")
 
 
-def verify(mir, verdict):
+def verify(mir, verdict, literal=41):
     limits, items = read_verdict(verdict.read_bytes())
     if limits != struct.pack("<I", 128):
         raise ValueError("unexpected fixture limits")
@@ -163,7 +169,7 @@ def verify(mir, verdict):
         crates[crate] = read_crate(path.read_bytes(), version, limits)
     if crates.keys() != CRATES:
         raise ValueError("incomplete crate inventory")
-    compare(items, crates)
+    compare(items, crates, literal)
     return items[item_id(b'app::main')][2], items[item_id(b'mylib::next')][2]
 
 

@@ -22,11 +22,13 @@ from checked_layout import execution_layout
 sys.path.insert(0, str(here.parent/"M7-fixups"))
 from fixup_facts import stream_source
 
-if len(sys.argv) != 2:
-    raise SystemExit("usage: check.py M7_PATH_DIRECTORY")
+family = len(sys.argv) == 4 and sys.argv[2] == "--literal"
+literal = int(sys.argv[3]) if family else 41
+if not family and len(sys.argv) != 2:
+    raise SystemExit("usage: check.py M7_PATH_DIRECTORY [--literal N]")
 work = Path(sys.argv[1])
 exe = work/"p"
-caller, callee = verify(work/"mylib.mir", work/"p.build/prove/p.mir")
+caller, callee = verify(work/"mylib.mir", work/"p.build/prove/p.mir", literal)
 text = section(exe.read_bytes())
 layout = subprocess.check_output(["otool", "-l", exe], text=True)
 base = int(re.search(r"sectname __text\s+segname __TEXT\s+addr (0x\w+)", layout)[1], 16)
@@ -51,6 +53,14 @@ for field, pc, size in [("child", 0x100004010, 68), ("parent", 0x100004070, 60),
 expected, trace = trace_words(exe)
 if not trace or len(expected) != 33:
     raise ValueError("expected all 33 words of the linked call")
+if family:
+    if exe.read_bytes() != (work/"p.build/prove/p").read_bytes():
+        raise ValueError("changed driver executable")
+    subprocess.run(["codesign", "--verify", exe], check=True)
+    if (work/"end").read_text() != f"returned {literal+1}\n" or subprocess.run(
+            [exe], timeout=20).returncode != literal + 1:
+        raise ValueError("unexpected interpreter or native result")
+    expected[0x10000408C] = 0xD2800000 + 32 * literal
 layout_src = execution_layout(exe.read_bytes(), expected)
 layout_src = "from MirStep.Entries use fixed-image, text-intact\nfrom std.Path use ap, ◌∙◌\n" + layout_src + "\n" + (here/"Fetch.antt").read_text()
 for i, pc in enumerate(sorted(expected)):
@@ -84,6 +94,9 @@ from A64Branches use holds
 payload = imports + (mir/"Payload.antt").read_text()
 core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
+if family:
+    from family import specialize
+    machine = specialize(here, literal)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -135,6 +148,14 @@ with tempfile.TemporaryDirectory() as temp:
             raise ValueError((missing, bad.stdout[-1200:]))
         print("Rejected", *mutants, flush=True)
         mutants.clear()
+
+    if family:
+        add_mutant("literal-linked", f"with-literal z k t {literal}",
+                   f"with-literal z k t {literal+1}")
+        add_mutant("verdict-literal", f"a b {literal} g m", f"a b {literal+1} g m")
+        check_mutants(machine)
+        print(f"Checked verdict and 30 mapped fetches for {literal} -> {literal+1}")
+        sys.exit(0)
 
     for theorem, before, after in [
         ("literal-entry", "take 6 child", "take 5 child"),
