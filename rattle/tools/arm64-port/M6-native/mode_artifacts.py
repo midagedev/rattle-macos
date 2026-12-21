@@ -221,7 +221,7 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
              '--native-object', shims[1], 'merged.rto')
         execute('merged-signed')
         step('object', 'app', 'blocked.rto', *O3, 'app.rtb', 'helper.rtb', 'helper.rtb',
-             reject='two items have the id')
+             reject='two crates are named `helper`')
         for extra in (['--no-fallback'], ['--profile', 'helper.rtg']):
             step('object', 'app', 'blocked.rto', *O3, *extra, 'app.rtb', 'helper.rtb',
                  reject='native -O3 is unavailable')
