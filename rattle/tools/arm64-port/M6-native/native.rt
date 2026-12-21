@@ -6,29 +6,32 @@ use mir::{IntTy, Ty};
 
 // Only named, monomorphic leaves with one or two plain integer inputs.
 fn choose(named: &crate::Named<mir::PackedFunction>, f: &mut mid::Func,
-          signatures: &mut ids::Signatures, limits: limits::CompilationConfig) -> Option<(Vec<u32>, bool)> {
+          signatures: &mut ids::Signatures, limits: limits::CompilationConfig) -> Result<(Vec<u32>, bool), &'static str> {
     let function = named.item().get();
-    if function.generics.parameter_count != 0 || !matches!(function.parameters.len(), 1 | 2)
-        || !matches!(function.result, Ty::Int(IntTy::U32 | IntTy::U64 | IntTy::I32 | IntTy::I64)) {
-        return None;
+    if function.generics.parameter_count != 0 { return Err("generic"); }
+    if !matches!(function.parameters.len(), 1 | 2) { return Err("arity"); }
+    if !matches!(function.result, Ty::Int(IntTy::U32 | IntTy::U64 | IntTy::I32 | IntTy::I64)) {
+        return Err("result-type");
     }
     for ty in function.parameters.clone() {
-        // Permit widening within a signedness family. A narrowed or
-        // reinterpreted signature still uses the complete baseline body.
+        // Exact integer casts require a representable result. Mid retains
+        // explicit masks and extensions where an operation truncates.
         if ty != function.result
             && !matches!((ty, function.result),
                 (Ty::Int(IntTy::I32), Ty::Int(IntTy::I64))
-                | (Ty::Int(IntTy::U32), Ty::Int(IntTy::U64))) {
-            return None;
+                | (Ty::Int(IntTy::U32), Ty::Int(IntTy::U64))
+                | (Ty::Int(IntTy::U64), Ty::Int(IntTy::U32))) {
+            return Err("parameter-type");
         }
     }
     let items = ItemMap::new(limits);
-    let layouts = Layouts::new(&function.generics, &mut &items).ok()?;
-    if !x64_backend::can_start(&function, &layouts) { return None; }
-    let lowered = to_mid::lower(named.id(), &function, &layouts, &x64_backend::Signatures::new()).ok()?;
-    if !lowered.wrapper.bytes().is_empty() || lowered.slots.has_steps() { return None; }
-    if !o3_load::load(&lowered.graph, f, signatures) { return None; }
-    Some((crate::select::function(f)?, function.result == Ty::Int(IntTy::I32)))
+    let layouts = Layouts::new(&function.generics, &mut &items).map_err(|_| "layout")?;
+    if !x64_backend::can_start(&function, &layouts) { return Err("shape"); }
+    let lowered = to_mid::lower(named.id(), &function, &layouts, &x64_backend::Signatures::new())
+        .map_err(|_| "lower")?;
+    if !lowered.wrapper.bytes().is_empty() || lowered.slots.has_steps() { return Err("wrapper"); }
+    if !o3_load::load(&lowered.graph, f, signatures) { return Err("load"); }
+    Ok((crate::select::function(f).ok_or("mid")?, function.result == Ty::Int(IntTy::I32)))
 }
 
 pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::CompilationConfig) -> usize {
@@ -40,15 +43,33 @@ pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::
     }
     let mut funcs: Vec<mid::Func> = unsafe { Vec::one_zeroed() };
     let mut sigs: Vec<ids::Signatures> = unsafe { Vec::one_zeroed() };
+    let trace = std::env::var("RATTLE_NATIVE_TRACE").map(|v| v.as_str() == "1").unwrap_or(false);
     let mut count = 0;
     for unit in crates {
         for named in unit.functions() {
-            let Some(i) = positions.get(&named.id().to_bits()) else { continue; };
+            let name = named.name().as_str();
+            let Some(i) = positions.get(&named.id().to_bits()) else {
+                if trace { eprintln!("native-arm64 missing {}", name); }
+                continue;
+            };
             let def = &defs[*i];
-            let Contents::Code(old) = def.contents() else { continue; };
-            let Some((words, signed32)) = choose(named, funcs.first_mut().unwrap(), sigs.first_mut().unwrap(), limits)
-                else { continue; };
-            let Some(code) = crate::adapter::internal_result(old, &words, signed32) else { continue; };
+            let Contents::Code(old) = def.contents() else {
+                if trace { eprintln!("native-arm64 data {}", name); }
+                continue;
+            };
+            let (words, signed32) = match choose(named, funcs.first_mut().unwrap(),
+                                                sigs.first_mut().unwrap(), limits) {
+                Ok(selected) => selected,
+                Err(reason) => {
+                    if trace { eprintln!("native-arm64 {} {}", reason, name); }
+                    continue;
+                }
+            };
+            let Some(code) = crate::adapter::internal_result(old, &words, signed32) else {
+                if trace { eprintln!("native-arm64 frame {}", name); }
+                continue;
+            };
+            if trace { eprintln!("native-arm64 selected {}", name); }
             defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
             count += 1;
         }

@@ -30,6 +30,7 @@ cases = [
     ("swap32", "x: i32", "i32", "x.swap_bytes()", True),
     ("swap64", "x: u64", "u64", "x.swap_bytes()", True),
     ("pop32", "x: u32", "u32", "x.count_ones()", False),
+    ("halfword", "x: u64, y: u32", "u32", "((x >> (y * 16)) & 0xffff) as u32", True),
     ("change_sign", "x: u32", "i64", "x as i64", False),
 ]
 
@@ -43,7 +44,7 @@ def generate(work):
         values = [f"{ty}::MIN", f"{ty}::MAX", f"0{ty}", f"1{ty}", f"57{ty}"]
         if ty.startswith("i"):
             values.extend([f"-1{ty}", f"-7{ty}"])
-        if name.startswith(("clz", "ctz", "swap", "pop")):
+        if name.startswith(("clz", "ctz", "swap", "pop", "halfword")):
             values.extend([f"0x12345678{ty}", f"0x40000000{ty}", f"0x100{ty}"])
             if ty == "u64":
                 values.extend(["0x8000000000000000u64", "0x8e3d5139f508ee48u64"])
@@ -54,6 +55,8 @@ def generate(work):
                 right = signature.split(",")[1].split()[-1]
                 if right != ty:
                     y = f"{right}::MAX" if i % 2 else f"{right}::MIN"
+                if name == "halfword":
+                    y = f"{i % 4}u32"
                 if name == "quotient" and i == 1:
                     y = "-3i64"
                 args.append(y)
