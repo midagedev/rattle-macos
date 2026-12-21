@@ -1,0 +1,39 @@
+# M6 · Calling selected ARM64 leaves from Rattle
+
+Run on Apple Silicon from this directory with the native compiler, AnTT
+and Xcode command line tools.
+
+    ANTT=/path/to/antt RATTLE_BIN=/path/to/rattle python3 -B check.py
+
+[caller.rt](caller.rt) is a regular Rattle program. It calls functions in
+a separate [source crate](source.rt) with runtime inputs. Rattle's internal
+[register map](../../../compiler/backend/arm64/assembler/src/encode.rt)
+passes these two scalar arguments in X0 and X1 and returns one word in X6.
+The Darwin C ABI returns it in X0.
+
+The harness first builds and runs the baseline program. It feeds the
+same source through `rattle mir` and the [M6-o3](../M6-o3/) lowering and
+selector. [main.rt](main.rt) reads the original crate object with Rattle's
+object library. It replaces only the code of three functions, retains
+their declarations, keeps thunks and other definitions, and leaves
+division on baseline. It checks the baseline frame and its one relocation
+to the overflow routine, keeps the guard and frame setup, and emits the
+selected register instructions followed by a transfer from X0 to X6,
+frame restoration and RET. It rejects internal branches in selected code.
+
+The checker relinks through `rattle link` and the same Darwin shims.
+The original caller and library objects are reused unchanged. A temporary
+directory holds the replacement object. The checker verifies signatures,
+decodes BL targets in the final executables, compares call sites, guards
+and fallback instructions, and checks the X6 result transfer. Each build
+runs 180 selected or corresponding baseline calls and 60 division calls
+against an independent integer reference. A negative build returns X1 in
+X6 for XOR. The checker requires the corresponding wrong output.
+
+This experiment operates on this fixed unproved crate with no static
+crossings, two equal-width u32 or u64 inputs and one same-width result.
+It trusts the local compiler, the pairing of the source with its baseline
+object, the ABI register map and the selector. It assumes representable
+intermediates for exact arithmetic. The test checks ordinary calls and
+the target of the overflow branch. It does not trigger stack overflow,
+prove preservation for arbitrary callers or enable O3 in the compiler.
