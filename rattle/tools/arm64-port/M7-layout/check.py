@@ -16,7 +16,7 @@ def trace_words(exe):
     # Match the instruction layout in M7-compose, independently of file offsets.
     symbols = subprocess.check_output(["nm", exe], text=True)
     if "mylib::next.thunk" not in symbols:
-        return {}
+        return {}, None
     model = (here.parent/"M7-compose/Trace.antt").read_text()
     fields = {k: int(v, 16) for k, v in re.findall(r"^([a-z-]+) = (0x[0-9A-F]+)$", model, re.M)}
     def words(text):
@@ -39,10 +39,10 @@ def trace_words(exe):
         expected.update((pc + 4*i, w) for i, w in enumerate(sequence))
     if len(expected) != 33:
         raise ValueError("overlapping trace")
-    return expected
+    return expected, fields
 
 
-def fetches(data, expected, idx, fields):
+def fetches(data, expected, idx, fields, trace):
     file, _, vm, span, off, addr, size = fields
     if not expected:
         expected = {addr: struct.unpack_from("<I", data, off)[0]}
@@ -61,10 +61,16 @@ def fetches(data, expected, idx, fields):
                      f"    rw at-pc (fetch-at image {args} {i} {word} mapped-{idx} omega refl slide fits)")
     print(f"Instruction fetch count: {len(expected)}", flush=True)
     image = "abbrev pub image : Bytes\nimage pos = " + "".join(entries) + "0" + ")"*len(entries)
+    if trace:
+        values = {"CALL": trace["call-pc"], "ENTRY": trace["entry"], "VM": vm,
+                  "SPAN": span, "FILE": file, "WORD": trace["bl"],
+                  "INDEX": sorted(expected).index(trace["call-pc"])}
+        lines.append(re.sub(r"@([A-Z]+)", lambda hit: str(values[hit[1]]),
+                            (here/"Call.antt.in").read_text()))
     return [image, *lines]
 
 
-def facts(data, expected):
+def facts(data, expected, trace):
     magic, cpu, _, kind, count, length = struct.unpack_from("<6I", data)
     if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 2) or 32 + length > len(data):
         raise ValueError("expected a thin arm64 executable")
@@ -104,7 +110,7 @@ def facts(data, expected):
         args = " ".join(map(str, fields))
         lines.append(f"pub mapped-{i} : Mapped {args}\nmapped-{i} = map-section {args} omega omega omega omega")
     idx, = text
-    lines.extend(fetches(data, expected, idx, backed[idx]))
+    lines.extend(fetches(data, expected, idx, backed[idx], trace))
     for tag, intervals in [
         ("vm", [(v, s) for v, s, _, _ in segments]),
         ("file", [(f, b) for _, _, f, b in segments]),
@@ -133,17 +139,29 @@ with tempfile.TemporaryDirectory() as tmp:
     config = json.loads((steps / "antt-project.json").read_text())
     config["name"] = "ImageLayout"
     config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
+    expected, trace = trace_words(exe)
+    imports = ""
+    extra = []
+    if trace:
+        config["mounts"]["A64Steps"] = str(steps)
+        imports = ("from A64Steps use State, at, execute, target26\n"
+                   "from std.Option use some\nfrom Prim.Native.Nat use ◌%◌\n")
+        extra = [
+            ("(s.pc + 4))", "(s.pc + 8))", "fetched-call"),
+            (f"at s ({trace['entry']} + slide)", f"at s ({trace['entry'] + 4} + slide)", "fetched-call"),
+        ]
     (folder/"antt-project.json").write_text(json.dumps(config))
     src = folder/"src"
     src.mkdir()
     path = src/"Lib.antt"
-    body = (here/"Lib.antt").read_text() + "\n" + facts(exe.read_bytes(), trace_words(exe)) + "\n"
+    body = imports + (here/"Lib.antt").read_text() + "\n" + facts(exe.read_bytes(), expected, trace) + "\n"
     path.write_text(body)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
     first = re.search(r"image pos = cond \(eqb pos [0-9]+\) ([0-9]+) ", body)
     corrupt = first[0][:first.start(1)-first.start()] + str(int(first[1]) ^ 1) + " "
     for old, new, claim in [
+        *extra,
         (first[0], corrupt, "fetch-0"),
         ("pc - (vm + slide)", "pc - vm", "fetch-at"),
         ("(pos - file)", "(pos - file) + 1", "map-section"),

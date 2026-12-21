@@ -44,3 +44,16 @@ The model assumes these file bytes are present unchanged after loading.
 Symbol lookup, extraction of the expected encodings and the sparse image
 construction are trusted. Bytes outside this projection are unspecified
 for proof purposes and default to zero in the generated model.
+
+## Fetched call execution
+
+For the unstripped trace, `fetched-call` connects the fetch at the
+caller's slid PC to [A64Steps.execute](../M7-steps/src/Lib.antt). The
+proof reads the BL from the modeled file bytes and decodes its signed
+displacement. The resulting PC is the slid `mylib::next.thunk` address,
+X30 equals the call PC plus four, and the projected payload is unchanged.
+The checker substitutes layout values in `Call.antt.in` before checking
+the theorem. Two mutations change the continuation and the destination.
+Both must fail in `fetched-call`. This single-step result assumes entry
+at the call site and the projected ARM64 instruction semantics. Execution
+of the callee is outside this theorem.

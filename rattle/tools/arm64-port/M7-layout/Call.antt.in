@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The generator substitutes the signed fixture's segment, PC and symbol values.
+pub fetched-call : {A : Type 0} (s : State A) (slide : ℕ) →
+    s.pc ≡ @CALL + slide → @VM + @SPAN + slide ≤ 2 ^ 64 →
+    execute s (little (loaded image @FILE @VM slide) s.pc)
+      ≡ some (at s (@ENTRY + slide) (s.pc + 4))
+fetched-call s slide base fits =
+    let read : little (loaded image @FILE @VM slide) s.pc ≡ @WORD =
+        rw base (fetch-@INDEX slide fits) in
+    let dst : target26 s.pc @WORD ≡ @ENTRY + slide = omega in
+    let lr : (s.pc + 4) % 2 ^ 64 ≡ s.pc + 4 = omega in
+    rw (read, dst, lr) refl
