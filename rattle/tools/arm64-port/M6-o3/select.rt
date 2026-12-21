@@ -103,7 +103,7 @@ fn select(op: BinOp, s: machine::Size, d: u32, n: u32, m: u32) -> Option<u32> {
 pub fn leaf(args: [Reg; 2], insts: &[Inst], result: Reg) -> Option<Vec<u32>> {
     let mut words = Vec::new();
     let mut homes = arguments(args)?;
-    emit(&mut words, &mut homes, insts, true)?;
+    emit(&mut words, &mut homes, insts, true, false)?;
     finish(&mut words, &homes, result)?;
     Some(words)
 }
@@ -116,7 +116,8 @@ fn arguments(args: [Reg; 2]) -> Option<[u32; 64]> {
     Some(homes)
 }
 
-fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool) -> Option<()> {
+fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool, coalesce: bool) -> Option<()> {
+    let mut shared = [false; 16];
     let mut next = 0u32;
     for i in 0..64 {
         if homes[i] < 16 { next += 1; }
@@ -156,6 +157,18 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
             _ => return None,
         };
         if dst.id >= 64 { return None; }
+        // A fresh virtual may share the source of an exact register copy.
+        // If either name is overwritten later, discard this entire attempt.
+        if coalesce {
+            if let Some(d) = home(dst, homes) {
+                if shared[d as usize] { return None; }
+            } else if let Inst::Move { src: Operand::Reg { reg }, .. } = row {
+                let n = home(reg, homes)?;
+                homes[dst.id as usize] = n;
+                shared[n as usize] = true;
+                continue;
+            }
+        }
         if home(dst, homes).is_none() {
             if next >= 16 { return None; }
             homes[dst.id as usize] = next;
@@ -295,7 +308,20 @@ fn walk(f: &mid::Func, mut label: ids::Label, reached: &mut [bool; 64],
         starts[i] = words.len() + 1;
         let first = block.insts.first as usize;
         let end = first + block.insts.len as usize;
-        emit(words, &mut homes, &f.insts[first..end], folds)?;
+        let insts = &f.insts[first..end];
+        // Keep stable register assignments across branches and loop headers.
+        if folds && f.nblocks == 1 && matches!(block.term, mid::Term::Return { .. }) {
+            let mut trial = Vec::new();
+            let mut aliases = homes;
+            if emit(&mut trial, &mut aliases, insts, folds, true).is_some() {
+                homes = aliases;
+                *words = trial;
+            } else {
+                emit(words, &mut homes, insts, folds, false)?;
+            }
+        } else {
+            emit(words, &mut homes, insts, folds, false)?;
+        }
         if words.len() > 65536 { return None; }
         match block.term {
             mid::Term::Jump { to } => label = to,
