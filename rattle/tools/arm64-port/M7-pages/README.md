@@ -1,0 +1,26 @@
+# M7.5 · Mach-O PAGE21 and PAGEOFF12
+
+Run `ANTT=/absolute/path/to/antt python3 -B check.py` on Apple Silicon
+with Xcode Command Line Tools and the [bootstrap mounts](../M7-branches/README.md).
+
+The checker assembles ADRP and unshifted 64-bit ADD targeting an external
+data symbol. It checks the two object relocations and placeholder words,
+asks the Apple linker to resolve the pair, then checks the linked words
+against the actual symbol addresses in AnTT. A native byte load through
+the resulting address must return 42.
+
+The theorem covers registers X0 through X30 with identical source and
+destination. It uses [split-imm](../M7-branches/src/Lib.antt) for ADRP
+and checks the immediate ADD opcode, shift and registers. For every signed
+21-bit page distance and common 4096-byte-aligned slide, the decoded pair
+computes the slid target. The equation moves the sign correction to the
+right to avoid truncated natural subtraction. Architectural pages here are
+4096 bytes even on a Mac with a 16384-byte system page. Concrete cases
+cover both signed page endpoints. Mutations use PC+4, change the register,
+drop bit 11 of the offset or allow a half-page slide.
+
+This is address arithmetic over natural numbers. Execution assumes mapped,
+representable addresses, correct symbol resolution, ordinary ADRP and ADD
+semantics, and no intervention between the instructions. General Mach-O
+parsing, the linker implementation, GOT indirection, relaxation and scaled
+load/store relocations remain open.
