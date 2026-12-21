@@ -10,14 +10,21 @@ for mode in direct proved; do
   /opt/homebrew/bin/bash ../../../tools/rattle-mac/build.sh app.crates -o "$work/$mode" "${args[@]}"
   mkdir "$work/$mode.run"
   (cd "$work/$mode.run"
-   RATTLE_SHIM_LOG=2 perl -e 'alarm 60; exec @ARGV' "$work/$mode" > "$work/$mode.out" 2> "$work/$mode.log")
+   status=0
+   RATTLE_SHIM_LOG=2 perl -e 'alarm 60; exec @ARGV' "$work/$mode" > "$work/$mode.out" 2> "$work/$mode.log" || status=$?
+   # process::exit(293) exposes the low byte of the requested code.
+   if [ "$status" -ne 37 ]; then
+     cat "$work/$mode.log" >&2
+     echo "$mode exited with $status, expected 37" >&2
+     exit 1
+   fi)
 done
 printf 'file ok\nprocess ok\nthread ok\nsocket ok\n' > "$work/expected"
 cmp "$work/expected" "$work/direct.out"
 cmp "$work/direct.out" "$work/proved.out"
 grep -q '^rattle-shim: write(0x1, ' "$work/proved.log"
 if grep -q '^rattle-shim: write(0x1, ' "$work/direct.log"; then exit 1; fi
-for call in openat unlinkat getpid pipe2 socket bind accept4; do
+for call in openat unlinkat getpid pipe2 socket bind accept4 connect; do
   grep -q "^rattle-shim: $call(" "$work/proved.log"
   if grep -q "^rattle-shim: $call(" "$work/direct.log"; then exit 1; fi
 done

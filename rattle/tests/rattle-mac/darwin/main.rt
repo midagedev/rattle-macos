@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use std::fs;
-use std::io::{ErrorKind, Read};
-use std::net::TcpListener;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::thread;
 
 #[unconfined]
@@ -23,6 +23,15 @@ fn main() -> u8 {
         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
         _ => return 7,
     }
+    // The last writer belongs to the worker. A leak would block the EOF read.
+    let (mut input, mut output) = std::io::pipe().unwrap();
+    let sender = thread::spawn(move || {
+        output.write_all(b"x").unwrap();
+        17u32
+    });
+    if sender.join() != 17 { return 8; }
+    input.read_exact(&mut byte).unwrap();
+    if byte != [120u8] || input.read(&mut byte).unwrap() != 0 { return 9; }
     println!("thread ok");
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     listener.set_nonblocking(true).unwrap();
@@ -30,6 +39,16 @@ fn main() -> u8 {
         Err(e) if e.kind() == ErrorKind::WouldBlock => {}
         _ => return 5,
     }
+    listener.set_nonblocking(false).unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    client.write_all(b"abc").unwrap();
+    let mut data = [0u8; 3];
+    server.read_exact(&mut data).unwrap();
+    if data != [97u8, 98, 99] { return 10; }
+    server.write_all(b"xyz").unwrap();
+    client.read_exact(&mut data).unwrap();
+    if data != [120u8, 121, 122] { return 11; }
     println!("socket ok");
-    0
+    std::process::exit(293)
 }
