@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+#![targets("aarch64-macos")]
+#![total(derives)]
+
+use driver::{Key, Session};
+use engine::Mode;
+use files::{Disk, Memory};
+use limits::{CompilationConfig, EffortConfig};
+use pool::Pool;
+
+#[unconfined]
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let [_, core, before, comment, after] = args.as_slice() else { panic!("expected core and three sources"); };
+    let pool = Pool::new(1);
+    let mut library = Session::new(Mode::OneShot, "core", CompilationConfig::default(),
+        EffortConfig::default(), Vec::new(), &[]);
+    assert!(library.load(&Disk, core.as_str(), &pool).is_ok());
+    let interface = library.interface(&pool).expect("core checked");
+    let layouts = library.codegen_interface(&pool).expect("core layouts");
+    let mut session = Session::new(Mode::Incremental, "sample", CompilationConfig::default(),
+        EffortConfig::default(), vec![interface], &[layouts]);
+    let mut files = Memory::new();
+    for path in [before, before, comment, after, before] {
+        files.insert("lib.rt", std::fs::read(path.as_str()).expect("fixture source"));
+        assert!(session.load(&files, "lib.rt", &pool).is_ok());
+        let edited = session.is_edited();
+        session.check(&pool).expect("fixture checked");
+        println!("revision {}", edited);
+        for key in session.executed() {
+            if let Key::Mir(batch) = *key {
+                print!("mir");
+                for function in session.mir(batch).expect("checked batch").functions() {
+                    print!(" {}", function.name().as_str());
+                }
+                println!();
+            }
+        }
+    }
+}
