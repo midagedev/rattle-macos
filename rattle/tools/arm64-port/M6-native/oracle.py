@@ -23,6 +23,13 @@ cases = [
     ("mixed_signed", "x: i32, y: i64", "i64", "(x as i64) ^ y", True),
     ("mixed_unsigned", "x: u32, y: u64", "u64", "y | (x as u64)", True),
     ("reverse", "x: i64", "i64", "-1 - x", True),
+    ("clz32", "x: u32", "u32", "x.leading_zeros()", True),
+    ("clz64", "x: u64", "u64", "x.leading_zeros() as u64", True),
+    ("ctz32", "x: u32", "u32", "x.trailing_zeros()", True),
+    ("ctz64", "x: u64", "u64", "x.trailing_zeros() as u64", True),
+    ("swap32", "x: i32", "i32", "x.swap_bytes()", True),
+    ("swap64", "x: u64", "u64", "x.swap_bytes()", True),
+    ("pop32", "x: u32", "u32", "x.count_ones()", False),
     ("change_sign", "x: u32", "i64", "x as i64", False),
 ]
 
@@ -36,6 +43,10 @@ def generate(work):
         values = [f"{ty}::MIN", f"{ty}::MAX", f"0{ty}", f"1{ty}", f"57{ty}"]
         if ty.startswith("i"):
             values.extend([f"-1{ty}", f"-7{ty}"])
+        if name.startswith(("clz", "ctz", "swap", "pop")):
+            values.extend([f"0x12345678{ty}", f"0x40000000{ty}", f"0x100{ty}"])
+            if ty == "u64":
+                values.extend(["0x8000000000000000u64", "0x8e3d5139f508ee48u64"])
         for i, x in enumerate(values):
             args = [x]
             if "," in signature:

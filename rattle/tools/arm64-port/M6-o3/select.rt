@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use arm64_encode::{Shift, Size};
-use arm64_encode::data::{self, Arith, Logic, TwoSource, Wide};
-use mid::{BinOp, Cond, Inst, Operand, Reg, Test};
+use arm64_encode::data::{self, Arith, Logic, OneSource, TwoSource, Wide};
+use mid::{BinOp, Cond, Inst, Operand, Reg, Test, UnOp};
 
 // A straight-line leaf may use X0..X15. Virtuals have distinct homes.
 fn home(reg: Reg, homes: &[u32]) -> Option<u32> {
@@ -90,7 +90,7 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 home(a, homes)?;
                 dst
             }
-            Inst::Un { op: mid::UnOp::Not, dst, src, .. }
+            Inst::Un { op: UnOp::Not | UnOp::LeadingZeros | UnOp::TrailingZeros | UnOp::SwapBytes, dst, src, .. }
             | Inst::Sext { from: machine::Width::W32, dst, src, .. }
             | Inst::AssumeIs { dst, src, bits: 1 }
             | Inst::AssumeFits { dst, src, w: machine::Width::W32 }
@@ -126,10 +126,21 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 constant(words, 16, bits);
                 words.push(select(op, s, d, 16, home(b, homes)?)?);
             }
-            Inst::Un { op: mid::UnOp::Not, s, src, .. } => {
+            Inst::Un { op, s, src, .. } => {
                 let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
-                words.push(data::logic_reg(size, Logic::Orr, true, d,
-                    arm64_encode::ZR, home(src, homes)?, Shift::Lsl, 0));
+                let n = home(src, homes)?;
+                match op {
+                    UnOp::Not => words.push(data::logic_reg(size, Logic::Orr, true, d,
+                        arm64_encode::ZR, n, Shift::Lsl, 0)),
+                    UnOp::LeadingZeros => words.push(data::one_source(size, OneSource::Clz, d, n)),
+                    UnOp::TrailingZeros => {
+                        // RBIT followed by CLZ also returns the lane width for zero.
+                        words.push(data::one_source(size, OneSource::Rbit, d, n));
+                        words.push(data::one_source(size, OneSource::Clz, d, d));
+                    }
+                    UnOp::SwapBytes => words.push(data::one_source(size, OneSource::Rev, d, n)),
+                    _ => return None,
+                }
             }
             Inst::Sext { from: machine::Width::W32, to, src, .. } => {
                 let n = home(src, homes)?;

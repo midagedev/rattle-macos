@@ -37,14 +37,16 @@ actual replacements. Both body generation passes cost time.
 
 The fixture exercises arithmetic, comparisons, nested branches and a
 back edge. A Rust oracle covers signed limits, bitwise NOT, arithmetic
-right shift and mixed register/literal forms. For i32 results the adapter
+right shift, byte swapping, zero counts and mixed register/literal forms.
+The zero-count cases include zero, the high bit and asymmetric words. For i32 results the adapter
 uses SXTW X6, W0 to preserve the internal sign-extended representation.
 The caller widens each i32 result to i64 before comparing it with rustc.
 Because this also extends the sign at the caller, a separate check
 removes the redundant extension after each call to `invert_signed` in a
 disposable object. The raw X6 result must still agree. Replacing the
 signed return with MOV W6, W0 must then fail specifically at i32::MAX.
-Division, a signedness change and three arguments exercise fallback. The test checks
+Division, a signedness change, three arguments and population count
+exercise fallback. The test checks
 the ARM64 object, the number of selected bodies and their X6 exits,
 links each mode with Darwin shims and compares exit code and both streams.
 
