@@ -1,0 +1,79 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, store, load, roundtrip
+from Forward use Regs, put, execute, replacement, forwarded, identity_write, stable
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub distance : ℕ → ℕ
+distance a = a / 32 % 65536 + 1
+
+-- MOVN X17, #imm16 (no shift) writes the complemented immediate.
+abbrev pub index : Regs → ℕ → Regs
+index r a = put r 17 (2 ^ 64 - 1 - (a / 32 % 65536))
+
+abbrev pub addr : Regs → ℕ
+addr r = (r 29 + r 17) % (2 ^ 64)
+
+pub address : (r : Regs) (a f : ℕ) →
+    256 < distance a → distance a % 8 ≡ 0 → distance a ≤ f →
+    f ≤ r 29 → r 29 < 2 ^ 64 → r 29 % 16 ≡ 0 →
+    let p = addr (index r a) in
+    (p ≡ r 29 - distance a) × (p % 8 ≡ 0) × (r 29 - f ≤ p) × (p + 8 ≤ r 29)
+address r a f far aligned inside valid fits fp = (omega, omega, omega, omega)
+
+pub twice : (r : Regs) (a : ℕ) → index (index r a) a ≡ index r a
+twice r a = identity_write (index r a) 17
+
+abbrev pub original : Bytes → Regs → ℕ → ℕ → ℕ → Bytes × Regs
+original m r a c d =
+    let first = index r a in
+    let saved = store 8 m (addr first) (first 6) in
+    let second = index first c in
+    (saved, put second (d % 32) (load 8 saved (addr second)))
+
+abbrev pub linked : Bytes → Regs → ℕ → ℕ → ℕ → Bytes × Regs
+linked m r p u v =
+    let first = index r p in
+    (store 8 m (addr first) (first 6), execute (execute first u) v)
+
+pub equivalent : (m : Bytes) (r : Regs) (a d : ℕ) → d % 32 < 18 → r 6 < 2 ^ 64 →
+    original m r a a d ≡ linked m r a 0xd503201f (replacement 6 (d % 32))
+equivalent m r a d dest fits =
+    let first = index r a in
+    let back = roundtrip 8 m (addr first) (first 6) omega in
+    rw (twice r a, back, forwarded first 6 (d % 32) omega dest) refl
+
+-- Bits 31:21, 20:16, 15:10 and 9:5 identify the X-register memory
+-- operation, X17, LSL #0 and X29 respectively.
+pub fields : (b d : ℕ) → b ≡ 0xf8316ba6 → d / 32 ≡ 0x7c38b5d →
+    (b / 2097152 ≡ 0x7c1) × (d / 2097152 ≡ 0x7c3)
+    × (b / 65536 % 32 ≡ 17) × (d / 65536 % 32 ≡ 17)
+    × (b / 1024 % 64 ≡ 26) × (d / 1024 % 64 ≡ 26)
+    × (b / 32 % 32 ≡ 29) × (d / 32 % 32 ≡ 29) × (b % 32 ≡ 6)
+fields b d str ldr = (omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+abbrev pub Site : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Site f a b c d p q u v =
+    (m : Bytes) (r : Regs) (sp n : ℕ) (fp : ℕ → ℕ) →
+    f + 16 ≤ sp → sp % 16 ≡ 0 → fp 0 ≡ sp - 16 →
+    ((i : ℕ) → i < n → fp (suc i) ≡ fp i) → r 29 ≡ fp n →
+    r 29 < 2 ^ 64 → r 6 < 2 ^ 64 →
+    let slot = addr (index r a) in
+    (r 29 - f ≤ slot) × (slot + 8 ≤ r 29) × (slot % 8 ≡ 0)
+    × (a / 2097152 ≡ 0x494) × (a % 32 ≡ 17) × (c ≡ a) × (p ≡ a)
+    × (d / 32 ≡ 0x7c38b5d) × (b ≡ 0xf8316ba6) × (q ≡ b)
+    × (u ≡ 0xd503201f) × (v ≡ replacement 6 (d % 32))
+    × (original m r a c d ≡ linked m r p u v)
+
+pub certify : (f a b c d p q u v : ℕ) →
+    f ≤ 4080 → f % 16 ≡ 0 → a / 2097152 ≡ 0x494 → a % 32 ≡ 17 →
+    256 < distance a → distance a % 8 ≡ 0 → distance a ≤ f →
+    b ≡ 0xf8316ba6 → c ≡ a → d / 32 ≡ 0x7c38b5d → d % 32 < 18 →
+    p ≡ a → q ≡ b → u ≡ 0xd503201f → v ≡ replacement 6 (d % 32) →
+    Site f a b c d p q u v
+certify f a b c d p q u v cap alignment movn scratch far step room str same ldr dest keep kept nop emit
+        m r sp n fp valid aligned entry trace current fits value =
+    let fixed = stable fp n trace in
+    let bounds = address r a f far step room omega fits omega in
+    (bounds.2, bounds.3, bounds.1, movn, scratch, same, keep, ldr, str, kept, nop, emit,
+        rw (same, keep, nop, emit) (equivalent m r a d dest value))
