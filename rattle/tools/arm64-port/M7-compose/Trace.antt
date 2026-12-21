@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 pub mod Increment
 pub mod Flags
+pub mod Payload
+from Composed.Payload use argument, increment, evaluate, decoded-add, main-bytes, next-bytes
 from Composed.Flags use ge, guard, compare
 from RelocCompose use patch-executes
 from RelocCompose.Slide use Linked
@@ -16,7 +18,7 @@ from std.Bool use cond, true, false
 from native.Bool use eqb, leb
 from RattleMiniA64.A64.Encoding use encode, pair_bits
 from RattleMiniA64.A64.Instructions use MovWide, Movz, X0, B, Brk, Pair, Pair64, PreIndexed, PostIndexed, X29, X30, SP, X6, X27, mov, cmp, AddSubImm, Size64, Sub, Ge, BCond, Ret
-from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from std.Path use ap, sym, refl, ◌∙◌, ◌≡◌
 
 -- The payload denotes X0 before the body and X6 after it.
 abbrev pub call-pc : ℕ
@@ -256,3 +258,21 @@ nested s slide base fit aligned low room =
     let lr : (finish t).lr ≡ s.lr = grind (p.5, b) in
     (t, compare _ _ omega omega ∙ (grind), p.1, omega p.2,
      rw lr refl, omega p.5, grind (p.5, a), grind p.6)
+
+-- Decode both packed functions, then compare their strict MIR result to
+-- the restored value of the same witness that returns from app::main.
+pub verified-return : (s : State Frame) (slide : ℕ) → s.pc + 32 ≡ call-pc + slide →
+    s.pc + 56 < 2 ^ 64 → s.rest.sp % 16 ≡ 0 → s.rest.sp < 2 ^ 63 →
+    s.rest.limit + 208 ≤ s.rest.sp →
+    (t : State Frame) × (ge (s.rest.sp - 16 - 80) s.rest.limit ≡ true)
+    × (trace (prepare (setup s)) ≡ some t)
+    × ((finish t).pc ≡ s.pc + 56)
+    × (resume (finish t) ret ≡ some (at (finish t) s.lr s.lr))
+    × ((finish t).rest.sp ≡ s.rest.sp) × ((finish t).rest.fp ≡ s.rest.fp)
+    × (evaluate (argument main-bytes) (increment next-bytes)
+        ≡ some (int u8 (pos (finish t).rest.value)))
+verified-return s slide base fit aligned low room =
+    let p = nested s slide base fit aligned low room in
+    let semantics = decoded-add main-bytes next-bytes 41 1 adds refl refl omega encoding in
+    (p.0, p.1, p.2, p.3, p.4, p.5, p.6,
+        semantics ∙ ap (λ n. some (int u8 (pos n))) (sym p.7))

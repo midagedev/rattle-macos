@@ -12,9 +12,9 @@ import subprocess
 import tempfile
 
 here = Path(__file__).resolve().parent
-if len(sys.argv) > 2:
-    raise SystemExit("usage: check.py [executable]")
-if len(sys.argv) == 2:
+if len(sys.argv) > 3:
+    raise SystemExit("usage: check.py [executable [verdict.mir]]")
+if len(sys.argv) >= 2:
     sys.path.insert(0, str(here.parent / "M7-writes"))
     from measure import section
 
@@ -59,6 +59,47 @@ if len(sys.argv) == 2:
         raise ValueError("native app::main frame or continuation changed")
     print("Matched 15 caller and 17 callee instructions and the overflow trap", flush=True)
 
+mir = here.parent / "M7-mir-step"
+sys.path.insert(0, str(mir))
+if len(sys.argv) == 3:
+    from boundary import item_id, read_verdict
+
+    limits, items = read_verdict(Path(sys.argv[2]).read_bytes())
+    if limits != struct.pack("<I", 128):
+        raise ValueError("unexpected verdict limits")
+
+    def function(name):
+        record = items.get(item_id(name))
+        if not record or record[:2] != ("function", name):
+            raise ValueError(f"missing verdict function {name!r}")
+        return record[2]
+
+    main_body = function(b"app::main")
+    next_body = function(b"mylib::next")
+    print("Composing both packed functions from the verdict", flush=True)
+else:
+    from test_boundary import APP, LIB
+    main_body, next_body = APP[22:], LIB[24:]
+
+# Reuse the M7-mir-step recognizer with the existing Increment sibling.
+payload = (mir / "Payload.antt").read_text()
+payload = payload.replace("pub mod Increment\n", "").replace("MirStep.Increment", "Composed.Increment")
+# In this project the final instantiation lives in Trace, so these names
+# are imported by the parent module.
+payload = payload.replace("byte-overflow, encoding, result", "byte-overflow, result")
+payload = payload.replace("from std.Path use refl, ◌≡◌", "from std.Path use ◌≡◌")
+
+
+def payload_source(main, library):
+    return payload + f"""
+abbrev pub main-bytes : List ℕ
+main-bytes = [ {", ".join(map(str, main))} ]
+
+abbrev pub next-bytes : List ℕ
+next-bytes = [ {", ".join(map(str, library))} ]
+"""
+
+
 steps = here.parent / "M7-steps"
 config = json.loads((steps / "antt-project.json").read_text())
 config["name"] = "RelocCompose"
@@ -83,10 +124,22 @@ with tempfile.TemporaryDirectory() as tmp:
     src.mkdir()
     shutil.copyfile(here.parent / "M7-mir-step/Lib.antt", src / "Increment.antt")
     shutil.copyfile(here.parent / "M7-flags/src/Lib.antt", src / "Flags.antt")
+    packed = src / "Payload.antt"
+    packed.write_text(payload_source(main_body, next_body))
     path = src / "Lib.antt"
     path.write_text(body)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
+    # Keep all native words unchanged and substitute one MIR byte.
+    for label, index, offset in [("caller argument", 0, 47), ("callee mode", 1, 37)]:
+        bodies = [bytearray(main_body), bytearray(next_body)]
+        bodies[index][offset] ^= 1
+        packed.write_text(payload_source(*bodies))
+        bad = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if bad.returncode != 1 or "in `verified-return`" not in bad.stdout:
+            raise ValueError(f"expected rejection of {label}: {bad.stdout[:500]}")
+        print(f"Rejected mutation: {label}", flush=True)
+    packed.write_text(payload_source(main_body, next_body))
     for label, old, new, theorem in [
         ("reload caller LR from FP", "lr = outer (fp + 8)", "lr = outer fp", "nested"),
         ("decode MOVZ with wrong shift", "literal / 32", "literal / 64", "caller"),
@@ -104,7 +157,7 @@ with tempfile.TemporaryDirectory() as tmp:
             raise ValueError(f"expected rejection of {label}: {bad.stdout[:500]}")
         print(f"Rejected mutation: {label}", flush=True)
 
-if len(sys.argv) == 2:
+if len(sys.argv) >= 2:
     # Run only the matched words. Preserve the PC-relative distance to BRK.
     distance = fields["handler"] - fields["entry"]
     if not 4 * len(observed) <= distance <= 4096 or distance % 4:

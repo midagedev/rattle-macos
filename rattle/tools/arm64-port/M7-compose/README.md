@@ -2,7 +2,9 @@
 
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` with the generated
 [mounts](../M7-branches/README.md). Optionally pass the unstripped native
-executable from [M7-path](../M7-path/) as the sole argument. The checker
+executable from [M7-path](../M7-path/) and optionally the verdict MIR as
+a second argument, for example `python3 -B check.py "$work/p" "$work/p.build/prove/p.mir"`.
+Without the verdict the checker uses recorded MIR bodies. The checker
 reads its Mach-O symbols and text without running it. The reference trace
 came from the baseline build of `tests/rattle-mac/prove-std.crates`.
 
@@ -19,8 +21,17 @@ The checker assembles temporary AnTT projects from the existing
 [slide](../M7-path/slide.antt), [relocation](../M7-reloc-compose/Lib.antt),
 [increment](../M7-mir-step/Lib.antt) and [control](../M7-steps/src/Lib.antt)
 proofs. It checks them with one thread and no cache. The trace project
-admits 62 declarations, including 12 from the increment module and 15 from
+admits 74 declarations, including 11 from the packed MIR module, 12 from the increment module and 15 from
 [the comparison model](../M7-flags/).
+
+`verified-return` combines `nested` with the [packed MIR decoder](../M7-mir-step/Payload.antt).
+The checker extracts the packed caller and callee by ItemId and name from
+the supplied verdict. In AnTT the caller must decode to the call with 41
+and the callee to strict byte addition by 1. The theorem equates the decoded
+MIR result with the restored return value for the same state that returns
+to the original LR with SP and FP preserved. Altering the argument or the
+callee mode must invalidate this theorem even when the native words stay
+unchanged. M7-path additionally checks the replay against the entire verdict.
 
 `internal` obtains a control step from the observed backward BL word via
 the BR26 patch formula. This internal branch is already resolved in the

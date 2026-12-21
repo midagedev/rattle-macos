@@ -149,8 +149,9 @@ def check_artifacts(work):
                     "--artifacts", work/"mylib.mir", proof/"p.mir", obj, exe], check=True)
     subprocess.run([sys.executable, "-B", here.parent/"M7-allocation/check.py",
                     obj, exe], check=True)
-    for suite in ("M7-layout", "M7-compose"):
-        subprocess.run([sys.executable, "-B", here.parent/suite/"check.py", exe], check=True)
+    subprocess.run([sys.executable, "-B", here.parent/"M7-layout/check.py", exe], check=True)
+    subprocess.run([sys.executable, "-B", here.parent/"M7-compose/check.py",
+                    exe, proof/"p.mir"], check=True)
     check_execution(exe, end)
 
 
