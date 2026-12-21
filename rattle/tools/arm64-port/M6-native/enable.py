@@ -84,3 +84,8 @@ patch(src.parent / "BUILD.bazel", "    deps = [", [
 
 runpy.run_path(str(here / "../M6-bool/enable.py"))["enable"](backend)
 runpy.run_path(str(here / "enable-exe.py"))["stage"](work)
+runpy.run_path(str(here / "enable-object.py"))["stage"](work)
+# Local rewrites may still apply after whole-function selection declines.
+patch(root / "compiler/cli/rattle/src/notes.rt", "pub fn of_build(", [
+    ("O3 declined {} of {} functions, which aren't optimized",
+     "O3 declined {} of {} functions for whole-function selection")])
