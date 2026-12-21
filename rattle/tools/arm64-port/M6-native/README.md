@@ -131,7 +131,12 @@ Native O3 now emits one instruction instead of three for supported
 [Boolean results](../M7-bool/). The standalone selector
 passed 27,200 comparisons per linker, including [logical masks](../M7-logic-imm/).
 [Native mask tests](../M6-logic/) check 12 shorter
-functions and 12 unchanged fallbacks. Broader native coverage remains open.
+functions and 12 unchanged fallbacks. The [constant tests](../M6-constants/)
+compare MOVN, shifted MOVZ and logical immediates with Apple's assembler
+in both the object and the linked image. Nine functions now need 14
+instructions to load their constants, down from 26. This change alone
+left the 17-crate assembler object byte-identical.
+Broader native coverage remains open.
 The additional indexed pass runs on 65 of the 84 functions.
 The [cross-library scan](../M6-library/) measures candidate syntax
 and MIR matches independently of these emitted instructions.
