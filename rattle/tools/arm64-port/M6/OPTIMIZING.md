@@ -140,3 +140,25 @@ fallback. Use the native fixture above to check actual selection.
 The linked text grew from 354,288 to 740,432 bytes in this program. Check
 the inlining policy and baseline emission of optimized MIR before considering
 a default change.
+
+## Execution and size comparison
+
+On 22 December 2026, two batches on an M3 Pro compared the same retained
+Apple-linked programs in each mode. Each row uses one compiler revision
+for both baseline and O3. Times are whole-process medians in milliseconds
+for the first and second batches. Sizes are Mach-O text bytes.
+
+| Program | Revision | Baseline ms | O3 ms | Baseline bytes | O3 bytes |
+|---|---|---:|---:|---:|---:|
+| 17-crate assembler | 8385da70f | 243.3 / 239.9 | 17.4 / 17.5 | 354,288 | 713,776 |
+| 18-crate zlib round trip | f2cf096b9 | 369.3 / 4365.1 | 59.3 / 780.3 | 794,548 | 674,564 |
+| 19-crate zlib compress | a46e8b2f9 | 27.6 / 31.7 | 8.5 / 10.0 | 724,884 | 646,580 |
+
+The [assembler harness](../M6-forward/runtime.py) ran 24 measured launches
+per mode per batch. Against an earlier O3 build, median paired time ratios
+were 1.016 and 1.045. The [zlib harness](../M6-zlib/) used six alternating
+samples of two launches each after warmups. Both batches ran alongside
+other builds. The large variation for round trips makes absolute timings
+unreliable. O3 finished sooner than baseline in all six comparisons, but
+assembler text roughly doubled. These results cover two workload families
+and several development builds. They do not justify a default change.

@@ -107,8 +107,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Check [transitive callbacks and unused C imports](rattle/tools/arm64-port/M6-object-ffi/#transitive-callbacks) with standard library dependencies.
   - [x] Check [zlib](rattle/tools/arm64-port/M6-zlib/) at all eleven compression levels.
     Compare 88 streams byte for byte and decode each independently.
-  - [ ] Compare execution time and code size across representative programs
-    before enabling ARM64 O3 by default.
+  - [x] Compare [execution time and code size](rattle/tools/arm64-port/M6/OPTIMIZING.md#execution-and-size-comparison)
+    on the assembler and two zlib programs. O3 stays opt-in. Assembler text roughly doubled.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
