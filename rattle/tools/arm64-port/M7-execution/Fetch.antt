@@ -1,17 +1,32 @@
 -- SPDX-License-Identifier: Apache-2.0
--- If the slide is instruction-aligned, every fetch goes through the
--- executable-segment check. An absent word is an unsupported instruction.
-abbrev pub opcode : Option ℕ → ℕ
-opcode none = 0
-opcode (some w) = w
+-- The permission check gates the read. Obtain the instruction bytes from
+-- the image after the entire rebase stream, including both entry slots.
+abbrev pub mapped-text : ℕ → Bytes
+mapped-text z = loaded image 0 0x100000000 z
+
+abbrev pub checked-read : ℕ → ℕ → Option ℕ → ℕ
+checked-read z pc none = 0
+checked-read z pc (some _) = little (fixed-image (mapped-text z) z) pc
+
+abbrev pub post-fetch : ℕ → ℕ → ℕ
+post-fetch z pc = checked-read z pc (read-rx z pc)
+
+pub preserved-text : (z p : ℕ) → p + 3 < text-end →
+    little (fixed-image (mapped-text z) z) (p + z) ≡ read-image z (p + z)
+preserved-text z p low =
+    let stable = text-intact (mapped-text z) z in
+    rw (stable (p + z) omega, stable (p + z + 1) omega,
+        stable (p + z + 2) omega, stable (p + z + 3) omega) refl
 
 abbrev pub program-word : ℕ → ℕ → ℕ
 program-word z pc =
-    cond (eqb (z % 4) 0) (opcode (read-rx z pc)) (read-image z pc)
+    cond (eqb (z % 4) 0) (post-fetch z pc) (read-image z pc)
 
 pub checked-at : (z p : ℕ) → text-end + z ≤ 2 ^ 64 → trace-pc p ≡ true →
     program-word z (p + z) ≡ read-image z (p + z)
 checked-at z p fits member =
-    let yes : z % 4 ≡ 0 → opcode (read-rx z (p + z)) ≡ read-image z (p + z) =
-        λ aligned. ap opcode (rx-fetch z p fits aligned member) in
+    let low : p + 3 < text-end = grind in
+    let yes : z % 4 ≡ 0 → post-fetch z (p + z) ≡ read-image z (p + z) =
+        λ aligned. ap (checked-read z (p + z)) (rx-fetch z p fits aligned member) ∙
+            preserved-text z p low in
     grind (yes)

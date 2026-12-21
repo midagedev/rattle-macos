@@ -52,7 +52,7 @@ expected, trace = trace_words(exe)
 if not trace or len(expected) != 33:
     raise ValueError("expected all 33 words of the linked call")
 layout_src = execution_layout(exe.read_bytes(), expected)
-layout_src = "from std.Path use ap, ◌∙◌\n" + layout_src + "\n" + (here/"Fetch.antt").read_text()
+layout_src = "from MirStep.Entries use fixed-image, text-intact\nfrom std.Path use ap, ◌∙◌\n" + layout_src + "\n" + (here/"Fetch.antt").read_text()
 for i, pc in enumerate(sorted(expected)):
     layout_src += f"""
 pub proved-{i} : (z : ℕ) → text-end + z ≤ 2 ^ 64 →
@@ -68,7 +68,7 @@ config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].ite
 imports = """pub mod Entries
 from MirStep.Entries use pointer-end, fixed-image, final-pointers
 pub mod Loaded
-from MirStep.Loaded use program-word, read-rx, opcode, text-end, """ + ", ".join(f"proved-{i}" for i in range(len(expected))) + """
+from MirStep.Loaded use program-word, post-fetch, text-end, """ + ", ".join(f"proved-{i}" for i in range(len(expected))) + """
 pub mod Flags
 from MirStep.Flags use ge, compare
 from native.Bool use leb
@@ -99,6 +99,18 @@ with tempfile.TemporaryDirectory() as temp:
     # The positive run checked every module. For each refusal request only
     # the target file, skipping diagnostic retries on intentionally bad terms.
     bad_cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-advice", src/"Lib.antt"]
+    # Reject reading from the neighbouring word after rebasing. Checking
+    # Loaded separately keeps a failed fetch from cascading into the CPU proof.
+    key = "little (fixed-image (mapped-text z) z) pc"
+    if layout_src.count(key) != 1:
+        raise ValueError("review post-rebase reader")
+    (src/"Loaded.antt").write_text(layout_src.replace(key, key[:-2] + "(pc + 4)"))
+    damaged = subprocess.run(bad_cmd[:-1] + [src/"Loaded.antt"], text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+    if damaged.returncode != 1 or "in `checked-at`" not in damaged.stdout:
+        raise ValueError(damaged.stdout[:900])
+    print("Rejected adjacent post-rebase instruction", flush=True)
+    (src/"Loaded.antt").write_text(layout_src)
     mutants = {}
 
     def add_mutant(theorem, before, after):
@@ -124,6 +136,8 @@ with tempfile.TemporaryDirectory() as temp:
         mutants.clear()
 
     for theorem, before, after in [
+        ("indirect-first", "take 7 child", "take 6 child"),
+        ("indirect-second", "take 15 child", "take 14 child"),
         ("indirect-child", "0x100028000", "0x100028010"),
         ("indirect-caller", "0x100028010", "0x100028000"),
         ("rx-only", "z % 4 ≡ 0", "z % 2 ≡ 0"),

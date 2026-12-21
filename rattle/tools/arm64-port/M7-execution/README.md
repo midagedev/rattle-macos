@@ -14,7 +14,9 @@ segment mapping. Only the length of the fuel list controls the step count.
 For slides divisible by four, [Fetch.antt](Fetch.antt) checks instruction
 alignment, file-backed segment bounds and read/execute permissions at every
 fetch. The [layout proof](../M7-layout/) supplies the raw words and the
-permission checks for all 33 possible PCs. The `rx-linked-load` theorem
+permission checks for all 33 possible PCs. The checked reader takes each
+word from the mapped text after all 382 rebases. The proof uses
+`text-intact` for each of its four bytes. The `rx-linked-load` theorem
 uses only the checked reader. An absent word maps to the unsupported opcode
 in the model. The older arithmetic result for unaligned slides still uses
 the raw mapping and makes no claim about hardware execution.
@@ -91,15 +93,7 @@ the fixed-SP (4096) proofs and rejects one-byte errors in both sets of limits.
 
 [Slide.antt](Slide.antt) keeps the entry SP at 4096 and varies the image
 slide. The physical PC drives instruction fetch. The trace supplies a list
-of expected addresses. For slides divisible by four, [Fetch.antt](Fetch.antt) checks instruction
-alignment, file-backed segment bounds and read/execute permissions at every
-fetch. The [layout proof](../M7-layout/) supplies the raw words and the
-permission checks for all 33 possible PCs. The `rx-linked-load` theorem
-uses only the checked reader. An absent word maps to the unsupported opcode
-in the model. The older arithmetic result for unaligned slides still uses
-the raw mapping and makes no claim about hardware execution.
-
-At each step `checked-trace` requires the actual PC
+of expected addresses. At each step `checked-trace` requires the actual PC
 to equal the expected address plus the slide before it can use that word.
 The executable spans must fit in 64 bits.
 
@@ -183,6 +177,8 @@ eight-byte-aligned image slide, the pointer load and initial stack words
 read the same modeled byte image. The caller theorem connects the checked
 instruction fetches to the MIR result and final aligned memory reads.
 The child theorem covers each input whose low byte is below 42.
+Both trap paths also start from the rebased caller pointer and account
+for the saved register bytes before BRK.
 
 These are two entry scenarios. The call inside the caller still uses BL.
 The proof assumes private, accessible stack storage separate from the image.

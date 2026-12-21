@@ -40,3 +40,36 @@ indirect-child z s k f l x b g raw space slide aligned low room safe =
         (subst⁻¹ (λ (t : Cpu). evaluate (some (x % 256)) (increment callee) ≡ some (int u8 (pos t.acc)))
             (rx-only z k (leaf-entry z s f l x b g m) (take 16 child) omega)
             (leaf-mir z s k f l x b g m omega low room omega))
+
+-- The two failed guards stop after different register saves.
+pub indirect-first : (z s k f l a b : ℕ) → (g : Bool) → (raw : Store) →
+    pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 → s % 16 ≡ 0 →
+    208 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 96 →
+    let bytes = fixed-image raw z in
+    let out = run-rx z k (indirect bytes 0x100028010 z s f l a b g) (take 7 child) in
+    (out.pc ≡ 1) × Mirrors out.mem (saved-bytes s f l (view-bytes (initial-words bytes)))
+indirect-first z s k f l a b g raw space slide aligned room low top short =
+    let bytes = fixed-image raw z in
+    let m = initial-words bytes in
+    let path = ap (λ pc. run-rx z k (cpu pc s f l a b g m) (take 7 child))
+        (final-pointers raw z space).1 ∙
+        rx-only z k (entry-at z s f l a b g m) (take 7 child) omega in
+    (ap (λ (t : Cpu). t.pc) (path ∙ outer-trap z s k f l a b g m omega room low top short),
+     λ x. ap (λ (t : Cpu). view-bytes t.mem x) path ∙
+        first-trap-bytes z s k f l a b g m omega aligned room low top short x)
+
+pub indirect-second : (z s k f l a b : ℕ) → (g : Bool) → (raw : Store) →
+    pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 → s % 16 ≡ 0 →
+    208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
+    let bytes = fixed-image raw z in
+    let out = run-rx z k (indirect bytes 0x100028010 z s f l a b g) (take 15 child) in
+    (out.pc ≡ 1) × Mirrors out.mem (nested-bytes z s f l (initial-words bytes))
+indirect-second z s k f l a b g raw space slide aligned room low fits short =
+    let bytes = fixed-image raw z in
+    let m = initial-words bytes in
+    let path = ap (λ pc. run-rx z k (cpu pc s f l a b g m) (take 15 child))
+        (final-pointers raw z space).1 ∙
+        rx-only z k (entry-at z s f l a b g m) (take 15 child) omega in
+    (ap (λ (t : Cpu). t.pc) (path ∙ inner-trap z s k f l a b g m omega room low fits short),
+     λ x. ap (λ (t : Cpu). view-bytes t.mem x) path ∙
+        second-trap-bytes z s k f l a b g m omega aligned room low fits short x)

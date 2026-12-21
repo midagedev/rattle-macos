@@ -121,14 +121,14 @@ linked-load z s k f l a b p g m space aligned low fits at =
 -- Use only the permission-checked instruction reader on an aligned slide.
 abbrev pub run-rx : ℕ → ℕ → Cpu → List ℕ → Cpu
 run-rx z k t [] = t
-run-rx z k t (_ ∷ ps) = run-rx z k (issue k t (opcode (read-rx z t.pc))) ps
+run-rx z k t (_ ∷ ps) = run-rx z k (issue k t (post-fetch z t.pc)) ps
 
 pub rx-only : (z k : ℕ) → (t : Cpu) → (ps : List ℕ) → z % 4 ≡ 0 →
     run-rx z k t ps ≡ run-at z k t ps
 rx-only z k t [] aligned = refl
 rx-only z k t (_ ∷ ps) aligned =
     let flag : eqb (z % 4) 0 ≡ true = grind in
-    let word : opcode (read-rx z t.pc) ≡ program-word z t.pc = rw flag refl in
+    let word : post-fetch z t.pc ≡ program-word z t.pc = rw flag refl in
     ap (λ w. run-rx z k (issue k t w) ps) word ∙
     rx-only z k (issue k t (program-word z t.pc)) ps aligned
 
