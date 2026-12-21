@@ -1,0 +1,145 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check actual outputs, code selection, linking and mode refusals for two crates."""
+from pathlib import Path
+import os
+import re
+import struct
+import subprocess
+
+RUNTIME = Path(__file__).resolve().parents[3]/'compiler/backend/runtime/darwin'
+TARGET = ['--target', 'aarch64-macos']
+O3 = ['-O3', '--whole-program']
+
+
+def artifacts(compiler, work):
+    work.mkdir()
+    (work/'lib.rt').write_text('''#[inline(never)]
+pub fn scale(x: u64) -> u64 { x * 16 }
+#[inline(never)]
+pub fn quotient(x: u64, y: u64) -> u64 { x / y }
+''')
+    (work/'app.rt').write_text('''fn main() -> u8 {
+    if helper::quotient(helper::scale(21), 8) == 42 { 42 } else { 1 }
+}
+''')
+    env = {**os.environ, 'RATTLE_NATIVE_TRACE': '1'}
+    rejected = executed = 0
+
+    def run(*args, status=0):
+        p = subprocess.run(args, cwd=work, text=True, capture_output=True, timeout=60,
+                           env=env, stdin=subprocess.DEVNULL)
+        if p.returncode != status:
+            raise ValueError((args, p.returncode, p.stdout, p.stderr))
+        return p
+
+    def step(action, crate, out, *args, reject=None, target=True):
+        nonlocal rejected
+        cmd = [compiler, action, '--crate-name', crate, '--output', out, '--threads', '1']
+        if target:
+            cmd += TARGET
+        if action in ('build', 'link'):
+            cmd.append('--unproved')
+        if (work/out).exists():
+            raise ValueError('output collision: ' + out)
+        p = run(*cmd, *args, status=1 if reject else 0)
+        if reject:
+            if reject not in p.stderr or (work/out).exists():
+                raise ValueError((cmd, args, reject, p.stderr))
+            rejected += 1
+        elif not (work/out).stat().st_size:
+            raise ValueError('empty ' + out)
+        return p.stderr
+
+    def macho(name, kind):
+        data = (work/name).read_bytes()
+        magic, cpu, _, form = struct.unpack_from('<4I', data)
+        if (magic, cpu, form) != (0xfeedfacf, 0x100000c, kind):
+            raise ValueError((name, magic, cpu, form))
+        return data
+
+    def execute(exe):
+        nonlocal executed
+        macho(exe, 2)
+        run('codesign', '-v', exe)
+        p = run(work/exe, status=42)
+        if p.stdout or p.stderr:
+            raise ValueError((exe, p.stdout, p.stderr))
+        executed += 1
+
+    def apple(obj):
+        macho(obj, 1)
+        exe = obj[:-2]
+        run('cc', '-arch', 'arm64', obj, *shims, '-o', exe)
+        execute(exe)
+
+    shims = ['shim.o', 'threads.o']
+    for obj in shims:
+        run('cc', '-arch', 'arm64', '-O2', '-c', RUNTIME/(obj[:-2]+'.c'), '-o', obj)
+    source = ['helper=lib.rt', 'app=app.rt,helper']
+    prebuilt = ['helper=helper.rti', source[1]]
+    interface = ['--interface', 'helper.rti', '--codegen-interface', 'helper.rtc']
+    step('interface', 'helper', 'helper.rti', '--codegen-output', 'helper.rtc', 'lib.rt')
+    step('bodies', 'helper', 'helper.rtb', '--export-output', 'helper.rtg', 'lib.rt')
+    step('bodies', 'app', 'app.rtb', *interface, 'app.rt')
+
+    # Whole-program O3 accepts prebuilt MIR without an object or export file.
+    (work/'helper.rtg').rename(work/'saved.rtg')
+    for mode, flags, crates in [
+        ('baseline', ['--baseline'], source), ('dev', [], source),
+        ('native', O3, source), ('implicit', O3[::-1], source), ('prebuilt', O3, prebuilt),
+    ]:
+        obj = mode+'.o'
+        log = step('build', 'app', obj, '--notes', *flags, *crates, target=mode != 'implicit')
+        if '-O3' in flags:
+            if ('native-arm64 selected helper::scale' not in log or
+                    'native-arm64 mid helper::quotient' not in log or
+                    'native selection, 1 optimized machine functions' not in log):
+                raise ValueError((mode, log))
+            asm = run('otool', '-tvV', obj).stdout
+            if not re.search(r'helper::scale(?:\.thunk)?:\n(?:[^\n]+\n){7}[0-9a-f]+\s+lsl\s+x1, x0, #4\b', asm):
+                raise ValueError('missing cross-crate scale shift in ' + mode)
+            if (work/obj).read_bytes() != (work/'native.o').read_bytes():
+                raise ValueError('native object differs for ' + mode)
+        elif 'native-arm64' in log or 'experimental ARM64 O3' in log:
+            raise ValueError(log)
+        apple(obj)
+    for suffix in ['rtb', 'rtc']:
+        path = work/('helper.'+suffix)
+        saved = work/('saved.'+suffix)
+        path.rename(saved)
+        step('build', 'app', 'blocked.o', *O3, *prebuilt, reject="can't read "+path.name)
+        saved.rename(path)
+    (work/'saved.rtg').rename(work/'helper.rtg')
+
+    # Separate object mode writes Rattle containers, not clang inputs.
+    for mode in ('dev', 'baseline'):
+        helper, app = mode+'-helper.rto', mode+'-app.rto'
+        if mode == 'dev':
+            step('object', 'helper', helper, 'helper.rtb')
+            step('object', 'app', app, *interface[2:], 'app.rtb', 'helper.rtg')
+        else:
+            step('object', 'helper', helper, '--baseline', 'lib.rt')
+            step('object', 'app', app, '--baseline', *interface, 'app.rt')
+        step('link', 'app', mode+'-link.o', helper, app)
+        apple(mode+'-link.o')
+        step('link', 'app', mode+'-direct', '--executable', '--native-object', shims[0],
+             '--native-object', shims[1], helper, app)
+        execute(mode+'-direct')
+
+    for flags in (['-O3'], O3):
+        step('object', 'helper', 'blocked.rto', *flags, 'helper.rtb',
+             reject='native -O3 is unavailable')
+    step('link', 'app', 'blocked.o', *O3, 'dev-helper.rto', 'dev-app.rto',
+         reject='only `build`, `object` and `verdict`')
+    step('link', 'app', 'blocked', '--executable', 'native.o', reject='wrong kind of file')
+    step('build', 'helper', 'blocked.o', *O3, source[0], reject='fn helper::main')
+    for opts, message in [
+        (['--executable'], 'only `link`'), (['--native-object', shims[0]], 'only `link`'),
+        (['--tests'], "doesn't take `--tests`"), (['--sliced'], "doesn't take `--sliced`"),
+        (['--image', 'native.o'], 'only `link` and `verdict`'),
+        (['--no-fallback'], 'native -O3 is unavailable'),
+        (['--profile', 'native.o'], 'native -O3 is unavailable'),
+    ]:
+        step('build', 'app', 'blocked.o', *O3, *opts, *source, reject=message)
+    print(f'{executed} signed ARM64 executions, {rejected} real-input refusals, '
+          'source/implicit/prebuilt O3 objects identical')

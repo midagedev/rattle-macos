@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check the ARM64 CLI routing matrix without compiling or linking dummy inputs."""
+"""Check the ARM64 CLI routing matrix and optionally exercise real two-crate outputs."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -72,8 +72,13 @@ if __name__ == "__main__":
     parser.add_argument("native", type=Path, help="compiler built with --m6-native-arm64")
     parser.add_argument("--mir", type=Path, help="optional --m6-mir-arm64 control")
     parser.add_argument("--guarded", type=Path, help="optional compiler without either M6 O3 flag")
+    parser.add_argument("--artifacts", action="store_true",
+                        help="run cross-crate mode, object and signed-link checks on the native compiler")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         for compiler, experiment in [(args.native, True), (args.mir, True), (args.guarded, False)]:
             if compiler:
                 matrix(compiler.resolve(strict=True), experiment, Path(tmp))
+        if args.artifacts:
+            from mode_artifacts import artifacts
+            artifacts(args.native.resolve(strict=True), Path(tmp)/"modes")
