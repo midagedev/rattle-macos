@@ -1,0 +1,132 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The helper subtracts 16, 32 and 96. The adapter subtracts 160,
+-- 16 and 32. The last adjustment is MOVN #31; ADDS; ANDS.
+pub nested : (sp limit : ℕ) → sp < 2 ^ 63 → 352 ≤ sp → sp % 16 ≡ 0 →
+    limit ≤ sp - 352 →
+    let fp = sp - 16 in
+    let incoming = fp - 32 - 96 in
+    let inner = incoming - 160 - 16 in
+    let next = ((2 ^ 64 - 32 + inner) % 2 ^ 64) / 16 * 16 in
+    (limit ≤ fp - 32) × (limit ≤ incoming) × (limit ≤ next) ×
+    (incoming % 16 ≡ 0) × (next % 16 ≡ 0) × (next ≡ sp - 352) ×
+    (fp ≡ next + 336) × (incoming ≡ next + 208) × (inner ≡ next + 32) ×
+    (inner + 16 + 160 ≡ incoming) × (fp + 16 ≡ sp)
+nested sp limit fits room aligned ok =
+    (omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+-- W0..31 are helper::read, W32..87 the adapter and W88..89 the C leaf.
+-- These are the scalar transfer instructions. The whole template is
+-- also guarded to exclude other stores, branches or clobbers.
+abbrev pub Read : ℕ → ℕ → ℕ → ℕ → Type 0
+Read word base dest offset = (word / 4194304 ≡ 0x3e5) × (rn word ≡ base) ×
+    (rt word ≡ dest) × (scaled word ≡ offset)
+
+pub passing : Spill W24 6 × (scaled W24 ≡ 16) × Read W69 7 6 16 ×
+    Spill W70 6 × (scaled W70 ≡ 0) × Read W88 31 0 0 ×
+    Spill W81 0 × (scaled W81 ≡ 16) × Read W82 31 6 16
+passing = ((refl, refl, refl, omega), refl, (refl, refl, refl, refl),
+           (refl, refl, refl, omega), refl, (refl, refl, refl, refl),
+           (refl, refl, refl, omega), refl, (refl, refl, refl, refl))
+
+pub relay : (m0 : Bytes) (x sp limit : ℕ) (r : ℕ → ℕ) →
+    sp < 2 ^ 63 → 352 ≤ sp → sp % 16 ≡ 0 → limit ≤ sp - 352 → x < 256 ^ 8 →
+    let b = sp - 352 in
+    let m1 = store 8 m0 (b + (336 - back W8)) x in
+    let m2 = store 8 m1 (b + (208 + scaled W20)) 7 in
+    let m3 = store 8 m2 (b + (208 + scaled W22)) 8 in
+    let outgoing = load 8 m3 (b + (336 - back W23)) in
+    let m4 = store 8 m3 (b + (208 + scaled W24)) outgoing in
+    let m5 = store 8 m4 (b + (48 + scaled W33)) (r 0) in
+    let m6 = store 8 m5 (b + (48 + scaled W34)) (r 1) in
+    let m7 = store 8 m6 (b + (48 + scaled W35)) (r 2) in
+    let m8 = store 8 m7 (b + (48 + scaled W36)) (r 3) in
+    let m9 = store 8 m8 (b + (48 + scaled W37)) (r 4) in
+    let m10 = store 8 m9 (b + (48 + scaled W38)) (r 5) in
+    let m11 = store 8 m10 (b + (48 + scaled W39)) (r 6) in
+    let m12 = store 8 m11 (b + (48 + scaled W40)) (r 7) in
+    let m13 = store 8 m12 (b + (48 + scaled W41)) (r 8) in
+    let m14 = store 8 m13 (b + (48 + scaled W42)) (r 9) in
+    let m15 = store 8 m14 (b + (48 + scaled W44)) (r 10) in
+    let m16 = store 8 m15 (b + (48 + scaled W46)) (r 11) in
+    let m17 = store 8 m16 (b + (48 + scaled W48)) (r 12) in
+    let m18 = store 8 m17 (b + (48 + scaled W50)) (r 13) in
+    let m19 = store 8 m18 (b + (48 + scaled W52)) (r 14) in
+    let m20 = store 8 m19 (b + (48 + scaled W54)) (r 15) in
+    let m21 = store 8 m20 (b + (48 + scaled W56)) (r 16) in
+    let m22 = store 8 m21 (b + (48 + scaled W58)) (r 17) in
+    let m23 = store 8 m22 (b + 32) (r 18) in
+    let m24 = store 8 m23 (b + 40) (r 19) in
+    let arriving = load 8 m24 (b + (208 + scaled W69)) in
+    let m25 = store 8 m24 (b + scaled W70) arriving in
+    let foreign = load 8 m25 (b + scaled W88) in
+    let m26 = store 8 m25 (b + scaled W81) foreign in
+    let returned = load 8 m26 (b + scaled W82) in
+    let m27 = store 8 m26 (b + (336 - back W26)) returned in
+    (outgoing ≡ x) × (arriving ≡ x) × (foreign ≡ x) × (returned ≡ x) ×
+    (load 8 m27 (b + (336 - back W28)) ≡ x)
+relay m0 x sp limit r fits room aligned ok bits =
+    let b = sp - 352 in
+    let m1 = store 8 m0 (b + (336 - back W8)) x in
+    let m2 = store 8 m1 (b + (208 + scaled W20)) 7 in
+    let m3 = store 8 m2 (b + (208 + scaled W22)) 8 in
+    let outgoing = load 8 m3 (b + (336 - back W23)) in
+    let m4 = store 8 m3 (b + (208 + scaled W24)) outgoing in
+    let m5 = store 8 m4 (b + (48 + scaled W33)) (r 0) in
+    let m6 = store 8 m5 (b + (48 + scaled W34)) (r 1) in
+    let m7 = store 8 m6 (b + (48 + scaled W35)) (r 2) in
+    let m8 = store 8 m7 (b + (48 + scaled W36)) (r 3) in
+    let m9 = store 8 m8 (b + (48 + scaled W37)) (r 4) in
+    let m10 = store 8 m9 (b + (48 + scaled W38)) (r 5) in
+    let m11 = store 8 m10 (b + (48 + scaled W39)) (r 6) in
+    let m12 = store 8 m11 (b + (48 + scaled W40)) (r 7) in
+    let m13 = store 8 m12 (b + (48 + scaled W41)) (r 8) in
+    let m14 = store 8 m13 (b + (48 + scaled W42)) (r 9) in
+    let m15 = store 8 m14 (b + (48 + scaled W44)) (r 10) in
+    let m16 = store 8 m15 (b + (48 + scaled W46)) (r 11) in
+    let m17 = store 8 m16 (b + (48 + scaled W48)) (r 12) in
+    let m18 = store 8 m17 (b + (48 + scaled W50)) (r 13) in
+    let m19 = store 8 m18 (b + (48 + scaled W52)) (r 14) in
+    let m20 = store 8 m19 (b + (48 + scaled W54)) (r 15) in
+    let m21 = store 8 m20 (b + (48 + scaled W56)) (r 16) in
+    let m22 = store 8 m21 (b + (48 + scaled W58)) (r 17) in
+    let m23 = store 8 m22 (b + 32) (r 18) in
+    let m24 = store 8 m23 (b + 40) (r 19) in
+    let arriving = load 8 m24 (b + (208 + scaled W69)) in
+    let m25 = store 8 m24 (b + scaled W70) arriving in
+    let foreign = load 8 m25 (b + scaled W88) in
+    let m26 = store 8 m25 (b + scaled W81) foreign in
+    let returned = load 8 m26 (b + scaled W82) in
+    let m27 = store 8 m26 (b + (336 - back W26)) returned in
+    let sent : outgoing ≡ x =
+        load_after 8 8 m2 (b + (208 + scaled W22)) 8 (b + 312) omega ∙
+        load_after 8 8 m1 (b + (208 + scaled W20)) 7 (b + 312) omega ∙
+        roundtrip 8 m0 (b + 312) x bits in
+    let valid : outgoing < 256 ^ 8 = rw sent bits in
+    let arrived : arriving ≡ x =
+        load_after 8 8 m23 (b + 40) (r 19) (b + 224) omega ∙
+        load_after 8 8 m22 (b + 32) (r 18) (b + 224) omega ∙
+        load_after 8 8 m21 (b + (48 + scaled W58)) (r 17) (b + 224) omega ∙
+        load_after 8 8 m20 (b + (48 + scaled W56)) (r 16) (b + 224) omega ∙
+        load_after 8 8 m19 (b + (48 + scaled W54)) (r 15) (b + 224) omega ∙
+        load_after 8 8 m18 (b + (48 + scaled W52)) (r 14) (b + 224) omega ∙
+        load_after 8 8 m17 (b + (48 + scaled W50)) (r 13) (b + 224) omega ∙
+        load_after 8 8 m16 (b + (48 + scaled W48)) (r 12) (b + 224) omega ∙
+        load_after 8 8 m15 (b + (48 + scaled W46)) (r 11) (b + 224) omega ∙
+        load_after 8 8 m14 (b + (48 + scaled W44)) (r 10) (b + 224) omega ∙
+        load_after 8 8 m13 (b + (48 + scaled W42)) (r 9) (b + 224) omega ∙
+        load_after 8 8 m12 (b + (48 + scaled W41)) (r 8) (b + 224) omega ∙
+        load_after 8 8 m11 (b + (48 + scaled W40)) (r 7) (b + 224) omega ∙
+        load_after 8 8 m10 (b + (48 + scaled W39)) (r 6) (b + 224) omega ∙
+        load_after 8 8 m9 (b + (48 + scaled W38)) (r 5) (b + 224) omega ∙
+        load_after 8 8 m8 (b + (48 + scaled W37)) (r 4) (b + 224) omega ∙
+        load_after 8 8 m7 (b + (48 + scaled W36)) (r 3) (b + 224) omega ∙
+        load_after 8 8 m6 (b + (48 + scaled W35)) (r 2) (b + 224) omega ∙
+        load_after 8 8 m5 (b + (48 + scaled W34)) (r 1) (b + 224) omega ∙
+        load_after 8 8 m4 (b + (48 + scaled W33)) (r 0) (b + 224) omega ∙
+        roundtrip 8 m3 (b + 224) outgoing valid ∙ sent in
+    let atC : foreign ≡ x =
+        roundtrip 8 m24 (b + 0) arriving (rw arrived bits) ∙ arrived in
+    let answer6 : returned ≡ x =
+        roundtrip 8 m25 (b + 16) foreign (rw atC bits) ∙ atC in
+    (sent, arrived, atC, answer6,
+     roundtrip 8 m26 (b + 304) returned (rw answer6 bits) ∙ answer6)

@@ -58,3 +58,33 @@ before the stack-limit check. This result excludes overflow, asynchronous
 interference, general C callees, other signatures, callbacks, the caller's
 path to the adapter and the loader. It does not establish whole-program ABI
 correctness.
+
+## Ninth argument on the C stack
+
+```sh
+ANTT=/path/to/antt python3 -B ninth.py --compiler /path/to/rattle-aarch64-macos
+```
+
+[The helper](ninth/helper.rt) calls a C leaf with eight distinct constants
+and one variable u64. The executable checks 42 and the maximum u64. A second
+build deliberately returns the eighth argument and must fail the application
+check. Use `--retained /path/to/ninth` for the proof alone.
+
+AnTT checks 32 helper words, 56 adapter words and the two linked C words,
+including both BL destinations and all three overflow branches. The
+[stack proof](ninth/Stack.antt.in) assumes a low-half aligned helper SP,
+352 private writable bytes under that SP and X27 no higher than their base.
+It derives the two aligned call sites and successful stack checks. The
+byte proof starts just after the helper saves its frame pair. For any u64
+input it follows 27 stores in order, allowing arbitrary values in the
+adapter saves. It checks the helper's local spill, the ninth argument at
+Rattle outgoing SP+16, its relocation to C SP+0, the C load, the result
+slot at C SP+16 and the final X6 reload by the helper. The argument and
+result slots at offset 16 belong to different frames.
+
+Seven negative proofs cover the caller slot, adapter source and destination,
+C load, result reload, register choice and insufficient stack space. The
+five memory mutations bypass the exact instruction guards. This proof
+covers the ninth word and its return value. It leaves the values of the
+other eight C arguments and full control-flow execution outside the claim.
+The shared extraction and instruction-model assumptions above still apply.

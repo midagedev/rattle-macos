@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+fn main() -> u8 {
+    if helper::read(42) == 42 && helper::read(0xffffffffffffffffu64) == 0xffffffffffffffffu64 { 42 } else { 1 }
+}

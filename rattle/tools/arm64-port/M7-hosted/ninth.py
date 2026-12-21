@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Check the hosted ninth u64 argument from helper::read through Apple's C ABI."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from check import HERE, check, fill, image, transitive
+
+FIX = HERE / "ninth"
+TEMPLATE = (FIX / "Stack.antt.in").read_text()
+# Exact nonrelocated words in execution order, including the branch around
+# each overflow path. Bind relative destinations separately to linked symbols.
+WORDS = """
+a9bf7bfd 910003fd d10083a6 eb1b00df 5400004a overflow 910000df aa0003e6
+f81e83a6 d10183ff eb3b63ff 5400004a overflow d2800020 d2800041 d2800062
+d2800083 d28000a4 d28000c5 d28000e6 f90003e6 d2800106 f90007e6 f85e83a6
+f9000be6 adapter f81e03a6 910183ff f85e03a6 910003bf a8c17bfd d65f03c0
+d10283ff f9000be0 f9000fe1 f90013e2 f90017e3 f9001be4 f9001fe5 f90023e6
+f90027e7 f9004be8 f9004ff3 9e660006 f9002be6 9e660026 f9002fe6 9e660046
+f90033e6 9e660066 f90037e6 9e660086 f9003be6 9e6600a6 f9003fe6 9e6600c6
+f90043e6 9e6600e6 f90047e6 910283e7 a9bf7bfd 910003fd 928003e6 ab1d00c6
+f27cecc6 eb1b00df 5400004a overflow 910000df f94008e6 f90003e6 f85700e0
+f85780e1 f85800e2 f85880e3 f85900e4 f85980e5 f94000e6 f94004e7 leaf
+9102c3a7 f9000be0 f9400be6 f85f80f3 910003bf a8c17bfd 910283ff d65f03c0
+f94003e0 d65f03c0
+""".split()
+
+
+def certificate(path):
+    names, text = image(path)
+    helper = names["helper::read"]
+    targets = {"adapter": names["helper::ninth::adapter"], "leaf": names["_ninth"],
+               "overflow": names["_overflow"]}
+    pcs = [base + i*4 for base, count in
+           ((helper, 32), (targets["adapter"], 56), (targets["leaf"], 2))
+           for i in range(count)]
+    if len(set(pcs)) != 90 or any(pc % 4 or pc >= 2**64 - 4 for pc in pcs):
+        raise ValueError("invalid linked ranges")
+    raw = [text[pc] for pc in pcs]
+    guards = []
+    for i, (pc, word) in enumerate(zip(pcs, WORDS, strict=True)):
+        if word in targets:
+            dest = targets[word]
+            op = 10 if word == "overflow" else 74
+            guards.extend([f"(W{i} / 33554432 ≡ {op})",
+                           f"({pc} + 4 * (W{i} % 67108864) ≡ {dest})"])
+        else:
+            guards.append(f"Exact W{i} 0x{word}")
+    # Keep each block small for the kernel and for diagnostic locations.
+    source = ""
+    for i in range(0, len(guards), 8):
+        chunk = guards[i:i+8]
+        source += f"pub words{i} : " + " × ".join(chunk) + "\n"
+        source += f"words{i} = (" + ", ".join(["refl"]*len(chunk)) + ")\n\n"
+    return fill(source + TEMPLATE, raw), raw
+
+
+def verify(path):
+    base = (HERE / "src/Lib.antt").read_text()
+    project = json.loads((HERE / "antt-project.json").read_text())
+    for key, dep in project["mounts"].items():
+        project["mounts"][key] = str((HERE / dep).resolve())
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "src").mkdir()
+        (root / "antt-project.json").write_text(json.dumps(project))
+        source, raw = certificate(path)
+        check(root, base + "\n" + source)
+
+
+        # Bypass the exact word guards to challenge the flow theorem itself.
+        bad = {}
+        for label, index, mask in [
+            ("caller", 24, 3 << 10),    # [sp+16] -> [sp+8]
+            ("eighth", 69, 3 << 10),    # [x7+16] -> [x7+8]
+            ("out", 70, 1 << 10),       # C argument at [sp+8]
+            ("leaf", 88, 1 << 10),      # C reads [sp+8]
+            ("result", 82, 1 << 10),    # X6 from [sp+24] instead of [sp+16]
+        ]:
+            changed = raw.copy()
+            changed[index] ^= mask
+            block = TEMPLATE[TEMPLATE.index("pub relay :"):]
+            name = "bad-" + label
+            bad[name] = fill(block.replace("relay", name), changed)
+        nested = TEMPLATE[TEMPLATE.index("pub nested :"):].split("\n\n")[0]
+        bad["bad-room"] = nested.replace("nested", "bad-room").replace("352 ≤ sp", "336 ≤ sp")
+        passing = TEMPLATE[TEMPLATE.index("pub passing :"):].split("\n\n")[0]
+        wrong = raw.copy()
+        wrong[69] ^= 1
+        bad["bad-reg"] = fill(passing.replace("passing", "bad-reg"), wrong)
+        check(root, base + "\n" + "\n".join(bad.values()), bad)
+
+
+def build(compiler, work):
+    def run(*args, status=0):
+        result = subprocess.run(args, cwd=work, timeout=60, capture_output=True, text=True)
+        if result.returncode != status or result.stdout:
+            raise ValueError((args, result.returncode, result.stdout, result.stderr))
+
+    objects = []
+    for path in (transitive.RUNTIME/"shim.c", transitive.RUNTIME/"threads.c"):
+        obj = path.stem + ".o"
+        run("cc", "-arch", "arm64", "-O2", "-c", path, "-o", obj)
+        objects.extend(["--native-object", obj])
+    for name, flags, status in (("ninth", [], 42), ("eighth", ["-DWRONG_ARGUMENT"], 1)):
+        run("cc", "-arch", "arm64", "-O2", *flags, "-c", FIX/"ninth.c", "-o", name+".o")
+        run(compiler, "build", "--threads", "1", "--target", "aarch64-macos",
+            "--crate-name", "app", "--output", name, "--whole-program", "-O3",
+            "--unproved", "--executable", "--check-imports", *objects,
+            "--native-object", name+".o", "--library-crates", "helper",
+            f"helper={FIX/'helper.rt'}", f"app={FIX/'app.rt'},helper")
+        run("codesign", "-v", name)
+        run(work/name, status=status)
+        print(f"C returned argument {name}, executable status {status}")
+    verify(work/"ninth")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--compiler", type=Path)
+    group.add_argument("--retained", type=Path, help="linked ninth executable")
+    args = parser.parse_args()
+    if args.retained:
+        verify(args.retained)
+    else:
+        with tempfile.TemporaryDirectory() as directory:
+            build(args.compiler.resolve(), Path(directory))

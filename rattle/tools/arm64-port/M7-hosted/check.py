@@ -15,21 +15,26 @@ sys.path.insert(0, str(HERE.parent / "M6-object-ffi"))
 import transitive
 
 
-def inspect(path, active, dead):
+def image(path):
     names = {}
     for line in subprocess.check_output(["nm", "-n", path], text=True).splitlines():
         fields = line.split()
         if len(fields) == 3 and fields[1] in ("t", "T"):
             names[fields[2]] = int(fields[0], 16)
-    if f"helper::{dead}::invoke::adapter" in names:
-        raise ValueError("unused adapter survived")
-    pc = names[f"helper::{active}::invoke::adapter"]
     text = {}
     for line in subprocess.check_output(["otool", "-t", path], text=True).splitlines():
         fields = line.split()
         if fields and re.fullmatch("[a-f0-9]{16}", fields[0]):
             for i, word in enumerate(fields[1:]):
                 text[int(fields[0], 16) + 4*i] = int(word, 16)
+    return names, text
+
+
+def inspect(path, active, dead):
+    names, text = image(path)
+    if f"helper::{dead}::invoke::adapter" in names:
+        raise ValueError("unused adapter survived")
+    pc = names[f"helper::{active}::invoke::adapter"]
     return pc, names["_invoke"], names["_overflow"], text
 
 
