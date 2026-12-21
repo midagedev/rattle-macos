@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌
+from native.Bits use bit_and-eq-zero, bit_or-add-bit_and, bit_or_assoc, bit_or_comm,
+    bit_xor-div-two-pow, bit_xor-mod-two-pow, bit_xor-lt-two-pow
+from native.Bool use eqb
+from std.Bool use cond, false
+from std.Path use ap, sym, refl, ◌∙◌, ◌≡◌
+
+-- Quick's two-address EOR.16B.
+abbrev pub raw : ℕ → ℕ → ℕ
+raw d m = bit_or (bit_or (bit_or 0x6E201C00 (m * 65536)) (d * 32)) d
+
+pub fields : (d m : ℕ) → d < 32 → m < 32 →
+    raw d m ≡ 0x6E201C00 + m * 65536 + d * 32 + d
+fields d m a b =
+    let hi : ℕ = 0x6E200000 in
+    let lo : ℕ = 0x1C00 in
+    let x = m * 65536 in
+    let f : bit_or 0x6E201C00 x ≡ bit_or (bit_or hi x) lo =
+        bit_or_assoc hi lo x ∙ ap (bit_or hi) (bit_or_comm lo x) ∙ sym (bit_or_assoc hi x lo) in
+    let g : bit_or hi x ≡ hi + x = omega (bit_or-add-bit_and hi x,
+        bit_and-eq-zero 21 hi x omega omega) in
+    let y = bit_or 0x6E201C00 x in
+    let h : y ≡ hi + x + lo = omega (bit_or-add-bit_and (bit_or hi x) lo,
+        bit_and-eq-zero 16 (bit_or hi x) lo omega omega) in
+    let z = bit_or y (d * 32) in
+    let i : z ≡ y + d * 32 = omega (bit_or-add-bit_and y (d * 32),
+        bit_and-eq-zero 10 y (d * 32) omega omega) in
+    omega (bit_or-add-bit_and z d, bit_and-eq-zero 5 z d omega omega)
+
+abbrev pub decode : ℕ → ℕ × ℕ × ℕ × ℕ × ℕ
+decode w = (w / 2097152, w / 65536 % 32, w / 1024 % 64, w / 32 % 32, w % 32)
+
+pub decoded : (d m : ℕ) → d < 32 → m < 32 →
+    decode (raw d m) ≡ (881, m, 7, d, d)
+decoded d m a b = grind (fields d m a b)
+
+abbrev pub byte : ℕ → ℕ → ℕ
+byte v i = v / 2 ^ (8 * i) % 2 ^ 8
+
+pub lane : (x y i : ℕ) → byte (bit_xor x y) i ≡ bit_xor (byte x i) (byte y i)
+lane x y i = rw (bit_xor-div-two-pow (8 * i) x y,
+    bit_xor-mod-two-pow 8 (x / 2 ^ (8 * i)) (y / 2 ^ (8 * i))) refl
+
+abbrev pub step : (ℕ × ℕ × ℕ × ℕ × ℕ) → (ℕ → ℕ) → ℕ → ℕ
+step ins regs j = cond (eqb j ins.4) (bit_xor (regs ins.3) (regs ins.1)) (regs j)
+
+pub execute : (d m j i : ℕ) (regs : ℕ → ℕ) → d < 32 → m < 32 → i < 16 →
+    regs d < 2 ^ 128 → regs m < 2 ^ 128 →
+    let after = step (decode (raw d m)) regs in
+    (after d < 2 ^ 128) × (byte (after d) i ≡ bit_xor (byte (regs d) i) (byte (regs m) i))
+    × (eqb j d ≡ false → after j ≡ regs j)
+execute d m j i regs a b c x y =
+    let same : step (decode (raw d m)) regs d ≡ bit_xor (regs d) (regs m) =
+        ap (λ f. step f regs d) (decoded d m a b) ∙ grind in
+    (omega (same, bit_xor-lt-two-pow 128 _ _ x y),
+     ap (λ v. byte v i) same ∙ lane _ _ i,
+     λ h. ap (λ f. step f regs j) (decoded d m a b) ∙ grind)
