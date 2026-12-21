@@ -4,11 +4,23 @@ Snapshot of 21 December 2026. These are independent community projects.
 We checked the linked sources and release notes. We ran the local tests
 for this fork only. We have no common performance benchmark for these ports.
 
-| If you want to… | Start here |
-| --- | --- |
-| Install a prebuilt compiler and standard library with Homebrew | [punnerud/rattle-macos](https://github.com/punnerud/homebrew-rattle#run-your-first-program) |
-| Use an integrated native ARM64 `-O3` command or produce a macOS dynamic library | [xymoxy/rattle](https://github.com/xymoxy/rattle/blob/673f0feae7dea7b706f32be480787e8fc423f148/rattle/bootstrap/macos/README.md) |
-| Study a general proof relating baseline ARM64 functions to MIR | [roscopeco/rattle, arm64-verified](https://github.com/roscopeco/rattle/blob/7eb3e8ec9525c117aa5891d245db41816c828721/rattle/compiler/backend/arm64/README.md) |
+## Apple Silicon comparison
+
+✓ means documented support in the linked source or release. “Partial” identifies
+a specific limit. A dash means we could not confirm the feature in this review.
+Source builds can include features absent from downloadable releases.
+
+| Capability | [This fork](ARM64-MACOS.md) | [xymoxy](https://github.com/xymoxy/rattle/blob/56851a6e2a8ea85f0f665974ccb8fa28019a349d/README.md) | [roscopeco](https://github.com/roscopeco/rattle/blob/7eb3e8ec9525c117aa5891d245db41816c828721/rattle/compiler/backend/arm64/README.md) | [jiayaoqijia](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/README.md) |
+| --- | --- | --- | --- | --- |
+| Mac code generation | Rattle ARM64 | Rattle ARM64 | Rattle ARM64 on `arm64-verified` | C via Clang |
+| [Homebrew compiler and standard library](https://github.com/punnerud/homebrew-rattle#run-your-first-program) | ✓ | — | — | — |
+| Byte-identical rebuild | ✓ Bootstrap, stages 1b–3 | ✓ Full compiler, stages 3–4 | — | — |
+| Built-in signed Mach-O linker | ✓ | ✓ | — | — |
+| Native ARM64 `-O3` | Partial, opt-in integer functions | ✓ Executables | Optimizing generator, partial proofs | — |
+| Mac library output | Static, C and Rust consumers | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
+| MIR verification | ✓ | ✓ | ✓ | ✓ |
+| Baseline ARM64 correctness | Partial, instruction families and one linked example | — | General under model and layout assumptions | — |
+| Full proof through macOS execution | Open | — | — | — |
 
 ## What the differences mean
 
