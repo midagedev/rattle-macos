@@ -1,0 +1,39 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- b is SP at the foreign call. Incoming adapter SP = b + 208.
+-- The top 24 bytes are three caller-provided words.
+pub adapterFrame : (sp limit : ℕ) → 208 ≤ sp → sp + 24 < 2 ^ 63 →
+    sp % 16 ≡ 0 → limit ≤ sp - 208 →
+    let b = sp - 208 in
+    let fp = sp - 160 - 16 in
+    let next = ((2 ^ 64 - 32 + fp) % 2 ^ 64) / 16 * 16 in
+    (next ≡ b) × (limit ≤ next) × (b % 16 ≡ 0) × (b + 208 ≡ sp) ×
+    (fp ≡ b + 32) × (fp + 176 ≡ sp) × (fp + 16 + 160 ≡ sp)
+adapterFrame sp limit room fits aligned ok = (omega, omega, omega, omega, omega, omega, omega)
+
+-- X6..X8 are unrelated to a7..a9. No condition ties these registers to
+-- the words on the incoming stack. No assumption of distinct arguments.
+pub symbolic : (m4 : Bytes) (x d : ℕ → ℕ) (a7 a8 a9 b : ℕ) →
+    ((i : ℕ) → x i < 256 ^ 8) → a9 < 256 ^ 8 →
+    load 8 m4 (b + 208) ≡ a7 → load 8 m4 (b + 216) ≡ a8 →
+    load 8 m4 (b + 224) ≡ a9 →
+    RUN
+    (load 8 m25 (b + (208 - back W71)) ≡ x 0) ×
+    (load 8 m25 (b + (208 - back W72)) ≡ x 1) ×
+    (load 8 m25 (b + (208 - back W73)) ≡ x 2) ×
+    (load 8 m25 (b + (208 - back W74)) ≡ x 3) ×
+    (load 8 m25 (b + (208 - back W75)) ≡ x 4) ×
+    (load 8 m25 (b + (208 - back W76)) ≡ x 5) ×
+    (load 8 m25 (b + (208 + scaled W77)) ≡ a7) ×
+    (load 8 m25 (b + (208 + scaled W78)) ≡ a8) ×
+    (arriving ≡ a9) × (foreign ≡ a9) ×
+    (load 8 m26 (b + scaled W82) ≡ a9) ×
+    (load 8 m26 (b + (208 - back W83)) ≡ x 19) ×
+    (load 8 m26 (b + 32) ≡ x 29) × (load 8 m26 (b + 40) ≡ x 30)
+symbolic m4 x d a7 a8 a9 b bits width seventh eighth ninth =
+    RUN
+    let sent : arriving ≡ a9 = SENT in
+    let seen : foreign ≡ a9 =
+        roundtrip 8 m24 (b + 0) arriving (rw sent width) ∙ sent in
+    (ARGUMENTS,
+     sent, seen, roundtrip 8 m25 (b + 16) foreign (rw seen width) ∙ seen,
+     PRESERVED)

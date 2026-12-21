@@ -53,6 +53,57 @@ def register_proofs():
     return TEMPLATE.replace("REGISTER_PROOFS", ",\n     ".join(proofs))
 
 
+def symbolic_proof():
+    # The same adapter words, starting at an arbitrary incoming stack.
+    # Slot numbers guide the proof only. Addresses in the statement come
+    # from the instruction fields, checked against these hints by AnTT.
+    template = (FIX / "Symbolic.antt.in").read_text()
+    run = []
+    stores = []
+
+    def save(slot, address, value):
+        m = 4 + len(stores)
+        args = f"(b + {address}) {value}"
+        stores.append((slot, args))
+        run.append(f"let m{m+1} = store 8 m{m} {args} in")
+
+    for i, slot in enumerate([*range(64, 128, 8), 192, 200]):
+        save(slot, f"(48 + scaled W{33+i})", f"(x (rt W{33+i}))")
+    for i in range(8):
+        save(128 + 8*i, f"(48 + scaled W{44+2*i})", f"(d (rn W{43+2*i}))")
+    save(32, "32", "(x (rt W60))")
+    save(40, "40", "(x (rt2 W60))")
+    run.append("let arriving = load 8 m24 (b + (208 + scaled W69)) in")
+    save(0, "scaled W70", "arriving")
+    run.append("let foreign = load 8 m25 (b + scaled W88) in")
+    save(16, "scaled W81", "foreign")
+
+    def recover(memory, slot, reg=None, initial=None):
+        steps = []
+        for i in reversed(range(memory - 4)):
+            where, args = stores[i]
+            if where == slot:
+                if reg is None:
+                    raise ValueError("unexpected stack overlap")
+                steps.append(f"roundtrip 8 m{i+4} (b + {slot}) (x {reg}) (bits {reg})")
+                break
+            side = "load_before" if slot < where else "load_after"
+            steps.append(f"{side} 8 8 m{i+4} {args} (b + {slot}) omega")
+        else:
+            if initial is None:
+                raise ValueError("missing register save")
+            steps.append(initial)
+        return " ∙\n     ".join(steps)
+
+    args = [recover(25, 64 + 8*i, reg=i) for i in range(6)]
+    args.extend([recover(25, 208, initial="seventh"), recover(25, 216, initial="eighth")])
+    restored = [recover(26, slot, reg=reg) for slot, reg in [(200, 19), (32, 29), (40, 30)]]
+    return (template.replace("RUN", "\n    ".join(run))
+            .replace("SENT", recover(24, 224, initial="ninth"))
+            .replace("ARGUMENTS", ",\n     ".join(args))
+            .replace("PRESERVED", ",\n     ".join(restored)))
+
+
 def certificate(path):
     names, text = image(path)
     helper = names["helper::read"]
@@ -79,7 +130,7 @@ def certificate(path):
         chunk = guards[i:i+8]
         source += f"pub words{i} : " + " × ".join(chunk) + "\n"
         source += f"words{i} = (" + ", ".join(["refl"]*len(chunk)) + ")\n\n"
-    return fill(source + register_proofs(), raw), raw
+    return fill(source + register_proofs() + "\n" + symbolic_proof(), raw), raw
 
 
 def verify(path):
@@ -124,6 +175,31 @@ def verify(path):
         wrong[69] ^= 1
         bad["bad-reg"] = fill(passing.replace("passing", "bad-reg"), wrong)
         check(root, base + "\n" + "\n".join(bad.values()), bad)
+
+        # Independently challenge the suffix without the caller's MOVZs,
+        # the concrete relay, or the exact-word guards. Each mutation
+        # preserves the instruction class.
+        suffix = symbolic_proof()
+        block = suffix[suffix.index("pub symbolic :"):]
+        suffix_bad = {}
+        for label, changes in [
+            ("sources", [(33, 1), (34, 1)]),      # swap X0 and X1 saves
+            ("reloads", [(71, 8 << 12), (72, 8 << 12)]),
+            ("stack", [(77, 1 << 10), (78, 1 << 10)]),
+            ("ninth", [(69, 3 << 10)]),
+            ("cslot", [(70, 1 << 10)]),
+            ("leaf", [(88, 1 << 10)]),
+            ("answer", [(82, 1 << 10)]),
+            ("x19", [(42, 1)]),
+            ("fp", [(60, 1)]),
+            ("lr", [(60, 2 << 10)]),
+        ]:
+            changed = raw.copy()
+            for index, mask in changes:
+                changed[index] ^= mask
+            name = "bad-symbolic-" + label
+            suffix_bad[name] = fill(block.replace("symbolic", name), changed)
+        check(root, base + "\n" + "\n".join(suffix_bad.values()), suffix_bad)
 
 
 def build(compiler, work):

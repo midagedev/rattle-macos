@@ -99,3 +99,29 @@ negative proofs swap every pair of MOVZ immediates while keeping their
 destination registers and bypassing the word guards. Full control-flow
 execution and the separate C runtime control are outside the proof.
 The shared extraction and instruction-model assumptions above still apply.
+
+### Symbolic adapter entry
+
+The same command also checks [a separate theorem](ninth/Symbolic.antt.in)
+starting at the adapter, independent of the helper's constants. The first
+six arguments are arbitrary 64-bit values in incoming X0–X5. Three loads
+from the incoming byte memory at SP, SP+8 and SP+16 supply arguments 7–9.
+These values may repeat. The incoming X6–X8 registers are unrelated to
+those stack arguments. The frame lemma requires aligned incoming SP,
+208 private writable bytes below it, the 24 bytes of stack arguments in
+the low address range and X27 at or below SP−208.
+
+The theorem uses the same linked adapter and C leaf. It proves the C X0–X7
+loads deliver the first eight values in order, the C load at the new SP
+delivers the ninth, and the adapter reloads that result into X6. It also
+proves the X19, X29 and X30 reloads recover their incoming values.
+The statement takes its source registers and offsets from the instruction
+fields. The exact-word checks still fix opcode classes, reload destinations
+and control flow. The symbolic result generalizes the inputs to this
+specific adapter and leaf, without assuming that another caller or C
+implementation follows this path.
+
+A separate negative run omits the helper theorem and word guards.
+It rejects ten corruptions covering swapped register saves, swapped
+register and stack reloads, the ninth argument, C argument slot, leaf
+load, result reload, and the saves of X19, X29 and X30.
