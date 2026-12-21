@@ -13,7 +13,14 @@ fn choose(named: &crate::Named<mir::PackedFunction>, f: &mut mid::Func,
         return None;
     }
     for ty in function.parameters.clone() {
-        if ty != function.result { return None; }
+        // Permit widening within a signedness family. A narrowed or
+        // reinterpreted signature still uses the complete baseline body.
+        if ty != function.result
+            && !matches!((ty, function.result),
+                (Ty::Int(IntTy::I32), Ty::Int(IntTy::I64))
+                | (Ty::Int(IntTy::U32), Ty::Int(IntTy::U64))) {
+            return None;
+        }
     }
     let items = ItemMap::new(limits);
     let layouts = Layouts::new(&function.generics, &mut &items).ok()?;

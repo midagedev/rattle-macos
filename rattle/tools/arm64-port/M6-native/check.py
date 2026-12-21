@@ -19,9 +19,9 @@ from measure import section
 exit_bytes = bytes.fromhex("e60300aa bf030091 fd7bc1a8 c0035fd6")
 signed_exit = bytes.fromhex("067c4093 bf030091 fd7bc1a8 c0035fd6")
 selected_names = {"combine", "chain", "narrow", "minimum", "gap", "nested", "repeat"}
-selected_names.update(name for name, _, _, selected in oracle.cases if selected)
-signed_names = {name for name, args, _, selected in oracle.cases if selected and args.startswith("x: i32")}
-fallback_names = {"fallback"} | {name for name, _, _, selected in oracle.cases if not selected}
+selected_names.update(name for name, _, _, _, selected in oracle.cases if selected)
+signed_names = {name for name, _, result, _, selected in oracle.cases if selected and result == "i32"}
+fallback_names = {"fallback"} | {name for name, _, _, _, selected in oracle.cases if not selected}
 
 
 def inspect(obj, mode):

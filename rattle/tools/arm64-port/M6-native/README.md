@@ -26,7 +26,9 @@ Only the copied archive changes. In this compiler,
 runs the M6-mir passes and builds baseline definitions first. Before the
 Mach-O link, the experimental path matches named functions by item ID
 against those definitions. Each candidate must have one or
-two homogeneous u32, u64, i32 or i64 parameters and the same return type. A successful lowering uses
+two u32, u64, i32 or i64 parameters. Each must match the return type or
+widen from i32 to i64 or from u32 to u64. This permits mixed widths in
+the same signedness family. Other signatures use baseline. A successful lowering uses
 the compiler's MIR-to-Mid translation, graph loader and constant evaluator,
 the [selector](../M6-o3/) and the [X6 adapter](../M6-abi/). The adapter
 keeps the original declaration, frame, overflow guard and relocation.
@@ -42,7 +44,7 @@ Because this also extends the sign at the caller, a separate check
 removes the redundant extension after each call to `invert_signed` in a
 disposable object. The raw X6 result must still agree. Replacing the
 signed return with MOV W6, W0 must then fail specifically at i32::MAX.
-Division and three arguments exercise fallback. The test checks
+Division, a signedness change and three arguments exercise fallback. The test checks
 the ARM64 object, the number of selected bodies and their X6 exits,
 links each mode with Darwin shims and compares exit code and both streams.
 

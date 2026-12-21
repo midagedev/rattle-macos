@@ -3,30 +3,36 @@
 import os
 import subprocess
 
-# name, signature, body, expected native selection
+# name, signature, result, body, expected native selection
 cases = [
-    ("mask64", "x: u64", "x ^ 0x8000000012345678", True),
-    ("invert32", "x: u32", "!x", True),
-    ("invert_signed", "x: i32", "!x", True),
-    ("bias", "x: i64", "x ^ -37", True),
-    ("arithmetic", "x: i64", "x >> 5", True),
-    ("threshold", "x: i32", "if x < -1 { x } else { !x }", True),
-    ("less", "x: i32, y: i32", "if x < y { x } else { y }", True),
-    ("greater", "x: i64, y: i64", "if x > y { x } else { y }", True),
-    ("le", "x: i64, y: i64", "if x <= y { x } else { y }", True),
-    ("ge", "x: i32, y: i32", "if x >= y { x } else { y }", True),
-    ("xor_signed", "x: i32, y: i32", "x ^ y", True),
-    ("three", "x: i32, y: i32, z: i32", "x ^ y ^ z", False),
-    ("quotient", "x: i64, y: i64", "x / y", False),
+    ("mask64", "x: u64", "u64", "x ^ 0x8000000012345678", True),
+    ("invert32", "x: u32", "u32", "!x", True),
+    ("invert_signed", "x: i32", "i32", "!x", True),
+    ("bias", "x: i64", "i64", "x ^ -37", True),
+    ("arithmetic", "x: i64", "i64", "x >> 5", True),
+    ("threshold", "x: i32", "i32", "if x < -1 { x } else { !x }", True),
+    ("less", "x: i32, y: i32", "i32", "if x < y { x } else { y }", True),
+    ("greater", "x: i64, y: i64", "i64", "if x > y { x } else { y }", True),
+    ("le", "x: i64, y: i64", "i64", "if x <= y { x } else { y }", True),
+    ("ge", "x: i32, y: i32", "i32", "if x >= y { x } else { y }", True),
+    ("xor_signed", "x: i32, y: i32", "i32", "x ^ y", True),
+    ("three", "x: i32, y: i32, z: i32", "i32", "x ^ y ^ z", False),
+    ("quotient", "x: i64, y: i64", "i64", "x / y", False),
+    ("widen_signed", "x: i32", "i64", "x as i64", True),
+    ("widen_unsigned", "x: u32", "u64", "x as u64", True),
+    ("mixed_signed", "x: i32, y: i64", "i64", "(x as i64) ^ y", True),
+    ("mixed_unsigned", "x: u32, y: u64", "u64", "y | (x as u64)", True),
+    ("reverse", "x: i64", "i64", "-1 - x", True),
+    ("change_sign", "x: u32", "i64", "x as i64", False),
 ]
 
 
 def generate(work):
     leaves = []
     calls = []
-    for name, signature, body, _ in cases:
+    for name, signature, result, body, _ in cases:
         ty = signature.split(",")[0].split()[-1]
-        leaves.append(f"#[inline(never)]\nfn {name}({signature}) -> {ty} {{ {body} }}")
+        leaves.append(f"#[inline(never)]\nfn {name}({signature}) -> {result} {{ {body} }}")
         values = [f"{ty}::MIN", f"{ty}::MAX", f"0{ty}", f"1{ty}", f"57{ty}"]
         if ty.startswith("i"):
             values.extend([f"-1{ty}", f"-7{ty}"])
@@ -34,6 +40,9 @@ def generate(work):
             args = [x]
             if "," in signature:
                 y = values[(i + 1) % len(values)]
+                right = signature.split(",")[1].split()[-1]
+                if right != ty:
+                    y = f"{right}::MAX" if i % 2 else f"{right}::MIN"
                 if name == "quotient" and i == 1:
                     y = "-3i64"
                 args.append(y)
@@ -41,7 +50,7 @@ def generate(work):
                 args.append("42i32")
             call = f"{name}({', '.join(args)})"
             # Demand canonical sign extension at the internal ABI boundary.
-            calls.append(f"({call} as i64)" if ty == "i32" else call)
+            calls.append(f"({call} as i64)" if result == "i32" else call)
     shared = "\n".join(leaves)
     rust = work / "oracle.rs"
     rust.write_text(shared + "\nfn main() {\n" +
