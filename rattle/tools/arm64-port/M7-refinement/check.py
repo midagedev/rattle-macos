@@ -11,6 +11,7 @@ import arithmetic
 import carry
 import constants
 import logic
+import selection
 
 here = Path(__file__).resolve().parent
 root = here.parents[2]
@@ -65,10 +66,12 @@ def emitted(tmp):
         raise ValueError("review MovAbs dispatch")
     rust += carry.harness(text, (asm / "flags.rt").read_text(), extract, names)
     rust += arithmetic.harness(text, extract, names)
+    rust += selection.harness(text, (asm / "instruction.rt").read_text(), extract, names)
     rust += logic.harness(text, (asm / "instruction.rt").read_text(), extract, names)
     rust += """
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("carry") { return chain_probes(); }
+    if std::env::args().nth(1).as_deref() == Some("select") { return selections(); }
     if std::env::args().nth(1).as_deref() == Some("arith") { return arithmetic_probes(); }
     if std::env::args().nth(1).as_deref() == Some("registers") { return register_probes(); }
     if std::env::args().nth(1).as_deref() == Some("logic") { return probes(); }
@@ -246,6 +249,7 @@ imm-{i} = {proof}
     model = logic.registers(tmp, model, names)
     seeds = {}
     model = arithmetic.run(tmp, model, names, seeds)
+    model = selection.run(tmp, model, names)
     model = carry.run(tmp, model, names, seeds)
     path = src / "Lib.antt"
     path.write_text(model)
@@ -308,6 +312,10 @@ imm-{i} = {proof}
     for label in ("arith-sub-rsi-rdi", "chain-sbb-rsi-rax"):
         claim = re.search(rf"^pub {label} : .* false$", model, re.M).group()
         mutations.append((claim, claim.replace(" false", " true"), label))
+    for label, marker, flip in [("cmov-10-1", "choose", 32),
+                                ("set-3", "set-byte", 4096), ("set-0", "set-byte", 1)]:
+        claim = re.search(rf"^pub {label} : .*?{marker} (\d+).*\n{label} = .*", model, re.M)
+        mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), label))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
     mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:

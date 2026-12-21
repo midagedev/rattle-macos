@@ -20,9 +20,9 @@ def harness(text, flags, extract, names):
     regs = ",".join(f"Register::{r}" for r in names)
     modes = ",".join(f"Flags::{m}" for m in DIRECT + INVERSE)
     cfinv = re.search(r"^pub const CFINV: .*;", flags, re.M).group()
-    methods = extract(flags, r"    pub fn carry\(")
+    methods = extract(flags, r"    pub fn condition\(")
     return (extract(text, r"fn with_carry\(") + extract(flags, r"fn unknown\(")
-            + cfinv + "\n#[derive(Clone, Copy, PartialEq, Eq)]\n"
+            + extract(flags, r"fn no_parity\(") + cfinv + "\n#[derive(Clone, Copy, PartialEq, Eq)]\n"
             + extract(flags, "pub enum Flags ") + "\nimpl Flags {\n" + methods + f"""
 fn chain_probes() {{
     for d in [{regs}] {{

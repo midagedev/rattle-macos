@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater
 from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
@@ -860,3 +860,54 @@ pub append : (reference : Core → Core) (run : (ℕ → ℕ) → ℕ → ℕ)
         adding (λ regs. leb (2 ^ 64) (amount regs))
 append reference run direct carry ins w adding first next s regs agree bound =
     next (reference s) (run regs) direct (carry regs) (first s regs agree bound)
+
+-- Integer conditions after CMP. The callers restrict k to 0..3 and 8..13.
+abbrev pub decision : ℕ → ℕ → ℕ → Bool
+decision k x y =
+    let t = 2 ^ 64 + x - y in
+    let z = eqb (t % 2 ^ 64) 0 in
+    let c = leb (2 ^ 64) t in
+    let lt = signed-lt x y t in
+    let take = cond (eqb (k / 2) 0) z
+        (cond (eqb (k / 2) 1) c
+        (cond (eqb (k / 2) 4) (c && not z)
+        (cond (eqb (k / 2) 5) (not lt) (not lt && not z)))) in
+    cond (eqb (k % 2) 0) take (not take)
+
+abbrev pub Compatible : Condition → ℕ → Type 0
+Compatible cc k = (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    test cc (compared x y) ≡ decision k x y
+
+abbrev pub choose : ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+choose w x y regs =
+    put (w % 32) (cond (decision (w / 4096 % 16) x y)
+        (regs (w / 32 % 32)) (regs (w / 65536 % 32))) regs
+
+abbrev pub set-byte : ℕ → ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+set-byte first last x y regs =
+    let tmp = bit (not (decision (first / 4096 % 16) x y)) in
+    let after = put (first % 32) tmp regs in
+    let d = last % 32 in
+    put d (after d / 256 * 256 + after (last / 32 % 32) % 256) after
+
+abbrev pub AfterCmp : Instruction → (ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ) → Type 0
+AfterCmp ins run = (s : Core) (regs : ℕ → ℕ) (x y : ℕ) →
+    Matches s regs → s.flags ≡ compared x y → x < 2 ^ 64 → y < 2 ^ 64 →
+    Matches (execute ins 0 0 s) (run x y regs) × ((execute ins 0 0 s).flags ≡ s.flags)
+
+pub choose-ok : (cc : Condition) (d n : Register) (w : ℕ) →
+    home d < 31 → home n < 31 →
+    w / 2097152 ≡ 0x9A800000 / 2097152 → w / 1024 % 4 ≡ 0 →
+    w % 32 ≡ home d → w / 65536 % 32 ≡ home d → w / 32 % 32 ≡ home n →
+    Compatible cc (w / 4096 % 16) → AfterCmp (Cmov cc d n) (choose w)
+choose-ok cc d n w a b top variant dst old src ok s regs x y agree prior left-ok right-ok =
+    (λ j. grind (agree j, agree d, agree n, ok x y left-ok right-ok), refl)
+
+pub set-ok : (cc : Condition) (d : Register) (first last : ℕ) →
+    home d < 31 → first / 65536 ≡ 0x1A9F →
+    first % 4096 ≡ 0x7F1 → last ≡ 0xB3401E20 + home d →
+    ((x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+        test cc (compared x y) ≡ not (decision (first / 4096 % 16) x y)) →
+    AfterCmp (Set cc d) (set-byte first last)
+set-ok cc d first last ordinary top operands insert ok s regs x y agree prior left-ok right-ok =
+    (λ j. grind (agree j, agree d, ok x y left-ok right-ok), refl)

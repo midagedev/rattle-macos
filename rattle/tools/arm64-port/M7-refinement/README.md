@@ -5,7 +5,7 @@ rustc (tested with 1.97.1) and the [bootstrap mounts](../M7-branches/README.md).
 generates the concrete theorems in a temporary directory. Checking just
 `src` omits the concrete emitter checks.
 
-The reference is `execute` for Mov, MovAbs, logical and arithmetic Alu operations, ZeroExtend and SignExtend from the original
+The reference is `execute` for Mov, MovAbs, Set, Cmov, logical and arithmetic Alu operations, ZeroExtend and SignExtend from the original
 [Machine.antt](../../../compiler/backend/x86/assembler/specs/Machine.antt).
 These instructions ignore the two extra arguments, both set to zero. The
 script checks that the mounted Machine, Loaded, Instructions and Encoding
@@ -234,6 +234,24 @@ ADC/SBB. The first consumer reads the producer's destination and the last
 reads its own destination twice. The 972 Apple Silicon cases verify the
 final register and all NZCV bits without a synthetic initial carry.
 
+## SET and CMOV after integer CMP
+
+The 10 non-parity conditions use the same subtraction flags as CMP.
+AnTT compares each predicate and the inverted predicate needed for CSET
+to the upstream `test` on `compared` flags for arbitrary 64-bit operands.
+`choose-ok` checks X-form CSEL selecting source or old destination.
+`set-ok` checks the W-form CSINC alias CSET into X17 followed by BFI of
+eight low bits. Both prove register correspondence and preservation of
+the abstract comparison. The caller supplies the result of CMP. Other
+flag modes, including floating comparisons, are outside these claims.
+
+The extracted helpers and original condition selector emit 2,720 checked
+sequences across all register combinations and all 10 conditions. AnTT
+instantiates 30 examples for X0 with an X0 or X1 source, or SET of X0.
+On Apple Silicon these sequences run immediately after CMP X0,X1 on
+81 pairs of inputs each, for 2,430 results. SP variants are byte checks
+only.
+
 ## Extensions
 
 The harness checks all 128 combinations of signedness, register and width.
@@ -254,9 +272,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Thirty-five negative claims run together in a second uncached check. Each must
+Thirty-eight negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Three change a CSEL source, a CSET condition and its scratch register.
 Two reverse the carry polarity of a producer or consumer.
 Three change carry inversion, the ADC opcode and an SBB source.
 Three change ADD flag generation, CMP destination and borrow polarity.
