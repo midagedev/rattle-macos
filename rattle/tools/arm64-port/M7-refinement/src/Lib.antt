@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater, Mul, Imul
 from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
@@ -911,3 +911,21 @@ pub set-ok : (cc : Condition) (d : Register) (first last : ℕ) →
     AfterCmp (Set cc d) (set-byte first last)
 set-ok cc d first last ordinary top operands insert ok s regs x y agree prior left-ok right-ok =
     (λ j. grind (agree j, agree d, ok x y left-ok right-ok), refl)
+
+-- UMULH produces the high half before MUL clobbers X6. MOV consumes X16.
+abbrev pub product : ℕ → (ℕ → ℕ) → ℕ
+product w regs = regs (w / 32 % 32) * regs (w / 65536 % 32)
+
+abbrev pub low-product : ℕ → (ℕ → ℕ) → ℕ → ℕ
+low-product w regs = put (w % 32) (product w regs % 2 ^ 64) regs
+
+abbrev pub wide-product : ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+wide-product hi lo mv regs =
+    let saved = put (hi % 32) (product hi regs / 2 ^ 64) regs in
+    move-step mv (low-product lo saved)
+
+pub imul-ok : (d n : Register) (w : ℕ) →
+    w ≡ 0x9B007C00 + home n * 65536 + home d * 32 + home d →
+    home d < 31 → home n < 31 →
+    Refines (Imul d (Reg n)) (low-product w)
+imul-ok d n w enc a b s regs agree j = grind (agree d, agree n, agree j)

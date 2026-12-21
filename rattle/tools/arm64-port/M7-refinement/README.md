@@ -300,3 +300,18 @@ immediate and SP self-copy destination in the actual word under test.
   There is no proof here of processor execution, flags, memory, PC, code
   loading or control flow. The upstream abstract machine is a reference
   for the register result. Its x86 processor proof does not transfer.
+
+### Register multiplication
+
+The product harness compares all 272 register sequences and the transition
+to unknown flags with separately constructed encodings. For all 15 ordinary
+sources AnTT checks the actual UMULH, MUL, MOV sequence against Machine.Mul,
+including RAX/RDX aliases. X16 is outside the abstract register map. The
+instruction classes are checked by Python before AnTT evaluates their operand
+fields. Imul has a general low-product theorem for ordinary registers and
+two concrete emitted witnesses. The SP paths are byte checks only.
+
+On Apple Silicon the harness observes the low and high halves in separate
+calls, including squaring and multiplication by the old RDX. These tests
+assume hardware multiplication semantics and the host ABI. The model uses
+natural products of 64-bit input words and projects register results only.
