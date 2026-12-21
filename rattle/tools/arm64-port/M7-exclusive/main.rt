@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::memory::{self, Bytes};
+
+fn main() -> u8 {
+    for size in 0u32..4 {
+        let b = match size {
+            0 => Bytes::One,
+            1 => Bytes::Two,
+            2 => Bytes::Four,
+            _ => Bytes::Eight,
+        };
+        for rn in 0u32..32 {
+            for rt in 0u32..32 {
+                let w = (size << 30) + rn * 32 + rt;
+                if memory::load_exclusive(b, false, rt, rn) != w + 0x085f7c00 { return 1; }
+                if memory::load_exclusive(b, true, rt, rn) != w + 0x085ffc00 { return 2; }
+                for rs in 0u32..32 {
+                    let s = w + rs * 65536;
+                    if memory::store_exclusive(b, false, rs, rt, rn) != s + 0x08007c00 { return 3; }
+                    if memory::store_exclusive(b, true, rs, rt, rn) != s + 0x0800fc00 { return 4; }
+                }
+            }
+        }
+    }
+    0
+}

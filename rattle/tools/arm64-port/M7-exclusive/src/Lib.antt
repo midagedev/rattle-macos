@@ -1,0 +1,157 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, Valid, load, store, before, after, roundtrip
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use pow-suc
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌, refl, ◌∙◌
+
+-- size in log2 bytes, ld chooses load, ordered chooses acquire/release.
+abbrev pub word : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+word size ld ordered rs rt rn =
+    0x08007c00 + size * 1073741824 + ld * 4194304 +
+    rs * 65536 + ordered * 32768 + rn * 32 + rt
+
+pub decode : (size ld ordered rs rt rn : ℕ) → size < 4 → ld < 2 →
+    ordered < 2 → rs < 32 → rt < 32 → rn < 32 →
+    let w = word size ld ordered rs rt rn in
+    (w < 2 ^ 32) × (w / 1073741824 ≡ size) ×
+    (w / 2097152 % 512 ≡ 64 + ld * 2) × (w / 65536 % 32 ≡ rs) ×
+    (w / 32768 % 2 ≡ ordered) × (w / 1024 % 32 ≡ 31) ×
+    (w / 32 % 32 ≡ rn) × (w % 32 ≡ rt)
+decode size ld ordered rs rt rn bytes kind flag status operand base =
+    (omega, omega, omega, omega, omega, omega, omega, omega)
+
+-- One PE, one fixed aligned address and size. The epoch names a
+-- reservation granule generation, not the observed data bits.
+pub record Monitor : Type 0 where
+    pub live : Bool
+    pub epoch : ℕ
+    pub value : ℕ
+
+pub record Result : Type 0 where
+    pub status : ℕ
+    pub memory : Bytes
+    pub generation : ℕ
+    pub local : Monitor
+
+abbrev pub reserve : Bytes → ℕ → ℕ → ℕ → Monitor
+reserve m n a epoch = record { live = true; epoch = epoch; value = load n m a }
+
+abbrev pub clear : Monitor → Monitor
+clear t = record { live = false; epoch = t.epoch; value = t.value }
+
+-- permit=false allows failure even when there is no competing write.
+-- Both outcomes consume this attempt's local reservation.
+abbrev pub attempt : Monitor → Bytes → ℕ → ℕ → ℕ → Bool → ℕ → Result
+attempt t current n a now permit next =
+    let ok = t.live && eqb t.epoch now && permit in
+    record { status = cond ok 0 1;
+             memory = cond ok (store n current a (next % (256 ^ n))) current;
+             generation = cond ok (now + 1) now; local = clear t }
+
+pub cleared : (t : Monitor) (m : Bytes) (n a now next : ℕ) (allow : Bool) →
+    let out = attempt (clear t) m n a now allow next in
+    (out.status ≡ 1) × (out.memory ≡ m) × (out.generation ≡ now) × (out.local.live ≡ false)
+cleared t m n a now next allow = (refl, refl, refl, refl)
+
+pub interference : (t : Monitor) (current : Bytes) (n a now next : ℕ) (allow : Bool) →
+    t.epoch < now →
+    let out = attempt t current n a now allow next in
+    (out.status ≡ 1) × (out.memory ≡ current) × (out.generation ≡ now) × (out.local.live ≡ false)
+interference t current n a now next allow changed =
+    let stale : eqb t.epoch now ≡ false = grind in
+    (grind, grind, grind, refl)
+
+pub spurious : (t : Monitor) (current : Bytes) (n a now next : ℕ) →
+    let out = attempt t current n a now false next in
+    (out.status ≡ 1) × (out.memory ≡ current) × (out.generation ≡ now) × (out.local.live ≡ false)
+spurious t current n a now next = (grind, grind, grind, refl)
+
+-- n is positive for every decoded operation. The explicit nonzero
+-- premise lets this lemma also apply at other byte widths.
+pub success : (loaded current : Bytes) (n a now next k : ℕ) → 0 < 256 ^ n →
+    let out = attempt (reserve loaded n a now) current n a now true next in
+    (out.status ≡ 0) × (out.generation ≡ now + 1) × (out.local.live ≡ false) ×
+    (load n out.memory a ≡ next % (256 ^ n)) ×
+    (k < a → out.memory k ≡ current k) × (a + n ≤ k → out.memory k ≡ current k)
+success loaded current n a now next k positive =
+    let yes : eqb now now ≡ true = grind in
+    rw yes (refl, refl, refl, roundtrip n current a (next % (256 ^ n)) omega,
+            λ h. before n current a (next % (256 ^ n)) k h,
+            λ h. after n current a (next % (256 ^ n)) k h)
+
+-- The environment relation ties equal generations to equal data at
+-- this one location, leaving the rest of RAM unconstrained.
+pub committed : (loaded current : Bytes) (n a seen now : ℕ) (allow : Bool) →
+    0 < 256 ^ n →
+    (seen ≡ now → load n loaded a ≡ load n current a) →
+    let t = reserve loaded n a seen in
+    let out = attempt t current n a now allow (t.value + 1) in
+    out.status ≡ 0 →
+    (seen ≡ now) × (allow ≡ true) × (t.value ≡ load n current a) ×
+    (load n out.memory a ≡ (load n current a + 1) % (256 ^ n))
+committed loaded current n a seen now allow positive unchanged done =
+    let same : seen ≡ now = grind in
+    let ok : allow ≡ true = grind in
+    let old = unchanged same in
+    (same, ok, old, rw (same, ok, old)
+      (success loaded current n a now (load n current a + 1) a positive).3)
+
+-- Two cores reserve the same generation. The second store cannot
+-- overwrite the first. A new load must observe the incremented value.
+pub compete : (m : Bytes) (n a gen : ℕ) → 0 < 256 ^ n →
+    let first = reserve m n a gen in
+    let second = reserve m n a gen in
+    let one = attempt first m n a gen true (first.value + 1) in
+    let lost = attempt second one.memory n a one.generation true (second.value + 1) in
+    let fresh = reserve lost.memory n a lost.generation in
+    let two = attempt fresh lost.memory n a lost.generation true (fresh.value + 1) in
+    (one.status ≡ 0) × (lost.status ≡ 1) × (lost.memory ≡ one.memory) ×
+    (fresh.value ≡ (first.value + 1) % (256 ^ n)) × (two.status ≡ 0) ×
+    (load n two.memory a ≡ ((first.value + 1) % (256 ^ n) + 1) % (256 ^ n))
+compete m n a gen positive =
+    let t = reserve m n a gen in
+    let one = attempt t m n a gen true (t.value + 1) in
+    let lost = attempt t one.memory n a one.generation true (t.value + 1) in
+    let fresh = reserve lost.memory n a lost.generation in
+    let first = success m m n a gen (t.value + 1) a positive in
+    let newer : t.epoch < one.generation = omega (first.1) in
+    let miss = interference t one.memory n a one.generation (t.value + 1) true newer in
+    let next : fresh.value ≡ (t.value + 1) % (256 ^ n) = rw miss.1 first.3 in
+    let second = success lost.memory lost.memory n a lost.generation (fresh.value + 1) a positive in
+    (first.0, miss.0, miss.1, next, second.0, second.3 ∙ (rw next refl))
+
+-- ADD X1,X1,#1 may wrap before STXR narrows it. All four widths
+-- observe the same low bits as a single modular addition.
+pub increment : (x : ℕ) →
+   (((x + 1) % (2 ^ 64)) % 256 ≡ (x + 1) % 256) ×
+   (((x + 1) % (2 ^ 64)) % (256 ^ 2) ≡ (x + 1) % (256 ^ 2)) ×
+   (((x + 1) % (2 ^ 64)) % (256 ^ 4) ≡ (x + 1) % (256 ^ 4)) ×
+   (((x + 1) % (2 ^ 64)) % (256 ^ 8) ≡ (x + 1) % (256 ^ 8))
+increment x = (omega, omega, omega, omega)
+
+-- Zero extension of the LDXR observation, including the W-register forms.
+pub loadedBits : (n : ℕ) (m : Bytes) (a : ℕ) → Valid m → load n m a < 256 ^ n
+unfolding load
+loadedBits zero m a valid = omega
+loadedBits (suc n) m a valid = omega (valid a, loadedBits n m (a + 1) valid, pow-suc 256 n)
+
+-- Even a write followed by restoration of the same bytes invalidates
+-- the old generation. Comparing only the loaded value would miss this.
+pub aba : (m : Bytes) (n a gen next : ℕ) →
+    let t = reserve m n a gen in
+    let out = attempt t m n a (gen + 2) true next in
+    (out.status ≡ 1) × (out.memory ≡ m)
+aba m n a gen next =
+    let miss = interference (reserve m n a gen) m n a (gen + 2) next true omega in
+    (miss.0, miss.1)
+
+-- CBNZ W2 four words back. Check the status register, the encoded
+-- signed offset, and that exactly the failure status takes that edge.
+pub retryEdge : (pc : ℕ) →
+    let w : ℕ = 0x35ffff82 in
+    (w / 16777216 ≡ 53) × (w % 32 ≡ 2) ×
+    (pc + 16 + w / 32 % 524288 * 4 ≡ pc + 524288 * 4) ×
+    (eqb (0 % (2 ^ 32)) 0 ≡ true) × (eqb (1 % (2 ^ 32)) 0 ≡ false)
+retryEdge pc = (refl, refl, omega, refl, refl)

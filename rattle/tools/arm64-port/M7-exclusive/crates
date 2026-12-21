@@ -1,0 +1,2 @@
+arm64_encode ../../../compiler/backend/arm64/encode/src/lib.rt core std
+app main.rt arm64_encode core std
