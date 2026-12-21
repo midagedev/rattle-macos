@@ -26,9 +26,11 @@ Only the copied archive changes. In this compiler,
 runs the M6-mir passes and builds baseline definitions first. Before the
 Mach-O link, the experimental path matches named functions by item ID
 against those definitions. Each candidate must have one or
-two u32, u64, i32 or i64 parameters. Each must match the return type or
-widen from i32 to i64 or from u32 to u64. This permits mixed widths in
-the same signedness family. Other signatures use baseline. A successful lowering uses
+two u32, u64, i32 or i64 parameters. Each must match the return type,
+widen from i32 to i64 or use a pair of unsigned widths. A u64 input
+can feed a u32 return. As in Rattle, an exact cast requires a
+representable value. Truncation must be explicit. Other signatures
+use baseline. A successful lowering uses
 the compiler's MIR-to-Mid translation, graph loader and constant evaluator,
 the [selector](../M6-o3/) and the [X6 adapter](../M6-abi/). The adapter
 keeps the original declaration, frame, overflow guard and relocation.
@@ -46,11 +48,39 @@ removes the redundant extension after each call to `invert_signed` in a
 disposable object. The raw X6 result must still agree. Replacing the
 signed return with MOV W6, W0 must then fail specifically at i32::MAX.
 Division, a signedness change, three arguments and population count
-exercise fallback. The test checks
-the ARM64 object, the number of selected bodies and their X6 exits,
+exercise fallback. The test checks the ARM64 object, the number of selected bodies and their X6 exits,
 links each mode with Darwin shims and compares exit code and both streams.
 
 This experiment depends on the M6-mir command gates. It adds no proof,
 no separate compilation and no general register allocator. It assumes
 the internal calling convention, the graph loader's zeroed scratch
 invariant and compatible bootstrap, image and shim inputs.
+
+## Assembler diagnostics
+
+Set `RATTLE_NATIVE_TRACE=1` to log the first refusal or successful
+selection per named function after MIR optimization. The comparison
+driver requests the trace for native O3 and records it in `native.log`
+under the printed work directory. The two runs below have different
+inlining policies and report their coverage separately.
+
+```sh
+python3 -B "$port/M5-quick/compare-std.py" "$RATTLE_BIN" --native-o3
+python3 -B "$port/M5-quick/compare-std.py" "$RATTLE_BIN" --native-o3 --keep-encoders
+```
+
+The first run uses the original 17 crates. The second copies only the
+ARM64 encoder crate and sets `#[inline(never)]` on `reg`, `field`, `ones`,
+`low` and `half`. Both compiler modes see the same copy. These functions
+would otherwise disappear into their callers before instruction selection.
+The diagnostic checks for real call sites and X6 exits and corrupts the
+return of `reg` in a disposable object to check that the caller notices.
+
+The first run with source ID `b243e73d7a6fb981` selected 0 of 127
+post-optimization functions. The first refusal was arity for 62,
+result type for 52, parameter type for 2 and generic parameters for
+11. Only `imm::materialize` and `imm::bitmask` remained from the
+encoder crate. The former has five arguments including a mutable output
+slice. The latter returns an option. The separate diagnostic run selected
+all five retained encoder functions among 140 functions. Its 420 BL
+sites count unique instruction locations.

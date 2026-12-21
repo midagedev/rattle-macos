@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise the actual assembler and std, including C-only thread cleanup roots."""
 import argparse
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -17,7 +18,11 @@ parser.add_argument("compiler")
 parser.add_argument("--atomic", action="store_true")
 parser.add_argument("--require-quick", action="store_true", help="fail on any fallback note")
 parser.add_argument("--native-o3", action="store_true", help="compare whole-program ARM64 O3 with baseline")
+parser.add_argument("--keep-encoders", action="store_true",
+                    help="preserve five real encoder bodies as calls in a temporary source copy")
 args = parser.parse_args()
+if args.keep_encoders and not args.native_o3:
+    parser.error("--keep-encoders requires --native-o3")
 if args.native_o3 and (args.require_quick or args.atomic):
     parser.error("--native-o3 is for the assembler comparison only")
 atomic = args.atomic
@@ -28,6 +33,12 @@ print(work, flush=True)
 subprocess.run([sys.executable, root / "tools/rattle-mac/crates.py", "plan",
                 fixture, root / "library", work], check=True)
 lines = (work / "rattle.crates").read_text().splitlines()
+if args.native_o3:
+    sys.path.insert(0, str(root / "tools/arm64-port/M6-native"))
+    import assembler
+    if args.keep_encoders:
+        assembler.keep_encoders(lines, work)
+        print("Diagnostic variant with non-inlined encoder calls", flush=True)
 roots = [name + "=" + ",".join(rest) for name, *rest in (line.split() for line in lines)]
 outputs = []
 for mode in ("native" if args.native_o3 else "quick", "baseline"):
@@ -38,7 +49,8 @@ for mode in ("native" if args.native_o3 else "quick", "baseline"):
     built = subprocess.run([args.compiler, "build", "--unproved", "--threads", "3", "--target", "aarch64-macos",
                     "--crate-name", "atomic" if atomic else "compact", "--output", obj, "--library-crates",
                     "core,os,access,heap,global,alloc,std", *flags, *roots],
-                   stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                   stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                   env={**os.environ, "RATTLE_NATIVE_TRACE": "1"} if mode == "native" else None)
     (work / (mode + ".log")).write_text(built.stderr)
     if built.returncode:
         sys.stderr.write(built.stderr)
@@ -48,6 +60,9 @@ for mode in ("native" if args.native_o3 else "quick", "baseline"):
         if len(selected) != 1:
             raise SystemExit("missing native selector report")
         print(selected[0], "native replacements", flush=True)
+        names = assembler.diagnostics(built.stderr, int(selected[0]))
+        if args.keep_encoders:
+            assembler.check_encoders(obj, names, work, runtime)
     if mode == "quick":
         marker = " is left to the baseline generator ("
         counts = Counter(line.split(marker, 1)[1].removesuffix(")")
