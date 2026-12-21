@@ -6,7 +6,7 @@ for this fork only. We have no common performance benchmark for these ports.
 
 ## Apple Silicon comparison
 
-✓ means documented support in the linked source or release. “Partial” identifies
+✓ means documented support. Only results marked **Run** were exercised locally. “Partial” identifies
 a specific limit. A dash means we could not confirm the feature in this review.
 Source builds can include features absent from downloadable releases.
 
@@ -14,13 +14,26 @@ Source builds can include features absent from downloadable releases.
 | --- | --- | --- | --- | --- |
 | Mac code generation | Rattle ARM64 | Rattle ARM64 | Rattle ARM64 on `arm64-verified` | C via Clang |
 | [Homebrew compiler and standard library](https://github.com/punnerud/homebrew-rattle#run-your-first-program) | ✓ | — | — | — |
-| Byte-identical rebuild | ✓ Bootstrap, stages 1b–3 | ✓ Full compiler, stages 3–4 | — | — |
+| Byte-identical rebuild | ✓ Bootstrap, stages 1b–3 | Reported, full compiler stages 3–4 | — | — |
 | Built-in signed Mach-O linker | ✓ | ✓ | — | — |
-| Native ARM64 `-O3` | Partial, opt-in integer functions | ✓ Executables | Optimizing generator, partial proofs | — |
+| Native ARM64 `-O3` | Partial, opt-in integer functions | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
 | Mac library output | Static, C and Rust consumers | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
 | MIR verification | ✓ | ✓ | ✓ | ✓ |
 | Baseline ARM64 correctness | Partial, instruction families and one linked example | — | General under model and layout assumptions | — |
 | Full proof through macOS execution | Open | — | — | — |
+
+## Evidence by project
+
+Each date records our review of a specific revision. **Source** means we inspected
+the implementation. **Reported** means the project describes the result.
+Neither label indicates that we reproduced a build or reran another port’s proofs.
+
+| Reviewed | Revision | Evidence and limit |
+| --- | --- | --- |
+| 2026-12-21 | [Local run started at 3c6b630](https://github.com/punnerud/rattle-macos/commit/3c6b630be) | **Run** · [Native M7 suite](../tools/arm64-port/M7/check.sh) with `--native` during development. Interpreter and signed executable returned 42. Invalid stack configuration trapped. This checks one linked example. |
+| 2026-12-21 | [xymoxy 56851a6](https://github.com/xymoxy/rattle/blob/56851a6e2a8ea85f0f665974ccb8fa28019a349d/rattle/compiler/cli/rattle/src/proved.rt#L133-L156) | **Source** · Executables can fall back to original MIR. Library builds skip the passes or reject strict mode. **Reported** · Identical full compiler binaries. |
+| 2026-12-21 | [roscopeco 7eb3e8e](https://github.com/roscopeco/rattle/blob/7eb3e8ec9525c117aa5891d245db41816c828721/rattle/compiler/backend/arm64/linking/lemmas/Theorem.antt#L33-L41) | **Source** · `arm64_implements` quantifies over function IDs given mapping and foreign-code assumptions. We inspected the theorem without running AnTT on this fork. |
+| 2026-12-21 | [jiayaoqijia 6f643b6](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/rattle/macos/rattle.py#L453-L466) | **Source** · The driver invokes `mirc` and the C build script. Its [verdict path](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/rattle/macos/rattle.py#L640-L655) checks MIR separately. **Reported** · Cross-target test results. |
 
 ## What the differences mean
 
@@ -33,7 +46,7 @@ a separate AnTT facade library. The stage numbers refer to different builds.
 Reproducing a compiler byte for byte does not establish that it generates
 correct code.
 
-**Optimization.** Xymoxy’s [ARM64 build path](https://github.com/xymoxy/rattle/blob/673f0feae7dea7b706f32be480787e8fc423f148/rattle/compiler/cli/rattle/src/proved.rt#L124-L161)
+**Optimization.** Xymoxy’s [ARM64 build path](https://github.com/xymoxy/rattle/blob/56851a6e2a8ea85f0f665974ccb8fa28019a349d/rattle/compiler/cli/rattle/src/proved.rt#L124-L161)
 runs MIR optimizations before native emission. It skips these passes for
 library output and rejects that combination with `--no-fallback`. This fork
 offers [Quick](../tools/arm64-port/M5-quick/) for development in a source build
