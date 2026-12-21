@@ -40,6 +40,20 @@ fn choose(old: &object::Code, named: &crate::Named<mir::PackedFunction>, f: &mut
     Ok((crate::select::function(f).ok_or("mid")?, function.result == Ty::Int(IntTy::I32)))
 }
 
+// Preserve whole-function selection counts. Local rewrites retain the
+// baseline ABI, code length, branch addresses and relocation positions.
+fn local(old: &object::Code, trace: bool, name: &str) -> Option<object::Code> {
+    let paired = crate::pairs::optimize(old);
+    let code = match &paired { Some(new) => new, None => old };
+    let forwarded = crate::forward::optimize(code);
+    if trace && paired.is_some() { eprintln!("native-local pair {}", name); }
+    if let Some((new, sites)) = forwarded {
+        if trace { eprintln!("native-local forward {} {}", sites, name); }
+        return Some(new);
+    }
+    paired
+}
+
 pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::CompilationConfig) -> usize {
     let mut positions = HashMap::new();
     for i in 0..defs.len() {
@@ -68,6 +82,9 @@ pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::
                 Ok(selected) => selected,
                 Err(reason) => {
                     if trace { eprintln!("native-arm64 {} {}", reason, name); }
+                    if let Some(code) = local(old, trace, name) {
+                        defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
+                    }
                     continue;
                 }
             };

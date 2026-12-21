@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// Late forwarding within a private baseline frame. Keep every PC fixed.
+use object::{Code, Field};
+
+fn word(b: &[u8], i: usize) -> u32 {
+    let p = i * 4;
+    u32::from_le_bytes([b[p], b[p+1], b[p+2], b[p+3]])
+}
+
+fn mark(blocked: &mut [bool], i: usize, bits: u32, sign: u32) {
+    let target = i as i64 + ((bits ^ sign) as i64 - sign as i64);
+    if target >= 0 && target < blocked.len() as i64 {
+        blocked[target as usize] = true;
+    }
+}
+
+pub fn optimize(old: &Code) -> Option<(Code, usize)> {
+    let b = old.bytes();
+    if b.len() % 4 != 0 || b.len() < 36 || word(b, 0) != 0xa9bf7bfd
+        || word(b, 1) != 0x910003fd || word(b, 2) & 0xffc003ff != 0xd10003a6
+        || word(b, 3) != 0xeb1b00df || word(b, 4) != 0x5400004a
+        || word(b, 5) >> 26 != 5 || word(b, 6) != 0x910000df {
+        return None;
+    }
+    let frame = (word(b, 2) >> 10) & 4095;
+    if frame == 0 || frame % 16 != 0 { return None; }
+    let len = b.len() / 4;
+    let mut blocked = vec![false; len];
+    for r in old.relocations() {
+        if !matches!(r.field(), Field::Branch26 | Field::Cond19 | Field::AdrpAdd | Field::AdrpLdr | Field::MovWide)
+            || r.offset() % 4 != 0 || r.end() > b.len() as u64 { return None; }
+        for i in (r.offset() as usize / 4)..(r.end() as usize / 4) { blocked[i] = true; }
+    }
+    for i in 0..len {
+        let w = word(b, i);
+        if w & 0x7c000000 == 0x14000000 {
+            mark(&mut blocked, i, w & 0x3ffffff, 1 << 25);
+        } else if w >> 24 == 0x54 || w & 0x7e000000 == 0x34000000 {
+            mark(&mut blocked, i, (w >> 5) & 0x7ffff, 1 << 18);
+        } else if w & 0x7e000000 == 0x36000000 {
+            mark(&mut blocked, i, (w >> 5) & 0x3fff, 1 << 13);
+        } else if w & 0xfe000000 == 0xd6000000 && w != 0xd65f03c0 {
+            // No indirect entrances, including jump tables.
+            return None;
+        }
+    }
+    let mut bytes = b.to_vec();
+    let mut hits = 0;
+    for i in 8..len {
+        let store = word(b, i-1);
+        let load = word(b, i);
+        // STUR Xs,[X29,#-aligned] immediately followed by LDUR Xd
+        // of that same eight-byte slot. No writeback or sign extension.
+        if blocked[i] || blocked[i-1] || store & 0xfff07fe0 != 0xf81003a0
+            || 512 - ((store >> 12) & 511) > frame
+            || (store ^ 0x00400000) >> 5 != load >> 5 { continue; }
+        let src = store & 31;
+        let dst = load & 31;
+        if src >= 18 || dst >= 18 { continue; }
+        let replacement = if src == dst { 0xd503201f } else { 0xaa0003e0 | (src << 16) | dst };
+        let data = replacement.to_le_bytes();
+        for j in 0..4 { bytes[i*4+j] = data[j]; }
+        hits += 1;
+    }
+    if hits == 0 { return None; }
+    Some((Code::checked(&bytes, old.relocations().to_vec())?, hits))
+}

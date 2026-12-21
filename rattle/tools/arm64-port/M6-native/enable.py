@@ -37,7 +37,9 @@ patch(root / "compiler/backend/build/src/generate.rt", "fn mac_object(", [
 patch(root / "compiler/cli/rattle/src/build/whole.rt", "experimental ARM64 O3 MIR:", [
     ('baseline emission, 0 optimized machine functions",\n            built.rewrites',
      'native selection, {} optimized machine functions",\n            built.rewrites, built.optimized')])
-patch(src / "lib.rt", "mod callees;", [("mod code;", "mod native;\nmod pack;\nmod adapter;\nmod select;\nmod code;")])
+patch(src / "lib.rt", "mod callees;", [("mod code;", "mod native;\nmod pairs;\nmod forward;\nmod pack;\nmod adapter;\nmod select;\nmod code;")])
+for name in ("pairs.rt", "forward.rt"):
+    (src / name).write_bytes((here / name).read_bytes())
 (src / "pack.rt").write_bytes((here / "pack.rt").read_bytes())
 (src / "native.rt").write_bytes((here / "native.rt").read_bytes())
 (src / "select.rt").write_bytes((here / "../M6-o3/select.rt").read_bytes())
@@ -81,3 +83,4 @@ patch(src.parent / "BUILD.bazel", "    deps = [", [
 ])
 
 runpy.run_path(str(here / "../M6-bool/enable.py"))["enable"](backend)
+runpy.run_path(str(here / "enable-exe.py"))["stage"](work)
