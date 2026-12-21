@@ -158,15 +158,17 @@ replacement-{i} sp base value initial fits mismatch room align limit =
     let keep = changed-slot {count} fp {args} {arg} value m omega fits copies in
     early-{i} fp parent value m omega omega (λ j small. {earlier}) keep.0 mismatch
 
-pub from-caller-{i} : (sp base : ℕ) (initial : Bytes) →
+pub from-caller-{i} : (sp base : ℕ) (x d : ℕ → ℕ) (initial : Bytes) →
     {depth} ≤ sp → sp % 16 ≡ 0 → outgoing sp {tail} ≤ 2 ^ 64 →
     let parent = sp + immediate {a[7]} + immediate {a[2]} in
     let fp = sp - 16 in
-    let m = {entry} sp parent (base + {pc}) (edit {args} {arg} (movz {changed})) initial in
+    let m = physical sp parent (base + {pc}) (edit {args} {arg} (movz {changed})) x d initial in
     {prefix} × (load 8 ({tests}) ({pred}) ≡ 1)
     × Returns fp parent {code} m ({tests})
-from-caller-{i} sp base initial room align limit =
-    replacement-{i} sp base (movz {changed}) initial omega failure-{i}.0 room align limit
+from-caller-{i} sp base x d initial room align limit =
+    let parent = sp + immediate {a[7]} + immediate {a[2]} in
+    let same = physical-entry sp parent (base + {pc}) (edit {args} {arg} (movz {changed})) x d initial in
+    rw same (replacement-{i} sp base (movz {changed}) initial omega failure-{i}.0 room align limit)
 """
         if i == 0:
             bad.append((f"movz {a[mov]} ≡ {args} 0", f"movz {a[mov]} ≡ {args} 1", "patched-0"))

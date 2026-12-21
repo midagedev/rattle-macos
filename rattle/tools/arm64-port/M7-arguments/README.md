@@ -215,8 +215,28 @@ result slot contains the error code.
 `changed-slot` works for any logical stream and in-range position.
 `replacement-i` allows any 64-bit replacement that produces a mismatch
 under the comparison model, with the other fixture arguments unchanged.
-Only the zero replacements are exercised natively. Instruction extraction
-and the correspondence between the edited stream and the physical caller
-registers remain trusted. The byte model assumes valid stack and code
-addresses. It preserves frame bytes without proving address validity or
-IEEE behavior for arbitrary floating-point bit patterns.
+Only the zero replacements are exercised natively.
+
+### Physical register transfers
+
+`physical.py` generates straight-line AnTT terms from each baseline
+object. The caller writes the MOVZ destination fields, moves the first
+eight floating values through X6 into D0–D7 in the mixed call, fills X0–X5
+and stores the overflow words. The successful call path updates X30, saves the encoded frame pair and
+updates X29 and the guard scratch register. The callee reads the encoded register or
+stack source, updates the scratch register and stores each local. The
+register files are threaded through every argument transfer, so overwriting
+a live argument can change a later read.
+
+`physical-entry` proves equality of the entire resulting byte memory
+and the logical entry model for arbitrary initial X and D registers and
+arbitrary supplied argument words. `original-entry` instantiates those
+words from MOVZ immediates and lanes. Each `from-caller-i` applies the
+equality to the edited argument stream. The negative test redirects the
+first MOVZ to a different register while leaving the subsequent reads
+unchanged.
+
+The proof uses the opcode and frame shapes checked separately for these
+two objects. Extraction, instruction semantics, valid stack and code
+addresses, and taking the successful guard path remain assumptions. It does not prove a general
+allocator, upper SIMD lanes, or IEEE behavior for arbitrary bit patterns.

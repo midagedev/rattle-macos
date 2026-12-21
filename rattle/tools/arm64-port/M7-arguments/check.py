@@ -10,6 +10,7 @@ import tempfile
 import fixture
 import guards
 import failure
+import physical
 
 here = Path(__file__).resolve().parent
 base = here.parents[2]
@@ -116,6 +117,9 @@ with tempfile.TemporaryDirectory() as tmp:
             mutations += bad
         failure.exercise(root, obj, object_words, args.mixed, base/"compiler/backend/runtime/darwin")
         extra, bad = failure.evidence(object_words, args.mixed)
+        replay, wrong = physical.evidence(object_words, args.mixed)
+        extra += replay
+        bad += wrong
         bridge, errors = failure.from_caller(object_words, args.mixed)
         extra += bridge
         bad += errors
