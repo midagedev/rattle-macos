@@ -2,6 +2,8 @@
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
 from RattleLemmas.Words use swap_bytes
 from RattleLemmas.Proofs.Words use swap_bytes-lt
+from native.Bool use eqb
+from std.Bool use cond
 from native.Nat use pow-suc, zero-mul, zero-add
 from RattleLemmas.Bits use count_leading_zeros, count_trailing_zeros
 from RattleLemmas.Proofs.Bits.Counting use count_leading_zeros_size, count_leading_zeros_unique, count_trailing_zeros_even, count_trailing_zeros_odd
@@ -65,3 +67,29 @@ rev-w x = rw (rev 4 x) (swap_bytes-lt 4 x)
 
 pub rev-x : (x : ℕ) → reverse 256 8 x < 2 ^ 64
 rev-x x = rw (rev 8 x) (swap_bytes-lt 8 x)
+
+-- Take two concrete words and run only their destination projections.
+-- The word equalities at each use supply opcode and ordinary-register checks.
+abbrev pub lane : ℕ → ℕ
+lane ins = 32 + (ins / 2 ^ 31) * 32
+
+abbrev pub through : ℕ → ℕ → (ℕ → ℕ) → ℕ
+through first last regs =
+    let reversed = reverse 2 (lane first) (regs (first / 32 % 32)) in
+    let input = last / 32 % 32 in
+    count_leading_zeros (lane last)
+        (cond (eqb (first % 32) input) reversed (regs input))
+
+pub paired : (first last n : ℕ) →
+    lane first ≡ lane last → first % 32 ≡ last / 32 % 32 →
+    first / 32 % 32 ≡ n → (regs : ℕ → ℕ) →
+    through first last regs ≡ count_trailing_zeros (lane last) (regs n)
+paired first last n width same source regs =
+    grind (ctz (lane last) (regs n))
+
+pub bridge : (width first last n : ℕ) →
+    (lane first ≡ width) × (lane last ≡ width) × (first % 32 ≡ last / 32 % 32)
+    × (first / 32 % 32 ≡ n) →
+    (regs : ℕ → ℕ) → through first last regs ≡ count_trailing_zeros width (regs n)
+bridge width first last n (a, b, c, d) regs =
+    rw (← b) (paired first last n omega c d regs)

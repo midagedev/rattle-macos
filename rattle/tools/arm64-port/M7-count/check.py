@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+import o3
+
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
@@ -108,15 +110,29 @@ with tempfile.TemporaryDirectory() as tmp:
     path = root/"src/Lib.antt"
     words = emit(root)
     model = native(root, words, (here/"src/Lib.antt").read_text())
+    for width in (32, 64):
+        a = words[width, "rbit", 9, 0][1]
+        b = words[width, "clz", 9, 9][1]
+        model += o3.pair(f"chain-{width}", width, a, b, 0)
+    if os.environ.get("M6_NATIVE_OBJECT"):
+        obj = Path(os.environ["M6_NATIVE_OBJECT"])
+        model += o3.inspect(obj, bytes(section(obj.read_bytes())), words)
     path.write_text(model)
     subprocess.run(cmd, cwd=root, check=True)
+    # Break the forwarding edge while all imported lemmas are available.
+    bad = model.replace(f"{a} {b}", f"{a} {b ^ 32}")
+    path.write_text(bad)
+    p = subprocess.run(cmd, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if p.returncode != 1 or "in `chain-64`" not in p.stdout:
+        raise ValueError(("chain-64", p.stdout[-1500:]))
+    print("Rejected chain-64")
     mutations = [
         ("reverse 256 size x ≡ swap_bytes", "reverse 2 size x ≡ swap_bytes", "rev"),
-        ("word 1 3 0 0", "word 1 2 0 0", "native-rev-64"),
+        ("native-rev-64 : word 1 3 0 0", "native-rev-64 : word 1 2 0 0", "native-rev-64"),
         ("op * 1024", "op * 2048", "fields"),
         ("reverse 2 w x) ≡ count_trailing_zeros", "reverse 2 w x) ≡ count_leading_zeros", "ctz"),
-        ("word 0 0 0 0", "word 1 0 0 0", "native-rbit-32"),
-        ("word 1 4 0 0", "word 1 4 0 1", "native-clz-64"),
+        ("native-rbit-32 : word 0 0 0 0", "native-rbit-32 : word 1 0 0 0", "native-rbit-32"),
+        ("native-clz-64 : word 1 4 0 0", "native-clz-64 : word 1 4 0 1", "native-clz-64"),
     ]
     for old, new, name in mutations:
         if model.count(old) != 1:

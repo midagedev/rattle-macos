@@ -23,3 +23,19 @@ For REV, the same reversal model works in radix 256. The proof relates it
 to the optimizing IR's upstream swap_bytes at every size, and establishes
 the 32- and 64-bit result bounds. Tests distinguish full 64-bit reversal
 from reversing within each 32-bit half. This does not model REV16 or REV32.
+
+## O3 artifact
+
+Set `M6_NATIVE_OBJECT=/path/to/native.o` to check the actual M6-native
+fixture. The reader expects a thin ARM64 Mach-O object whose text starts
+at zero, with app::clz32, clz64, ctz32, ctz64, swap32 and swap64. It
+checks the unique contiguous one-source sequence in each symbol and
+pins the argument and destination registers to X0 and X1 (or W0/W1).
+AnTT checks the extracted words and composes the two ctz instructions
+on symbolic registers, including the forwarding edge through register 1.
+A mutation changing the CLZ source breaks this edge. The standalone run
+checks a similar pair using scratch register 9.
+
+The object reader assumes the M6-native prologue and first RET delimit the
+code. These checks concern the unary operation, not the moves, ABI, stack
+guard, branch targets or signed return conversion around that operation.
