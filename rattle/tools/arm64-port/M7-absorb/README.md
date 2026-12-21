@@ -183,3 +183,11 @@ have their normal ARM64 effects. It does not prove that a comparison
 succeeds, that any particular path is reached, or that memory accesses
 cannot fault. The extracted path words outside the RX set are trusted
 inputs, as in the call census.
+
+### Checking a proposed output file
+
+With `--mir original.mir --candidate proposed.mir`, the Python driver
+reconstructs the four permitted replacements and requires byte equality
+of the entire proposed file, including unchanged records, before checking
+the specialized AnTT declarations. The [offline Clang probe](../M6-lookup/#offline-hints-from-c)
+exercises this mode. The byte comparison and extraction remain trusted.

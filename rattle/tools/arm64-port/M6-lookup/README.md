@@ -51,10 +51,20 @@ Run `RATTLE_BIN=/path/to/rattle python3 -B clang_hints.py /path/to/probe`
 using the same AST probe as above and Apple Clang. The test parses seven
 small C functions with Clang. It translates ordinary unsigned parameter
 reads and bitwise expressions into the same tree rows used by the Rattle
-fingerprint. It considers only functions for which Clang at `-O3` emits
-a single return of the first argument. A call, a volatile read, a changed
-operator, a different repeated operand and a return of the second argument
-must produce no candidates.
+fingerprint. The test compiles the same source to an ARM64 Mach-O
+object and reads each function's complete instruction sequence using
+its symbol offset in the zero-based text section. An absorption hint
+requires both a bare return of the first argument in LLVM IR and exactly
+one RET in the object. A call, a volatile read, a changed operator,
+different repeated operands and a return of the second argument must
+all fail this filter.
+
+For `x & (x ^ y)`, Clang emits `BIC W0,W0,W1` followed by RET. The
+fingerprint finds the 64-bit Rattle body. Its typed MIR must compute
+BitXor then BitAnd with the expected operands and return that result.
+The driver reports a possible 64-bit BIC and leaves this body unchanged.
+To inspect the example independently, compile the embedded C fixture
+with `clang -arch arm64 -O3 -c` and disassemble it with `otool -tvV`.
 
 Two C shapes suggest existing absorption rules. The local typed MIR
 guard accepts four Rattle bodies across two widths and leaves four
@@ -62,3 +72,20 @@ untouched. The resulting 681 bytes match a fresh compilation of the
 simplified source, down from 749 bytes. This checks a small controlled
 example. It neither discovers new proofs nor measures runtime speed.
 The compiler does not invoke Clang or import foreign implementations.
+
+Add `--prove` to the command above to require the local
+[AnTT proofs](../M7-absorb/) and a byte-for-byte check of the candidate
+MIR image. The [BIC check](../M7-bic/) also binds the original
+64-bit packed function to the local proof and checks a 32-bit variant.
+The original image supplied as the candidate must fail.
+The driver returns success only after the positive and negative checks
+finish. Clang's output is a suggestion. The proof uses Rattle's semantics.
+
+Add `--linked` instead to include those checks and build a separate
+application from the same eight function bodies with inlining disabled.
+It makes 128 calls per mode. The proof driver inspects the four selected
+leaves and their call sites in the signed executable. This applies to
+the fixture only. The compiler independently recognizes these patterns.
+It does not consume the offline candidate file. Python still extracts
+the records and machine words, and there is no general theorem relating
+a C function to its Rattle counterpart.

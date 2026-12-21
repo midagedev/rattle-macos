@@ -58,10 +58,24 @@ def function(fn):
     result = {ty(fn[4])}; variables = {types(fn[5])}; body = {body} }})"""
 
 
-def witnesses(path):
+def witnesses(path, candidate=None):
     sys.path.insert(0, str(HERE.parent/"M6-lookup"))
-    from check import rewrite, functions, encode
-    source = {name: (raw, fn) for _, name, raw, fn in functions(path)}
+    from check import rewrite, functions, encode, splice
+    records = list(functions(path))
+    source = {name: (raw, fn) for _, name, raw, fn in records}
+    if candidate is not None:
+        updates = {}
+        for key, name, raw, fn in records:
+            match = re.fullmatch(r"source::keep_(and|or)(32|64)", name)
+            if match:
+                replacement = rewrite(fn, match[1])
+                if replacement is None:
+                    raise ValueError(("unrecognized MIR", name))
+                updates[key] = ("function", name.encode(), encode(replacement))
+        if (len(source) != len(records) or len(updates) != 4
+                or splice(path.read_bytes(), updates) != candidate.read_bytes()):
+            raise ValueError("candidate differs from proved rewrites")
+        print("Exact candidate image matched four checked rewrites", flush=True)
     extra = """
 abbrev pub empty-generics : Generics
 empty-generics = record { parameter_count = 0; terms = [] }
@@ -176,13 +190,13 @@ pub {label} : Complete {args}
 """
 
 
-def main(path, obj, prefix_obj, exe):
+def main(path, obj, prefix_obj, exe, candidate=None):
     cases = list(entries(obj, prefix_obj))
     source = (HERE/"src/Lib.antt").read_text()
     for rule, width, words, prefix in cases:
         source += native(f"cpu-{rule}{width}", rule, width, words)
         source += guard(f"entry-{rule}{width}", rule, width, words, prefix)
-    extra = witnesses(path) if path else ""
+    extra = witnesses(path, candidate) if path else ""
     mutations = {}
     if exe:
         from linked import linked
@@ -275,6 +289,7 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mir", type=Path)
+    parser.add_argument("--candidate", type=Path, help="check exact rewritten MIR bytes against --mir")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--prefix-object", type=Path, help="Check old guard bytes with modeled tails")
     group.add_argument("--object", type=Path, help="M6 native Mach-O with app::keep_* bodies")
@@ -282,4 +297,6 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if args.executable and not args.object:
         parser.error("--executable requires --object")
-    main(args.mir, args.object, args.prefix_object, args.executable)
+    if args.candidate and not args.mir:
+        parser.error("--candidate requires --mir")
+    main(args.mir, args.object, args.prefix_object, args.executable, args.candidate)

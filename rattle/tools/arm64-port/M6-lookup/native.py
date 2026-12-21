@@ -24,8 +24,12 @@ def run(work, old, current):
     src = work/"absorption.rt"
     src.write_text(text+"\nfn main() -> u8 {\n"+"\n".join(checks)+"\n42\n}\n")
     build(work, current, "baseline", src, names)
-    before = build(work, old, "control", src, names)
+    if old is not None:
+        before = build(work, old, "control", src, names)
     after = build(work, current, "native", src, names)
+    if old is None:
+        print(len(checks), "calls per mode, baseline and O3")
+        return
     symbols = subprocess.check_output(["nm", "-n", work/"native.o"], text=True)
     for name in names:
         a, b = before[name], after[name]
@@ -49,7 +53,7 @@ def run(work, old, current):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("old", type=Path)
+    parser.add_argument("old", type=Path, nargs="?", help="optional pre-selection O3 control")
     parser.add_argument("current", type=Path)
     parser.add_argument("--work", type=Path)
     args = parser.parse_args()

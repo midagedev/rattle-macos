@@ -27,9 +27,7 @@ def copy(i):
     return ("Operand", "Copy", ("Local", i))
 
 
-def rewrite(fn, rule):
-    if rule not in RULES:
-        return None
+def matches(fn, operators):
     ty = fn[4]
     if ty not in [("Ty", "Int", ("IntTy", size)) for size in ("U32", "U64")]:
         return None
@@ -45,15 +43,25 @@ def rewrite(fn, rule):
         return ("Statement", "Assign", ("Local", i),
                 ("Rvalue", "Binary", ("BinaryOp", op), ty, copy(0), copy(rhs)))
 
-    inner, outer = RULES[rule]
+    inner, outer = operators
     expected = ("Body", assign(3, inner, 1), assign(2, outer, 3), ret)
     if fn != (*prefix, ("*Ty", ty, ty, *trailing), entry, expected):
         return None
+    return prefix, ty, trailing, entry, ret
+
+
+def rewrite(fn, rule):
+    if rule not in RULES:
+        return None
+    match = matches(fn, RULES[rule])
+    if not match:
+        return None
+    prefix, ty, trailing, entry, ret = match
     body = ("Body", ("Statement", "Assign", ("Local", 2), ("Rvalue", "Operand", copy(0))), ret)
     return (*prefix, ("*Ty", ty, *trailing), entry, body)
 
 
-def run(probe, work, candidates=None):
+def run(probe, work, candidates=None, bic_key=None):
     path = here/"source.rt"
     source = path.read_bytes()
     names = {m.end()-1: m[1].decode() for m in re.finditer(rb"pub fn (\w+)[^{]+\{", source)}
@@ -63,6 +71,12 @@ def run(probe, work, candidates=None):
               for key, name, raw, fn in functions(work/"source.mir")}
     if keys.keys() != parsed.keys():
         raise ValueError("source and MIR owners disagree")
+    if bic_key is not None:
+        hits = [label for name, (_, label, _, fn) in parsed.items()
+                if keys[name] == bic_key and matches(fn, ("BitXor", "BitAnd"))]
+        if hits != ["source::changed"] or parsed["changed"][3][4][-1][-1] != "U64":
+            raise ValueError(("unexpected BIC mapping", hits))
+        print(bic_key, "-> source::changed u64 BitXor + BitAnd -> BIC X0,X0,X1 (report only)")
     cache = work/"rules.json"
     if candidates is None:
         candidates = {keys["keep_"+op+"64"]: op for op in RULES}
@@ -96,7 +110,8 @@ def run(probe, work, candidates=None):
     simple = re.sub(rb"(pub fn keep_\w+\((\w+):[^{}]+\{) [^}]+\}", rb"\1 \2 }", source)
     if candidate != compile_mir(work, simple):
         raise ValueError("optimized image differs from independently lowered identity bodies")
-    print(f"Two hints, four typed rewrites, four unchanged functions, {len(image)} -> {len(candidate)} MIR bytes")
+    print(f"Two hints, four typed rewrites, four unchanged functions, {len(image)} -> {len(candidate)} MIR bytes", flush=True)
+    return image, candidate
 
 
 if __name__ == "__main__":
