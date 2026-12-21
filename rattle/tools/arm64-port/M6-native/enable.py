@@ -156,3 +156,4 @@ patch(app/"bodies.rt", "pub fn object(", [
     ("\nfn compile(arguments:", "\npub(crate) fn compile(arguments:")])
 patch(cli/"src/steps.rt", "pub fn write_mach_executable(", [
     ("\nfn link_hosted_mach_object(", "\npub fn link_hosted_mach_object(")])
+runpy.run_path(str(here / "enable-powers.py"))["stage"](work)
