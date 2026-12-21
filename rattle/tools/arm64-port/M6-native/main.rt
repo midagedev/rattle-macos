@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: Apache-2.0
+fn main() -> u8 {
+    let mut i = 0u64;
+    while i < 48 {
+        let x = i ^ 0xffffffffffffffff;
+        let y = (i ^ 27) + 1;
+        if combine(x, y) != x ^ y { return 1; }
+        if narrow(i as u32, y as u32) != (i | y) as u32 { return 2; }
+        if chain(i + 128, y) != (i + 128 - y) * y + (i + 128) { return 3; }
+        if minimum(i, y) != (if i < y { i } else { y }) { return 4; }
+        let d = if i >= y { i - y } else { y - i };
+        if gap(i as u32, y as u32) != d as u32 { return 5; }
+        let expected = if i <= y { i } else { i ^ y };
+        if nested(i, y) != expected || nested(i, i) != i { return 6; }
+        let mut j = 0;
+        let mut value = x;
+        while j < i {
+            j += 1;
+            value ^= j;
+        }
+        if repeat(x, i) != value { return 7; }
+        if fallback(x, y) != x / y { return 8; }
+        i += 1;
+    }
+    42
+}

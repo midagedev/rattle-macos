@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+use std::collections::HashMap;
+use object::{Definition, Contents, Symbol};
+use layout::{ItemMap, Layouts};
+use mir::{IntTy, Ty};
+
+// Only named, monomorphic leaves with two plain integer inputs.
+fn choose(named: &crate::Named<mir::PackedFunction>, f: &mut mid::Func,
+          signatures: &mut ids::Signatures, limits: limits::CompilationConfig) -> Option<Vec<u32>> {
+    let function = named.item().get();
+    if function.generics.parameter_count != 0 || function.parameters.len() != 2
+        || (function.result != Ty::Int(IntTy::U32) && function.result != Ty::Int(IntTy::U64)) {
+        return None;
+    }
+    for ty in function.parameters.clone() {
+        if ty != function.result { return None; }
+    }
+    let items = ItemMap::new(limits);
+    let layouts = Layouts::new(&function.generics, &mut &items).ok()?;
+    if !x64_backend::can_start(&function, &layouts) { return None; }
+    let lowered = to_mid::lower(named.id(), &function, &layouts, &x64_backend::Signatures::new()).ok()?;
+    if !lowered.wrapper.bytes().is_empty() || lowered.slots.has_steps() { return None; }
+    if !o3_load::load(&lowered.graph, f, signatures) { return None; }
+    crate::select::function(f)
+}
+
+pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::CompilationConfig) -> usize {
+    let mut positions = HashMap::new();
+    for i in 0..defs.len() {
+        if let Symbol::Function(id) = defs[i].symbol() {
+            positions.insert(id.to_bits(), i);
+        }
+    }
+    let mut funcs: Vec<mid::Func> = unsafe { Vec::one_zeroed() };
+    let mut sigs: Vec<ids::Signatures> = unsafe { Vec::one_zeroed() };
+    let mut count = 0;
+    for unit in crates {
+        for named in unit.functions() {
+            let Some(i) = positions.get(&named.id().to_bits()) else { continue; };
+            let def = &defs[*i];
+            let Contents::Code(old) = def.contents() else { continue; };
+            let Some(words) = choose(named, funcs.first_mut().unwrap(), sigs.first_mut().unwrap(), limits)
+                else { continue; };
+            let Some(code) = crate::adapter::internal(old, &words) else { continue; };
+            defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
+            count += 1;
+        }
+    }
+    count
+}
