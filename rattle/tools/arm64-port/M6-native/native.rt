@@ -47,11 +47,18 @@ fn local(old: &object::Code, trace: bool, name: &str) -> Option<object::Code> {
     let code = match &paired { Some(new) => new, None => old };
     let forwarded = crate::forward::optimize(code);
     if trace && paired.is_some() { eprintln!("native-local pair {}", name); }
-    if let Some((new, sites)) = forwarded {
+    let current = if let Some((new, sites)) = forwarded {
         if trace { eprintln!("native-local forward {} {}", sites, name); }
+        Some(new)
+    } else {
+        paired
+    };
+    let input = match &current { Some(new) => new, None => old };
+    if let Some((new, sites)) = crate::indexed::optimize(input) {
+        if trace { eprintln!("native-local indexed {} {}", sites, name); }
         return Some(new);
     }
-    paired
+    current
 }
 
 pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::CompilationConfig) -> usize {

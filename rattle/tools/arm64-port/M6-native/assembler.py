@@ -41,11 +41,11 @@ def diagnostics(notes, count):
     for line in notes.splitlines():
         if not line.startswith("native-local "):
             continue
-        match = re.fullmatch(r"native-local (pair|forward ([1-9][0-9]*)) (.+)", line)
+        match = re.fullmatch(r"native-local (pair|(?:forward|indexed) ([1-9][0-9]*)) (.+)", line)
         if not match:
             raise ValueError(line)
         name = match[3]
-        operation = "forward" if match[2] else "pair"
+        operation = match[1].split()[0]
         sites = local.setdefault(name, {})
         if operation in sites or name not in kinds:
             raise ValueError(("inconsistent local rewrite", name))
@@ -55,7 +55,8 @@ def diagnostics(notes, count):
             raise ValueError("ambiguous local rewrite owner")
         print("Local rewrites in", len(local), "other functions,",
               sum(v.get("pair", 0) for v in local.values()), "pairs and",
-              sum(v.get("forward", 0) for v in local.values()), "forwarded loads", flush=True)
+              sum(v.get("forward", 0) for v in local.values()), "adjacent and",
+              sum(v.get("indexed", 0) for v in local.values()), "indexed loads", flush=True)
     for prefix in ["", "assembler::", "arm64_encode::"]:
         reasons = Counter(kind for kind, name in rows if name.startswith(prefix))
         print(prefix or "all", dict(reasons), flush=True)
