@@ -176,13 +176,18 @@ pub {label} : Complete {args}
 """
 
 
-def main(path, obj, prefix_obj):
+def main(path, obj, prefix_obj, exe):
     cases = list(entries(obj, prefix_obj))
     source = (HERE/"src/Lib.antt").read_text()
     for rule, width, words, prefix in cases:
         source += native(f"cpu-{rule}{width}", rule, width, words)
         source += guard(f"entry-{rule}{width}", rule, width, words, prefix)
     extra = witnesses(path) if path else ""
+    mutations = {}
+    if exe:
+        from linked import linked
+        imports, loaded, proofs, mutations = linked(exe, cases)
+        source = imports + source + proofs
     project = json.loads((HERE/"antt-project.json").read_text())
     project["mounts"] = {k: str((HERE/v).resolve()) for k,v in project["mounts"].items()}
     with tempfile.TemporaryDirectory() as tmp:
@@ -191,11 +196,12 @@ def main(path, obj, prefix_obj):
         (root/"src").mkdir()
         (root/"src/Adapter.antt").write_text((HERE/"src/Adapter.antt").read_text())
         (root/"src/Entry.antt").write_text((HERE/"src/Entry.antt").read_text())
+        if exe:
+            (root/"src/Loaded.antt").write_text(loaded)
         lib = root/"src/Lib.antt"
         cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", "--no-advice", lib]
         lib.write_text(source + extra)
         subprocess.run(cmd, check=True, timeout=300)
-        mutations = {}
         for i, mask in enumerate((1 << 31, 1, 1 << 16, 32, 1 << 15, 32)):
             rule, width, words, _ = cases[i % 4]
             changed = list(words)
@@ -258,6 +264,8 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
         print(f"Rejected {len(mutations)} proof mutations, checked {4 if path else 0} packed rewrites")
         if path:
             print("Checked four compact rewrites, four trims and four O3 local reorderings")
+        if exe:
+            print("Checked 53 slid RX instruction words in the signed executable")
         origin = "Mach-O" if obj or prefix_obj else "model"
         print(f"Checked four {origin} stack guards and", "Mach-O" if obj else "model", "tails")
 
@@ -268,5 +276,8 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--prefix-object", type=Path, help="Check old guard bytes with modeled tails")
     group.add_argument("--object", type=Path, help="M6 native Mach-O with app::keep_* bodies")
+    parser.add_argument("--executable", type=Path, help="Signed linked image for --object")
     args = parser.parse_args()
-    main(args.mir, args.object, args.prefix_object)
+    if args.executable and not args.object:
+        parser.error("--executable requires --object")
+    main(args.mir, args.object, args.prefix_object, args.executable)

@@ -87,3 +87,32 @@ The projected model assumes aligned SP ≥ 16, SP and limit below 2^63,
 fetch, the fixed nonbranch prologue operations, stack accessibility,
 the selector's MIR matcher, symbol extraction, linkage and hardware
 remain trusted. The overflow proof stops at the trap address.
+
+## Signed executable
+
+Run the linked test with the matching object and executable.
+
+```sh
+ANTT=/path/to/antt python3 -B check.py --mir all.mir --object native.o --executable native
+```
+
+The driver checks the code signature and requires each of the four
+`app::keep_*` symbols to alias its `.thunk`. A single placement delta,
+derived from `_overflow`, must translate all four object addresses to
+their linked addresses. For the fullabs48 fixture the delta was
+`0x100004000`.
+
+[M7-layout](../M7-layout) maps the signed file's section bytes into the
+initial RX image. The generated proofs check all 52 adapter instructions
+and the shared BRK against the object words. For every four-byte aligned
+slide that keeps the text segment in range, each `loaded-*` theorem
+instantiates `Complete` with the actual little-endian reads at the slid
+PCs and supplies the corresponding address bounds for `SafeStart`.
+This includes the overflow jump from each entry plus 20 to the slid
+handler. Negative cases alter placement, branch PC, slide, trap PC and
+RET for every function.
+
+The proof covers this uniform placement with unchanged PC-relative
+instruction words. It assumes correct symbol and load-command extraction,
+signature checking and unchanged mapped text. It does not establish
+general linker correctness, dyld behavior or reachability from main.

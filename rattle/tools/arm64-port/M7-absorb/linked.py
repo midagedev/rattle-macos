@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Specialize object proofs to signed __TEXT bytes and their new PCs."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+LAYOUT = Path(__file__).resolve().parent.parent / "M7-layout"
+
+
+def linked(exe, cases):
+    sys.path.insert(0, str(LAYOUT))
+    from macho_facts import facts
+    subprocess.run(["codesign", "-v", exe], check=True)
+    names = subprocess.check_output(["nm", "-n", exe], text=True)
+
+    def address(name):
+        s, = re.findall(rf"^([0-9a-fA-F]+) [Tt] {re.escape(name)}$", names, re.M)
+        return int(s, 16)
+
+    trap = address("_overflow")
+    delta = trap - cases[0][3][1]
+    if delta < 0:
+        raise ValueError("unsupported negative placement")
+    expected = {}
+    sites = []
+    for rule, width, words, prefix in cases:
+        symbol = f"app::keep_{rule}{width}"
+        start = address(symbol)
+        if start != address(symbol + ".thunk"):
+            raise ValueError("expected entry and thunk aliases")
+        sites.append((start, rule, width, words, prefix))
+        expected.update((start + i*4, word)
+                        for i, word in enumerate((*prefix[2:-1], *words)))
+        expected[trap] = prefix[-1]
+    if len(expected) != 53:
+        raise ValueError("overlapping adapter instructions")
+    indices = {pc: i for i, pc in enumerate(sorted(expected))}
+
+    def rx(index, fields, permission):
+        file, size, vm, *_ = fields
+        maximum, initial = permission
+        args = " ".join(map(str, fields))
+        yield f"""
+abbrev pub fetch : ℕ → ℕ → Option ℕ
+fetch z p = checked-word image {file} {size} {vm} {initial} {maximum} z (p + z)
+"""
+        for pc, i in indices.items():
+            yield f"""
+pub rx-{i} : (z : ℕ) → text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 →
+    fetch z {pc} ≡ some {expected[pc]}
+rx-{i} z fits aligned =
+    checked-fetch image {args} {pc} {expected[pc]} {initial} {maximum} mapped-{index}
+        refl refl omega omega refl z fits aligned (fetch-{i} z fits)
+"""
+
+    loaded = "\n".join(("from std.Option use Option, some, none",
+                        "from Prim.Native.Nat use ◌%◌", "from native.Bool use ltb",
+                        "from std.Bool use true, false",
+                        (LAYOUT/"Lib.antt").read_text(), (LAYOUT/"Segment.antt").read_text(),
+                        facts(exe.read_bytes(), expected, None, emit_rx=rx)))
+    imports = "pub mod Loaded\nfrom A64Absorb.Loaded use text-end, fetch, read-image, "
+    imports += ", ".join(f"rx-{i}, fetch-{i}" for i in indices.values()) + "\n"
+    extra = ""
+    mutations = {}
+    for start, rule, width, words, prefix in sites:
+        entry, handler = prefix[:2]
+        pcs = [start + i*4 for i in range(13)] + [trap]
+        inner = "and" if rule == "or" else "or"
+        args = f"u{width} {width} bit_{rule} bit_{inner} "
+        args += " ".join(map(str, (start, trap, *prefix[2:], *words)))
+        # Complete takes the trap after the prefix, before the six tail words.
+        order = pcs[:7] + [trap] + pcs[7:-1]
+        actual = f"u{width} {width} bit_{rule} bit_{inner} {start} {trap} "
+        actual += " ".join(f"(read-image z ({pc} + z))" for pc in order)
+        reads = ", ".join(f"fetch-{indices[pc]} z fits" for pc in order)
+        label = f"loaded-{rule}{width}"
+        claims = "\n    × ".join(f"(fetch z {pc} ≡ some {expected[pc]})" for pc in pcs)
+        proofs = ",\n     ".join(f"rx-{indices[pc]} z fits aligned" for pc in pcs)
+        statement = f"""(z : ℕ) → text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 →
+    ({entry} + {delta} + z ≡ {start} + z)
+    × ({handler} + {delta} + z ≡ {trap} + z)
+    × {claims}
+    × Complete {actual}
+    × ((sp limit : ℕ) → sp % 16 ≡ 0 → 16 ≤ sp → sp < 2 ^ 63 → limit < 2 ^ 63 →
+       SafeStart {start} {trap} z sp limit)"""
+        extra += f"""
+pub {label} : {statement}
+{label} z fits aligned =
+    (omega, omega, {proofs},
+     rw ({reads}) (guarded {args} (refl, refl, refl, refl, refl, refl, refl, refl, refl) cpu-{rule}{width}),
+     λ sp limit even low high bound. (omega, omega, omega, even, low, high, bound))
+"""
+        for what, before, after in (
+            ("base", f"{entry} + {delta}", f"{entry} + {delta+4}"),
+            ("branch", f"fetch z {start+20}", f"fetch z {start+16}"),
+            ("trap", f"fetch z {trap}", f"fetch z {trap+4}"),
+            ("slide", f"read-image z ({start+20} + z)", f"read-image z ({start+20} + 4 + z)"),
+            ("ret", f"some {words[-1]}", f"some {words[-1]^32}"),
+        ):
+            name = f"bad-{what}-{rule}{width}"
+            altered = statement.replace(before, after, 1)
+            if altered == statement:
+                raise ValueError(name)
+            mutations[name] = f"pub {name} : {altered}\n{name} = {label}\n"
+    return imports, loaded, extra, mutations
