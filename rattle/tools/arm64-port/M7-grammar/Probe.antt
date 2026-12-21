@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Internal.Grammar use
+    binary_op, function_ref, int_ty, mode, operand, rvalue, statement, ty
+from Rattle.mir.specs.Internal.Parser use
+    Bytes, Reads, byte, counted_bytes, four_bytes, items, list, one_of, pair, raw, return,
+    take_bytes, u32, u64, ◌>>=◌
+from Rattle.mir.types use
+    body-Statement as Statement, operator-BinaryOp as BinaryOp, operator-Mode as Mode,
+    rvalue-FunctionRef as FunctionRef, rvalue-Operand as Operand, rvalue-Rvalue as Rvalue,
+    ty-IntTy as IntTy, ty-Ty as Ty
+from std.List use [], ◌∷◌
+from std.Path use refl
+
+abbrev pub caller : Bytes
+caller = CALLER_BYTES
+
+abbrev pub callee : Bytes
+callee = CALLEE_BYTES
+
+pub call : Reads (pair statement statement)
+    (Statement.Call 0 (FunctionRef.Function 0xB9CAE8C7B1528F83 [])
+        [ Operand.Constant (Ty.Int IntTy.U8) 41 ],
+     Statement.Return (Operand.Copy 0)) caller []
+unfolding pair statement function_ref operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes
+call = refl
+
+pub increment : Reads (pair statement statement)
+    (Statement.Assign 1 (Rvalue.Binary (BinaryOp.Add Mode.Strict) (Ty.Int IntTy.U8)
+        (Operand.Copy 0) (Operand.Constant (Ty.Int IntTy.U8) 1)),
+     Statement.Return (Operand.Copy 1)) callee []
+unfolding pair statement rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes
+increment = refl
