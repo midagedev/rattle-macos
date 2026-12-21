@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- If the slide is instruction-aligned, every fetch goes through the
+-- executable-segment check. An absent word is an unsupported instruction.
+abbrev pub opcode : Option ℕ → ℕ
+opcode none = 0
+opcode (some w) = w
+
+abbrev pub program-word : ℕ → ℕ → ℕ
+program-word z pc =
+    cond (eqb (z % 4) 0) (opcode (read-rx z pc)) (read-image z pc)
+
+pub checked-at : (z p : ℕ) → text-end + z ≤ 2 ^ 64 → trace-pc p ≡ true →
+    program-word z (p + z) ≡ read-image z (p + z)
+checked-at z p fits member =
+    let yes : z % 4 ≡ 0 → opcode (read-rx z (p + z)) ≡ read-image z (p + z) =
+        λ aligned. ap opcode (rx-fetch z p fits aligned member) in
+    grind (yes)

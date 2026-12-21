@@ -17,7 +17,8 @@ from boundary import Reader, verify
 from measure import section
 layout_dir = here.parent / "M7-layout"
 sys.path.insert(0, str(layout_dir))
-from macho_facts import facts, trace_words
+from macho_facts import trace_words
+from checked_layout import execution_layout
 
 if len(sys.argv) != 2:
     raise SystemExit("usage: check.py M7_PATH_DIRECTORY")
@@ -48,16 +49,26 @@ for field, pc, size in [("child", 0x100004010, 68), ("parent", 0x100004070, 60),
 expected, trace = trace_words(exe)
 if not trace or len(expected) != 33:
     raise ValueError("expected all 33 words of the linked call")
-layout_src = (layout_dir/"Lib.antt").read_text() + "\n" + facts(exe.read_bytes(), expected, None) + "\n"
+layout_src = execution_layout(exe.read_bytes(), expected)
+layout_src = "from std.Path use ap, ◌∙◌\n" + layout_src + "\n" + (here/"Fetch.antt").read_text()
+for i, pc in enumerate(sorted(expected)):
+    layout_src += f"""
+pub proved-{i} : (z : ℕ) → text-end + z ≤ 2 ^ 64 →
+    program-word z ({pc} + z) ≡ {expected[pc]}
+proved-{i} z fits = checked-at z {pc} fits refl ∙ fetch-{i} z fits
+"""
 config = json.loads((steps/"antt-project.json").read_text())
 config["name"] = "MirStep"
 config["mounts"]["A64Steps"] = "."
+config["mounts"]["DarwinMemory"] = "../M7-memory"
+config["mounts"]["DarwinFrame"] = "../M7-frame-preservation"
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
 imports = """pub mod Loaded
-from MirStep.Loaded use read-image, text-end, """ + ", ".join(f"fetch-{i}" for i in range(len(expected))) + """
+from MirStep.Loaded use program-word, read-rx, opcode, text-end, """ + ", ".join(f"proved-{i}" for i in range(len(expected))) + """
 pub mod Flags
 from MirStep.Flags use ge, compare
 from native.Bool use leb
+from DarwinMemory use load
 from native.List use get_or
 from RattleLemmas.Widths use w8, w32
 from std.Path use subst⁻¹, ap, ◌∙◌
@@ -66,7 +77,8 @@ from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
 """
 payload = imports + (mir/"Payload.antt").read_text()
-machine = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Envelope.antt"))
+core = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Envelope.antt"))
+machine = core + "\n" + (here/"Bytes.antt").read_text()
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -78,22 +90,51 @@ with tempfile.TemporaryDirectory() as temp:
     inputs = "".join(f"\nabbrev pub {k} : List ℕ\n{k} = [ {', '.join(map(str,v))} ]\n" for k,v in image.items())
     (src/"Lib.antt").write_text(payload + inputs + machine)
     cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", src]
-    subprocess.run(cmd, check=True, timeout=180)
+    subprocess.run(cmd, check=True, timeout=900)
+    # The positive run checked every module. For each refusal request only
+    # the target file, skipping diagnostic retries on intentionally bad terms.
+    bad_cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-advice", src/"Lib.antt"]
+    mutants = {}
+
+    def add_mutant(theorem, before, after):
+        # Keep the original lemmas available so each refusal is independent.
+        start = machine.index("pub " + theorem + " :")
+        decl = machine[start:].split("\n\n", 1)[0]
+        if before not in decl or before == after:
+            raise ValueError((theorem, before))
+        label = f"bad-{len(mutants)}-{theorem}"
+        mutants[label] = decl.replace(before, after, 1).replace(
+            "pub " + theorem + " :", "pub " + label + " :").replace(
+            "\n" + theorem + " ", "\n" + label + " ")
+
+    def check_mutants(base=core):
+        (src/"Lib.antt").write_text(payload + inputs + base + "\n\n" +
+                                    "\n\n".join(mutants.values()) + "\n")
+        bad = subprocess.run(bad_cmd,
+                             text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
+        missing = [label for label in mutants if f"in `{label}`" not in bad.stdout]
+        if bad.returncode != 1 or missing:
+            raise ValueError((missing, bad.stdout[-1200:]))
+        print("Rejected", *mutants, flush=True)
+        mutants.clear()
+
     for theorem, before, after in [
+        ("rx-only", "z % 4 ≡ 0", "z % 2 ≡ 0"),
+        ("rx-linked-load", "take 30 child", "take 31 child"),
+        ("linked-load", "load 8 (returned-bytes", "load 7 (returned-bytes"),
+        ("aligned-write", "p % 8 ≡ 0", "p % 4 ≡ 0"),
+        ("aligned-write", "offset : addr ≡ p → x % 8 ≡ x - p", "offset : addr ≡ p → x % 8 ≡ x - p + 1"),
+        ("final-agree", "s - 144 = omega", "s - 143 = omega"),
+        ("return-bytes", "take 30 child", "take 29 child"),
+        ("first-trap-bytes", "saved-bytes s f l", "saved-bytes s l f"),
+        ("second-trap-bytes", "nested-bytes z s f l", "nested-bytes z s l f"),
         ("leaf-mir", "x % 256 < 255 →", "x % 256 < 256 →"),
         ("leaf-return", "k + 112 ≤ s →", "k + 111 ≤ s →"),
         ("leaf-return", "cpu l s f l x (x % 256 + 1)", "cpu l s f l x (x + 1)"),
         ("leaf-trap", "s < k + 112 →", "s < k + 113 →"),
     ]:
-        prefix, spec = machine.split("pub " + theorem + " :", 1)
-        altered = spec.replace(before, after, 1)
-        if altered == spec:
-            raise ValueError(before)
-        (src/"Lib.antt").write_text(payload + inputs + prefix + "pub " + theorem + " :" + altered)
-        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
-            raise ValueError(f"{theorem}: {bad.stdout[:600]}")
-        print("Rejected", after, "in", theorem, flush=True)
+        add_mutant(theorem, before, after)
+    check_mutants(machine)
     # Copy the eighth function ID over the first declaration's ID. Both
     # selected bodies and the direct call operand are left intact.
     duplicate = bytearray(image["envelope"])
@@ -136,9 +177,9 @@ with tempfile.TemporaryDirectory() as temp:
             raise ValueError(name)
         # Check the targeted theorem before the general guard proofs. A broken
         # PC can make elaborating unrelated symbolic execution paths expensive.
-        prefix = machine if field == "envelope" else machine.split("abbrev pub parent-check", 1)[0]
+        prefix = core if field == "envelope" else machine.split("abbrev pub parent-check", 1)[0]
         (src/"Lib.antt").write_text(payload + inputs.replace(old, new) + prefix)
-        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        bad = subprocess.run(bad_cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
         if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
             raise ValueError(f"{name}: {bad.stdout[:600]}")
         if theorem == "footprint" and any(f"in `{other}`" in bad.stdout
@@ -146,18 +187,22 @@ with tempfile.TemporaryDirectory() as temp:
             raise ValueError("spill move also changed control flow or the result")
         print("Rejected", name, flush=True)
     for theorem, before, after in [
-        ("first-guard", "fetch-17 z space", "fetch-18 z space"),
-        ("outer-trap", "fetch-22 z space", "fetch-23 z space"),
+        ("first-guard", "proved-17 z space", "proved-18 z space"),
+        ("outer-trap", "proved-22 z space", "proved-23 z space"),
         ("enter-call", "let ret : lr ≡ 0x100004094 + z", "let ret : lr ≡ 0x100004094"),
         ("finish", "0x100004098, 0x10000409C ]", "0x100004098, 0x1000040A0 ]"),
+    ]:
+        add_mutant(theorem, before, after)
+    check_mutants()
+    for theorem, before, after in [
         ("slid-call", "0x10000404c, 0x100004050, 0x100004094,", "0x10000404c, 0x100004050, 0x100004098,"),
         ("slid-return", "3992 (0x100004094 + z)", "3992 0x100004094"),
         ("slid-traps", "0x10000401C, 0x100004020, 0x100004024, 0x1000041A0 ]", "0x10000401C, 0x100004020, 0x100004024, 0x1000041A4 ]"),
     ]:
-        if machine.count(before) != 1:
+        if core.count(before) != 1:
             raise ValueError(before)
-        (src/"Lib.antt").write_text(payload + inputs + machine.replace(before, after))
-        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        (src/"Lib.antt").write_text(payload + inputs + core.replace(before, after))
+        bad = subprocess.run(bad_cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
         if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
             raise ValueError(f"{theorem}: {bad.stdout[:600]}")
         print("Rejected wrong address in", theorem, flush=True)
@@ -170,16 +215,7 @@ with tempfile.TemporaryDirectory() as temp:
         ("inner-below", "x + 112 < s", "x + 112 ≤ s"),
         ("outer-below", "x + 16 < s", "x + 16 ≤ s"),
     ]:
-        start = machine.index("pub " + theorem + " :")
-        prefix, spec = machine[:start], machine[start:]
-        altered = spec.replace(before, after, 1)
-        if altered == spec:
-            raise ValueError(theorem)
-        (src/"Lib.antt").write_text(payload + inputs + prefix + altered)
-        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
-            raise ValueError(f"{theorem}: {bad.stdout[:600]}")
-        print("Rejected saved word as untouched in", theorem, flush=True)
+        add_mutant(theorem, before, after)
     # Crossing a guard by one byte must invalidate the corresponding proof.
     for theorem, before, after in [
         ("linked-return", "k + 208 ≤ s →\n    run-at", "k + 207 ≤ s →\n    run-at"),
@@ -189,10 +225,5 @@ with tempfile.TemporaryDirectory() as temp:
         ("parent-short", "4000 < k", "3999 < k"),
         ("child-short", "3888 < k", "3887 < k"),
     ]:
-        if machine.count(before) != 1:
-            raise ValueError(before)
-        (src/"Lib.antt").write_text(payload + inputs + machine.replace(before, after))
-        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
-            raise ValueError(f"{theorem}: {bad.stdout[:600]}")
-        print("Rejected off-by-one limit in", theorem, flush=True)
+        add_mutant(theorem, before, after)
+    check_mutants()

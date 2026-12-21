@@ -102,8 +102,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
   fetches instructions through the Mach-O segment mapping and covers
-  the return value, both stack traps and the bounds of stack writes
-  as the stack and program move independently in memory. The [linked callee](rattle/tools/arm64-port/M7-execution/#the-linked-function-in-isolation)
+  the return value and both stack traps. For aligned addresses it also
+  checks executable permissions and [reads back the final stack bytes](rattle/tools/arm64-port/M7-execution/#byte-view-of-the-linked-stack). The [linked callee](rattle/tools/arm64-port/M7-execution/#the-linked-function-in-isolation)
   has a separate proof for every input allowed by its contract.
   All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).

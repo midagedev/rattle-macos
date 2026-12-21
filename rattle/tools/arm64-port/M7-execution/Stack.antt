@@ -15,7 +15,7 @@ first-guard z s k f l a b g m space room low top =
         grind (compare (s - 16 - 80) k omega omega) in
     let pc : 0x100004070 + z + 4 + 4 + 4 + 4 ≡ 0x100004080 + z = omega in
     checked-trace z k (entry-at z s f l a b g m) [ 0x100004070, 0x100004074, 0x100004078, 0x10000407C ]
-        (fetch-17 z space, (fetch-18 z space, (fetch-19 z space, (fetch-20 z space, refl))))
+        (proved-17 z space, (proved-18 z space, (proved-19 z space, (proved-20 z space, refl))))
         (refl, (omega, (omega, (omega, refl)))) ∙
     ap (λ v. cpu v (s - 16) (s - 16) l a (s - 16 - 80) (ge (s - 16 - 80) k) (outer s f l m)) pc ∙
     ap (at-parent z s f l a m) h
@@ -35,7 +35,7 @@ enter-call z s k f l a b g m space room low fits =
         (first-guard z s k f l a b g m space room low omega ∙ ap (at-parent z s f l a m) yes) ∙
     checked-trace z k (at-parent z s f l a m true)
         [ 0x100004080, 0x100004088, 0x10000408C, 0x100004090 ]
-        (fetch-21 z space, (fetch-23 z space, (fetch-24 z space, (fetch-25 z space, refl))))
+        (proved-21 z space, (proved-23 z space, (proved-24 z space, (proved-25 z space, refl))))
         (refl, (omega, (omega, (omega, refl)))) ∙
     (rw (pc, ret) refl)
 
@@ -50,7 +50,7 @@ outer-trap z s k f l a b g m space room low top short =
         (first-guard z s k f l a b g m space room low top ∙ ap (at-parent z s f l a m) no) ∙
     checked-trace z k (at-parent z s f l a m false)
         [ 0x100004080, 0x100004084, 0x1000041A0 ]
-        (fetch-21 z space, (fetch-22 z space, (fetch-32 z space, refl))) (refl, (omega, (omega, refl)))
+        (proved-21 z space, (proved-22 z space, (proved-32 z space, refl))) (refl, (omega, (omega, refl)))
 
 pub inner-trap : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
@@ -90,11 +90,11 @@ finish z s k f l m space room =
     ap (λ t. run-at z k t (take 3 child))
         (checked-trace z k (cpu (0x100004094 + z) u (s - 16) (0x100004094 + z) 41 42 true a)
             [ 0x100004094, 0x100004098, 0x10000409C ]
-        (fetch-26 z space, (fetch-27 z space, (fetch-28 z space, refl))) (refl, (omega, (omega, refl))) ∙
+        (proved-26 z space, (proved-27 z space, (proved-28 z space, refl))) (refl, (omega, (omega, refl))) ∙
          ap (λ p. cpu p u (s - 16) (0x100004094 + z) 41 (final (slot (s - 16) 24)) true final) pc ∙
          ap loaded (same-slot a (slot (s - 16) 24) 42)) ∙
     checked-trace z k (loaded 42) [ 0x1000040A0, 0x1000040A4, 0x1000040A8 ]
-        (fetch-29 z space, (fetch-30 z space, (fetch-31 z space, refl))) (refl, (omega, (omega, refl))) ∙
+        (proved-29 z space, (proved-30 z space, (proved-31 z space, refl))) (refl, (omega, (omega, refl))) ∙
     ap (λ v. cpu (final (s - 16 + 8)) (s - 16 + 16) v (final (s - 16 + 8)) 41 42 true final) pair.0 ∙
     ap (λ v. cpu v (s - 16 + 16) f v 41 42 true final) pair.1 ∙
     ap (λ v. cpu l v f l 41 42 true final) sp

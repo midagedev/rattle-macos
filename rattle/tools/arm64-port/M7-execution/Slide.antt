@@ -2,7 +2,7 @@
 -- PCs and return addresses are physical. Each fetch uses the slid Mach-O mapping.
 abbrev pub run-at : ℕ → ℕ → Cpu → List ℕ → Cpu
 run-at z k t [] = t
-run-at z k t (_ ∷ ps) = run-at z k (issue k t (read-image z t.pc)) ps
+run-at z k t (_ ∷ ps) = run-at z k (issue k t (program-word z t.pc)) ps
 
 abbrev pub replay : ℕ → Cpu → List ℕ → Cpu
 replay k t [] = t
@@ -14,13 +14,13 @@ Trace z k t (p ∷ ps) = (t.pc ≡ p + z) × Trace z k (issue k t (fetch p)) ps
 
 abbrev pub Reads : ℕ → List ℕ → Type 0
 Reads z [] = z ≡ z
-Reads z (p ∷ ps) = (read-image z (p + z) ≡ fetch p) × Reads z ps
+Reads z (p ∷ ps) = (program-word z (p + z) ≡ fetch p) × Reads z ps
 
 pub checked-trace : (z k : ℕ) → (t : Cpu) → (ps : List ℕ) → Reads z ps → Trace z k t ps →
     run-at z k t ps ≡ replay k t ps
 checked-trace z k t [] words ok = refl
 checked-trace z k t (p ∷ ps) words ok =
-    let word : read-image z t.pc ≡ fetch p = ap (read-image z) ok.0 ∙ words.0 in
+    let word : program-word z t.pc ≡ fetch p = ap (program-word z) ok.0 ∙ words.0 in
     ap (λ v. run-at z k (issue k t v) ps) word ∙
         checked-trace z k (issue k t (fetch p)) ps words.1 ok.1
 
@@ -42,14 +42,14 @@ pub slid-call : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
 unfolding std.Bool.xor
 slid-call z f l a b g m fits =
     checked-trace z 3888 (entry-at z 4096 f l a b g m) route
-        (fetch-17 z fits, (fetch-18 z fits, (fetch-19 z fits, (fetch-20 z fits,
-        (fetch-21 z fits, (fetch-23 z fits, (fetch-24 z fits, (fetch-25 z fits,
-        (fetch-0 z fits, (fetch-1 z fits, (fetch-2 z fits, (fetch-3 z fits,
-        (fetch-4 z fits, (fetch-6 z fits, (fetch-7 z fits, (fetch-8 z fits,
-        (fetch-9 z fits, (fetch-10 z fits, (fetch-11 z fits, (fetch-12 z fits,
-        (fetch-13 z fits, (fetch-14 z fits, (fetch-15 z fits, (fetch-16 z fits,
-        (fetch-26 z fits, (fetch-27 z fits, (fetch-28 z fits, (fetch-29 z fits,
-        (fetch-30 z fits, (fetch-31 z fits, refl))))))))))))))))))))))))))))))
+        (proved-17 z fits, (proved-18 z fits, (proved-19 z fits, (proved-20 z fits,
+        (proved-21 z fits, (proved-23 z fits, (proved-24 z fits, (proved-25 z fits,
+        (proved-0 z fits, (proved-1 z fits, (proved-2 z fits, (proved-3 z fits,
+        (proved-4 z fits, (proved-6 z fits, (proved-7 z fits, (proved-8 z fits,
+        (proved-9 z fits, (proved-10 z fits, (proved-11 z fits, (proved-12 z fits,
+        (proved-13 z fits, (proved-14 z fits, (proved-15 z fits, (proved-16 z fits,
+        (proved-26 z fits, (proved-27 z fits, (proved-28 z fits, (proved-29 z fits,
+        (proved-30 z fits, (proved-31 z fits, refl))))))))))))))))))))))))))))))
         (refl,
             (omega, (omega, (omega, (omega, (omega,
             (omega, (omega, (omega, (omega, (omega,
@@ -101,16 +101,16 @@ unfolding std.Bool.xor
 slid-traps z f l a b g m fits =
     let t = entry-at z 4096 f l a b g m in
     (ap (λ (out : Cpu). out.pc) (checked-trace z 4001 t short-parent
-        (fetch-17 z fits, (fetch-18 z fits, (fetch-19 z fits, (fetch-20 z fits,
-        (fetch-21 z fits, (fetch-22 z fits, (fetch-32 z fits, refl)))))))
+        (proved-17 z fits, (proved-18 z fits, (proved-19 z fits, (proved-20 z fits,
+        (proved-21 z fits, (proved-22 z fits, (proved-32 z fits, refl)))))))
         (refl,
             (omega, (omega, (omega, (omega, (omega,
             (omega, refl)))))))),
      ap (λ (out : Cpu). out.pc) (checked-trace z 3889 t short-child
-        (fetch-17 z fits, (fetch-18 z fits, (fetch-19 z fits, (fetch-20 z fits,
-        (fetch-21 z fits, (fetch-23 z fits, (fetch-24 z fits, (fetch-25 z fits,
-        (fetch-0 z fits, (fetch-1 z fits, (fetch-2 z fits, (fetch-3 z fits,
-        (fetch-4 z fits, (fetch-5 z fits, (fetch-32 z fits, refl)))))))))))))))
+        (proved-17 z fits, (proved-18 z fits, (proved-19 z fits, (proved-20 z fits,
+        (proved-21 z fits, (proved-23 z fits, (proved-24 z fits, (proved-25 z fits,
+        (proved-0 z fits, (proved-1 z fits, (proved-2 z fits, (proved-3 z fits,
+        (proved-4 z fits, (proved-5 z fits, (proved-32 z fits, refl)))))))))))))))
         (refl,
             (omega, (omega, (omega, (omega, (omega,
             (omega, (omega, (omega, (omega, (omega,

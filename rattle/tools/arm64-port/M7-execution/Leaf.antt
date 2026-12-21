@@ -37,16 +37,16 @@ leaf-return z s k f l x b g m space low room safe =
     ap (λ t. run-at z k t (take 12 child))
         (checked-trace z k (leaf-entry z s f l x b g m)
             [ 0x100004010, 0x100004014, 0x100004018, 0x10000401C ]
-            (fetch-0 z space, (fetch-1 z space, (fetch-2 z space, (fetch-3 z space, refl))))
+            (proved-0 z space, (proved-1 z space, (proved-2 z space, (proved-3 z space, refl))))
             (refl, (omega, (omega, (omega, refl)))) ∙
          ap (λ p. cpu p u u l x (u - 96) (ge (u - 96) k) saved) pc ∙
          ap (λ flag. cpu (0x100004020 + z) u u l x (u - 96) flag saved) yes) ∙
     checked-trace z k to-body
         [ 0x100004020, 0x100004028, 0x10000402C, 0x100004030, 0x100004034, 0x100004038,
           0x10000403C, 0x100004040, 0x100004044, 0x100004048, 0x10000404C, 0x100004050 ]
-        (fetch-4 z space, (fetch-6 z space, (fetch-7 z space, (fetch-8 z space,
-        (fetch-9 z space, (fetch-10 z space, (fetch-11 z space, (fetch-12 z space,
-        (fetch-13 z space, (fetch-14 z space, (fetch-15 z space, (fetch-16 z space, refl))))))))))))
+        (proved-4 z space, (proved-6 z space, (proved-7 z space, (proved-8 z space,
+        (proved-9 z space, (proved-10 z space, (proved-11 z space, (proved-12 z space,
+        (proved-13 z space, (proved-14 z space, (proved-15 z space, (proved-16 z space, refl))))))))))))
         (refl, (omega, (omega, (omega, (omega, (omega,
         (omega, (omega, (omega, (omega, (omega, (omega, refl)))))))))))) ∙
     (rw (same-slot saved (slot u 24) v, exact, same-slot first (slot u 32) (v + 1), fp, lr, sp) refl)
@@ -62,10 +62,10 @@ leaf-trap z s k f l x b g m space room low top short =
     ap (λ t. run-at z k t (take 3 child))
         (checked-trace z k (leaf-entry z s f l x b g m)
             [ 0x100004010, 0x100004014, 0x100004018, 0x10000401C ]
-            (fetch-0 z space, (fetch-1 z space, (fetch-2 z space, (fetch-3 z space, refl))))
+            (proved-0 z space, (proved-1 z space, (proved-2 z space, (proved-3 z space, refl))))
             (refl, (omega, (omega, (omega, refl)))) ∙
          ap (λ p. cpu p u u l x (u - 96) (ge (u - 96) k) (outer s f l m)) pc ∙
          ap (λ flag. cpu (0x100004020 + z) u u l x (u - 96) flag (outer s f l m)) no) ∙
     checked-trace z k (cpu (0x100004020 + z) u u l x (u - 96) false (outer s f l m))
         [ 0x100004020, 0x100004024, 0x1000041A0 ]
-        (fetch-4 z space, (fetch-5 z space, (fetch-32 z space, refl))) (refl, (omega, (omega, refl)))
+        (proved-4 z space, (proved-5 z space, (proved-32 z space, refl))) (refl, (omega, (omega, refl)))

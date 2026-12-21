@@ -1,0 +1,146 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Pointwise little-endian interpretation of the aligned word map.
+abbrev pub lane-at : ℕ → ℕ → ℕ
+lane-at v i = v / 2 ^ (8 * i) % 256
+
+abbrev pub view-bytes : Store → Store
+view-bytes m x = lane-at (m (x / 8 * 8)) (x % 8)
+
+abbrev pub put-eight : Store → ℕ → ℕ → Store
+put-eight bytes p v x =
+    cond (ltb x p) (bytes x)
+        (cond (ltb x (p + 8)) (lane-at v (x - p)) (bytes x))
+
+abbrev pub Mirrors : Store → Store → Type 0
+Mirrors m bytes = (x : ℕ) → view-bytes m x ≡ bytes x
+
+pub aligned-write : (m bytes : Store) → (p v : ℕ) → p % 8 ≡ 0 →
+    Mirrors m bytes → Mirrors (write m p v) (put-eight bytes p v)
+aligned-write m bytes p v aligned prev x =
+    let old = prev x in
+    let addr = x / 8 * 8 in
+    let offset : addr ≡ p → x % 8 ≡ x - p = λ h. omega in
+    grind (old, offset)
+
+abbrev pub saved-bytes : ℕ → ℕ → ℕ → Store → Store
+saved-bytes s f l bytes = put-eight (put-eight bytes (s - 16) f) (s - 8) l
+
+pub saved-agree : (m bytes : Store) → (s f l : ℕ) → s % 16 ≡ 0 →
+    Mirrors m bytes → Mirrors (outer s f l m) (saved-bytes s f l bytes)
+saved-agree m bytes s f l aligned h =
+    aligned-write (write m (s - 16) f) (put-eight bytes (s - 16) f) (s - 8) l omega
+        (aligned-write m bytes (s - 16) f omega h)
+
+abbrev pub nested-bytes : ℕ → ℕ → ℕ → ℕ → Store → Store
+nested-bytes z s f l m =
+    saved-bytes (s - 16 - 80) (s - 16) (0x100004094 + z) (saved-bytes s f l (view-bytes m))
+
+pub nested-agree : (z s f l : ℕ) → (m : Store) → s % 16 ≡ 0 →
+    Mirrors (inner z s f l m) (nested-bytes z s f l m)
+nested-agree z s f l m aligned =
+    saved-agree (outer s f l m) (saved-bytes s f l (view-bytes m))
+        (s - 16 - 80) (s - 16) (0x100004094 + z) omega
+        (saved-agree m (view-bytes m) s f l aligned (λ x. refl))
+
+abbrev pub returned-bytes : ℕ → ℕ → ℕ → ℕ → Store → Store
+returned-bytes z s f l m =
+    put-eight (put-eight (put-eight (nested-bytes z s f l m) (s - 136) 41) (s - 144) 42) (s - 40) 42
+
+pub final-agree : (z s f l : ℕ) → (m : Store) → s % 16 ≡ 0 → 208 ≤ s →
+    Mirrors (final-map z s f l m) (returned-bytes z s f l m)
+final-agree z s f l m aligned room =
+    let t = s - 16 - 80 - 16 in
+    let a : slot t 24 ≡ s - 136 = omega in
+    let b : slot t 32 ≡ s - 144 = omega in
+    let c : slot (s - 16) 24 ≡ s - 40 = omega in
+    let w = inner z s f l m in
+    let u = nested-bytes z s f l m in
+    let first = aligned-write w u (s - 136) 41 omega (nested-agree z s f l m aligned) in
+    let second = aligned-write (write w (s - 136) 41) (put-eight u (s - 136) 41)
+        (s - 144) 42 omega first in
+    rw (a, b, c) (aligned-write (write (write w (s - 136) 41) (s - 144) 42)
+        (put-eight (put-eight u (s - 136) 41) (s - 144) 42) (s - 40) 42 omega second)
+
+pub return-bytes : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s % 16 ≡ 0 → s < 2 ^ 63 → k + 208 ≤ s →
+    let out = run-at z k (entry-at z s f l a b g m) (take 30 child) in
+    (evaluate (argument caller) (increment callee) ≡ some (int u8 (pos out.acc)))
+    × Mirrors out.mem (returned-bytes z s f l m)
+return-bytes z s k f l a b g m space aligned low fits =
+    (linked-mir z s k f l a b g m space low fits,
+     λ x. ap (λ (t : Cpu). view-bytes t.mem x) (linked-return z s k f l a b g m space low fits) ∙
+        final-agree z s f l m aligned omega x)
+
+pub first-trap-bytes : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s % 16 ≡ 0 → 208 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 96 →
+    Mirrors (run-at z k (entry-at z s f l a b g m) (take 7 child)).mem
+        (saved-bytes s f l (view-bytes m))
+first-trap-bytes z s k f l a b g m space aligned room low top short x =
+    ap (λ (t : Cpu). view-bytes t.mem x) (outer-trap z s k f l a b g m space room low top short) ∙
+    saved-agree m (view-bytes m) s f l aligned (λ y. refl) x
+
+pub second-trap-bytes : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s % 16 ≡ 0 → 208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
+    Mirrors (run-at z k (entry-at z s f l a b g m) (take 15 child)).mem
+        (nested-bytes z s f l m)
+second-trap-bytes z s k f l a b g m space aligned room low fits short x =
+    ap (λ (t : Cpu). view-bytes t.mem x) (inner-trap z s k f l a b g m space room low fits short) ∙
+    nested-agree z s f l m aligned x
+
+-- Link the aligned word model to the byte reader used by M7-memory.
+pub at-lane : (m bytes : Store) → (p i : ℕ) → p % 8 ≡ 0 → i < 8 →
+    Mirrors m bytes → lane-at (m p) i ≡ bytes (p + i)
+at-lane m bytes p i aligned small h =
+    let base : (p + i) / 8 * 8 ≡ p = omega in
+    let index : (p + i) % 8 ≡ i = omega in
+    let observed = h (p + i) in
+    grind (observed, base, index)
+
+pub aligned-load : (m bytes : Store) → (p : ℕ) → p % 8 ≡ 0 →
+    Mirrors m bytes → load 8 bytes p ≡ m p % 2 ^ 64
+unfolding load
+aligned-load m bytes p aligned h =
+    let lane = at-lane m bytes p in
+    grind (lane 0 aligned omega h, lane 1 aligned omega h,
+           lane 2 aligned omega h, lane 3 aligned omega h,
+           lane 4 aligned omega h, lane 5 aligned omega h,
+           lane 6 aligned omega h, lane 7 aligned omega h)
+
+-- Read back every aligned address in the final byte image, including
+-- the caller's spill. X6 agrees with the strict MIR computation.
+pub linked-load : (z s k f l a b p : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s % 16 ≡ 0 → s < 2 ^ 63 → k + 208 ≤ s → p % 8 ≡ 0 →
+    let out = run-at z k (entry-at z s f l a b g m) (take 30 child) in
+    (evaluate (argument caller) (increment callee) ≡ some (int u8 (pos out.acc)))
+    × (load 8 (returned-bytes z s f l m) p ≡ out.mem p % 2 ^ 64)
+linked-load z s k f l a b p g m space aligned low fits at =
+    let both = return-bytes z s k f l a b g m space aligned low fits in
+    let out = run-at z k (entry-at z s f l a b g m) (take 30 child) in
+    (both.0, aligned-load out.mem (returned-bytes z s f l m) p at both.1)
+
+-- Use only the permission-checked instruction reader on an aligned slide.
+abbrev pub run-rx : ℕ → ℕ → Cpu → List ℕ → Cpu
+run-rx z k t [] = t
+run-rx z k t (_ ∷ ps) = run-rx z k (issue k t (opcode (read-rx z t.pc))) ps
+
+pub rx-only : (z k : ℕ) → (t : Cpu) → (ps : List ℕ) → z % 4 ≡ 0 →
+    run-rx z k t ps ≡ run-at z k t ps
+rx-only z k t [] aligned = refl
+rx-only z k t (_ ∷ ps) aligned =
+    let flag : eqb (z % 4) 0 ≡ true = grind in
+    let word : opcode (read-rx z t.pc) ≡ program-word z t.pc = rw flag refl in
+    ap (λ w. run-rx z k (issue k t w) ps) word ∙
+    rx-only z k (issue k t (program-word z t.pc)) ps aligned
+
+pub rx-linked-load : (z s k f l a b p : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → s % 16 ≡ 0 → s < 2 ^ 63 →
+    k + 208 ≤ s → p % 8 ≡ 0 →
+    let out = run-rx z k (entry-at z s f l a b g m) (take 30 child) in
+    (evaluate (argument caller) (increment callee) ≡ some (int u8 (pos out.acc)))
+    × (load 8 (returned-bytes z s f l m) p ≡ out.mem p % 2 ^ 64)
+rx-linked-load z s k f l a b p g m space slide aligned low fits at =
+    subst⁻¹ (λ (t : Cpu).
+        (evaluate (argument caller) (increment callee) ≡ some (int u8 (pos t.acc))) ×
+        (load 8 (returned-bytes z s f l m) p ≡ t.mem p % 2 ^ 64))
+        (rx-only z k (entry-at z s f l a b g m) (take 30 child) slide)
+        (linked-load z s k f l a b p g m space aligned low fits at)

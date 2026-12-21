@@ -11,6 +11,14 @@ a sparse file image, segment and section bounds, and an AnTT fetch proof
 for each word. The physical PC in `run-at` reads that image through the
 segment mapping. Only the length of the fuel list controls the step count.
 
+For slides divisible by four, [Fetch.antt](Fetch.antt) checks instruction
+alignment, file-backed segment bounds and read/execute permissions at every
+fetch. The [layout proof](../M7-layout/) supplies the raw words and the
+permission checks for all 33 possible PCs. The `rx-linked-load` theorem
+uses only the checked reader. An absent word maps to the unsupported opcode
+in the model. The older arithmetic result for unaligned slides still uses
+the raw mapping and makes no claim about hardware execution.
+
 At each step `checked-trace` needs two facts. The current PC must match
 the claimed address plus the slide, and the corresponding mapped word
 must match the bytes used by [Run.antt](Run.antt). This joins the file
@@ -83,7 +91,15 @@ the fixed-SP (4096) proofs and rejects one-byte errors in both sets of limits.
 
 [Slide.antt](Slide.antt) keeps the entry SP at 4096 and varies the image
 slide. The physical PC drives instruction fetch. The trace supplies a list
-of expected addresses. At each step `checked-trace` requires the actual PC
+of expected addresses. For slides divisible by four, [Fetch.antt](Fetch.antt) checks instruction
+alignment, file-backed segment bounds and read/execute permissions at every
+fetch. The [layout proof](../M7-layout/) supplies the raw words and the
+permission checks for all 33 possible PCs. The `rx-linked-load` theorem
+uses only the checked reader. An absent word maps to the unsupported opcode
+in the model. The older arithmetic result for unaligned slides still uses
+the raw mapping and makes no claim about hardware execution.
+
+At each step `checked-trace` requires the actual PC
 to equal the expected address plus the slide before it can use that word.
 The executable spans must fit in 64 bits.
 
@@ -143,3 +159,18 @@ The upper bound protects the caller's existing stack on all three paths.
 The lower bound includes the save before each guard, even when that guard
 fails. Negative tests include the saved LR at S − 8 in the protected region
 or move the lower boundary onto the lowest written word.
+
+### Byte view of the linked stack
+
+[Bytes.antt](Bytes.antt) interprets each aligned word as eight little-endian
+bytes. For a 16-byte-aligned entry SP it describes every byte after the
+first guard traps, the second guard traps, or the call returns. The two
+trap cases retain the register saves that precede each guard.
+
+On return, `linked-load` pairs the strict MIR result with a readback
+theorem for every eight-byte-aligned address. The [M7 memory reader](../M7-memory/)
+recovers the low 64 bits of the final modeled word from the byte image.
+The proof combines the seven stores at SP-relative offsets −16, −8, −112,
+−104, −136, −144 and −40. It checks the final state of this call.
+Intermediate faults, concurrent memory observations and unaligned reads
+are outside the theorem.
