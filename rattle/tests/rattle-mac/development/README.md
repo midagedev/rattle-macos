@@ -7,10 +7,12 @@ Tools, Homebrew Bash and a native compiler matching the checkout.
 export RATTLE_BIN=/absolute/path/to/rattle
 python3 -B tests/rattle-mac/development/check.py
 python3 -B tests/rattle-mac/development/proof.py
-RATTLE_PREVIOUS_BIN=/absolute/path/to/older/rattle python3 -B tests/rattle-mac/development/compiler.py
+export RATTLE_PREVIOUS_BIN=/absolute/path/to/older/rattle
+python3 -B tests/rattle-mac/development/compiler.py
+python3 -B tests/rattle-mac/development/graph.py
 ```
 
-All three tests reuse the two small [M4.3 source files](../../../tools/arm64-port/M4.3/crates)
+All four tests reuse the two small [M4.3 source files](../../../tools/arm64-port/M4.3/crates)
 in a private working directory. They run at low priority without the standard library.
 A first proof run may need to
 check the logic. Use the normal `RATTLE_PROVE_CACHE` to reuse checked logic.
@@ -35,6 +37,16 @@ an explicit oracle. Cached object bytes may differ. After an error it checks
 the reported status, file and identifier and never runs stale output.
 Each watcher response has a 90-second deadline. Cleanup signals the test's
 own process group on success, timeout, interruption or failure.
+
+## Crate graph and invocation changes
+
+`graph.py` runs 16 more rounds in each mode with spaces and non-ASCII
+characters in the compiler and source paths. It adds a library dependency,
+changes the thread count, upgrades the compiler in place, renames the
+dependency and removes it. Each configuration starts a new process because
+the compiler binary, crate names and flags are startup inputs. Within
+each session the test edits the caller or dependency and compares every
+response to a fresh build and the expected exit code.
 
 ## Proof changes
 

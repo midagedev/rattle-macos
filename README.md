@@ -121,8 +121,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [ ] **Upstream tests**. Run the [original suites](rattle/tests) on Apple Silicon.
   Publish pass, fail and skip counts by suite. Explain each Linux-only exclusion.
-- [ ] **Everyday development**. Test clean, incremental and watch builds after edits
-  to dependencies, contracts and compiler versions. Check diagnostics and rejected proofs.
+- [x] **Everyday development**. [60 local checks](rattle/tests/rattle-mac/development/)
+  covered clean, incremental and watch builds, dependency and contract edits,
+  compiler changes, diagnostics and rejected proofs.
 - [ ] **Darwin and FFI**. Run the proved and unproved comparisons in CI. Cover process
   exit, socket data transfer and thread cleanup. Check both consumers of a multi-crate archive in CI.
 - [ ] **Compatibility**. Check the oldest supported macOS and M1 hardware, plus current

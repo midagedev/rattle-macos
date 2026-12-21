@@ -49,18 +49,23 @@ def session(mode):
            "--threads", "1", "--crate-name", "app", "mylib=lib.rt", "app=app.rt,mylib"]
     edit("lib.rt", LIB)
     edit("app.rt", APP)
+    cases = [(None, None, 42), ("lib.rt", LIB.replace("result ≤ 42", "result ≤ 43"), 42),
+             ("lib.rt", LIB.replace("n + 1", "n + 0"), 41),
+             ("lib.rt", LIB.replace("n + 1", "n + missing"), None),
+             ("lib.rt", LIB, 42), ("app.rt", APP.replace("41", "39"), 40),
+             ("lib.rt", LIB.replace("fn next", "fn step"), None),
+             ("app.rt", APP.replace("next", "step"), 42)]
+    if mode == "--incremental":
+        cases.insert(1, (None, None, 42))
+    compare_session(mode, cmd, cases)
+
+
+def compare_session(mode, cmd, cases):
+    Path("live.o").unlink(missing_ok=True)
     with open("errors", "wb") as log:
         p = sp.Popen([*cmd, "--output", "live.o", mode], stdin=sp.PIPE, stdout=sp.PIPE,
                      stderr=log, bufsize=0, start_new_session=True)
         try:
-            cases = [(None, None, 42), ("lib.rt", LIB.replace("result ≤ 42", "result ≤ 43"), 42),
-                     ("lib.rt", LIB.replace("n + 1", "n + 0"), 41),
-                     ("lib.rt", LIB.replace("n + 1", "n + missing"), None),
-                     ("lib.rt", LIB, 42), ("app.rt", APP.replace("41", "39"), 40),
-                     ("lib.rt", LIB.replace("fn next", "fn step"), None),
-                     ("app.rt", APP.replace("next", "step"), 42)]
-            if mode == "--incremental":
-                cases.insert(1, (None, None, 42))
             for i, (path, source, expected) in enumerate(cases):
                 start = log.tell()
                 if path:
