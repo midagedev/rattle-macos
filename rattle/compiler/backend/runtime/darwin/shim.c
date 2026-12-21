@@ -2299,6 +2299,12 @@ HANDLER(recvmsg) {
     if (d.msg_control && d.msg_controllen) {
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&d); c; c = CMSG_NXTHDR(&d, c)) {
             if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+            // Darwin does not install peeked rights. Report truncated control
+            // data and leave the real descriptors queued for a consuming read.
+            if (flags & MSG_PEEK) {
+                out_flags |= 8;  // MSG_CTRUNC
+                continue;
+            }
             size_t data = c->cmsg_len - CMSG_LEN(0);
             int *fds = (int *)(void *)CMSG_DATA(c);
             // cmsg_len is the untruncated length, but on truncation the kernel writes only
@@ -2310,10 +2316,7 @@ HANDLER(recvmsg) {
             data = data / 4 * 4;
             size_t room = out + 16 <= l.control_size ? (size_t)l.control_size - out - 16 : 0;
             size_t fit = data <= room ? data : room / 4 * 4;
-            // A peek opens none and gives zeros in their place, so there is nothing to close.
-            if (!(flags & MSG_PEEK)) {
-                for (size_t i = fit / 4; i < data / 4; i++) close(fds[i]);
-            }
+            for (size_t i = fit / 4; i < data / 4; i++) close(fds[i]);
             if (fit < data) out_flags |= 8;  // MSG_CTRUNC
             if (!fit) continue;
             if (linux_flags & 0x40000000) {

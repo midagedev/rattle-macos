@@ -879,6 +879,22 @@ static void test_sockets(void) {
     memset(back, 0, sizeof back);
     struct { uint64_t name; uint32_t name_size, pad; uint64_t iov, iov_count, control, control_size;
              int32_t flags, pad2; } reply = {0, 0, 0, A(&in), 1, A(back), sizeof back, 0, 0};
+    // Darwin returns placeholder zeros for peeked rights. They must never
+    // become visible as descriptors or change the flags on standard input.
+    int stdin_flags = fcntl(STDIN_FILENO, F_GETFD);
+    CHECK(stdin_flags >= 0, "stdin must be open for the peek test");
+    EQ(fcntl(STDIN_FILENO, F_SETFD, 0), 0);
+    int before_peek = open_descriptors();
+    EQ(L(recvmsg, pair[1], A(&reply), 2 | 0x40000000), 1);
+    EQ(byte, 'm');
+    EQ(reply.control_size, 0);
+    CHECK(reply.flags & 8, "peek must signal MSG_CTRUNC, flags %#x", reply.flags);
+    EQ(fcntl(STDIN_FILENO, F_GETFD), 0);
+    EQ(open_descriptors(), before_peek);
+    EQ(fcntl(STDIN_FILENO, F_SETFD, stdin_flags), 0);
+    reply.control_size = sizeof back;
+    reply.flags = 0;
+    byte = 0;
     EQ(L(recvmsg, pair[1], A(&reply), 0x40000000 /* MSG_CMSG_CLOEXEC */), 1);
     EQ(byte, 'm');
     EQ(reply.control_size, 24);
