@@ -9,7 +9,7 @@
 
 use super::stamp::Stamp;
 use cli::arguments::Arguments;
-use cli::{disk, steps};
+use cli::{disk, steps, stored};
 use codegen::{Program, Seen};
 use link::{Patch, Update};
 use object::Object;
@@ -62,6 +62,18 @@ impl Executable {
         arguments: &Arguments<'_>,
         pool: &Pool,
     ) -> Result<(), String> {
+        // Mach-O always rewrites the whole object. Use the same boundary and
+        // adapter selection as a clean build, including exports called only by C.
+        if arguments.target == BuildTarget::Arm64Macos {
+            let mut inputs = Vec::new();
+            for object in &objects {
+                inputs.push(stored::Input::Loaded(Object::from_batches(
+                    object.batches().to_vec(),
+                    object.imports().to_vec(),
+                )));
+            }
+            return steps::link_inputs(arguments, inputs, pool);
+        }
         self.check_needs_no_image(&objects)?;
 
         let mut program = match self.take_patchable() {
