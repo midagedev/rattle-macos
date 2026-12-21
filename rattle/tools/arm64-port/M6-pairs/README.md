@@ -43,3 +43,25 @@ pass checks for a unique overflow relocation in the prefix and no other
 relocation there. It declines indirect branches and direct re-entry from
 the remaining words. This is a tested local transformation. It does not
 prove arbitrary control flow, stack safety or a performance gain.
+
+## Unmodified assembler comparison
+
+Use the work directory printed by `M5-quick/compare-std.py "$current"
+--native-o3` with its native.o and native.log. Supply old.o from the same
+17-crate compact plan and O3 options before the local passes, then run
+
+```sh
+python3 -B M6-pairs/artifact.py "$work"
+```
+
+The checker requires identical text length and symbol addresses. At each
+reported entry it checks the original spill instructions, matching frame
+bytes, overflow branch target and exact replacement offset. It also
+requires all paired signatures to be reported and damages seven offsets
+to check detection. Changes outside these prologues, including the separate
+forwarding pass, are outside this comparison.
+
+The local test compiler based on source ID `58b1c74de8b7055f` with both
+passes enabled paired 44 entries at +28 bytes in the original workload.
+These comprised 30 heap, 8 assembler, 4 alloc, 1 arm64_encode and 1
+compact. Three complete leaves were selected separately.
