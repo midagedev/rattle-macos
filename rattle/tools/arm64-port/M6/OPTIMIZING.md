@@ -106,3 +106,23 @@ done
    calls, callbacks and the 17-crate assembler fixture before considering
    a default change. Keep MIR verification claims separate from native
    machine-code correctness.
+
+## Whole-program fallback test
+
+From the inner `rattle/` directory, run the same 17-crate assembler
+fixture through the experimental native compiler and baseline.
+
+```sh
+python3 -B tools/arm64-port/M5-quick/compare-std.py "$RATTLE_BIN" --native-o3
+```
+
+On the December 21 experimental build the programs agreed on exit and both
+output streams. The selector reported zero replacements. Only two
+`arm64_encode` text symbols survived as separate definitions in the optimized
+object, `imm::bitmask` and `imm::materialize`. Neither has the two matching
+integer inputs and result required by this selector. This run exercises
+fallback. Use the seven-function fixture above to check actual selection.
+
+The linked text grew from 354,288 to 740,432 bytes in this program. Check
+the inlining policy and baseline emission of optimized MIR before considering
+a default change.

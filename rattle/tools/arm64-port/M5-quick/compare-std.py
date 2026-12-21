@@ -16,7 +16,10 @@ parser = argparse.ArgumentParser()
 parser.add_argument("compiler")
 parser.add_argument("--atomic", action="store_true")
 parser.add_argument("--require-quick", action="store_true", help="fail on any fallback note")
+parser.add_argument("--native-o3", action="store_true", help="compare whole-program ARM64 O3 with baseline")
 args = parser.parse_args()
+if args.native_o3 and (args.require_quick or args.atomic):
+    parser.error("--native-o3 is for the assembler comparison only")
 atomic = args.atomic
 fixture = Path(__file__).with_name("atomic.crates") if atomic else root / "tools/arm64-port/M7-compact/test.crates"
 runtime = root / "compiler/backend/runtime/darwin"
@@ -27,9 +30,11 @@ subprocess.run([sys.executable, root / "tools/rattle-mac/crates.py", "plan",
 lines = (work / "rattle.crates").read_text().splitlines()
 roots = [name + "=" + ",".join(rest) for name, *rest in (line.split() for line in lines)]
 outputs = []
-for mode in ("quick", "baseline"):
+for mode in ("native" if args.native_o3 else "quick", "baseline"):
     obj = work / (mode + ".o")
     flags = ["--baseline"] if mode == "baseline" else ["--notes"]
+    if mode == "native":
+        flags.extend(["-O3", "--whole-program"])
     built = subprocess.run([args.compiler, "build", "--unproved", "--threads", "3", "--target", "aarch64-macos",
                     "--crate-name", "atomic" if atomic else "compact", "--output", obj, "--library-crates",
                     "core,os,access,heap,global,alloc,std", *flags, *roots],
@@ -38,6 +43,11 @@ for mode in ("quick", "baseline"):
     if built.returncode:
         sys.stderr.write(built.stderr)
         built.check_returncode()
+    if mode == "native":
+        selected = re.findall(r"native selection, (\d+) optimized machine functions", built.stderr)
+        if len(selected) != 1:
+            raise SystemExit("missing native selector report")
+        print(selected[0], "native replacements", flush=True)
     if mode == "quick":
         marker = " is left to the baseline generator ("
         counts = Counter(line.split(marker, 1)[1].removesuffix(")")
