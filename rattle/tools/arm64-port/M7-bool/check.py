@@ -5,6 +5,7 @@ from collections import Counter
 import ctypes
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -15,13 +16,13 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "M7-writes"))
 from measure import section
 
-CC = {0: "eq", 1: "ne", 2: "hs", 3: "lo", 8: "hi", 9: "ls",
+CC = {0: "eq", 1: "ne", 2: "hs", 3: "lo", 6: "vs", 7: "vc", 8: "hi", 9: "ls",
       10: "ge", 11: "lt", 12: "gt", 13: "le"}
 
 
 def oracle(cc, flags):
     n, z, c, v = (bool(flags & x) for x in (8, 4, 2, 1))
-    return int({0: z, 1: not z, 2: c, 3: not c, 8: c and not z, 9: not c or z,
+    return int({0: z, 1: not z, 2: c, 3: not c, 6: v, 7: not v, 8: c and not z, 9: not c or z,
                 10: n == v, 11: n != v, 12: not z and n == v, 13: z or n != v}[cc])
 
 
@@ -71,6 +72,13 @@ def prove(root, words):
     project["mounts"] = {k: str((HERE/v).resolve()) for k, v in project["mounts"].items()}
     (root/"antt-project.json").write_text(json.dumps(project))
     model = (HERE/"src/Lib.antt").read_text()
+    encoder = HERE.parents[2]/"compiler/backend/arm64/assembler/src/encode.rt"
+    source = encoder.read_text().split("pub fn number(r: Register) -> u32 {", 1)[1].split("\n}", 1)[0]
+    mapping = re.findall(r"Register::(R\w+) => (SP|\d+),", source)
+    actual = {reg: 31 if value == "SP" else int(value) for reg, value in mapping}
+    expected = {reg: int(value) for reg, value in re.findall(r"^physical (R\w+) = (\d+)$", model, re.M)}
+    if len(mapping) != 16 or len(actual) != 16 or actual != expected:
+        raise ValueError(("check register assignments", actual, expected))
     wrong = model
     for cc, group in words.items():
         claim = f"pub cc-{cc} : Equivalent {cc} " + " ".join(hex(w) for w in group)
@@ -91,7 +99,7 @@ def prove(root, words):
         elif p.returncode != 1 or any(f"in `cc-{cc}`" not in log for cc in CC):
             raise ValueError(log[:1200])
         else:
-            print("Rejected all ten condition or operand mutations")
+            print("Rejected", len(CC), "condition or operand mutations")
 
 
 def main():
