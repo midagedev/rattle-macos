@@ -58,3 +58,31 @@ The consumer test imports both lemmas. Mutations substitute a different
 valid text target, swap a claimed PC and reapply a slide. The pair starts
 with arbitrary surrounding memory and models these two final data writes.
 It does not replay all earlier constant-data writes or external bindings.
+
+## Whole-stream proof
+
+`fixup_facts.stream_source(data)` extends the same module with the complete
+ordered list extracted from this executable. The standalone driver uses
+this version. The smaller `fixup_source` remains available for consumers
+that only need the two entry words.
+
+`in-order` checks eight-byte alignment, disjoint ascending slots and bounds
+by reduction in AnTT. The fixture has 380 constant-data pointers followed
+by the two entry slots. The induction works for any such ordered list.
+
+* `initialize` writes original targets at their slid locations in arbitrary
+  background memory. It establishes the initial word at every location.
+* `later` shows that each write leaves the remaining inputs intact.
+  `stable` shows that all later writes preserve each completed readback.
+  `replay` composes both facts for read-modify-write operations in order.
+* `complete` establishes the final value of every pointer in one memory
+  for every slide that keeps the data range representable. `text-intact`
+  preserves every byte below slid __DATA_CONST through both passes.
+* `final-pointers` extracts both function addresses from the final state.
+  `entry-agreement` equates these reads with the existing two-entry model
+  for eight-byte aligned slides.
+
+The whole-stream negative tests reject duplicate slots, reversed slots,
+a constant-data write after an entry and a replay that uses raw targets.
+The extraction boundary above still applies. Initializing projected words
+does not prove the mapping of all other file bytes.

@@ -135,3 +135,56 @@ pub caller-pointer : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 → z 
     load 8 (fixed-entries m z) ({b} + z) ≡ {y} + z
 caller-pointer m z fits aligned = (entry-pointers m z fits aligned).1
 """)
+
+
+def stream_source(data):
+    """Optional full-stream extension of the small Entries module."""
+    segments, stream = commands(data)
+    rows = decode(stream, segments, data)
+    start = segments[2][1]
+    prefix = " ∷\n    ".join(f"ptr {row[0]} {row[1]}" for row in rows[:-2])
+    require(prefix, "missing constant data")
+    return ("from std.Path use sym\nfrom std.List use List, [], ◌∷◌\n" + fixup_source(data)
+            + (HERE/"Stream.antt").read_text() + f"""
+abbrev pub constants : List Pointer
+constants =
+    {prefix} ∷ []
+
+abbrev pub entries-tail : List Pointer
+entries-tail = ptr 0x100028000 0x100004010 ∷ ptr 0x100028010 0x100004070 ∷ []
+
+abbrev pub pointers : List Pointer
+pointers = followed constants entries-tail
+
+pub in-order : ordered {start} pointer-end pointers ≡ true
+in-order = refl
+
+abbrev pub fixed-image : Bytes → ℕ → Bytes
+fixed-image m z = perform shifted (perform raw m z pointers) z pointers
+
+pub complete : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 →
+    Contents (fixed-image m z) z z pointers
+complete m z fits =
+    replay (perform raw m z pointers) {start} pointer-end z pointers in-order fits
+        (initialize m {start} pointer-end z pointers in-order fits)
+
+pub final-pointers : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 →
+    (load 8 (fixed-image m z) (0x100028000 + z) ≡ 0x100004010 + z)
+    × (load 8 (fixed-image m z) (0x100028010 + z) ≡ 0x100004070 + z)
+final-pointers m z fits =
+    let tail = ending (fixed-image m z) z constants entries-tail (complete m z fits) in
+    (tail.0, tail.1.0)
+
+pub entry-agreement : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 →
+    (load 8 (fixed-image m z) (0x100028000 + z) ≡ load 8 (fixed-entries m z) (0x100028000 + z))
+    × (load 8 (fixed-image m z) (0x100028010 + z) ≡ load 8 (fixed-entries m z) (0x100028010 + z))
+entry-agreement m z fits aligned =
+    let full = final-pointers m z fits in
+    (full.0 ∙ sym (child-pointer m z fits aligned),
+     full.1 ∙ sym (caller-pointer m z fits aligned))
+
+pub text-intact : (m : Bytes) (z k : ℕ) → k < {start} + z → fixed-image m z k ≡ m k
+text-intact m z k low =
+    protected shifted (perform raw m z pointers) {start} pointer-end z k pointers in-order low
+    ∙ protected raw m {start} pointer-end z k pointers in-order low
+""")

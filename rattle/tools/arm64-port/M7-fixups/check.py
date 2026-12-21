@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 
-from fixup_facts import commands, decode, require, theorem, fixup_source, HERE
+from fixup_facts import commands, decode, require, theorem, fixup_source, stream_source, HERE
 
 
 def reference(exe):
@@ -28,6 +28,9 @@ def verify(rows, data):
     config["mounts"]["DarwinMemory"] = str(HERE.parent/"M7-memory")
     config["mounts"]["DarwinFrame"] = str(HERE.parent/"M7-frame-preservation")
     src = """pub mod Entries
+from Fixups.Entries use ordered, ptr, perform, replay, raw, Contents, Pointer
+from std.Bool use true
+from std.List use List, [], ◌∷◌
 from Fixups.Entries use Safe, safe-run, fixed-entries, child-pointer, caller-pointer, pointer-end, adjust
 from DarwinMemory use load, Bytes
 from Prim.Native.Nat use ℕ, ◌+◌, ◌≤◌, ◌^◌, ◌%◌
@@ -42,7 +45,7 @@ entries m z fits aligned = (child-pointer m z fits aligned, caller-pointer m z f
         root = Path(tmp)
         (root/"antt-project.json").write_text(json.dumps(config))
         (root/"src").mkdir()
-        (root/"src/Entries.antt").write_text(fixup_source(data))
+        (root/"src/Entries.antt").write_text(stream_source(data))
         path = root/"src/Lib.antt"
         path.write_text(src + "".join(theorem(f"slot-{i}", row) for i, row in enumerate(rows)))
         cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", "--no-advice", path]
@@ -64,6 +67,19 @@ swapped m z fits aligned = child-pointer m z fits aligned
 pub double-slide : (m : Bytes) (z : ℕ) → pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 →
     load 8 (adjust (fixed-entries m z) (0x100028010 + z) z) (0x100028010 + z) ≡ 0x100004070 + z
 double-slide m z fits aligned = caller-pointer m z fits aligned
+"""
+        for label, indices in [("duplicate", (0, 0)), ("reversed", (1, 0)),
+                               ("late-constant", (-2, -3))]:
+            pair = " ∷ ".join(f"ptr {rows[i][0]} {rows[i][1]}" for i in indices)
+            mutants[label] = f"""
+pub {label} : ordered 0 pointer-end ({pair} ∷ []) ≡ true
+{label} = refl
+"""
+        mutants["unadjusted"] = """
+pub unadjusted : (m : Bytes) (lo hi z : ℕ) (ps : List Pointer) →
+    ordered lo hi ps ≡ true → hi + z ≤ 2 ^ 64 → Contents m z 0 ps →
+    Contents (perform raw m z ps) z z ps
+unadjusted m lo hi z ps ok fits words = replay m lo hi z ps ok fits words
 """
         path.write_text(src + "".join(mutants.values()))
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
@@ -95,7 +111,7 @@ def main(exe):
     else:
         raise ValueError("wrong caller target accepted")
     verify(rows, data)
-    print(f"{len(rows)} rebases match dyld_info and pass AnTT, rejected six streams, wrong caller and six claims")
+    print(f"{len(rows)} rebases match dyld_info and pass AnTT, rejected six streams, wrong caller and ten claims")
 
 
 if __name__ == "__main__":

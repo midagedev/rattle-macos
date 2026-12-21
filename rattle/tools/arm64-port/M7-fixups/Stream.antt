@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+
+pub record Pointer : Type 0 where
+    pub slot : ℕ
+    pub target : ℕ
+
+abbrev pub ptr : ℕ → ℕ → Pointer
+ptr a x = record { slot = a; target = x }
+
+abbrev pub ordered : ℕ → ℕ → List Pointer → Bool
+ordered lo hi [] = leb lo hi
+ordered lo hi (p ∷ ps) =
+    leb lo p.slot && eqb (p.slot % 8) 0 && ltb p.target hi &&
+    ordered (p.slot + 8) hi ps
+
+abbrev pub Contents : Bytes → ℕ → ℕ → List Pointer → Type 0
+Contents m z d [] = z ≡ z
+Contents m z d (p ∷ ps) =
+    (load 8 m (p.slot + z) ≡ p.target + d) × Contents m z d ps
+
+abbrev pub Word : Type 0
+Word = Bytes → ℕ → Pointer → ℕ
+
+abbrev pub raw : Word
+raw m z p = p.target
+
+abbrev pub shifted : Word
+shifted m z p = rebase (load 8 m (p.slot + z)) z
+
+abbrev pub perform : Word → Bytes → ℕ → List Pointer → Bytes
+perform f m z [] = m
+perform f m z (p ∷ ps) = perform f (store 8 m (p.slot + z) (f m z p)) z ps
+
+pub stable : (f : Word) (m : Bytes) (lo hi z a : ℕ) (ps : List Pointer) →
+    ordered lo hi ps ≡ true → a + 8 ≤ lo + z →
+    load 8 (perform f m z ps) a ≡ load 8 m a
+stable f m lo hi z a [] ok gap = refl
+stable f m lo hi z a (p ∷ ps) ok gap =
+    let next = store 8 m (p.slot + z) (f m z p) in
+    stable f next (p.slot + 8) hi z a ps grind grind
+    ∙ load_before 8 8 m (p.slot + z) (f m z p) a grind
+
+pub initialize : (m : Bytes) (lo hi z : ℕ) (ps : List Pointer) →
+    ordered lo hi ps ≡ true → hi + z ≤ 2 ^ 64 →
+    Contents (perform raw m z ps) z 0 ps
+initialize m lo hi z [] ok fits = refl
+initialize m lo hi z (p ∷ ps) ok fits =
+    let next = store 8 m (p.slot + z) p.target in
+    (stable raw next (p.slot + 8) hi z (p.slot + z) ps grind omega
+        ∙ roundtrip 8 m (p.slot + z) p.target grind ∙ omega,
+     initialize next (p.slot + 8) hi z ps grind fits)
+
+pub later : (m : Bytes) (lo hi z a x : ℕ) (ps : List Pointer) →
+    ordered lo hi ps ≡ true → a + 8 ≤ lo + z → Contents m z 0 ps →
+    Contents (store 8 m a x) z 0 ps
+later m lo hi z a x [] ok gap words = refl
+later m lo hi z a x (p ∷ ps) ok gap words =
+    (load_after 8 8 m a x (p.slot + z) grind ∙ words.0,
+     later m (p.slot + 8) hi z a x ps grind grind words.1)
+
+pub replay : (m : Bytes) (lo hi z : ℕ) (ps : List Pointer) →
+    ordered lo hi ps ≡ true → hi + z ≤ 2 ^ 64 → Contents m z 0 ps →
+    Contents (perform shifted m z ps) z z ps
+replay m lo hi z [] ok fits words = refl
+replay m lo hi z (p ∷ ps) ok fits words =
+    let a = p.slot + z in
+    let next = adjust m a z in
+    let tail : ordered (p.slot + 8) hi ps ≡ true = grind in
+    (stable shifted next (p.slot + 8) hi z a ps tail omega
+        ∙ adjust-word m a p.target z (words.0 ∙ omega) grind,
+     replay next (p.slot + 8) hi z ps tail fits
+        (later m (p.slot + 8) hi z a (shifted m z p) ps tail omega words.1))
+
+abbrev pub followed : List Pointer → List Pointer → List Pointer
+followed [] ys = ys
+followed (p ∷ ps) ys = p ∷ followed ps ys
+
+pub ending : (m : Bytes) (z : ℕ) (ps ys : List Pointer) →
+    Contents m z z (followed ps ys) → Contents m z z ys
+ending m z [] ys words = words
+ending m z (p ∷ ps) ys words = ending m z ps ys words.1
+
+pub protected : (f : Word) (m : Bytes) (lo hi z k : ℕ) (ps : List Pointer) →
+    ordered lo hi ps ≡ true → k < lo + z →
+    perform f m z ps k ≡ m k
+protected f m lo hi z k [] ok low = refl
+protected f m lo hi z k (p ∷ ps) ok low =
+    let next = store 8 m (p.slot + z) (f m z p) in
+    protected f next (p.slot + 8) hi z k ps grind grind
+    ∙ before 8 m (p.slot + z) (f m z p) k grind
