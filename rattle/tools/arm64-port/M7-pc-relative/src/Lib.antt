@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from native.Bool use eqb, leb, ltb
+
+-- The units are bytes for ADR and architectural 4096-byte pages for ADRP.
+abbrev pub accepts : ℕ → ℕ → Bool
+accepts fromPC target = leb fromPC (target + 1048576) && ltb target (fromPC + 1048576)
+
+abbrev pub field : ℕ → ℕ → ℕ
+field fromPC target = (target + 2097152 - fromPC) % 2097152
+
+abbrev pub encode : ℕ → ℕ → ℕ → ℕ
+encode page rd imm = 0x10000000 + page * 2147483648 + imm % 4 * 536870912 +
+    imm / 4 * 32 + rd
+
+abbrev pub join : ℕ → ℕ
+join word = word / 32 % 524288 * 4 + word / 536870912 % 4
+
+-- Sign extension as a biased integer. The extra 2^64 handles a backward
+-- reference across zero without truncated natural subtraction.
+abbrev pub address : ℕ → ℕ → ℕ
+address base word =
+    (2 ^ 64 + base + (join word + 1048576) % 2097152 - 1048576) % (2 ^ 64)
+
+pub decode : (page rd imm : ℕ) → page < 2 → rd < 32 → imm < 2097152 →
+    let w = encode page rd imm in
+    (w < 2 ^ 32) × (w / 2147483648 ≡ page) × (w / 16777216 % 32 ≡ 16) ×
+    (w % 32 ≡ rd) × (w / 536870912 % 4 ≡ imm % 4) ×
+    (w / 32 % 524288 ≡ imm / 4) × (join w ≡ imm)
+decode page rd imm mode register valid = (omega, omega, omega, omega, omega, omega, omega)
+
+pub signed : (pc dest : ℕ) → pc ≤ dest + 1048576 → dest < pc + 1048576 →
+    (accepts pc dest ≡ true) × (field pc dest < 2097152) ×
+    ((field pc dest + 1048576) % 2097152 + pc ≡ dest + 1048576)
+signed pc dest lo hi = (grind, omega, omega)
+
+pub tooLow : (pc dest : ℕ) → dest + 1048576 < pc → accepts pc dest ≡ false
+tooLow pc dest h = grind
+
+pub tooHigh : (pc dest : ℕ) → pc + 1048576 ≤ dest → accepts pc dest ≡ false
+tooHigh pc dest h = grind
+
+pub unitTarget : (pc dest page rd : ℕ) → dest < 2 ^ 64 → page < 2 → rd < 32 →
+    pc ≤ dest + 1048576 → dest < pc + 1048576 →
+    address pc (encode page rd (field pc dest)) ≡ dest
+unitTarget pc dest page rd fits mode reg lo hi =
+    let s = signed pc dest lo hi in
+    let d = decode page rd (field pc dest) mode reg s.1 in
+    rw d.6 omega
+
+abbrev pub pageBase : ℕ → ℕ → ℕ
+pageBase pc word = address (pc / 4096) word * 4096
+
+pub pageTarget : (pc dest rd : ℕ) → pc < 2 ^ 62 → dest < 2 ^ 62 → rd < 32 →
+    pc / 4096 ≤ dest / 4096 + 1048576 → dest / 4096 < pc / 4096 + 1048576 →
+    let w = encode 1 rd (field (pc / 4096) (dest / 4096)) in
+    (pageBase pc w ≡ dest / 4096 * 4096) × (pageBase pc w + dest % 4096 ≡ dest)
+pageTarget pc dest rd small fits reg lo hi =
+    let p = unitTarget (pc / 4096) (dest / 4096) 1 rd omega omega reg lo hi in
+    (rw p refl, rw p omega)
+
+abbrev pub write : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+write regs word value i = cond (ltb i 31 && eqb i (word % 32)) value (regs i)
+
+pub other : (regs : ℕ → ℕ) (word value i : ℕ) → word % 32 ≡ 31 →
+    write regs word value i ≡ regs i
+other regs word value i zr = grind
+
+-- ADR byte displacements may wrap a 64-bit PC in either direction.
+pub forward : (pc delta rd : ℕ) → pc < 2 ^ 64 → delta < 1048576 → rd < 32 →
+    address pc (encode 0 rd delta) ≡ (pc + delta) % (2 ^ 64)
+forward pc delta rd fits valid reg =
+    rw (decode 0 rd delta omega reg omega).6 omega
+
+pub backward : (pc delta rd : ℕ) → pc < 2 ^ 64 → 0 < delta → delta ≤ 1048576 →
+    rd < 32 → address pc (encode 0 rd (2097152 - delta)) ≡ (2 ^ 64 + pc - delta) % (2 ^ 64)
+backward pc delta rd fits positive valid reg =
+    rw (decode 0 rd (2097152 - delta) omega reg omega).6 omega
+
+pub selected : (regs : ℕ → ℕ) (word value i : ℕ) → i < 31 → word % 32 ≡ i →
+    write regs word value i ≡ value
+selected regs word value i visible same = grind
+
+pub unaffected : (regs : ℕ → ℕ) (word value i : ℕ) → i < 31 → eqb i (word % 32) ≡ false →
+    write regs word value i ≡ regs i
+unaffected regs word value i visible different = grind
+
+-- The following page can be only one byte away. The negative and positive
+-- limits differ by one page, irrespective of the two within-page offsets.
+pub boundaries :
+    (field (4095 / 4096) (4096 / 4096) ≡ 1) ×
+    (field (4096 / 4096) (4095 / 4096) ≡ 2097151) ×
+    (accepts (4095 / 4096) (4294967296 / 4096) ≡ false) ×
+    (accepts (4294967296 / 4096) (4095 / 4096) ≡ true) ×
+    (accepts (4294971392 / 4096) (4095 / 4096) ≡ false) ×
+    (accepts 0 (4294967295 / 4096) ≡ true)
+boundaries = (refl, refl, refl, refl, refl, refl)
+
+-- Architectural ADRP: zero PC[11:0], then add the sign-extended
+-- immediate shifted by 12. This formulation wraps at 64 *byte* bits.
+abbrev pub adrpValue : ℕ → ℕ → ℕ
+adrpValue pc word = (2 ^ 64 + pc / 4096 * 4096 +
+    ((join word + 1048576) % 2097152) * 4096 - 4294967296) % (2 ^ 64)
+
+pub adrpStep : (pc dest rd : ℕ) → pc < 2 ^ 62 → dest < 2 ^ 62 → rd < 32 →
+    pc / 4096 ≤ dest / 4096 + 1048576 → dest / 4096 < pc / 4096 + 1048576 →
+    let w = encode 1 rd (field (pc / 4096) (dest / 4096)) in
+    (adrpValue pc w ≡ dest / 4096 * 4096) × (adrpValue pc w + dest % 4096 ≡ dest)
+adrpStep pc dest rd small fits reg lo hi =
+    let s = signed (pc / 4096) (dest / 4096) lo hi in
+    let d = decode 1 rd (field (pc / 4096) (dest / 4096)) omega reg s.1 in
+    (rw d.6 omega, rw d.6 omega)

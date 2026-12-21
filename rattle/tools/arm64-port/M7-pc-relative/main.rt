@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{data, imm};
+
+fn main() -> u8 {
+    // Same source page for the whole signed range. Alternate the target
+    // byte between the first and last byte in its page.
+    for field in 0u32..2097152 {
+        let offset = if field < 1048576 { field as i64 } else { field as i64 - 2097152 };
+        if imm::adr(offset) != Some(field) { return 1; }
+        let page = (1048576i64 + offset) as u64;
+        if imm::adrp(4294971391, page * 4096 + (field as u64 % 2) * 4095) != Some(field) { return 2; }
+        for rd in 0u32..32 {
+            let word = 0x10000000 + (field % 4) * 536870912 + (field / 4) * 32 + rd;
+            if data::adr(rd, field) != word { return 3; }
+            if data::adrp(rd, field) != word + 0x80000000 { return 4; }
+        }
+    }
+    for distance in [-9223372036854775807i64 - 1, -1048577, 1048576, 9223372036854775807] {
+        if imm::adr(distance).is_some() { return 5; }
+    }
+    if imm::adrp(0x100001000, 4095).is_some() || imm::adrp(4095, 0x100000000).is_some() {
+        return 6;
+    }
+    if imm::adrp(0, 0x3fffffffffffffff).is_some() || imm::adrp(0x3fffffffffffffff, 0).is_some() {
+        return 8;
+    }
+    if imm::adrp(4095, 4096) != Some(1) || imm::adrp(4096, 4095) != Some(0x1fffff) {
+        return 7;
+    }
+    0
+}
