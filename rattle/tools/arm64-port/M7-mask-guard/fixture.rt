@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// Appended to a private copy of the adapter so its guard remains private.
+fn main() {
+    for sf in [0u32, 1u32] {
+        let size = if sf == 0 { Size::W } else { Size::X };
+        let mut field = 0u32;
+        while field < 8192 {
+            let mask = arm64_encode::imm::bitmask_value(field, size);
+            // A legal logical immediate always contains a one.
+            println!("{} {} {}", sf, field, mask.unwrap_or(0));
+            for op in [0u32, 1u32, 2u32, 3u32] {
+                let prefix = (sf << 31) | (op << 29) | 0x12000000 | (field << 10);
+                let mut regs = 0u32;
+                while regs < 1024 {
+                    let w = prefix | regs;
+                    let expected = op != 3 && mask.is_some() && (regs >> 5) < 18 && (regs & 31) < 18;
+                    if data_word(w) != expected {
+                        println!("mismatch {}", w);
+                        return;
+                    }
+                    regs += 1;
+                }
+            }
+            field += 1;
+        }
+    }
+    println!("complete");
+}
