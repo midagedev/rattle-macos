@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Passing::TwoWords takes two successive word slots. The vector
+-- cursor does not change even when there are free D registers.
+pub two-words : (kinds : ℕ → Bool) (i : ℕ) →
+    kinds i ≡ false → kinds (suc i) ≡ false →
+    let words = i - used kinds i in
+    (slot kinds i ≡ 8 + words) × (slot kinds (suc i) ≡ 9 + words) ×
+    (used kinds (suc (suc i)) ≡ used kinds i)
+unfolding used
+two-words kinds i first second =
+    (grind, grind ((counts kinds i).1), grind)
+
+abbrev pub spill-pair : Bytes → ℕ → ℕ → ℕ → Bytes
+spill-pair m base lo hi = store 8 (store 8 m base lo) (base + 8) hi
+
+pub pair-read : (m : Bytes) (base lo hi : ℕ) →
+    lo < 2 ^ 64 → hi < 2 ^ 64 →
+    let out = spill-pair m base lo hi in
+    (load 8 out base ≡ lo) × (load 8 out (base + 8) ≡ hi)
+pair-read m base lo hi small fits =
+    (load_before 8 8 (store 8 m base lo) (base + 8) hi base omega
+        ∙ roundtrip 8 m base lo small,
+     roundtrip 8 (store 8 m base lo) (base + 8) hi fits)
+
+-- An arbitrary earlier prefix may contain floats. The pair's words are
+-- fetched from the plan, then stored at increasing offsets in one local.
+pub planned-pair : (kinds : ℕ → Bool) (args initial : ℕ → ℕ)
+    (n i sp base : ℕ) (m current : Bytes) →
+    let bank = allocate kinds args initial n in
+    let k = n - used kinds n - 6 in
+    16 ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 → base + 16 ≤ sp - 16 →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp (word-bank bank) m p) →
+    suc i < n → args i < 2 ^ 64 → args (suc i) < 2 ^ 64 →
+    let lo = planned-read (sp - 16) bank current (slot kinds i) in
+    let prev = store 8 current base lo in
+    let hi = planned-read (sp - 16) bank prev (slot kinds (suc i)) in
+    let out = spill-pair current base lo hi in
+    (load 8 out base ≡ args i) × (load 8 out (base + 8) ≡ args (suc i))
+planned-pair kinds args initial n i sp base m current room aligned bound below same valid small fits =
+    let bank = allocate kinds args initial n in
+    let lo = planned-read (sp - 16) bank current (slot kinds i) in
+    let prev = store 8 current base lo in
+    let hi = planned-read (sp - 16) bank prev (slot kinds (suc i)) in
+    let first = planned-fetch kinds args initial n i sp m current room aligned bound same omega small in
+    let second = planned-fetch kinds args initial n (suc i) sp m prev room aligned bound
+        (λ p low high. after 8 current base lo p omega ∙ same p low high) valid fits in
+    let result = pair-read current base lo hi (rw first small) (rw second fits) in
+    (result.0 ∙ first, result.1 ∙ second)
+
+-- Five earlier word slots (and any number of floating slots) force
+-- the only case where a TwoWords argument straddles X5 and [SP].
+pub split-slots : (kinds : ℕ → Bool) (i : ℕ) →
+    kinds i ≡ false → kinds (suc i) ≡ false →
+    ((slot kinds i ≡ 13) × (slot kinds (suc i) ≡ 14) → i - used kinds i ≡ 5)
+    × (i - used kinds i ≡ 5 → (slot kinds i ≡ 13) × (slot kinds (suc i) ≡ 14))
+split-slots kinds i first second =
+    let assign = two-words kinds i first second in
+    (λ tags. omega (assign.0, tags.0),
+     λ before. (omega (assign.0), omega (assign.1)))
+
+abbrev pub all-words : ℕ → Bool
+all-words i = false
+
+-- The five earlier locals are scalar. One increasing-address pair
+-- follows, then one descending scalar home for the tail.
+abbrev pub split-entry : ℕ → ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Bytes → Bytes
+split-entry sp parent link args initial m =
+    let fp = sp - 16 in
+    let bank = allocate all-words args initial 8 in
+    let stack = pack 2 sp (word-bank bank) m in
+    let prev = planned-save all-words bank 5 fp (enter sp parent link stack) in
+    let lo = planned-read fp bank prev (slot all-words 5) in
+    let low = store 8 prev (local fp 6) lo in
+    let hi = planned-read fp bank low (slot all-words 6) in
+    let pair = spill-pair prev (local fp 6) lo hi in
+    store 8 pair (local fp 7) (planned-read fp bank pair (slot all-words 7))
+
+pub split-result : (sp parent link : ℕ) (args initial : ℕ → ℕ) (m : Bytes) →
+    96 ≤ sp → sp % 16 ≡ 0 → sp + 16 ≤ 2 ^ 64 →
+    args 5 < 2 ^ 64 → args 6 < 2 ^ 64 → args 7 < 2 ^ 64 →
+    let fp = sp - 16 in
+    let result = split-entry sp parent link args initial m in
+    (load 8 result (local fp 6) ≡ args 5)
+    × (load 8 result (local fp 6 + 8) ≡ args 6)
+    × (load 8 result (local fp 7) ≡ args 7)
+unfolding used
+split-result sp parent link args initial m room align limit small fits tail =
+    let fp = sp - 16 in
+    let bank = allocate all-words args initial 8 in
+    let stack = pack 2 sp (word-bank bank) m in
+    let frame = enter sp parent link stack in
+    let prev = planned-save all-words bank 5 fp frame in
+    let same : (p : ℕ) → sp ≤ p → p < outgoing sp 2 → prev p ≡ stack p =
+        λ p low high. planned-above all-words bank 5 fp frame omega p omega
+            ∙ intact sp parent link stack omega p low in
+    let lo = planned-read fp bank prev (slot all-words 5) in
+    let low = store 8 prev (local fp 6) lo in
+    let hi = planned-read fp bank low (slot all-words 6) in
+    let pair = spill-pair prev (local fp 6) lo hi in
+    let got = planned-pair all-words args initial 8 5 sp (local fp 6) m prev
+        omega align limit omega same omega small fits in
+    let last = planned-read fp bank pair (slot all-words 7) in
+    let final = planned-fetch all-words args initial 8 7 sp m pair omega align limit
+        (λ p a b. after 8 low (local fp 6 + 8) hi p omega ∙ after 8 prev (local fp 6) lo p omega
+            ∙ same p a b) omega tail in
+    (load_after 8 8 pair (local fp 7) last (local fp 6) omega ∙ got.0,
+     load_after 8 8 pair (local fp 7) last (local fp 6 + 8) omega ∙ got.1,
+     roundtrip 8 pair (local fp 7) last (rw final tail) ∙ final)

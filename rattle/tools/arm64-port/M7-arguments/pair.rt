@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+#[derive(Clone, Copy)]
+pub struct Pair { pub low: u64, pub high: u64 }
+
+#[inline(never)]
+pub fn split(a:u64, b:u64, c:u64, d:u64, e:u64, pair:Pair, tail:u64) -> u64 {
+    if a != 1 || b != 2 || c != 3 || d != 4 || e != 5 { return 80; }
+    if pair.low != 6 { return 81; }
+    if pair.high != 7 { return 82; }
+    tail
+}
+
+fn main() -> u8 {
+    split(1, 2, 3, 4, 5, Pair { low: 6, high: 7 }, 42) as u8
+}

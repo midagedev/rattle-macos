@@ -272,3 +272,41 @@ calls. The proof does not cover multiword arguments, arbitrary local
 layouts, or allocation of temporaries across a function. Agreement with
 the compiler is checked on the two emitted sequences. The general proof
 is about the modeled rule.
+
+### A two-word argument across X5 and the stack
+
+Run `ANTT=/path/to/antt RATTLE_BIN=/path/to/rattle python3 -B check.py --pair`
+or supply `--pair /path/to/pair.o` for an existing trusted baseline build of
+`pair.rt`. This mode runs its own mutation set.
+
+The baseline [signature rules](../../../compiler/backend/codegen/baseline/src/signature.rt)
+classify fixed 9–16 byte arguments as `TwoWords`. The prologue takes
+two successive word slots and writes the second word eight bytes above
+the first inside the same local. `two-words` proves consecutive allocation
+without consuming a vector slot. `split-slots` proves that exactly five
+prior word slots force the X5 / first stack word split. `planned-pair`
+allows any prefix and proves that the low-word store leaves the
+high-word source intact. The byte model uses complete words. It does
+not infer validity of padding in a partially occupied high word.
+
+The fixture passes five u64s, a 16-byte pair of u64s and a final u64.
+`split-result` checks both fields and the trailing argument after all
+eight words have been spilled. Earlier scalar homes descend, but the
+pair fields occupy increasing addresses within a single home.
+
+`pair.py` matches the caller and prologue projection in the object and
+signed executable. `source-to-local` starts with decoded MOVZ constants,
+spills and reloads the pair in the caller, and applies `pair-locals`
+to the encoded register and stack transfers. It yields 6 at FP−72, 7
+at FP−64 and 42 at FP−80. The emitter uses FP−64 for the second field.
+`high-field` checks its normalization to FP−72 + 8 given sufficient
+frame space. Changing the low or high literal in separate temporary
+objects must produce exit codes 81 and 82 respectively, while the
+original returns 42.
+
+The extractor checks instruction forms and selects the successful
+guard path. The proof assumes the frame setup, register preservation
+by guards, valid addresses, modeled instruction effects and a valid
+layout for the two u64 fields. Execution after the incoming stores
+is tested natively. Larger fixed arguments passed by address and
+multiword return values are outside this test.

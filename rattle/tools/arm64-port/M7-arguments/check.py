@@ -87,9 +87,21 @@ with tempfile.TemporaryDirectory() as tmp:
         ("(incoming fp (i - 6))", "(incoming fp (i - 5))", "handoff"),
     ]
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mixed", action="store_true", help="build the mixed f64 and integer fixture")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pair", action="store_true", help="check a two-word argument split across X5 and SP")
+    mode.add_argument("--mixed", action="store_true", help="build the mixed f64 and integer fixture")
     parser.add_argument("object", nargs="?", type=Path, help="link and execute a trusted fixture object")
     args = parser.parse_args()
+    if args.pair:
+        import pair
+        if not args.object and not os.environ.get("RATTLE_BIN"):
+            parser.error("provide RATTLE_BIN or the pair fixture object")
+        obj = args.object.resolve() if args.object else compile_sample(root, "pair.rt")
+        run(obj, root)
+        subprocess.run(["codesign", "--verify", root/"app"], check=True)
+        extra, bad = pair.evidence(root, obj, base/"compiler/backend/runtime/darwin")
+        check(root, model + "\n" + (here/"pair.antt").read_text() + extra, bad)
+        raise SystemExit(0)
     if args.mixed and not args.object and not os.environ.get("RATTLE_BIN"):
         parser.error("provide RATTLE_BIN or the mixed fixture object")
     if args.object or os.environ.get("RATTLE_BIN"):
