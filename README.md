@@ -81,6 +81,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [prove the arithmetic](rattle/tools/arm64-port/M6-proof/README.md) of the opt-in optimization.
   - [x] Reject unsupported native `-O3` output for `build`, `object` and `verdict`
     on macOS in [both flag orders and fallback modes](rattle/tools/arm64-port/M5-quick/target.sh).
+  - [x] Check [223 CLI routes](rattle/tools/arm64-port/M6-native/modes.py) across
+    the experimental native, MIR-only and guarded compilers, including
+    rejected modes and fallback flags.
   - [ ] Implement [native ARM64 O3](rattle/tools/arm64-port/M6/OPTIMIZING.md) through
     Mach-O linking. An [opt-in compiler](rattle/tools/arm64-port/M6-mir/) runs
     whole-program MIR optimizations with baseline emission. It matched Rust
@@ -89,7 +92,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
     and 60 baseline fallback calls. The [experimental compiler](rattle/tools/arm64-port/M6-native/)
     selected 30 functions in a test with 48 loop iterations and 197 Rust
-    comparisons. Broader coverage and build-mode checks remain open.
+    comparisons. The [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-native/#assembler-diagnostics)
+    used baseline emission for all 127 remaining functions in the first run.
+    Broader native coverage remains open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
