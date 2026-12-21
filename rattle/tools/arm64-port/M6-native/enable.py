@@ -37,8 +37,8 @@ patch(root / "compiler/backend/build/src/generate.rt", "fn mac_object(", [
 patch(root / "compiler/cli/rattle/src/build/whole.rt", "experimental ARM64 O3 MIR:", [
     ('baseline emission, 0 optimized machine functions",\n            built.rewrites',
      'native selection, {} optimized machine functions",\n            built.rewrites, built.optimized')])
-patch(src / "lib.rt", "mod callees;", [("mod code;", "mod native;\nmod pairs;\nmod forward;\nmod indexed;\nmod pack;\nmod adapter;\nmod select;\nmod code;")])
-for name in ("pairs.rt", "forward.rt", "indexed.rt"):
+patch(src / "lib.rt", "mod callees;", [("mod code;", "mod native;\nmod pairs;\nmod forward;\nmod indexed;\nmod pack;\nmod scalar;\nmod adapter;\nmod select;\nmod code;")])
+for name in ("pairs.rt", "forward.rt", "indexed.rt", "scalar.rt"):
     (src / name).write_bytes((here / name).read_bytes())
 (src / "pack.rt").write_bytes((here / "pack.rt").read_bytes())
 (src / "native.rt").write_bytes((here / "native.rt").read_bytes())

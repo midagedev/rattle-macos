@@ -56,15 +56,15 @@ impl MacReport {
         eprintln!("native-object selection attempt begins (may be retried)");
     }
     let mut report = MacReport::empty();""")
-    patch(native, """                        defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
-                    }""", """                        defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
-                        report.local += 1;
-                    } else {
-                        report.baseline += 1;
-                    }""")
-    patch(native, '                if trace { eprintln!("native-arm64 frame {}", name); }',
-          '''                report.baseline += 1;
-                if trace { eprintln!("native-arm64 frame {}", name); }''')
+    patch(native, """                            defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
+                        }""", """                            defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
+                            report.local += 1;
+                        } else {
+                            report.baseline += 1;
+                        }""")
+    patch(native, '                    if trace { eprintln!("native-arm64 frame {}", name); }',
+          '''                    report.baseline += 1;
+                    if trace { eprintln!("native-arm64 frame {}", name); }''')
     patch(native, "            count += 1;", "            report.selected += 1;")
     patch(native, "    count\n}", "    report\n}")
 

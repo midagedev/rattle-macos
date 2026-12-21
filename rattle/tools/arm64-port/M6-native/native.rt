@@ -84,20 +84,25 @@ pub fn replace(crates: &[crate::Unit], defs: &mut [Definition], limits: limits::
                 if trace { eprintln!("native-arm64 data {}", name); }
                 continue;
             };
-            let (words, signed32) = match choose(old, named, funcs.first_mut().unwrap(),
-                                                sigs.first_mut().unwrap(), limits) {
-                Ok(selected) => selected,
-                Err(reason) => {
-                    if trace { eprintln!("native-arm64 {} {}", reason, name); }
-                    if let Some(code) = local(old, trace, name) {
-                        defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
+            let code = if let Some(fp) = crate::scalar::select(old) {
+                fp
+            } else {
+                let (words, signed32) = match choose(old, named, funcs.first_mut().unwrap(),
+                                                    sigs.first_mut().unwrap(), limits) {
+                    Ok(selected) => selected,
+                    Err(reason) => {
+                        if trace { eprintln!("native-arm64 {} {}", reason, name); }
+                        if let Some(code) = local(old, trace, name) {
+                            defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));
+                        }
+                        continue;
                     }
+                };
+                let Some(code) = crate::adapter::internal_result(old, &words, signed32) else {
+                    if trace { eprintln!("native-arm64 frame {}", name); }
                     continue;
-                }
-            };
-            let Some(code) = crate::adapter::internal_result(old, &words, signed32) else {
-                if trace { eprintln!("native-arm64 frame {}", name); }
-                continue;
+                };
+                code
             };
             if trace { eprintln!("native-arm64 selected {}", name); }
             defs[*i] = Definition::new(def.declaration().clone(), Contents::Code(code));

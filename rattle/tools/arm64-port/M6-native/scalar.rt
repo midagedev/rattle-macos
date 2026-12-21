@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: Apache-2.0
+// Preserve the actual arithmetic opcode, operand order and frame guard.
+// Only the three private spill/reload pairs may disappear. Retain X3,
+// X6 and scalar result normalization, including the high bits of D0.
+use object::{Code, Field, Runtime, Symbol};
+
+fn word(b: &[u8], i: usize) -> u32 {
+    let k = 4*i;
+    u32::from_le_bytes([b[k], b[k+1], b[k+2], b[k+3]])
+}
+
+pub fn select(old: &Code) -> Option<Code> {
+    let b = old.bytes();
+    let single = match b.len() {
+        100 => true,
+        92 => false,
+        _ => return None,
+    };
+    let relocs = old.relocations();
+    if relocs.len() != 1 || relocs[0].offset() != 20
+        || relocs[0].target() != Symbol::Runtime(Runtime::Overflow)
+        || !matches!(relocs[0].field(), Field::Branch26) { return None; }
+    if word(b, 5) >> 26 != 5 { return None; }
+    let op = word(b, if single { 17 } else { 15 });
+    let width = if single { 0 } else { 0x400000u32 };
+    // FADD, FSUB, FMUL, FDIV with destination and lhs V0, rhs V1.
+    if !matches!(op ^ width, 0x1e212800 | 0x1e213800 | 0x1e210800 | 0x1e211800) {
+        return None;
+    }
+    let mut i = 0;
+    for w in [0xa9bf7bfd, 0x910003fd, 0xd100c3a6, 0xeb1b00df, 0x5400004a,
+              word(b, 5), 0x910000df, 0x9e660006, 0xd3407cc6, 0xf81e83a6,
+              0x9e660026, 0xd3407cc6, 0xf81e03a6, 0xf85e83a6, 0xf85e03a3,
+              0x9e6700c0, 0x9e670061, op, if single { 0x1e260006 } else { 0x9e660006 },
+              0xf81d83a6, 0xf85d83a6, 0x9e6700c0, 0x910003bf, 0xa8c17bfd, 0xd65f03c0] {
+        if !single && w == 0xd3407cc6 { continue; }
+        if word(b, i) != w { return None; }
+        i += 1;
+    }
+    let mut bytes = b[..28].to_vec();
+    // FMOV X3,D1. Clear the unused high bits for the single-precision ABI.
+    bytes.extend_from_slice(&0x9e660023u32.to_le_bytes());
+    if single {
+        bytes.extend_from_slice(&0xd3407c63u32.to_le_bytes());
+    }
+    // Restore D1 as in the original body, clearing the upper half of Q1.
+    bytes.extend_from_slice(&0x9e670061u32.to_le_bytes());
+    bytes.extend_from_slice(&op.to_le_bytes());
+    bytes.extend_from_slice(&word(b, i-7).to_le_bytes());
+    bytes.extend_from_slice(&b[b.len()-16..]);
+    Code::checked(&bytes, relocs.to_vec())
+}
