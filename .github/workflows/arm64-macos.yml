@@ -25,7 +25,18 @@ jobs:
       - name: Link and run both bootstrap entry points against the Darwin shim
         run: bash rattle/tools/a64-harness/m1/check-start.sh
       - name: Shim tests
-        run: bash rattle/compiler/backend/runtime/darwin/tests/run.sh "$RUNNER_TEMP/shim"
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          set -eo pipefail
+          bash rattle/compiler/backend/runtime/darwin/tests/run.sh "$RUNNER_TEMP/shim" 2>&1 | tee "$RUNNER_TEMP/shim.log"
+      - name: Retain shim progress on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shim-log-${{ matrix.os }}
+          path: ${{ runner.temp }}/shim.log
+          if-no-files-found: warn
       - name: Diagnostics
         if: failure()
         run: sw_vers; sysctl hw.pagesize hw.model || true
