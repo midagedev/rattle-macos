@@ -12,13 +12,13 @@ data | word | Immediate arithmetic | arith_imm | instruction-step
 data | word | Immediate logic | logic_imm | refinement
 data | word | Wide moves | move_wide | compose refinement
 data | word | Non-wrapping bitfield extracts | bitfield ubfx sbfx | bitfield refinement
-data | word | Extraction, shifts and insertion | extr lsl_imm lsr_imm asr_imm ror_imm bfi | insert refinement
+data | word | Extraction, shifts and insertion | extr lsl_imm lsr_imm asr_imm ror_imm bfi | insert refinement shift-machine
 data | word | PC-relative address | adr |
 data | word | Page-relative address | adrp | pages
 data | word | Register logic | logic_reg | refinement
 data | word | Shifted register arithmetic | arith_reg | products refinement
 data | word | Extended or carry arithmetic | arith_ext carry | refinement
-data | word | One to three source operations | two_source one_source three_source mul | shifts refinement count
+data | word | One to three source operations | two_source one_source three_source mul | shifts refinement count shift-machine
 data | word | Conditional selection and comparison | select cset csetm cond_compare | refinement
 data | word | Register moves | mov_reg mov_sp | compose refinement
 data | word | Register comparison | cmp_reg | flags
