@@ -1,0 +1,9 @@
+{
+  "name": "A64Order",
+  "mounts": {
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native",
+    "A64Atomic": "../M7-atomic"
+  },
+  "native-extensions": ["nat"]
+}

@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from std.Logic use ◌⊎◌, ⊎_elim, inl, inr
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, true, false
+from A64Atomic use release, acquire, publish, observe, allowed, payload
+
+-- A hop is one external reads-from pair. Its source is an event ID, not
+-- a flag value. rank is a single acyclicity witness shared by all hops.
+pub record Hop : Type 0 where
+  pub store : ℕ
+  pub load : ℕ
+  pub source : ℕ
+  pub st : ℕ
+  pub ld : ℕ
+
+abbrev pub Edge : (ℕ → ℕ) → Hop → Type 0
+Edge rank h = (h.source ≡ h.store) × (rank h.source < rank h.load)
+
+-- A relay's read precedes its outgoing write if the read acquires OR
+-- the next write releases. Neither instruction is assumed to do both.
+abbrev pub Path : (ℕ → ℕ) → Hop → List Hop → ℕ → Type 0
+Path rank h [] r =
+    Edge rank h × (acquire h.ld ≡ 0x3237FF → rank h.load < rank r)
+Path rank h (k ∷ ks) r =
+    Edge rank h
+    × (acquire h.ld ≡ 0x3237FF → rank h.load < rank k.store)
+    × (release k.st ≡ 0x3227FF → rank h.load < rank k.store)
+    × Path rank k ks r
+
+abbrev pub Ordered : Hop → List Hop → Type 0
+Ordered h [] = acquire h.ld ≡ 0x3237FF
+Ordered h (k ∷ ks) =
+    ((acquire h.ld ≡ 0x3237FF) ⊎ (release k.st ≡ 0x3227FF)) × Ordered k ks
+
+pub forward : (rank : ℕ → ℕ) (h : Hop) (ks : List Hop) (r : ℕ) →
+    Path rank h ks r → Ordered h ks → rank h.store < rank r
+forward rank h [] r ((id, rf), last) ok = grind (last ok)
+forward rank h (k ∷ ks) r ((id, rf), a, b, tail) (choice, ok) =
+    let rest = forward rank k ks r tail ok in
+    let step : rank h.load < rank k.store = ⊎_elim a b choice in
+    grind (rest, step)
+
+abbrev pub History : (ℕ → ℕ) → ℕ → Hop → List Hop → ℕ → Type 0
+History rank w h ks r =
+    (release h.st ≡ 0x3227FF → rank w < rank h.store) × Path rank h ks r
+
+pub visible : (rank : ℕ → ℕ) (w : ℕ) (h : Hop) (ks : List Hop) (r : ℕ) →
+    History rank w h ks r → release h.st ≡ 0x3227FF → Ordered h ks →
+    rank w < rank r
+visible rank w h ks r (start, path) rel ok =
+    omega (start rel, forward rank h ks r path ok)
+
+-- A read of any coherence predecessor gives a from-read edge to w.
+pub fresh : (rank : ℕ → ℕ) (w : ℕ) (h : Hop) (ks : List Hop) (r seen version : ℕ) →
+    History rank w h ks r → release h.st ≡ 0x3227FF → Ordered h ks →
+    (seen < version → rank r < rank w) → version ≤ seen
+fresh rank w h ks r seen version hist rel ok fr =
+    let ordered = visible rank w h ks r hist rel ok in
+    grind
+
+abbrev pub pair : ℕ → ℕ → ℕ → ℕ → Hop
+pair s l st ld = record { store = s; load = l; source = s; st = st; ld = ld }
+
+-- Specialize the original four-event hypothesis, using its stale edge.
+pub original : (rank : ℕ → ℕ) (stale : Bool) →
+    allowed publish observe (rank 0) (rank 1) (rank 2) (rank 3) stale →
+    payload stale ≡ 42
+original rank true (a, b, c, d, e) =
+    let delivery = visible rank 0 (pair 1 2 publish observe) [] 3
+                     (a, ((refl, b), c)) refl refl in
+    omega (delivery, d refl)
+original rank false h = refl
+
+-- Two different ways of ordering adjacent relays in a nonempty history.
+abbrev pub first : Hop
+first = pair 1 2 publish 0xF9400006
+
+abbrev pub middle : Hop
+middle = pair 3 4 publish observe
+
+abbrev pub final : Hop
+final = pair 5 6 0xF9000006 observe
+
+pub mixed : Ordered first (middle ∷ final ∷ [])
+mixed = (inr refl, (inl refl, refl))
+
+pub example : History (λ x. x) 0 first (middle ∷ final ∷ []) 7
+example = ((λ h. omega), ((refl, omega), (λ h. omega), (λ h. omega),
+    ((refl, omega), (λ h. omega), (λ h. omega), ((refl, omega), (λ h. omega)))))
