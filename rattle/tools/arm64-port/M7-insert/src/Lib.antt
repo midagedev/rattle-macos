@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bits use two-pow-pos
+from native.Nat use mod-lt, mod-eq_of_lt, div-eq_of_lt, mul-add-mod_self_left, mul-add-div
+from native.Nat use div-div-eq-div-mul, pow-add, div-lt_iff_lt-mul, one-mul
+from native.Bool use eqb
+from std.Bool use Bool, cond, true, false
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+
+abbrev pub bits : Bool → ℕ
+bits wide = cond wide 64 32
+
+abbrev pub word : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+word wide low width n d =
+    let b = bits wide in
+    cond wide 0xB3400000 0x33000000 + (b - low) % b * 65536
+       + (width - 1) * 1024 + 32 * n + d
+
+abbrev pub decode : ℕ → Bool × ℕ × ℕ × ℕ × ℕ
+decode w =
+    let wide = eqb (w / 2147483648) 1 in
+    let b = bits wide in
+    (wide, (b - w / 65536 % 64) % b, w / 1024 % 64 + 1, w / 32 % 32, w % 32)
+
+pub fields : (wide : Bool) (low width n d : ℕ) →
+    0 < width → low + width ≤ bits wide → n < 32 → d < 32 →
+    let w = word wide low width n d in
+    (w / 4194304 ≡ cond wide 717 204)
+    × (decode w ≡ (wide, low, width, n, d))
+fields true low width n d pos room src dst = (omega, grind)
+fields false low width n d pos room src dst = (omega, grind)
+
+abbrev pub merge : ℕ → ℕ → ℕ → ℕ → ℕ
+merge old value low width =
+    let a = 2 ^ low in
+    let b = 2 ^ width in
+    a * (b * (old / a / b) + value % b) + old % a
+
+pub slices : (old value low width : ℕ) →
+    let a = 2 ^ low in
+    let b = 2 ^ width in
+    let y = merge old value low width in
+    (y % a ≡ old % a) × (y / a % b ≡ value % b) × (y / a / b ≡ old / a / b)
+slices old value low width =
+    let a = 2 ^ low in
+    let b = 2 ^ width in
+    let p = two-pow-pos low in
+    let q = two-pow-pos width in
+    let m = old / a / b in
+    let mid = b * m + value % b in
+    let top : merge old value low width / a ≡ mid =
+        rw (mul-add-div p mid (old % a), div-eq_of_lt (mod-lt old p)) omega in
+    (rw (mul-add-mod_self_left a mid (old % a)) (mod-eq_of_lt (mod-lt old p)),
+     rw (top, mul-add-mod_self_left b m (value % b)) (mod-eq_of_lt (mod-lt value q)),
+     rw (top, mul-add-div q m (value % b), div-eq_of_lt (mod-lt value q)) omega)
+
+abbrev pub step : (Bool × ℕ × ℕ × ℕ × ℕ) → (ℕ → ℕ) → ℕ → ℕ
+step ins regs j = cond (eqb j ins.4)
+    (merge (regs ins.4 % 2 ^ (bits ins.0)) (regs ins.3) ins.1 ins.2) (regs j)
+
+pub execute : (wide : Bool) (low width n d j : ℕ) (regs : ℕ → ℕ) →
+    0 < width → low + width ≤ bits wide → n < 31 → d < 31 →
+    let after = step (decode (word wide low width n d)) regs in
+    (after d ≡ merge (regs d % 2 ^ (bits wide)) (regs n) low width)
+    × (eqb j d ≡ false → after j ≡ regs j)
+execute wide low width n d j regs pos room src dst =
+    let f = (fields wide low width n d pos room omega omega).1 in
+    (ap (λ ins. step ins regs d) f ∙ grind, λ other. ap (λ ins. step ins regs j) f ∙ grind)
+
+pub fits : (old value low width b : ℕ) → old < 2 ^ b → low + width ≤ b →
+    merge old value low width < 2 ^ b
+fits old value low width b small room =
+    let y = merge old value low width in
+    let rest = b - (low + width) in
+    let sum : low + width + rest ≡ b = omega in
+    let split : (x : ℕ) → x / 2 ^ low / 2 ^ width / 2 ^ rest ≡ x / 2 ^ b =
+        λ x. rw (div-div-eq-div-mul x (2 ^ low) (2 ^ width), ← pow-add 2 low width,
+          div-div-eq-div-mul x (2 ^ (low + width)) (2 ^ rest), ← pow-add 2 (low + width) rest,
+          (ap (λ n. 2 ^ n) sum)) refl in
+    let quotient : y / 2 ^ b ≡ 0 =
+        rw (← split y, (slices old value low width).2, split old) (div-eq_of_lt small) in
+    let bound : y < 1 * 2 ^ b = (div-lt_iff_lt-mul (two-pow-pos b)).0 omega in
+    omega (one-mul (2 ^ b))
