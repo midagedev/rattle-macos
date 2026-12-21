@@ -25,7 +25,9 @@ rattle-mac hello.rt -o hello
 The [Homebrew package](https://github.com/punnerud/homebrew-rattle#run-your-first-program)
 uses the prebuilt December 20 compiler and standard library. Single-file builds use Rattle’s own linker.
 Homebrew installs Bash and Python for project builds and proofs. No checkout is needed.
-Quick is still a source-build option.
+For everyday builds, use the default baseline compiler. Quick targets shorter
+build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
+programs. Both are experimental source-build options on macOS.
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
@@ -180,7 +182,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
 [Mac release plan and completion criteria](rattle/docs/ARM64-MACOS.md#when-is-the-mac-port-complete)
 
-The rest of this README is upstream's, unchanged.
+The rest of this README is upstream's, unchanged. Its verified O3 backend
+targets x86-64 Linux. The experimental ARM64 O3 path on macOS runs
+unproved builds only.
 
 ---
 
