@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 import random
+import re
 import subprocess
 import tempfile
 
@@ -12,7 +13,7 @@ root = here.parents[2]
 runtime = root / "compiler/backend/runtime/darwin"
 cli = argparse.ArgumentParser()
 cli.add_argument("--seed", type=int, default=211226)
-cli.add_argument("--backend", choices=["quick", "mir", "baseline"], default="quick")
+cli.add_argument("--backend", choices=["quick", "mir", "native", "baseline"], default="quick")
 args = cli.parse_args()
 rng = random.Random(args.seed)
 compiler = Path(os.environ["RATTLE_BIN"]).resolve(strict=True)
@@ -50,13 +51,20 @@ for ty in ["u32", "i32", "u64", "i64"]:
     bits = int(ty[1:])
     edge = 1 << (bits - 1)
     inputs = [0, 1, -1, 2, -2, edge, edge-1, edge+1] + [rng.getrandbits(bits) for _ in range(8)]
-    for _ in range(8):
+    for case in range(8):
         name = f"case{len(functions)}"
-        functions.append(f"#[inline(never)]\nfn {name}(x: {ty}, y: {ty}, count: u32) -> {ty} {{ {expression(ty)} }}")
+        native = args.backend == "native"
+        body = expression(ty)
+        if native:
+            simple = ["x ^ y", "if x < y { x } else { y }", "(x | y) & (x ^ y)"]
+            body = simple[case] if case < len(simple) else body.replace("count", f"{bits-1}u32")
+        extra = "" if native else ", count: u32"
+        functions.append(f"#[inline(never)]\nfn {name}(x: {ty}, y: {ty}{extra}) -> {ty} {{ {body} }}")
         for i, x in enumerate(inputs):
             y = inputs[(i + 3) % len(inputs)]
             count = [0, 1, bits-1, bits, bits+1, 2*bits, 127, 4294967295][i % 8]
-            calls.append((name, ty, f"{name}({literal(x,ty)}, {literal(y,ty)}, {count}u32)"))
+            arg = "" if native else f", {count}u32"
+            calls.append((name, ty, f"{name}({literal(x,ty)}, {literal(y,ty)}{arg})"))
 
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
@@ -77,7 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for mode in modes:
         out = work/mode
         obj = out.with_suffix(".o")
-        flags = {"quick": [], "baseline": ["--baseline"], "mir": ["-O3", "--whole-program"]}[mode]
+        flags = {"quick": [], "baseline": ["--baseline"], "mir": ["-O3", "--whole-program"], "native": ["-O3", "--whole-program"]}[mode]
         cmd = [compiler, "build", "--unproved", "--target", "aarch64-macos", "--threads", "2",
                "--notes", *flags, "--crate-name", "app", "--output", obj, "--library-crates",
                "core", f"core={root}/library/core/src/lib.rt", f"app={source},core"]
@@ -86,6 +94,11 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit(build.stderr.decode(errors="replace"))
         if mode == "mir" and b"experimental ARM64 O3 MIR:" not in build.stderr:
             raise ValueError("missing MIR optimization diagnostic")
+        if mode == "native":
+            counts = re.findall(rb"native selection, (\d+) optimized machine functions", build.stderr)
+            if len(counts) != 1 or int(counts[0]) < 2:
+                raise ValueError(f"missing native candidates: {counts}")
+            print(f"native selection reported {int(counts[0])} replacements", flush=True)
         fallback = build.stderr.count(b"is left to the baseline generator")
         subprocess.run(["clang", "-arch", "arm64", obj, runtime/"shim.c", runtime/"threads.c",
                         "-o", out], check=True)
@@ -94,4 +107,5 @@ with tempfile.TemporaryDirectory() as tmp:
             index = result.returncode - 1
             failed = functions[index] if 0 <= index < len(functions) else result.stderr
             raise SystemExit(f"seed {args.seed}, {mode} exit {result.returncode}: {failed}")
-        print(f"seed {args.seed}, {mode}: {len(calls)} rustc results matched, {fallback} reported fallbacks", flush=True)
+        notes = f", {fallback} fallback notes" if mode == "quick" else ""
+        print(f"seed {args.seed}, {mode}: {len(calls)} rustc results matched{notes}", flush=True)

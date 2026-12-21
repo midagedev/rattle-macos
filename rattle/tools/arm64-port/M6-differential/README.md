@@ -12,3 +12,9 @@ mismatch, rerun with the reported `--seed` and inspect the failing function.
 
 This tests observable results for the generated inputs. A fallback count
 measures diagnostics only. It cannot establish which instructions ran.
+
+With the [experimental selector](../M6-native/), run `--backend native`.
+This variant generates two-argument functions with constant shift counts.
+It mixes simple bitwise operations and comparisons with generated expressions
+and requires a nonzero selection report. Seed 211226 matched all 512 results
+with seven reported replacements. Remaining functions may run on baseline.

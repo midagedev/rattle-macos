@@ -1,5 +1,14 @@
 # Native ARM64 O3 implementation plan
 
+## Current experiments
+
+The [MIR compiler](../M6-mir/) feeds the baseline ARM64 generator after
+whole-program optimization. The [native experiment](../M6-native/) adds
+instruction selection inside the compiler. A 48-iteration program exercised
+seven selected functions and two baseline functions, including division.
+The test checks direct calls, X6 returns and behavior against baseline.
+Both routes require an experimental build. The default guard still applies.
+
 ## Reproduce the target mismatch
 
 From the inner `rattle/` directory with the pre-guard compiler built at

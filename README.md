@@ -86,12 +86,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     on [512 integer cases](rattle/tools/arm64-port/M6-differential/).
     A [separate calling convention test](rattle/tools/arm64-port/M6-abi/)
     ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
-    and 60 baseline fallback calls. Compiler integration remains open.
+    and 60 baseline fallback calls. The [experimental compiler](rattle/tools/arm64-port/M6-native/)
+    now selects seven functions in a 48-iteration test. Broader coverage
+    and build-mode checks remain open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
   covers variable stack addresses and initial memory, both stack traps
-  and the return value from verified MIR. All eight areas have partial results.
+  and the return value from verified MIR. A separate proof varies the
+  image slide with a fixed stack. All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics.
