@@ -349,7 +349,18 @@ the first or last input must return 81 or 82 instead of 42.
 Instruction classification and mapping to the modeled operations
 remain trusted. Separate offset checks justify normalization to the
 caller and callee bases. The proof assumes successful guards, valid
-storage, little-endian memory and preservation of the result registers
-across the epilogue. The execution after result reception is tested
+storage and little-endian memory. The execution after result reception is tested
 natively. The test does not prove an arbitrary address lifetime or
 cover returns larger than seven words.
+
+`select-epilogue` checks the exact ADD SP, LDP and RET words extracted
+from the callee. `preserve-results` proves the modeled writes leave
+X0–X28 untouched. The value-transfer proof threads the registers through
+these writes before the caller consumes X6 and X2. `select-record`
+proves that copying the indirect argument and assembling the return
+value do not modify either saved frame word. `select-resumes` checks
+that SP and FP are restored and the decoded RET register contains the
+address immediately after the caller's BL for an arbitrary in-range
+text base. The four epilogue mutations redirect the LDP outputs to
+X6 or X2, change the increment or select the wrong RET register.
+Instruction effects and fault-free execution remain modeled assumptions.

@@ -87,10 +87,41 @@ transfer m src base dst regs =
         prev = f"m{j}"
     claims += f"""    let out = rearrange m2 base in
     let lo = edit regs ({b[24]} % 32) (load 8 out (base + 16)) in
-    let hi = edit lo ({b[25]} % 32) (load 8 out (base + 24)) in
+    let pair = edit lo ({b[25]} % 32) (load 8 out (base + 24)) in
+    let hi = leave {b[26]} {b[27]} (edit pair 29 (base + 72)) out in
     let saved = store 8 out dst (hi ({a[15]} % 32)) in
     let moved = edit hi ({a[16]} % 32) (hi ({a[16]} / 65536 % 32)) in
     store 8 saved (dst + 8) (moved ({a[17]} % 32))
+
+pub select-epilogue : (regs : ℕ → ℕ) (m : Bytes) →
+    ({b[26]} + 0 ≡ 0x910003BF) × ({b[27]} + 0 ≡ 0xA8C17BFD) × ({b[28]} + 0 ≡ 0xD65F03C0)
+    × ((i : ℕ) → i < 29 → leave {b[26]} {b[27]} regs m i ≡ regs i)
+select-epilogue regs m =
+    (refl, refl, refl, preserve-results {b[26]} {b[27]} regs m refl refl refl refl)
+
+pub select-resumes : (sp start : ℕ) (regs : ℕ → ℕ) (m : Bytes) →
+    144 ≤ sp → sp + 176 ≤ 2 ^ 64 → start + {main+15*4} < 2 ^ 64 →
+    let parent = sp + immediate {a[2]} in
+    let src = parent - immediate {a[13]} in
+    let link = start + {main+15*4} in
+    let frame = enter sp parent link m in
+    let out = select-home frame src (sp - 16 - 72) in
+    let before = edit regs 29 (sp - 16 - 72 + 72) in
+    let result = leave {b[26]} {b[27]} before out in
+    (result 31 ≡ sp) × (result 29 ≡ parent)
+    × (result ({b[28]} / 32 % 32) ≡ link)
+    × (result 6 ≡ regs 6) × (result 2 ≡ regs 2)
+select-resumes sp start regs m room limit code =
+    let parent = sp + immediate {a[2]} in
+    let src = parent - immediate {a[13]} in
+    let link = start + {main+15*4} in
+    let frame = enter sp parent link m in
+    let out = select-home frame src (sp - 16 - 72) in
+    let saved = select-record m src sp parent link room omega code in
+    let fp : sp - 16 - 72 + 72 + 0 ≡ sp - 16 = omega in
+    (omega, read-at out (sp - 16 - 72 + 72 + 0) (sp - 16) parent fp saved.0,
+     read-at out (sp - 16 - 72 + 72 + 0 + 8) (sp - 16 + 8) link omega saved.1,
+     refl, refl)
 
 pub indirect-projection : (m : Bytes) (src base dst : ℕ) (regs : ℕ → ℕ) →
     transfer m src base dst regs ≡ select-pair m src base dst regs
@@ -118,6 +149,13 @@ indirect-values sp link regs m room limit =
         (selected frame src base (src + 24) 6 42 regs omega omega omega first last omega omega)
 """
     bad = [
+        (f"let hi = leave {b[26]} {b[27]}",
+         f"let hi = leave {b[26]} {b[27]-29+6}", "indirect-projection"),
+        (f"let hi = leave {b[26]} {b[27]}",
+         f"let hi = leave {b[26]} {b[27]-(30-2)*1024}", "indirect-projection"),
+        (f"result ({b[28]} / 32 % 32)", f"result ({b[28]-32} / 32 % 32)", "select-resumes"),
+        (f"let result = leave {b[26]} {b[27]}",
+         f"let result = leave {b[26]} {b[27]-32768}", "select-resumes"),
         (f"512 - {b[19]} / 4096", f"512 - {b[19]+4096} / 4096", "child-at-19"),
         (f"x1 ({b[14]} / 32 % 32)", f"x1 ({b[14]+32} / 32 % 32)", "indirect-projection"),
         (f"hi ({a[16]} / 65536 % 32)", f"hi ({a[16]+65536} / 65536 % 32)", "indirect-projection"),

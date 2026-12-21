@@ -189,3 +189,60 @@ selected m src base dst a c regs apart pointer space first last small fits =
     let h = load 8 out (base + 24) in
     let got = pair-read out dst z h (rw values.0 fits) (rw values.1 small) in
     (got.0 ∙ values.0, got.1 ∙ values.1)
+
+-- Successful return path. Index 31 denotes SP for ADD-immediate and
+-- the addressing base of LDP. The two loaded targets are ordinary Xn.
+abbrev pub leave : ℕ → ℕ → (ℕ → ℕ) → Bytes → ℕ → ℕ
+leave add pop regs m =
+    let top = regs (add / 32 % 32) + immediate add in
+    let moved = edit regs (add % 32) top in
+    let base = moved (pop / 32 % 32) in
+    let lo = edit moved (pop % 32) (load 8 m base) in
+    let hi = edit lo (pop / 1024 % 32) (load 8 m (base + 8)) in
+    edit hi (pop / 32 % 32) (base + 8 * (pop / 32768 % 128))
+
+pub preserve-results : (add pop : ℕ) (regs : ℕ → ℕ) (m : Bytes) →
+    add % 32 ≡ 31 → pop / 32 % 32 ≡ 31 → pop % 32 ≡ 29 → pop / 1024 % 32 ≡ 30 →
+    (i : ℕ) → i < 29 → leave add pop regs m i ≡ regs i
+preserve-results add pop regs m sp base fp lr i other = grind
+
+pub below-copy : (n src dst : ℕ) (m : Bytes) (p : ℕ) →
+    dst + 8 * n ≤ p → copy-words n src dst m p ≡ m p
+unfolding copy-words
+below-copy zero src dst m p clear = refl
+below-copy (suc n) src dst m p clear =
+    let prev = copy-words n src dst m in
+    after 8 prev (dst + 8 * n) (load 8 prev (src + 8 * n)) p omega
+        ∙ below-copy n src dst m p omega
+
+abbrev pub select-home : Bytes → ℕ → ℕ → Bytes
+select-home m src base = rearrange (via-address 3 src (base + 32) m) base
+
+pub select-above : (m : Bytes) (src base p : ℕ) →
+    base + 56 ≤ p → select-home m src base p ≡ m p
+select-above m src base p high =
+    let ptr = store 8 m (base + 32) src in
+    let local = via-address 3 src (base + 32) m in
+    let t = store 8 local (base + 8) (load 8 local (base + 48)) in
+    let u = store 8 t base (load 8 t (base + 32)) in
+    let v = store 8 u (base + 16) (load 8 u (base + 8)) in
+    after 8 v (base + 24) (load 8 v base) p omega
+      ∙ after 8 u (base + 16) (load 8 u (base + 8)) p omega
+      ∙ after 8 t base (load 8 t (base + 32)) p omega
+      ∙ after 8 local (base + 8) (load 8 local (base + 48)) p omega
+      ∙ below-copy 3 (load 8 ptr (base + 32)) (base + 32) ptr p omega
+      ∙ after 8 m (base + 32) src p omega
+
+pub select-record : (m : Bytes) (src sp parent link : ℕ) →
+    144 ≤ sp → parent < 2 ^ 64 → link < 2 ^ 64 →
+    let out = select-home (enter sp parent link m) src (sp - 16 - 72) in
+    (load 8 out (sp - 16) ≡ parent) × (load 8 out (sp - 16 + 8) ≡ link)
+select-record m src sp parent link room fits pc =
+    let frame = enter sp parent link m in
+    let base = sp - 16 - 72 in
+    let out = select-home frame src base in
+    let fp = store 8 m (sp - 16) parent in
+    let lo = read_same 8 frame out (sp - 16) (λ p low high. select-above frame src base p omega) in
+    let hi = read_same 8 frame out (sp - 16 + 8) (λ p low high. select-above frame src base p omega) in
+    (lo ∙ load_before 8 8 fp (sp - 8) link (sp - 16) omega ∙ roundtrip 8 m (sp - 16) parent fits,
+     hi ∙ read-at frame (sp - 16 + 8) (sp - 8) link omega (roundtrip 8 fp (sp - 8) link pc))
