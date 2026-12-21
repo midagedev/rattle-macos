@@ -1,0 +1,213 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, store, load, before, after, roundtrip
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use ◌≡◌, refl
+
+-- tag carries the size, V and opc fields above bit 21. The probe
+-- checks the actual combinations, including the 16-byte SIMD case.
+abbrev pub nine : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+nine tag form base reg field =
+    (224 + tag) * 4194304 + field * 4096 + form * 1024 + base * 32 + reg
+
+abbrev pub scaled : ℕ → ℕ → ℕ → ℕ → ℕ
+scaled tag base reg field =
+    (228 + tag) * 4194304 + field * 1024 + base * 32 + reg
+
+abbrev pub indexed : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+indexed tag base reg index ext shift = (224 + tag) * 4194304 + 2097152 +
+    index * 65536 + ext * 8192 + shift * 4096 + 2048 + base * 32 + reg
+
+pub decodeNine : (tag form base reg field : ℕ) → tag < 788 → form < 4 →
+    base < 32 → reg < 32 → field < 512 →
+    let w = nine tag form base reg field in
+    (w < 2 ^ 32) × (w / 2097152 ≡ (224 + tag) * 2) ×
+    (w / 4096 % 512 ≡ field) × (w / 1024 % 4 ≡ form) ×
+    (w / 32 % 32 ≡ base) × (w % 32 ≡ reg)
+decodeNine tag form base reg field t f b r k = (omega, omega, omega, omega, omega, omega)
+
+pub decodeScaled : (tag base reg field : ℕ) → tag < 788 → base < 32 → reg < 32 → field < 4096 →
+    let w = scaled tag base reg field in
+    (w < 2 ^ 32) × (w / 4194304 ≡ 228 + tag) × (w / 1024 % 4096 ≡ field) ×
+    (w / 32 % 32 ≡ base) × (w % 32 ≡ reg)
+decodeScaled tag base reg field t b r k = (omega, omega, omega, omega, omega)
+
+pub decodeIndex : (tag base reg index ext shift : ℕ) → tag < 788 →
+    base < 32 → reg < 32 → index < 32 → ext < 8 → shift < 2 →
+    let w = indexed tag base reg index ext shift in
+    (w < 2 ^ 32) × (w / 2097152 ≡ (224 + tag) * 2 + 1) ×
+    (w / 65536 % 32 ≡ index) × (w / 8192 % 8 ≡ ext) ×
+    (w / 4096 % 2 ≡ shift) × (w / 1024 % 4 ≡ 2) ×
+    (w / 32 % 32 ≡ base) × (w % 32 ≡ reg)
+decodeIndex tag base reg index ext shift t b r i e s =
+    (omega, omega, omega, omega, omega, omega, omega, omega)
+
+-- The first coordinate is the address used for the access. The second
+-- is the final base on normal completion. Form 2 is outside this model.
+abbrev pub update : ℕ → ℕ → ℕ
+update x field = (2 ^ 64 + x + (field + 256) % 512 - 256) % (2 ^ 64)
+
+abbrev pub immediate : ℕ → ℕ → ℕ × ℕ
+immediate x w =
+    let form = w / 1024 % 4 in
+    let adjusted = update x (w / 4096 % 512) in
+    (cond (eqb form 1) x adjusted, cond (eqb form 0) x adjusted)
+
+pub writeback : (tag base reg field x : ℕ) → tag < 788 → base < 32 → reg < 32 → field < 512 →
+    let next = update x field in
+    (immediate x (nine tag 1 base reg field) ≡ (x, next)) ×
+    (immediate x (nine tag 3 base reg field) ≡ (next, next)) ×
+    (immediate x (nine tag 0 base reg field) ≡ (next, x))
+writeback tag base reg field x t b r k =
+    let post = decodeNine tag 1 base reg field t omega b r k in
+    let pre = decodeNine tag 3 base reg field t omega b r k in
+    let plain = decodeNine tag 0 base reg field t omega b r k in
+    (rw (post.2, post.3) refl, rw (pre.2, pre.3) refl, rw (plain.2, plain.3) refl)
+
+pub minus : (x n : ℕ) → x < 2 ^ 64 → 0 < n → n ≤ 256 →
+    update x (512 - n) ≡ (2 ^ 64 + x - n) % (2 ^ 64)
+minus x n valid nonzero fits = omega
+
+pub plus : (x n : ℕ) → x < 2 ^ 64 → n < 256 → update x n ≡ (x + n) % (2 ^ 64)
+plus x n valid fits = omega
+
+-- LSL and SXTX agree modulo 2^64. W extensions ignore bits 63:32.
+abbrev pub extend : ℕ → ℕ → ℕ
+extend e x = cond (eqb e 2) (x % (2 ^ 32))
+    (cond (eqb e 6) ((2 ^ 64 + (x + 2 ^ 31) % (2 ^ 32) - 2 ^ 31) % (2 ^ 64))
+         (x % (2 ^ 64)))
+
+pub sxtw : (x n : ℕ) → 0 < n → n ≤ 2 ^ 31 → x % (2 ^ 32) ≡ 2 ^ 32 - n →
+    (extend 6 x ≡ 2 ^ 64 - n) × (extend 2 x ≡ 2 ^ 32 - n)
+sxtw x n nonzero valid low = (omega, omega)
+
+pub nonnegative : (x : ℕ) → x % (2 ^ 32) < 2 ^ 31 →
+    (extend 6 x ≡ x % (2 ^ 32)) × (extend 2 x ≡ x % (2 ^ 32))
+nonnegative x fits = (omega, omega)
+
+abbrev pub address : ℕ → ℕ → ℕ → ℕ → ℕ
+address base index bytes w =
+    let increment = extend (w / 8192 % 8) index in
+    let scale = cond (eqb (w / 4096 % 2) 1) bytes 1 in
+    (base + increment * scale) % (2 ^ 64)
+
+pub regOffset : (tag base reg index ext x y bytes : ℕ) → tag < 788 →
+    base < 32 → reg < 32 → index < 32 → ext < 8 →
+    (address x y bytes (indexed tag base reg index ext 0) ≡ (x + extend ext y * 1) % (2 ^ 64)) ×
+    (address x y bytes (indexed tag base reg index ext 1) ≡ (x + extend ext y * bytes) % (2 ^ 64))
+regOffset tag base reg index ext x y bytes t b r i e =
+    let raw = decodeIndex tag base reg index ext 0 t b r i e omega in
+    let scaledIndex = decodeIndex tag base reg index ext 1 t b r i e omega in
+    (rw (raw.3, raw.4) refl, rw (scaledIndex.3, scaledIndex.4) refl)
+
+abbrev pub displacement : ℕ → ℕ → ℕ → ℕ
+displacement x bytes w = (x + (w / 1024 % 4096) * bytes) % (2 ^ 64)
+
+pub unsignedOffset : (tag base reg field x bytes : ℕ) → tag < 788 →
+    base < 32 → reg < 32 → field < 4096 →
+    displacement x bytes (scaled tag base reg field) ≡ (x + field * bytes) % (2 ^ 64)
+unsignedOffset tag base reg field x bytes t b r k =
+    rw (decodeScaled tag base reg field t b r k).2 refl
+
+-- For a signed load, half is the input sign bit and modulus the
+-- destination width as a power of two. W writes zero the high X bits.
+abbrev pub extendLoad : ℕ → ℕ → ℕ → ℕ
+extendLoad half modulus value =
+    cond (ltb value half) value (modulus + value - 2 * half)
+
+pub positiveLoad : (half modulus value : ℕ) → value < half →
+    extendLoad half modulus value ≡ value
+positiveLoad half modulus value small = grind
+
+pub negativeLoad : (half modulus value : ℕ) → 2 * half ≤ modulus →
+    half ≤ value → value < 2 * half →
+    let out = extendLoad half modulus value in
+    (out < modulus) × (out + 2 * half ≡ modulus + value) × (modulus - half ≤ out)
+negativeLoad half modulus value wider sign fits = (grind, grind, grind)
+
+-- Store the low bytes, then reload at the effective address. The proof
+-- holds at either selected address without assuming it equals the base.
+pub transfer : (m : Bytes) (bytes a x i : ℕ) → 0 < 256 ^ bytes →
+    let saved = store bytes m a (x % (256 ^ bytes)) in
+    (load bytes saved a ≡ x % (256 ^ bytes)) ×
+    (i < a → saved i ≡ m i) × (a + bytes ≤ i → saved i ≡ m i)
+transfer m bytes a x i positive =
+    (roundtrip bytes m a (x % (256 ^ bytes)) omega,
+     λ h. before bytes m a (x % (256 ^ bytes)) i h,
+     λ h. after bytes m a (x % (256 ^ bytes)) i h)
+
+-- A negative X index and its signed extension have identical low bits.
+pub xIndex : (n : ℕ) → 0 < n → n ≤ 2 ^ 63 →
+    (extend 7 (2 ^ 64 - n) ≡ 2 ^ 64 - n) × (extend 3 (2 ^ 64 - n) ≡ 2 ^ 64 - n)
+xIndex n nz valid = (omega, omega)
+
+-- Integer register 31 selects SP in the base field and zero in an
+-- operand or index field. SP is tracked separately from X0 through X30.
+abbrev pub asBase : (ℕ → ℕ) → ℕ → ℕ → ℕ
+asBase regs sp rn = cond (eqb rn 31) sp (regs rn)
+
+abbrev pub asOperand : (ℕ → ℕ) → ℕ → ℕ
+asOperand regs r = cond (eqb r 31) 0 (regs r)
+
+abbrev pub put : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+put regs r value i = cond (ltb i 31) (cond (eqb i r) value (regs i)) (regs i)
+
+pub spZero : (regs : ℕ → ℕ) (sp value i : ℕ) →
+    (asBase regs sp 31 ≡ sp) × (asOperand regs 31 ≡ 0) ×
+    (put regs 31 value i ≡ regs i)
+spZero regs sp value i = (refl, refl, grind)
+
+-- Only a defined, nonoverlapping integer writeback load. The loaded
+-- value may already be sign- or zero-extended.
+pub disjoint : (regs : ℕ → ℕ) (rn rt value next i : ℕ) →
+    rn < 31 → rt < 31 → eqb rn rt ≡ false →
+    let out = put (put regs rt value) rn next in
+    (out rn ≡ next) × (out rt ≡ value) ×
+    (eqb i rn ≡ false → eqb i rt ≡ false → out i ≡ regs i)
+disjoint regs rn rt value next i base dest distinct = (grind, grind, λ a b. grind)
+
+-- For the special SP/ZR pair, signed -16 followed by +16 restores SP.
+pub stackPair : (sp : ℕ) → 16 ≤ sp → sp < 2 ^ 64 → sp % 16 ≡ 0 →
+    (update sp 496 ≡ sp - 16) × (update sp 496 % 16 ≡ 0) ×
+    (update (update sp 496) 16 ≡ sp)
+stackPair sp room fits aligned = (omega, omega, omega)
+
+-- offset_form uses Scaled first, Unscaled second, Register otherwise.
+-- Arguments are a sign and magnitude. Negative zero is excluded.
+-- Tags 0, 1 and 2 correspond to those three forms respectively.
+abbrev pub choose : Bool → ℕ → ℕ → ℕ × ℕ
+choose neg n bytes =
+    let ok = eqb (n % bytes) 0 && ltb (n / bytes) 4096 in
+    cond neg (cond (leb n 256) (1, 512 - n) (2, 0))
+             (cond ok (0, n / bytes) (cond (ltb n 256) (1, n) (2, 0)))
+
+pub chooseNegative : (n bytes : ℕ) → 0 < n → n ≤ 256 →
+    choose true n bytes ≡ (1, 512 - n)
+chooseNegative n bytes nonzero fits =
+    let inRange : leb n 256 ≡ true = grind in
+    rw inRange refl
+
+pub below : (n bytes : ℕ) → 256 < n → choose true n bytes ≡ (2, 0)
+below n bytes far =
+    let out : leb n 256 ≡ false = grind in
+    rw out refl
+
+pub prefer : (n bytes : ℕ) → n % bytes ≡ 0 → n / bytes < 4096 →
+    choose false n bytes ≡ (0, n / bytes)
+prefer n bytes aligned fits =
+    let ok : ltb (n / bytes) 4096 ≡ true = grind in
+    rw (aligned, ok) refl
+
+pub fallback : (n bytes : ℕ) → eqb (n % bytes) 0 ≡ false → n < 256 →
+    choose false n bytes ≡ (1, n)
+fallback n bytes misaligned fits =
+    let ok : ltb n 256 ≡ true = grind in
+    rw (misaligned, ok) refl
+
+pub requireIndex : (n bytes : ℕ) →
+    (eqb (n % bytes) 0 && ltb (n / bytes) 4096) ≡ false → 256 ≤ n →
+    choose false n bytes ≡ (2, 0)
+requireIndex n bytes cannot far =
+    let out : ltb n 256 ≡ false = grind in
+    rw (cannot, out) refl

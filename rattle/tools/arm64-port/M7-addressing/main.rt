@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::memory::{self, Access, Bytes, Index};
+use arm64_encode::imm::{self, Offset};
+
+// The legal access/width combinations. H is size:V:opc in position.
+fn access(i: u32) -> (Access, Bytes, u32, u32) {
+    match i {
+        0 => (Access::Store, Bytes::One, 0x00000000, 1),
+        1 => (Access::Store, Bytes::Two, 0x40000000, 2),
+        2 => (Access::Store, Bytes::Four, 0x80000000, 4),
+        3 => (Access::Store, Bytes::Eight, 0xc0000000, 8),
+        4 => (Access::Load, Bytes::One, 0x00400000, 1),
+        5 => (Access::Load, Bytes::Two, 0x40400000, 2),
+        6 => (Access::Load, Bytes::Four, 0x80400000, 4),
+        7 => (Access::Load, Bytes::Eight, 0xc0400000, 8),
+        8 => (Access::LoadSigned64, Bytes::One, 0x00800000, 1),
+        9 => (Access::LoadSigned64, Bytes::Two, 0x40800000, 2),
+        10 => (Access::LoadSigned64, Bytes::Four, 0x80800000, 4),
+        11 => (Access::LoadSigned32, Bytes::One, 0x00c00000, 1),
+        12 => (Access::LoadSigned32, Bytes::Two, 0x40c00000, 2),
+        13 => (Access::StoreVector, Bytes::One, 0x04000000, 1),
+        14 => (Access::StoreVector, Bytes::Two, 0x44000000, 2),
+        15 => (Access::StoreVector, Bytes::Four, 0x84000000, 4),
+        16 => (Access::StoreVector, Bytes::Eight, 0xc4000000, 8),
+        17 => (Access::StoreVector, Bytes::Sixteen, 0x04800000, 16),
+        18 => (Access::LoadVector, Bytes::One, 0x04400000, 1),
+        19 => (Access::LoadVector, Bytes::Two, 0x44400000, 2),
+        20 => (Access::LoadVector, Bytes::Four, 0x84400000, 4),
+        21 => (Access::LoadVector, Bytes::Eight, 0xc4400000, 8),
+        _ => (Access::LoadVector, Bytes::Sixteen, 0x04c00000, 16),
+    }
+}
+
+fn main() -> u8 {
+    for i in 0u32..23 {
+        let (op, b, high, bytes) = access(i);
+        for rn in 0u32..32 {
+            for rt in 0u32..32 {
+                let base = high + 0x38000000 + rn * 32 + rt;
+                for f in 0u32..512 {
+                    let w = base + f * 4096;
+                    if memory::load_store_pre(op, b, rt, rn, f) != w + 3072 { return 1; }
+                    if memory::load_store_post(op, b, rt, rn, f) != w + 1024 { return 2; }
+                    if memory::load_store_offset(op, b, rt, rn, Offset::Unscaled { imm9: f }) != Some(w) { return 3; }
+                }
+                for k in 0u32..4096 {
+                    let w = base + 0x01000000 + k * 1024;
+                    if memory::load_store_offset(op, b, rt, rn, Offset::Scaled { imm12: k }) != Some(w) { return 4; }
+                }
+                if memory::load_store_offset(op, b, rt, rn, Offset::Register).is_some() { return 5; }
+                for rm in 0u32..32 {
+                    for choice in 0u32..4 {
+                        let (ext, bits) = match choice {
+                            0 => (Index::Uxtw, 2u32), 1 => (Index::Lsl, 3),
+                            2 => (Index::Sxtw, 6), _ => (Index::Sxtx, 7),
+                        };
+                        let w = base + 0x00200800 + rm * 65536 + bits * 8192;
+                        if memory::load_store_reg(op,b,rt,rn,rm,ext,false) != w { return 6; }
+                        if memory::load_store_reg(op,b,rt,rn,rm,ext,true) != w + 4096 { return 7; }
+                    }
+                }
+            }
+        }
+        for n in 0u32..65794 {
+            let delta = n as i64 - 257;
+            let form = imm::offset_form(delta, b);
+            let actual = memory::load_store_offset(op, b, 3, 1, form);
+            let base = high + 0x38000023;
+            if delta >= 0 && delta % bytes as i64 == 0 && delta / (bytes as i64) < 4096 {
+                let f = (delta / (bytes as i64)) as u32;
+                if actual != Some(base + 0x01000000 + f * 1024) { return 8; }
+            } else if delta >= -256 && delta <= 255 {
+                let f = ((delta + 512) % 512) as u32;
+                if actual != Some(base + f * 4096) { return 9; }
+            } else if actual.is_some() { return 10; }
+        }
+        for d in [-9223372036854775807i64 - 1, 9223372036854775807] {
+            if memory::load_store_offset(op,b,3,1,imm::offset_form(d,b)).is_some() { return 11; }
+        }
+    }
+    0
+}
