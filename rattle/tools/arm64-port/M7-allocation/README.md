@@ -49,7 +49,17 @@ model, and the caller's saved FP and LR are unchanged. Reading a popped
 frame is a property of the byte map, not permission for the caller to
 dereference released storage.
 
-Sixteen mutations cover lost frame depth, using the caller SP in the callee,
+The [frame checker](frames.py) passes six ordered instruction words
+from each thunk to AnTT. It checks STP/LDP register pairs, addressing modes
+and offsets, MOV aliases and the SUB operand. The projected SP semantics
+use the scaled pair offsets and the 12-bit arithmetic immediates. The
+`unwind` theorem connects both decoded depths to the separation theorem's
+frame sizes. It includes the child's FP/LR save and both scalar stores,
+preserves caller bytes, recovers the parent FP from byte memory and proves
+the child's and parent's SP return to their respective incoming values.
+
+Twenty mutations cover incorrect STP and LDP scaling, restoring LR as FP,
+a changed caller push, lost frame depth, using the caller SP in the callee,
 a caller store into released storage, a swapped store and reload, clobbers of X0,
 the input slot, the ADDS operand and the return value, plus frame alignment, FP alias, out-of-frame access,
 a different reload address, the wrong value register, a short store,
@@ -58,6 +68,6 @@ overwriting the input and aliasing two otherwise valid slots.
 This validates the projected memory effects. The proof assumes
 valid private stack memory, a successful guard, correct extraction and the
 modeled effects of these encodings. The liveness transfer abstracts away control,
-addresses, flags and exceptions. It assumes the prologues and epilogues implement the modeled SP changes.
+addresses, flags and exceptions. The SP proof uses the selected encodings and assumes the modeled transfers execute without interruption.
 The model does not derive live ranges across arbitrary branches, model
 the chronology of all FP/LR operations or verify the general allocator.

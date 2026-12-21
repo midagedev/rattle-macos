@@ -1,12 +1,12 @@
 -- SPDX-License-Identifier: Apache-2.0
-from DarwinMemory use Bytes, load, store, roundtrip, before, after, load_after, load_before
+from DarwinMemory use Bytes, load, store, roundtrip, before, after, load_after, load_before, pair_words
 from PlanCheck use check, checked, sound, row
 from StackSlots use Registers
 from SpillSet use Map, spill, restore
 from Prim.Native.Nat use ℕ, zero, suc, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use all_below, eqb, ltb
 from std.Bool use Bool, true, cond, ◌&&◌
-from std.Path use ◌≡◌, ◌∙◌
+from std.Path use ap, sym, refl, ◌≡◌, ◌∙◌
 
 -- Pinned STP/LDP pair at FP = incoming SP - 16. One X register
 -- has a shorter live range through an adjacent STUR/LDUR pair.
@@ -173,3 +173,68 @@ unfolding load
 unchanged zero m new start addr stable bound = refl
 unchanged (suc n) m new start addr stable bound =
     rw (stable addr bound, unchanged n m new start (addr + 1) stable omega) refl
+
+-- Frame-changing instructions along the successful guard edge.
+pub record Sequence : Type 0 where
+    pub push : ℕ
+    pub setup : ℕ
+    pub sub : ℕ
+    pub install : ℕ
+    pub reset : ℕ
+    pub pop : ℕ
+
+abbrev pub imm7 : ℕ → ℕ
+imm7 w = w / 32768 % 128
+
+abbrev pub shape : Sequence → Bool
+shape s =
+    eqb s.push (0xA9807BFD + 32768 * imm7 s.push) &&
+    eqb (imm7 s.push) 126 &&
+    eqb s.setup 0x910003FD &&
+    eqb s.sub (0xD10003A6 + 1024 * local s.sub) &&
+    eqb (local s.sub % 16) 0 &&
+    eqb s.install 0x910000DF &&
+    eqb s.reset 0x910003BF &&
+    eqb s.pop (0xA8C07BFD + 32768 * imm7 s.pop) &&
+    eqb (imm7 s.pop) 2
+
+-- STP pre-indexed negative imm7 scaled by eight, MOV alias of ADD.
+abbrev pub fp : Sequence → ℕ → ℕ
+fp s sp = sp - 8 * (128 - imm7 s.push) + local s.setup
+
+abbrev pub enter : Sequence → ℕ → ℕ
+enter s sp = fp s sp - local s.sub + local s.install
+
+-- MOV SP,FP and LDP post-indexed positive imm7 scaled by eight.
+abbrev pub leave : Sequence → ℕ → ℕ
+leave s saved = saved + local s.reset + 8 * imm7 s.pop
+
+pub geometry : (s : Sequence) (sp : ℕ) → shape s ≡ true →
+    sp % 16 ≡ 0 → frame s.sub ≤ sp → sp < 2 ^ 64 →
+    (fp s sp ≡ sp - 16) × (enter s sp ≡ sp - frame s.sub)
+    × (enter s sp % 16 ≡ 0) × (leave s (fp s sp) ≡ sp)
+geometry s sp valid aligned room fits =
+    let a : imm7 s.push ≡ 126 = grind in
+    let b : imm7 s.pop ≡ 2 = grind in
+    let c : local s.setup ≡ 0 = grind in
+    let d : local s.install ≡ 0 = grind in
+    let e : local s.reset ≡ 0 = grind in
+    let f : local s.sub % 16 ≡ 0 = grind in
+    (omega, omega, omega, omega)
+
+abbrev pub pushed : Sequence → ℕ → Bytes → ℕ → ℕ → Bytes
+pushed s sp m parent link =
+    let a = fp s sp in
+    store 8 (store 8 m a parent) (a + 8) link
+
+pub push_private : (s : Sequence) (sp : ℕ) (m : Bytes) (parent link k : ℕ) →
+    fp s sp ≡ sp - 16 → 16 ≤ sp → sp ≤ k →
+    pushed s sp m parent link k ≡ m k
+push_private s sp m parent link k at_fp room high =
+    let a = fp s sp in
+    after 8 (store 8 m a parent) (a + 8) link k omega ∙ after 8 m a parent k omega
+
+pub inherited : (s : Sequence) (sp : ℕ) (m : Bytes) (parent link : ℕ) →
+    parent < 256 ^ 8 → link < 256 ^ 8 →
+    load 8 (pushed s sp m parent link) (fp s sp) ≡ parent
+inherited s sp m parent link p l = (pair_words m (fp s sp) parent link p l).0

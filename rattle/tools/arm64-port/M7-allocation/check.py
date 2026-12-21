@@ -13,6 +13,7 @@ here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
 from liveness import proof, nested
+from frames import frame_proof
 
 # Each None denotes an instruction whose allocation fields AnTT checks.
 prefix = [0xa9bf7bfd, 0x910003fd, None, 0xeb1b00df, 0x5400004a]
@@ -31,6 +32,7 @@ def extract(path):
     base = int(re.search(r"sectname __text\s+segname __TEXT\s+addr (0x\w+)", layout)[1], 16)
     code = section(path.read_bytes())
     phases = []
+    sequences = []
     for name, (template, starts) in templates.items():
         address, = re.findall(r"^([0-9a-f]+) [tT] " + re.escape(name) + "$", syms, re.M)
         offset = int(address, 16) - base
@@ -39,26 +41,28 @@ def extract(path):
         words = struct.unpack_from(f"<{len(template)}I", code, offset)
         if any(t is not None and w != t for t, w in zip(template, words)):
             raise ValueError(f"review surrounding code for {name}")
+        sequences.append(tuple(words[i] for i in (0, 1, 2, 6, -3, -2)))
         for i in starts:
             phases.append((words[2], words[i], words[i+1]))
-    return phases
+    return phases, sequences
 
 
 phases = [(0xd10183a6, 0xf81e83a6, 0xf85e83a6),
           (0xd10183a6, 0xf81e03a6, 0xf85e03a6),
           (0xd10143a6, 0xf81e83a6, 0xf85e83a6)]
+sequences = [(*prefix[:2], sub, 0x910000df, *suffix[:2]) for sub in (phases[0][0], phases[2][0])]
 if sys.argv[1:]:
     actual = [extract(Path(arg)) for arg in sys.argv[1:]]
     if any(plan != actual[0] for plan in actual):
         raise ValueError("allocation changed across artifacts")
-    phases = actual[0]
+    phases, sequences = actual[0]
 
 os.chdir(here)
 antt = Path(os.getenv("ANTT", "../../../build/cargo-mac/release/antt")).resolve()
 cmd = [antt, "check", "-j", "1", "--no-cache", "src"]
 project = json.loads(Path("antt-project.json").read_text())
 project["mounts"] = {k: str(Path(v).resolve()) for k, v in project["mounts"].items()}
-body = Path("src/Lib.antt").read_text().replace("use ◌≡◌", "use refl, ◌≡◌")
+body = Path("src/Lib.antt").read_text()
 for i, (sub, st, ld) in enumerate(phases):
     body += f"""
 pub phase-{i} : (validate {sub} {st} {ld} ≡ true) × (registers {st} 2 ≡ 6)
@@ -78,7 +82,7 @@ pub callee : (m : Bytes) (sp x y : ℕ) → local {sub} + 16 ≤ sp →
 callee m sp x y room lo hi =
     successive m sp {sub} {st} {ld} {second} {read} x y phase-0.0 phase-1.0 omega room lo hi
 """
-body += proof(phases, templates) + nested(phases)
+body += proof(phases, templates) + nested(phases) + frame_proof(phases, sequences)
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "antt-project.json").write_text(json.dumps(project))
@@ -87,6 +91,11 @@ with tempfile.TemporaryDirectory() as tmp:
     file.write_text(body)
     subprocess.run(cmd, cwd=root, check=True)
     for label, old, new, theorem in [
+        ("scale STP by four", "8 * (128 - imm7 s.push)", "4 * (128 - imm7 s.push)", "geometry"),
+        ("scale LDP by four", " + 8 * imm7 s.pop", " + 4 * imm7 s.pop", "geometry"),
+        ("restore LR as FP", "restored = load 8 during (fp child inner)", "restored = load 8 during (fp child inner + 8)", "unwind"),
+        ("wrong parent push", f"parent = record {{ push = {sequences[1][0]};",
+         f"parent = record {{ push = {sequences[1][0] ^ 32768};", "parent-shape"),
         ("erase nested depth", "32 + depth + 16 + distance word", "32 + 16 + distance word", "physical"),
         ("reuse caller SP", "let during = written (written m inner", "let during = written (written m sp", "nested"),
         ("write into callee after return", "let final = written during sp", "let final = written during inner", "nested"),
