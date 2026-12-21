@@ -162,3 +162,29 @@ offsets are taken from the machine words. As in the integer case this is
 a projection under successful guards, normal instruction effects and
 trusted extraction. Alternate error paths and trapping FP modes are
 outside the theorem.
+
+## First failing guard
+
+Both native modes also read the three guards and the overflow handler in
+the original object and executable. The model checks the signed comparison
+when SP candidates and X27 are below 2^63 and the subtractions cannot
+wrap. The first failing check depends on available bytes (SP minus X27).
+
+| Check | Nine words | Mixed |
+| --- | ---: | ---: |
+| Caller frame | 112 | 112 |
+| Outgoing area included | 208 | 320 |
+| Child frame included | 448 | 672 |
+
+Exactly the stated space passes each check. Every failure skips the
+success edge and reaches an unconditional branch whose encoded destination
+is the actual _overflow BRK. The reader verifies the CMP operands. AnTT
+checks the condition code and branch distances and classifies the first
+failure. Native probes execute the actual CMP and B.GE words with X27
+one aligned unit below, equal to and above the candidate SP. They return
+the decision instead of delivering a trap.
+
+The guards detect insufficient space relative to a soft limit. Each
+pre-indexed FP/LR save happens **before** the corresponding guard, so
+those bytes must already be accessible. These checks do not prove the
+exception delivery, the OS stack mapping or recovery after BRK.

@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 import fixture
+import guards
 
 here = Path(__file__).resolve().parent
 base = here.parents[2]
@@ -54,7 +55,9 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     model = (here/"src/Lib.antt").read_text()
     model += "\n" + (here/"mixed.antt").read_text()
+    model += "\n" + (here/"guards.antt").read_text()
     mutations = [
+        ("cond (ge low limit) 0 3", "cond (ge low limit) 3 0", "classify"),
         ("store 8 prev (fp - 152)", "store 8 prev (fp - 144)", "result-word"),
         ("(load 8 done (fp + 8) ≡ link)\n    × ((p", "(load 8 done (fp + 8) ≡ link + 4)\n    × ((p", "mixed-return"),
         ("fp - (160 + 8 * i)", "fp - (152 + 8 * i)", "untouched"),
@@ -96,6 +99,13 @@ with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(["codesign", "--verify", root/"app"], check=True)
         if reader(root/"app") != object_words:
             raise ValueError("object and executable disagree")
+        guard_words = guards.read(obj, object_words)
+        if guards.read(root/"app", object_words) != guard_words:
+            raise ValueError("stack guard targets differ after linking")
+        guards.native(root, guard_words)
+        extra, bad = guards.evidence(object_words, guard_words)
+        model += extra
+        mutations += bad
         for proof in proofs:
             extra, bad = proof(*object_words)
             model += extra

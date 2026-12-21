@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Non-negative signed addresses imply V=0 for CMP. GE then tests N=0.
+abbrev pub ge : ℕ → ℕ → Bool
+ge sp limit = ltb ((sp + 2 ^ 64 - limit) % 2 ^ 64) (2 ^ 63)
+
+pub guard-order : (sp limit : ℕ) → sp < 2 ^ 63 → limit < 2 ^ 63 →
+    (ge sp limit ≡ true → limit ≤ sp) × (limit ≤ sp → ge sp limit ≡ true)
+    × (sp < limit → ge sp limit ≡ false)
+guard-order sp limit a b = (λ h. grind, λ h. grind, λ h. grind)
+
+-- Index of the first failing check. Zero means the child guard passes.
+abbrev pub guard-result : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+guard-result start limit parent outgoing-area child =
+    let bottom = start - 16 - immediate parent in
+    let call = bottom - immediate outgoing-area in
+    let low = call - 16 - immediate child in
+    cond (ge bottom limit) (cond (ge call limit) (cond (ge low limit) 0 3) 2) 1
+
+pub classify : (start limit parent outgoing-area child : ℕ) →
+    let a = 16 + immediate parent in
+    let b = a + immediate outgoing-area in
+    let c = b + 16 + immediate child in
+    let result = guard-result start limit parent outgoing-area child in
+    c ≤ start → start < 2 ^ 63 → limit < 2 ^ 63 →
+    (start < limit + a → result ≡ 1)
+    × (limit + a ≤ start → start < limit + b → result ≡ 2)
+    × (limit + b ≤ start → start < limit + c → result ≡ 3)
+    × (limit + c ≤ start → result ≡ 0)
+classify start limit parent outgoing-area child room small fit =
+    let bottom = start - 16 - immediate parent in
+    let call = bottom - immediate outgoing-area in
+    let low = call - 16 - immediate child in
+    let g = guard-order bottom limit omega fit in
+    let h = guard-order call limit omega fit in
+    let j = guard-order low limit omega fit in
+    (λ first. rw (g.2 omega) refl,
+     λ first second. rw (g.1 omega, h.2 omega) refl,
+     λ first second. rw (g.1 omega, h.1 omega, j.2 omega) refl,
+     λ enough. rw (g.1 omega, h.1 omega, j.1 omega) refl)
+
+abbrev pub trap-target : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+trap-target pc ge-word branch trap brk =
+    (ge-word / 2 ^ 24 ≡ 0x54) × (ge-word % 32 ≡ 10)
+    × (ge-word / 32 % 524288 ≡ 2) × (branch / 2 ^ 25 ≡ 10)
+    × (pc + 4 + 4 * (branch % 2 ^ 26) ≡ trap) × (brk + 0 ≡ 0xD4200000)
