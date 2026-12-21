@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb, leb
+from native.Nat use mul-one, mod-eq_of_lt
+from std.Bool use Bool, false, cond, not, xor, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+pub record Flags : Type 0 where
+    pub n : Bool
+    pub z : Bool
+    pub c : Bool
+    pub v : Bool
+
+pub record State : Type 0 where
+    pub reg : ℕ → ℕ
+    pub flags : Flags
+    pub pc : ℕ
+
+abbrev pub write : State → ℕ → ℕ → Flags → State
+write s w result f = record {
+    reg = λ i. cond (eqb i (w % 32)) result (s.reg i);
+    flags = f; pc = s.pc + 4 }
+
+abbrev pub movz : State → ℕ → State
+movz s w = write s w (w / 32 % 65536) s.flags
+
+abbrev pub mul : State → ℕ → State
+mul s w = write s w ((s.reg (w / 32 % 32) * s.reg (w / 65536 % 32)) % 2 ^ 64) s.flags
+
+abbrev pub sign : ℕ → Bool
+sign x = leb (2 ^ 63) x
+
+abbrev pub nzcv : ℕ → ℕ → Flags
+nzcv x y =
+    let r = (x + y) % 2 ^ 64 in
+    record { n = sign r; z = eqb r 0; c = leb (2 ^ 64) (x + y);
+        v = not (xor (sign x) (sign y)) && xor (sign x) (sign r) }
+
+abbrev pub adds : State → ℕ → State
+adds s w =
+    let x = s.reg (w / 32 % 32) in
+    let y = s.reg (w / 65536 % 32) in
+    write s w ((x + y) % 2 ^ 64) (nzcv x y)
+
+abbrev pub Same : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Same m p a r b d =
+    (m ≡ 0xd2800031) × (p ≡ 0x9b117c63)
+    × (a ≡ 0xab030000 + 32 * b + d) × (a ≡ r)
+    × ((s : State) → s.reg 3 < 2 ^ 64 →
+        let old = adds (mul (movz s m) p) a in
+        let new = adds s r in
+        ((i : ℕ) → eqb i 17 ≡ false → old.reg i ≡ new.reg i)
+        × (old.flags ≡ new.flags)
+        × (new.flags ≡ nzcv (s.reg b) (s.reg 3))
+        × (new.reg d ≡ (s.reg b + s.reg 3) % 2 ^ 64)
+        × (old.pc ≡ s.pc + 12) × (new.pc ≡ s.pc + 4))
+
+pub unit : (x : ℕ) → x < 2 ^ 64 → (x * 1) % 2 ^ 64 ≡ x
+unit x bound = rw (mul-one x) (mod-eq_of_lt bound)
+
+pub certify : (b d : ℕ) → b < 2 → d < 2 →
+    Same 0xd2800031 0x9b117c63 (0xab030000 + 32 * b + d) (0xab030000 + 32 * b + d) b d
+certify b d lo hi =
+    let a = 0xab030000 + 32 * b + d in
+    let dest : a % 32 ≡ d = omega in
+    let base : a / 32 % 32 ≡ b = omega in
+    let src : a / 65536 % 32 ≡ 3 = omega in
+    (refl, refl, refl, refl, λ s bound.
+        let t = mul (movz s 0xd2800031) 0x9b117c63 in
+        let keep : (i : ℕ) → eqb i 17 ≡ false → t.reg i ≡ s.reg i =
+            λ i live. grind (unit (s.reg 3) bound) in
+        let x : t.reg (a / 32 % 32) ≡ s.reg b = rw (base) (keep b grind) in
+        let y : t.reg (a / 65536 % 32) ≡ s.reg 3 = rw (src) (keep 3 refl) in
+        (λ i live. rw (x, y, keep i live, base, src) refl,
+         rw (x, y, base, src) refl, rw (base, src) refl,
+         rw (base, src, dest) grind, omega, refl))
