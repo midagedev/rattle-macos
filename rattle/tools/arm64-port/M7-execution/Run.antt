@@ -92,3 +92,19 @@ pub preserved : (f l a b : ℕ) → (g : Bool) → (m : Store) →
     × ((resume f l a b g m).acc ≡ 42)
 unfolding std.Bool.xor
 preserved f l a b g m = (refl, refl, refl, refl, refl)
+
+abbrev pub saved-parent : ℕ → ℕ → Store → Store
+saved-parent f l m = write (write m 4080 f) 4088 l
+
+abbrev pub saved-child : ℕ → ℕ → Store → Store
+saved-child f l m = write (write (saved-parent f l m) 3984 4080) 3992 0x100004094
+
+pub footprint : (f l a b : ℕ) → (g : Bool) → (m : Store) → (x : ℕ) →
+    let t = cpu 0x100004070 4096 f l a b g m in
+    let child-frame = saved-child f l m in
+    let spills = write (write (write child-frame 3960 41) 3952 42) 4056 42 in
+    ((walk (4096 - 95) t (take 7 child)).mem x ≡ saved-parent f l m x)
+    × ((walk (4096 - 207) t (take 15 child)).mem x ≡ child-frame x)
+    × ((resume f l a b g m).mem x ≡ spills x)
+unfolding std.Bool.xor
+footprint f l a b g m x = (refl, refl, refl)

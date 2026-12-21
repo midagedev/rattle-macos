@@ -29,3 +29,16 @@ private stack storage, correct extraction and unchanged text when loaded.
 It excludes Darwin exception delivery and process startup. See the
 [general slide and fetch checks](../M7-layout/) and [frame proofs](../M7-allocation/)
 for related results under their own hypotheses.
+
+## Stack writes
+
+For every initial word map and every queried address, `footprint` gives the
+final word at that address. With entry SP 4096 the caller saves FP and LR
+at 4080 and 4088 before checking the limit. The child saves its pair at
+3984 and 3992. The 95-byte and 207-byte budgets stop after the first and
+second pair respectively. With 208 bytes the child also writes 41 and 42
+at 3960 and 3952, then the parent writes 42 at 4056. All other words keep
+their incoming values. This describes final memory in the word model.
+
+One negative test moves both parent spill accesses from FP−24 to FP−32.
+The result and restored registers agree, but the final word map differs.

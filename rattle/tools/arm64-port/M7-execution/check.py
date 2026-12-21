@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as temp:
     subprocess.run(cmd, check=True, timeout=180)
     # Keep the MIR and machine model fixed when corrupting a linked word.
     for name, field, offset, bit, theorem in [
+        ("move both parent spill accesses", "parent", 40, None, "footprint"),
         ("wrong call destination", "parent", 32, 1, "agreement"),
         ("wrong argument", "parent", 28, 32, "agreement"),
         ("reload the wrong spill", "child", 51, 0, "agreement"),
@@ -66,7 +67,10 @@ with tempfile.TemporaryDirectory() as temp:
     ]:
         original = image[field]
         altered = bytearray(original)
-        if bit:
+        if bit is None:
+            # Reuse the child's STUR/LDUR pair at -32. The result is still 42.
+            altered[offset:offset+8] = image["child"][48:56]
+        elif bit:
             altered[offset] ^= bit
         else:
             # Replace LDUR X6,[X29,#-32] with LDUR X6,[X29,#-24].
@@ -79,4 +83,7 @@ with tempfile.TemporaryDirectory() as temp:
         bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
             raise ValueError(f"{name}: {bad.stdout[:600]}")
+        if theorem == "footprint" and any(f"in `{other}`" in bad.stdout
+                                            for other in ("agreement", "preserved", "guards")):
+            raise ValueError("spill move also changed control flow or the result")
         print("Rejected", name, flush=True)
