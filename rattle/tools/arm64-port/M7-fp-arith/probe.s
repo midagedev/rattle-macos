@@ -20,3 +20,23 @@ _probe:
     msr fpcr, x9
     isb
     ret
+
+.globl _probe64
+_probe64:
+    mrs x9, fpcr
+    mrs x10, fpsr
+    mov x11, #0x02000000
+    msr fpcr, x11
+    isb
+    mrs x11, fpcr
+    str x11, [x2]
+    fmov d0, x0
+    fmov d1, x1
+    .long 0x1E613800
+    .long 0x1E611800
+    fmov x0, d0
+    str d1, [x3]
+    msr fpsr, x10
+    msr fpcr, x9
+    isb
+    ret
