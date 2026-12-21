@@ -29,3 +29,11 @@ branch displacement to move. Baseline objects must match byte for byte.
 The six executables must return 42. Three separate temporary object
 mutations halve the stride, keeping all accesses inside the array. Each
 must fail its own check. Use `--work NEW_DIRECTORY` to keep the artifacts.
+
+## Linked assembler
+
+In the 17-crate assembler on Apple Silicon, 240 materialize-and-multiply
+sequences followed by ADDS became LSL followed by ADDS. The observed
+strides were 4 bytes (66 sites), 8 (137), 32 (4) and 128 (33).
+The Apple-linked text section shrank from 714,640 to 713,776 bytes
+including alignment. This counts static sites, not executions.
