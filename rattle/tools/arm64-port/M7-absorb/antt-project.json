@@ -26,7 +26,8 @@
     "A64Branches": "../M7-branches",
     "A64Steps": "../M7-steps",
     "DarwinMemory": "../M7-memory",
-    "DarwinFrame": "../M7-frame-preservation"
+    "DarwinFrame": "../M7-frame-preservation",
+    "A64Flags": "../M7-flags"
   },
   "native-extensions": [
     "nat",

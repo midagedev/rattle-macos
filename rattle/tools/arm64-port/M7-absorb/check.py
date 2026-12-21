@@ -91,23 +91,33 @@ pub {label} : (decls : Declarations) (result : Concrete) (x y : ℕ) →
     return extra
 
 
-def entries(obj):
-    if obj:
+def entries(obj, prefix_obj):
+    artifact = obj or prefix_obj
+    if artifact:
         section = runpy.run_path(str(HERE.parent/"M7-writes/measure.py"))["section"]
-        text = section(obj.read_bytes())
-        names = subprocess.check_output(["nm", "-n", obj], text=True)
+        text = section(artifact.read_bytes())
+        names = subprocess.check_output(["nm", "-n", artifact], text=True)
+        target, = re.findall(r"^([0-9a-fA-F]+) [Tt] _overflow$", names, re.M)
+        handler = int(target, 16)
+        trap, = struct.unpack_from("<I", text, handler)
+    else:
+        start, handler, trap = 0x2950, 0x2c90, 0xd4200000
+        prefix = (0xa9bf7bfd, 0x910003fd, 0xd100c3a6, 0xeb1b00df,
+                  0x5400004a, 0x140000cb, 0x910000df)
     for width in (32, 64):
         for rule in ("and", "or"):
-            if obj:
+            if artifact:
                 label = f"app::keep_{rule}{width}"
                 offsets = re.findall(rf"^([0-9a-fA-F]+) [Tt] {label}$", names, re.M)
                 start, = [int(s, 16) for s in offsets
                           if bytes(text[int(s, 16):int(s, 16)+4]) == bytes.fromhex("fd7bbfa9")]
+                prefix = struct.unpack_from("<7I", text, start)
+            if obj:
                 words = struct.unpack_from("<6I", text, start+28)
             else:
                 words = (0x2a0003e0 if width == 32 else 0xaa0003e0, 0x14000001,
                          0xaa0003e6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0)
-            yield rule, width, words
+            yield rule, width, words, (start, handler, *prefix, trap)
 
 
 def native(label, rule, width, words):
@@ -120,11 +130,22 @@ pub {label} : Native {args}
 """
 
 
-def main(path, obj):
-    cases = list(entries(obj))
+def guard(label, rule, width, words, prefix):
+    inner = "and" if rule == "or" else "or"
+    args = f"u{width} {width} bit_{rule} bit_{inner} " + " ".join(map(str, (*prefix, *words)))
+    return f"""
+pub {label} : Complete {args}
+{label} = guarded {args}
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl) cpu-{rule}{width}
+"""
+
+
+def main(path, obj, prefix_obj):
+    cases = list(entries(obj, prefix_obj))
     source = (HERE/"src/Lib.antt").read_text()
-    for rule, width, words in cases:
+    for rule, width, words, prefix in cases:
         source += native(f"cpu-{rule}{width}", rule, width, words)
+        source += guard(f"entry-{rule}{width}", rule, width, words, prefix)
     extra = witnesses(path) if path else ""
     project = json.loads((HERE/"antt-project.json").read_text())
     project["mounts"] = {k: str((HERE/v).resolve()) for k,v in project["mounts"].items()}
@@ -133,17 +154,24 @@ def main(path, obj):
         (root/"antt-project.json").write_text(json.dumps(project))
         (root/"src").mkdir()
         (root/"src/Adapter.antt").write_text((HERE/"src/Adapter.antt").read_text())
+        (root/"src/Entry.antt").write_text((HERE/"src/Entry.antt").read_text())
         lib = root/"src/Lib.antt"
         cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", "--no-advice", lib]
         lib.write_text(source + extra)
         subprocess.run(cmd, check=True, timeout=300)
         mutations = {}
         for i, mask in enumerate((1 << 31, 1, 1 << 16, 32, 1 << 15, 32)):
-            rule, width, words = cases[i % 4]
+            rule, width, words, _ = cases[i % 4]
             changed = list(words)
             changed[i] ^= mask
             name = f"wrong-word-{i}"
             mutations[name] = native(name, rule, width, changed)
+        for i, mask in enumerate((4, 4, 32, 32, 1024, 1 << 16, 1, 1, 32, 32)):
+            rule, width, words, prefix = cases[i % 4]
+            changed = list(prefix)
+            changed[i] ^= mask
+            name = f"wrong-entry-{i}"
+            mutations[name] = guard(name, rule, width, words, changed)
         for width in (32, 64):
             for outer in ("and", "or"):
                 name = f"wrong-{outer}{width}"
@@ -172,12 +200,15 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
         if p.returncode != 1 or missing:
             raise ValueError((missing, log[:900]))
         print(f"Rejected {len(mutations)} proof mutations, checked {4 if path else 0} packed rewrites")
-        print("Checked four", "Mach-O" if obj else "model", "adapter tails")
+        origin = "Mach-O" if obj or prefix_obj else "model"
+        print(f"Checked four {origin} stack guards and", "Mach-O" if obj else "model", "tails")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--mir", type=Path)
-    parser.add_argument("--object", type=Path, help="M6 native Mach-O with app::keep_* bodies")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--prefix-object", type=Path, help="Check old guard bytes with modeled tails")
+    group.add_argument("--object", type=Path, help="M6 native Mach-O with app::keep_* bodies")
     args = parser.parse_args()
-    main(args.mir, args.object)
+    main(args.mir, args.object, args.prefix_object)

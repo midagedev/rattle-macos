@@ -30,7 +30,7 @@ The proof applies only to the indicated bodies and signatures. It assumes
 Python extraction and translation of the packed syntax. It does not
 establish whole-program substitution or resource usage.
 
-## ARM64 absorption return path
+## ARM64 stack guard and return path
 
 Use `--object /path/to/native.o` for the M6 absorption object containing
 `app::keep_and32`, `app::keep_or32` and the two 64-bit counterparts.
@@ -51,9 +51,24 @@ proof uses A64Steps for the branch and RET. DarwinMemory supplies the
 readbacks of the saved register pair. The projected register proof also
 preserves X1–X28 except X6 and restores the caller's FP and LR.
 
-This models the successful path after the stack guard. It assumes that
-X29 points to an aligned accessible frame containing the saved pair,
-argument registers still contain the parameters and the six instructions
-are fetched unchanged. The model specializes the two moves and fixed
-stack exit to their checked encodings. It does not verify the overflow
-path, the selector's MIR matcher, symbol extraction, linkage or hardware.
+`Complete` connects the seven entry words to this tail. The guard saves
+FP and LR, sets FP to SP − 16, subtracts 48 and compares X6 with the
+stack limit in X27. The signed GE test succeeds exactly when
+`limit + 64 ≤ SP`, including equality and modular subtraction underflow.
+On success the proof supplies the aligned frame to the tail, relates X6
+to the original MIR inputs and shows restoration of SP, FP and LR and
+return to the original LR. On failure A64Steps follows the untaken GE
+and the signed 26-bit branch to the slid `_overflow` address, where the
+object must contain BRK #0. The negative pass changes each entry word,
+both symbol addresses and the trap instruction individually.
+
+For an older unoptimized object, use `--prefix-object` instead of
+`--object` to check only its guard and trap with modeled return tails.
+Either mode accepts `--mir`.
+
+The projected model assumes aligned SP ≥ 16, SP and limit below 2^63,
+64-bit FP and LR, aligned entry and in-range slid code. The initial
+16-byte pair store must be accessible even on overflow. Instruction
+fetch, the fixed nonbranch prologue operations, stack accessibility,
+the selector's MIR matcher, symbol extraction, linkage and hardware
+remain trusted. The overflow proof stops at the trap address.
