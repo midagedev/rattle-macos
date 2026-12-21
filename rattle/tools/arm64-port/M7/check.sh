@@ -28,6 +28,8 @@ for suite in ffi-contract darwin; do
 done
 if [ "$native" = yes ]; then
   /opt/homebrew/bin/bash M7-relocations/check.sh --rattle "$RATTLE_BIN"
+  python3 -B M7-arguments/check.py
+  python3 -B M7-arguments/check.py --mixed
   python3 -B M7-path/check.py
 fi
 echo "M7 checks passed (native fixtures: $native)"
