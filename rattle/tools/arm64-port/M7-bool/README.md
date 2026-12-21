@@ -56,3 +56,38 @@ The fold requires valid incoming flags. The assembler rejects Unknown
 flags and parity after integer operations. The proof does not validate
 the floating-point flag producer, CFINV encoding, control-flow layout,
 or compilation of the staged source patch.
+
+## Scratch liveness on an emitted object
+
+Run `python3 -B scratch.py path/to/native.o --mutations` on a thin arm64
+Mach-O object with zero-based __text and Xcode's LLVM tools. Supply both
+control and optimized objects in separate invocations when available.
+
+The source audit found the following boundaries in the ARM64 assembler.
+
+* `encode.rt` uses OPERAND for X17. Register operands come from the
+  checked map or a fresh copy of SP. Immediate and memory operands write
+  the temporary before returning it. Set writes W17 before BFXIL and
+  trailing-zero count puts RBIT before CLZ.
+* `machine.rt` uses SCRATCH2 for X17. The conversion, address, CAS and
+  wide-sign sequences initialize it locally. The floating-point parity
+  sequence instead uses SCRATCH (X16) for CSETM and RMIF.
+* `flags.rt` uses CFINV for carry normalization and selects VS or VC for
+  floating-point parity. Neither path reads an old X17 value.
+
+The object check decodes every candidate and walks its successors until
+a full overwrite, return or trap. It follows both B.cond edges, treats
+subsequent substitutions as transparent to X17 and explores fallthrough
+after direct calls even if X17 could survive the call. A visited-PC set
+handles joins and cycles. Only listed instructions without implicit
+X17 inputs are accepted. Explicit uses require a raw opcode proving a
+full overwrite from independent inputs. Unknown instructions fail.
+Direct branches into an old triple's interior also fail.
+
+The mutation pass checks a same-size substitution with NOP padding on
+old objects. It rejects an X17 read, MOVK partial write, load through X17
+and a read on only the taken branch. This is object-specific evidence.
+It trusts LLVM disassembly for explicit operand identification, the
+Darwin ABI's exclusion of IP1 from arguments and results, normal trap
+termination, and the absence of indirect or relocated interior entries.
+It does not audit arbitrary inline assembly or prove the linker.
