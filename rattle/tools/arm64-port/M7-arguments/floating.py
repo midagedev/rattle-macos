@@ -8,7 +8,7 @@ from fixture import bodies
 
 def read(path):
     body = bodies(path)
-    main, a = body("main", 40)
+    main, a = body("main", 46)
     if a[37] >> 26 != 0b100101 or not a[37] & (1 << 25):
         raise ValueError("expected backward BL")
     target = main + 37*4 + 4*((a[37] & 0x3ffffff) - 2**26)
@@ -204,4 +204,72 @@ mixed-branches sp parent link m room align limit =
     checks 15 (sp - 16) inputs expected (mixed-entry sp parent link inputs m)
         omega omega agreed (entry-values sp parent link inputs m room align limit)
 """
+    return proof, bad
+
+
+def returns(main, mixed, a, b):
+    if b[345:348] != (0xF85783A6, 0xF81683A6, 0xF85683A6):
+        raise ValueError("mixed return argument and result slot")
+    if (a[38], *a[40:43]) != (0xF81E03A6, 0xF85E03A6, 0xF81E83A6, 0xF85E83A6):
+        raise ValueError("main result transfer")
+    for exit_words in (a[43:], b[348:]):
+        if exit_words != (0x910003BF, 0xA8C17BFD, 0xD65F03C0):
+            raise ValueError("review restore and return")
+    continuation = main + 38*4
+    proof = f"""
+abbrev pub delta : ℕ → ℕ
+delta w = 512 - (w / 4096 % 512)
+
+abbrev pub post : ℕ → ℕ → ℕ
+post ins fp = fp + 8 * (ins / 32768 % 128)
+
+abbrev pub mixed-sp : ℕ → ℕ
+mixed-sp start = start - 16 - immediate {a[2]} - immediate {a[7]}
+
+pub mixed-complete : (start base old ret : ℕ) (m : Bytes) →
+    672 ≤ start → start < 2 ^ 64 → start % 16 ≡ 0 →
+    base + {continuation} < 2 ^ 64 → old < 2 ^ 64 → ret < 2 ^ 64 →
+    let parent = start - 16 in
+    let sp = mixed-sp start in
+    let fp = sp - 16 in
+    let link = base + {continuation} in
+    let initial = enter start old ret m in
+    let received = mixed-entry sp parent link inputs initial in
+    let done = complete fp expected received in
+    let x = load 8 done (fp - delta {b[347]}) in
+    let out = caller-word parent done x in
+    Passed 15 fp expected received
+    × ((fp - immediate {b[2]}) % 16 ≡ 0)
+    × (post {b[349]} fp ≡ sp)
+    × (load 8 done fp ≡ parent)
+    × (load 8 done (fp + 8) ≡ link)
+    × (sp + immediate {a[39]} ≡ parent - immediate {a[2]})
+    × (load 8 out (parent - delta {a[42]}) ≡ 42)
+    × (load 8 out parent ≡ old)
+    × (load 8 out (parent + 8) ≡ ret)
+    × (post {a[44]} parent ≡ start)
+mixed-complete start base old ret m room bound align pc prior return-fits =
+    let parent = start - 16 in
+    let sp = mixed-sp start in
+    let fp = sp - 16 in
+    let link = base + {continuation} in
+    let initial = enter start old ret m in
+    let received = mixed-entry sp parent link inputs initial in
+    let done = complete fp expected received in
+    let x = load 8 done (fp - 152) in
+    let child = mixed-return sp parent link inputs expected initial omega omega omega omega pc omega agreed in
+    let stack = read_same 8 initial done parent (λ p low high. child.4 p omega)
+       ∙ load_before 8 8 (store 8 m parent old) (start - 8) ret parent omega
+       ∙ roundtrip 8 m parent old prior in
+    let address : parent + 8 ≡ start - 8 = omega in
+    let back = read_same 8 initial done (parent + 8) (λ p low high. child.4 p omega)
+       ∙ rw address (roundtrip 8 (store 8 m parent old) (start - 8) ret return-fits) in
+    let value : x ≡ 42 = child.1 in
+    let out = caller-return parent old ret x done omega (omega value) stack back in
+    (child.0, omega, omega, child.2, child.3, omega, out.0 ∙ value, out.1, out.2, omega)
+"""
+    bad = [
+        (f"fp - delta {b[347]}", f"fp - delta {b[347]+32768}", "mixed-complete"),
+        (f"post {a[44]} parent", f"post {a[44]-32768} parent", "mixed-complete"),
+    ]
     return proof, bad

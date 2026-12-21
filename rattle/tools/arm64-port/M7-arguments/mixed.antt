@@ -182,3 +182,52 @@ entry-values sp parent link args m room align limit =
     mixed-locals 16 2 sp args args (tail-args args) m (enter sp parent link stack)
         omega omega align limit (λ i valid. refl) (λ i valid. refl)
         (λ p low high. intact sp parent link stack omega p low)
+
+-- The fifteenth argument (index 14, FP-136) survives all fifteen tests.
+-- Store it through the function's return slot at FP-152.
+abbrev pub complete : ℕ → (ℕ → ℕ) → Bytes → Bytes
+complete fp constants m =
+    let prev = body 15 fp constants m in
+    store 8 prev (fp - 152) (load 8 prev (local fp 14))
+
+pub result-word : (fp : ℕ) (constants : ℕ → ℕ) (m : Bytes) (x : ℕ) →
+    336 ≤ fp → x < 2 ^ 64 → load 8 m (local fp 14) ≡ x →
+    let done = complete fp constants m in
+    (load 8 done (fp - 152) ≡ x) × ((p : ℕ) → fp ≤ p → done p ≡ m p)
+result-word fp constants m x room fits original =
+    let prev = body 15 fp constants m in
+    let keep = untouched 15 fp constants m omega omega in
+    let y = load 8 prev (local fp 14) in
+    let same = read_same 8 m prev (local fp 14) (λ p low high. keep p omega) ∙ original in
+    (roundtrip 8 prev (fp - 152) y (omega same) ∙ same,
+     λ p high. after 8 prev (fp - 152) y p omega ∙ keep p omega)
+
+pub mixed-return : (sp parent link : ℕ) (args constants : ℕ → ℕ) (m : Bytes) →
+    352 ≤ sp → sp % 16 ≡ 0 → outgoing sp 2 ≤ 2 ^ 64 → parent < 2 ^ 64 →
+    link < 2 ^ 64 → args 14 < 2 ^ 64 → Inputs 15 args constants →
+    let fp = sp - 16 in
+    let received = mixed-entry sp parent link args m in
+    let done = complete fp constants received in
+    Passed 15 fp constants received × (load 8 done (fp - 152) ≡ args 14)
+    × (load 8 done fp ≡ parent) × (load 8 done (fp + 8) ≡ link)
+    × ((p : ℕ) → sp + 16 ≤ p → done p ≡ m p)
+mixed-return sp parent link args constants m room align limit old ret fits conditions =
+    let fp = sp - 16 in
+    let stack = pack 2 sp (tail-args args) m in
+    let current = enter sp parent link stack in
+    let received = mixed-entry sp parent link args m in
+    let done = complete fp constants received in
+    let values = entry-values sp parent link args m room align limit in
+    let result = result-word fp constants received (args 14) omega fits (values 14 omega fits) in
+    let unchanged : (p : ℕ) → fp ≤ p → done p ≡ current p =
+        λ p high. result.1 p high ∙ mixed-above 16 fp args (tail-args args) current omega p high in
+    let address : fp + 8 ≡ sp - 8 = omega in
+    (checks 15 fp args constants received omega omega conditions values,
+     result.0,
+     read_same 8 current done fp (λ p low high. unchanged p low)
+        ∙ load_before 8 8 (store 8 stack fp parent) (sp - 8) link fp omega
+        ∙ roundtrip 8 stack fp parent old,
+     read_same 8 current done (fp + 8) (λ p low high. unchanged p omega)
+        ∙ rw address (roundtrip 8 (store 8 stack fp parent) (sp - 8) link ret),
+     λ p high. unchanged p omega ∙ intact sp parent link stack omega p omega
+        ∙ (outside 2 sp (tail-args args) m p).1 omega)

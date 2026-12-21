@@ -143,3 +143,22 @@ idioms and AnTT checks the actual offset fields and taken branch distances.
 An induction follows the current byte image through all fifteen stores,
 proving every reloaded predicate is zero while the argument slots and saved
 frame bytes remain unchanged.
+
+### Mixed return
+
+`mixed-return` generalizes over the returned word and all inputs satisfying
+the fifteen successful comparison premises. It proves that the selected
+word at FP−136 survives the comparisons and passes through FP−152. The
+model reads the parent FP and link from the saved pair and preserves every
+byte above the two outgoing stack arguments.
+
+For the actual object, `mixed-complete` instantiates those premises and
+composes both returns. It uses an arbitrary initial byte image and an
+aligned incoming SP with room for 672 bytes (320 caller, 352 child).
+The theorem checks the restored caller FP and BL continuation, outgoing
+area cleanup, result 42 in the final caller slot and restoration of both
+initial frame words and SP. The LDP increments, frame sizes and result
+offsets are taken from the machine words. As in the integer case this is
+a projection under successful guards, normal instruction effects and
+trusted extraction. Alternate error paths and trapping FP modes are
+outside the theorem.

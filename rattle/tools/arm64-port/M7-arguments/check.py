@@ -55,6 +55,8 @@ with tempfile.TemporaryDirectory() as tmp:
     model = (here/"src/Lib.antt").read_text()
     model += "\n" + (here/"mixed.antt").read_text()
     mutations = [
+        ("store 8 prev (fp - 152)", "store 8 prev (fp - 144)", "result-word"),
+        ("(load 8 done (fp + 8) ≡ link)\n    × ((p", "(load 8 done (fp + 8) ≡ link + 4)\n    × ((p", "mixed-return"),
         ("fp - (160 + 8 * i)", "fp - (152 + 8 * i)", "untouched"),
         ("(spill-test fp n) ≡ 0)", "(spill-test fp n) ≡ 1)", "checks"),
         ("cond unordered (2 ^ 64 - 1) 0", "cond unordered 0 0", "float-predicate"),
@@ -83,7 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
         obj = args.object.resolve() if args.object else compile_sample(root, source)
         if args.mixed:
             import floating
-            reader, proofs = floating.read, [floating.evidence, floating.comparisons]
+            reader, proofs = floating.read, [floating.evidence, floating.comparisons, floating.returns]
         else:
             reader = fixture.read
             proofs = [fixture.evidence, fixture.combined, fixture.comparisons, fixture.epilogues]
