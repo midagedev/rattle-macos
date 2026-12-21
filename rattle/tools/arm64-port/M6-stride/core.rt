@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+#[lang = "prelude"]
+pub mod prelude {}
+#[lang = "non_null"]
+pub struct NonNull<T>;
+#[lang = "ref_slice"]
+pub struct RefSlice<'a, T> { start: NonNull<T>, len: usize }
+#[lang = "copy"]
+pub trait Copy {}
+impl<T> Copy for RefSlice<'_, T> {}
+impl<T> Copy for NonNull<T> {}

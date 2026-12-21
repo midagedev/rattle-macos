@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+#[inline(never)]
+fn array(xs: &[u8; 4], i: usize) -> u8 { xs[i] }
+#[inline(never)]
+fn slice(xs: &[u8], i: usize) -> u8 { xs[i] }
+#[inline(never)]
+fn wide(xs: &[u32; 4], i: usize) -> u32 { xs[i] }
+#[inline(never)]
+fn pairs(xs: &[u16], i: usize) -> u16 { xs[i] }
+#[inline(never)]
+fn set(xs: &mut [u8; 4], i: usize, v: u8) { xs[i] = v; }
+
+fn main() -> u8 {
+    let mut x: [u8; 4] = [11, 22, 33, 44];
+    let y: [u32; 4] = [11, 0x12345678, 33, 44];
+    let z: [u16; 4] = [11, 22, 33, 0xabcd];
+    if array(&x, 2) != 33 { return 1; }
+    if slice(&x, 3) != 44 { return 2; }
+    if wide(&y, 1) != 0x12345678 { return 3; }
+    if pairs(&z, 3) != 0xabcd { return 4; }
+    set(&mut x, 1, 255);
+    if x[0] != 11 || x[1] != 255 || x[2] != 33 || x[3] != 44 { return 5; }
+    42
+}
