@@ -169,7 +169,14 @@ patch(bodies_src, "impl Bodies {", [
         reached_in(crates, roots, Visible::All)
     }
 
-    pub fn remove_mac_metadata(&mut self, unused: &HashSet<ItemId>) {
+    pub fn remove_mac_metadata(
+        &mut self, unused: &HashSet<ItemId>, dropped: &HashSet<ItemId>, kept: &HashSet<ItemId>,
+    ) {
+        // Imports with different Rust paths may share the same external symbol.
+        self.foreign.retain(|name| {
+            let id = object::foreign_id(name.as_str());
+            !dropped.contains(&id) || kept.contains(&id)
+        });
         self.declarations.retain(|it| !unused.contains(&it.id));
     }
 
@@ -229,9 +236,19 @@ pub fn mac_roots(crates: &mut Vec<Bodies>, main: ItemId) -> Vec<ItemId> {
     }
     let live = Bodies::mac_reached(crates.as_slice(), roots.clone());
     let mut unused = HashSet::new();
+    let mut dropped = HashSet::new();
+    let mut kept = HashSet::new();
     for crossing in crossings {
         let id = crossing.function();
         let constant = Crossing::constant_of(id);
+        if matches!(crossing.role(), foreign::Role::Import | foreign::Role::ShimImport)
+            && let Some(name) = crossing.symbol()
+        {
+            let adapter = foreign::adapter_name(crossing.name().as_str());
+            let set = if live.contains(&id) { &mut kept } else { &mut dropped };
+            set.insert(object::foreign_id(name.as_str()));
+            set.insert(object::foreign_id(adapter.as_str()));
+        }
         if live.contains(&id) {
             roots.push(id);
             roots.push(constant);
@@ -240,7 +257,7 @@ pub fn mac_roots(crates: &mut Vec<Bodies>, main: ItemId) -> Vec<ItemId> {
         }
     }
     for it in crates.as_mut_slice() {
-        it.remove_mac_metadata(&unused);
+        it.remove_mac_metadata(&unused, &dropped, &kept);
     }
     roots
 }
