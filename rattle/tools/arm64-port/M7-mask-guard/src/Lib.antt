@@ -1,9 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
-from native.Bool use ltb, leb, eqb, of_all_below
+from Prim.Native.Nat use ℕ, bit_and, bit_or, ◌^◌, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, leb, eqb, all_below, of_all_below, eqb-eq-true_iff
 from std.Bool use Bool, true, false, cond, not, ◌&&◌
 from std.Path use refl, ◌≡◌
-from LogicalImmediate use encode, legal, Fields
+from LogicalImmediate use encode, legal, Fields, cut, encoded, direct, run, mid
+from A64Refinement use logical
+from native.Bits use bit_and-two-pow-sub-one
 
 -- Decoder model. Take the highest power of two in N:NOT(imms).
 -- Values 0 and 1 do not select a supported element size.
@@ -101,3 +103,102 @@ sweep sf op field rn rd wide kind bound src dst =
     let d : w / 536870912 % 4 ≡ op = omega in
     let ok = legality w omega in
     grind (ok, a, b, c, d)
+
+-- The successful bitmask_value path of arm64/encode/src/imm.rt. Elements
+-- of 2, 4, 8, 16, 32 or 64 bits need at most five doubling steps.
+abbrev pub spread : ℕ → ℕ → ℕ
+spread k v = bit_or v (v * 2 ^ k)
+
+abbrev pub copies : ℕ → ℕ → ℕ
+copies e v =
+    let v4 = cond (ltb e 4) (spread 2 v) v in
+    let v8 = cond (ltb e 8) (spread 4 v4) v4 in
+    let v16 = cond (ltb e 16) (spread 8 v8) v8 in
+    let v32 = cond (ltb e 32) (spread 16 v16) v16 in
+    cond (ltb e 64) (spread 32 v32) v32
+
+abbrev pub rotated : ℕ → ℕ → ℕ → ℕ
+rotated x e r =
+    let m = 2 ^ e - 1 in
+    let low = bit_and x m in
+    cond (eqb r 0) low (bit_and (bit_or (low / 2 ^ r) (x * 2 ^ (e - r) % 2 ^ 64)) m)
+
+abbrev pub value : ℕ → ℕ
+value field =
+    let n = field / 4096 in
+    let s = field % 64 in
+    let e = power (64 * n + (63 - s)) in
+    let count = bit_and s (e - 1) + 1 in
+    let r = bit_and (field / 64 % 64) (e - 1) in
+    copies e (rotated (2 ^ count - 1) e r)
+
+abbrev pub exact-row : ℕ → ℕ → Bool
+exact-row high low =
+    let field = high * 64 + low in
+    eqb (value field) (logical (field * 1024))
+
+pub exact-field : (field : ℕ) → field < 8192 → value field ≡ logical (field * 1024)
+exact-field field bound =
+    let rows = of_all_below 128 (λ high. all_below 64 (exact-row high)) refl (field / 64) omega in
+    let ok = of_all_below 64 (exact-row (field / 64)) rows (field % 64) omega in
+    let k = field / 64 * 64 + field % 64 in
+    let split : k ≡ field = omega in
+    let eq = (eqb-eq-true_iff (value k) (logical (k * 1024))).0 ok in
+    grind (eq, split)
+
+-- Width restriction in the decoder. The X result is a u64.
+abbrev pub decoded : ℕ → ℕ → ℕ
+decoded sf field =
+    let bits = cond (eqb sf 0) 32 64 in
+    bit_and (value field) (2 ^ bits - 1)
+
+pub width : (sf field : ℕ) → decoded sf field ≡ cut sf (value field)
+width sf field =
+    let v = value field in
+    grind (bit_and-two-pow-sub-one 32 v, bit_and-two-pow-sub-one 64 v)
+
+pub exact-word : (sf w : ℕ) →
+    cut sf (logical w) ≡ decoded sf (w / 1024 % 8192)
+exact-word sf w =
+    let field = w / 1024 % 8192 in
+    let p = field * 1024 in
+    let n : p / 4194304 % 2 ≡ w / 4194304 % 2 = omega in
+    let r : p / 65536 % 64 ≡ w / 65536 % 64 = omega in
+    let s : p / 1024 % 64 ≡ w / 1024 % 64 = omega in
+    let same-mask : logical p ≡ logical w = grind (n, r, s) in
+    grind (width sf field, exact-field field omega, same-mask)
+
+-- The decoder must succeed and the selector must compare with its
+-- actual literal. No premise about the A64Refinement mask remains.
+pub selected-fields : (sf op field rn rd literal : ℕ) →
+    sf ≤ 1 → op ≤ 2 → field < 8192 → rn < 16 → rd < 16 →
+    decodes sf (field / 4096) (field % 64) ≡ true →
+    decoded sf field ≡ literal →
+    Fields sf op rn rd literal (encode sf op field rn rd)
+selected-fields sf op field rn rd literal wide kind bound src dst success matched =
+    let w = encode sf op field rn rd in
+    let top : w / 2147483648 ≡ sf = omega in
+    let raw : w / 1024 % 8192 ≡ field = omega in
+    let valid : legal w ≡ true = grind (top, raw, legality w omega) in
+    let exact : cut sf (logical w) ≡ literal = grind (exact-word sf w, raw) in
+    encoded sf op field rn rd literal wide kind bound src dst valid exact
+
+-- The selector extracts the field from the final packed instruction.
+abbrev pub round-trip : ℕ → ℕ → ℕ → Bool
+round-trip sf w literal =
+    let f = w / 1024 % 8192 in
+    decodes sf (f / 4096) (f % 64) && eqb (decoded sf f) literal
+
+pub selected-run : (sf op field rn rd literal : ℕ) (left : Bool) →
+    sf ≤ 1 → op ≤ 2 → field < 8192 → rn < 16 → rd < 16 →
+    let w = encode sf op field rn rd in
+    round-trip sf w literal ≡ true →
+    (guard w ≡ true) × ((regs : ℕ → ℕ) (i : ℕ) →
+        run w regs i ≡ cond (eqb i rd) (mid sf op left (regs rn) literal) (regs i))
+selected-run sf op field rn rd literal left wide kind bound src dst checked =
+    let w = encode sf op field rn rd in
+    let raw : w / 1024 % 8192 ≡ field = omega in
+    let success : decodes sf (field / 4096) (field % 64) ≡ true = grind (raw) in
+    let matched : decoded sf field ≡ literal = grind (raw) in
+    let ok = selected-fields sf op field rn rd literal wide kind bound src dst success matched in
+    (direct-admitted sf op rn rd literal w ok, direct sf op rn rd literal w left ok)

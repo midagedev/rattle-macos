@@ -36,8 +36,8 @@ function, ABI or compiler, and is independent of any AnTT proof.
 ## General AnTT admission proof
 
 Run `ANTT=/absolute/path/to/antt python3 -B M7-mask-guard/proof.py` from
-the same directory. This checks 13 declarations and requires rejection
-of seven false claims. No Rattle compiler build is needed.
+the same directory. This checks 25 declarations and requires rejection
+of twelve false claims. No Rattle compiler build is needed.
 
 * `decodes` models the decoder's success condition using the highest
   power of two in N concatenated with the six complemented imms bits.
@@ -50,7 +50,29 @@ of seven false claims. No Rattle compiler build is needed.
   [LogicalImmediate.legal](../M7-logic-imm/src/Lib.antt) predicate true.
   `direct-admitted` accepts every `Fields` witness used by the existing
   direct instruction theorem, whose register bounds are stricter.
-* The proof models the logical immediate arm of the adapter. Matching
-  the Rattle implementation and the complete decoded mask value to the
-  model still relies on the native sweep above. The AnTT check uses the
-  project's native numeric extensions.
+* `exact-field` computes agreement at all 8,192 fields between the
+  decoder model and [A64Refinement.logical](../M7-refinement/src/Lib.antt).
+  One masks and rotates a run of ones, truncating the left shift to u64,
+  then fills 64 bits with at most five doublings. The other uses arithmetic
+  rotation and a replication factor. `exact-word` extracts the same bits
+  from arbitrary instructions and proves the W/X width restriction.
+  Reserved fields remain excluded by the separate legality proof.
+* `selected-run` proves admission and the complete register map for AND,
+  ORR or EOR, including both literal positions. Its premise is the
+  [native selector](../M6-o3/select.rt) check modeled by `round-trip`,
+  extracting bits 10–22 of the packed word, requiring successful decoding
+  and comparing with the original Mid literal. It applies to data
+  registers 0–15. The adapter also allows scratch registers 16–17.
+
+Pass `--object /path/to/o3.o` or set `M6_O3_OBJECT` for the 48 direct
+immediate cases from [M7-logic-imm](../M7-logic-imm/check.py). The witnesses
+check the exact instruction and RET, discharge the decoded-literal equality
+and instantiate the register theorem. The other 48 cases use register
+fallback and remain covered by M7-logic-imm.
+
+The theorem applies when the packed instruction passes that check. Encoder
+completeness and the behavior of the fallback remain outside its scope.
+The artifact check relies on the fixture's symbol order and
+literal manifest. The native sweep links the formal decoder model to the
+Rattle implementation by testing. The AnTT check uses the project's native
+numeric extensions.
