@@ -14,7 +14,10 @@ result by 42. The expected exact result comes from the implementation.
 The check matches the app::main and mylib::next records in the replay
 and verdict MIR, including both symbol IDs. It checks the call target,
 the argument 41 and the rest of the caller record against a pinned layout.
-This is a fixture-specific check, not a verified MIR parser.
+The structural check matches every verdict item against regenerated MIR
+by ID, kind, name and payload. For app and mylib it also checks the reverse
+direction. The parser is trusted. Replay does not establish which MIR the
+native code generator consumed.
 [M7.2](../M7-mir-step/) requires a single matching
 71-byte MIR fragment in the verdict plus seven instruction words in both
 the object and executable. [M7.8](../M7-compose/) checks the successful
@@ -23,8 +26,11 @@ The object and executable must agree on all 33 resolved words in the two
 functions and the breakpoint. External calls have separate relocation checks.
 [Section mapping](../M7-layout/) checks that file offsets and virtual
 addresses agree in this same signed executable under a common slide.
-These checks pin one lowering and its layout. They leave the rest of the
-verdict and Darwin exception delivery open. The checker verifies the branch
+The fetch proof connects 132 extracted bytes to 33 instruction words
+at their slid addresses, assuming the loader preserves those bytes.
+[Register liveness](../M7-allocation/) tracks the value from X0 to X6
+through ten operations on the successful path. These checks leave the
+general lowering and Darwin exception delivery open. The checker verifies the branch
 and breakpoint encoding, then tests both stack limits in a separate probe.
 The signed program must return 42 with a 256 KiB stack and report an invalid
 `RATTLE_STACK_BYTES` setting before SIGTRAP in a separate startup test.
