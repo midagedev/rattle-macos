@@ -18,3 +18,8 @@ register, field packing and the trailing-zero conclusion.
 The semantics of individual instructions, source extraction, the native ABI
 and toolchain are assumed. Machine.execute receives its Bits result as an
 input, so this suite uses RattleLemmas directly to check that value.
+
+For REV, the same reversal model works in radix 256. The proof relates it
+to the optimizing IR's upstream swap_bytes at every size, and establishes
+the 32- and 64-bit result bounds. Tests distinguish full 64-bit reversal
+from reversing within each 32-bit half. This does not model REV16 or REV32.

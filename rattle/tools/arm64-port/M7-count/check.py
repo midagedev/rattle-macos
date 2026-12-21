@@ -28,7 +28,7 @@ pub mod data;
 fn main() {
     for size in [Size::W, Size::X] {
         use data::OneSource::*;
-        for op in [Rbit, Clz] {
+        for op in [Rbit, Clz, Rev] {
             for d in 0..31 {
                 for n in 0..31 {
                     println!("{}", data::one_source(size, op, d, n));
@@ -42,7 +42,7 @@ fn main() {
     rows = iter(map(int, subprocess.check_output([root/"emit"]).split()))
     words = {}
     for width in (32, 64):
-        for name, op in [("rbit", 0), ("clz", 4)]:
+        for name, op in [("rbit", 0), ("clz", 4), ("rev", 3 if width == 64 else 2)]:
             for d in range(31):
                 for n in range(31):
                     w = next(rows)
@@ -87,7 +87,8 @@ pub {label} : word {int(width == 64)} {op} 0 0 ≡ {w}
         for x in [0, 2**64-1, 0x123456789ABCDEF0, 0xAAAAAAAA55555555, *(1 << i for i in range(64))]:
             low = x % (1 << width)
             bits = f"{low:0{width}b}"
-            expected = {"clz": width-low.bit_length(), "rbit": int(bits[::-1], 2)}
+            expected = {"clz": width-low.bit_length(), "rbit": int(bits[::-1], 2),
+                        "rev": int.from_bytes(low.to_bytes(width//8, "little"), "big")}
             if call(x) != expected[name]:
                 raise ValueError((width, name, x))
             count += 1
@@ -109,16 +110,21 @@ with tempfile.TemporaryDirectory() as tmp:
     model = native(root, words, (here/"src/Lib.antt").read_text())
     path.write_text(model)
     subprocess.run(cmd, cwd=root, check=True)
-    for old, new, name in [
+    mutations = [
+        ("reverse 256 size x ≡ swap_bytes", "reverse 2 size x ≡ swap_bytes", "rev"),
+        ("word 1 3 0 0", "word 1 2 0 0", "native-rev-64"),
         ("op * 1024", "op * 2048", "fields"),
         ("reverse 2 w x) ≡ count_trailing_zeros", "reverse 2 w x) ≡ count_leading_zeros", "ctz"),
         ("word 0 0 0 0", "word 1 0 0 0", "native-rbit-32"),
         ("word 1 4 0 0", "word 1 4 0 1", "native-clz-64"),
-    ]:
+    ]
+    for old, new, name in mutations:
         if model.count(old) != 1:
             raise ValueError(old)
-        path.write_text(model.replace(old, new))
-        p = subprocess.run(cmd, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        model = model.replace(old, new)
+    path.write_text(model)
+    p = subprocess.run(cmd, cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for _, _, name in mutations:
         if p.returncode != 1 or f"in `{name}`" not in p.stdout:
             raise ValueError((name, p.stdout[:500]))
         print("Rejected", name)

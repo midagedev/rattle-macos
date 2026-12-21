@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
+from RattleLemmas.Words use swap_bytes
+from RattleLemmas.Proofs.Words use swap_bytes-lt
 from native.Nat use pow-suc, zero-mul, zero-add
 from RattleLemmas.Bits use count_leading_zeros, count_trailing_zeros
 from RattleLemmas.Proofs.Bits.Counting use count_leading_zeros_size, count_leading_zeros_unique, count_trailing_zeros_even, count_trailing_zeros_odd
@@ -51,3 +53,15 @@ pub fields : (sf op d n : ℕ) → sf < 2 → op < 64 → d < 31 → n < 31 →
     (w / 2 ^ 31 ≡ sf) × (w / 65536 % 32768 ≡ 0x5AC0)
     × (w / 1024 % 64 ≡ op) × (w / 32 % 32 ≡ n) × (w % 32 ≡ d)
 fields sf op d n a b c e = (omega, omega, omega, omega, omega)
+
+-- REV reverses full-width byte digits. The opcode differs between W and X.
+pub rev : (size x : ℕ) → reverse 256 size x ≡ swap_bytes size x
+unfolding reverse swap_bytes
+rev zero x = refl
+rev (suc size) x = rw (rev size (x / 256)) refl
+
+pub rev-w : (x : ℕ) → reverse 256 4 x < 2 ^ 32
+rev-w x = rw (rev 4 x) (swap_bytes-lt 4 x)
+
+pub rev-x : (x : ℕ) → reverse 256 8 x < 2 ^ 64
+rev-x x = rw (rev 8 x) (swap_bytes-lt 8 x)
