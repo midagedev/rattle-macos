@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// Recognize a complete, straight-line u32 result before frame adaptation.
+// Both register orders occur in assembler field packing. Match every word,
+// including the final return. This leaves no live intermediate across a join.
+use arm64_encode::{Size, Shift, data, branch};
+use arm64_encode::data::Logic;
+
+pub fn fold(words: &[u32]) -> Option<Vec<u32>> {
+    if words.len() != 16 { return None; }
+    let high = match words[2] {
+        0x12001002 => 0, // and w2, w0, #31
+        0x12001022 => 1, // and w2, w1, #31
+        _ => return None,
+    };
+    // The other register supplies at most five low bits. W8 is scratch
+    // in the original sequence. BFI therefore preserves the entire base.
+    let low = words[10];
+    if low != (0x12001008 | ((1 - high) << 5))
+        && low != (0x12000c08 | ((1 - high) << 5)) { return None; }
+    // MOVZ X16 and MOVK X16, LSL #16. Both precede OR in the replacement.
+    if words[6] & 0xffe0001f != 0xd2800010
+        || words[7] & 0xffe0001f != 0xf2a00010 { return None; }
+    let expected = [
+        0x2a0003e0u32, 0x2a0103e1, words[2], 0xaa0203e3,
+        0x531b6864, 0xaa0403e5, words[6], words[7],
+        0x2a050206, 0xaa0603e7, low, 0xaa0803e9,
+        0x2a0900ea, 0xaa0a03eb, 0xaa0b03e0, branch::ret(),
+    ];
+    for i in 0..16 {
+        if words[i] != expected[i] { return None; }
+    }
+    Some(vec![low, data::bfi(Size::W, 8, high, 5, 5), words[6], words[7],
+        data::logic_reg(Size::W, Logic::Orr, false, 0, 16, 8, Shift::Lsl, 0),
+        branch::ret()])
+}

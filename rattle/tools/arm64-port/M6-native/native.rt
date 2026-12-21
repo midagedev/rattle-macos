@@ -37,7 +37,13 @@ fn choose(old: &object::Code, named: &crate::Named<mir::PackedFunction>, f: &mut
         .map_err(|_| "lower")?;
     if !lowered.wrapper.bytes().is_empty() || lowered.slots.has_steps() { return Err("wrapper"); }
     if !o3_load::load(&lowered.graph, f, signatures) { return Err("load"); }
-    Ok((crate::select::function(f).ok_or("mid")?, function.result == Ty::Int(IntTy::I32)))
+    let words = crate::select::function(f).ok_or("mid")?;
+    if function.result == Ty::Int(IntTy::U32) && function.parameters.len() == 2 {
+        if let Some(short) = crate::fields::fold(&words) {
+            return Ok((short, false));
+        }
+    }
+    Ok((words, function.result == Ty::Int(IntTy::I32)))
 }
 
 // Preserve whole-function selection counts. Local rewrites retain the
