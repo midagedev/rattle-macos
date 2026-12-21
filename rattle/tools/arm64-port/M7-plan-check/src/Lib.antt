@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from SpillSet use Map, Plan, round_trip, spill, restore
+from StackSlots use Registers
+from DarwinMemory use Bytes
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌^◌, ◌<◌
+from native.Bool use all_below, of_all_below, eqb, ltb, leb
+from std.Bool use Bool, true, false, not, ◌&&◌
+from std.Path use ◌≡◌
+
+abbrev pub unique : Map → ℕ → Bool
+unique f j = all_below j (λ i. not (eqb (f i) (f j)))
+
+pub distinct : (f : Map) (i j : ℕ) → i < j → unique f j ≡ true → eqb (f i) (f j) ≡ false
+distinct f i j lt ok =
+    let h = of_all_below j (λ k. not (eqb (f k) (f j))) ok i lt in
+    grind_qf h
+
+abbrev pub row : ℕ → Map → Map → ℕ → Bool
+row blocks r s j = ltb (r j) 31 && ltb (s j) (2 * blocks) && unique r j && unique s j
+
+abbrev pub check : ℕ → ℕ → ℕ → Map → Map → Bool
+check sp blocks count r s =
+    eqb (sp % 16) 0 && leb (16 * blocks) sp && ltb sp (2 ^ 64) &&
+    all_below count (row blocks r s)
+
+pub checked : (sp blocks count : ℕ) (r s : Map) →
+    check sp blocks count r s ≡ true → Plan
+checked sp blocks count r s ok =
+    let rows : all_below count (row blocks r s) ≡ true = grind_qf in
+    let each = of_all_below count (row blocks r s) rows in
+    record {
+        sp = sp; blocks = blocks; count = count; reg = r; index = s;
+        aligned = grind_qf; room = grind_qf; fits = grind_qf;
+        gpr = λ i h. grind_qf (each i h);
+        bound = λ i h. grind_qf (each i h);
+        regs = λ i j lt h. distinct r i j lt (grind_qf (each j h));
+        slots = λ i j lt h. distinct s i j lt (grind_qf (each j h)) }
+
+pub sound : (sp blocks count : ℕ) (r s : Map) (accepted : check sp blocks count r s ≡ true)
+    (initial current : Registers) (m : Bytes) (i : ℕ) →
+    i < count → initial (r i) < 256 ^ 8 →
+    let p = checked sp blocks count r s accepted in
+    restore p current (spill p initial m count) count (r i) ≡ initial (r i)
+unfolding checked
+sound sp blocks count r s accepted initial current m i valid bits =
+    round_trip (checked sp blocks count r s accepted) initial current m i valid bits
