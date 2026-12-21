@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, true, false
+from native.Bool use ltb, leb
+from std.Path use ◌≡◌
+
+-- Interpret the low 64 bits as a libSystem signed long.
+abbrev pub modulus : ℕ
+modulus = 2 ^ 64
+
+abbrev pub answer : ℕ → ℕ → ℕ
+answer word err = cond (ltb word (2 ^ 63)) word (modulus - err)
+
+abbrev pub failed : ℕ → Bool
+failed word = leb (modulus - 4095) word
+
+pub success : (word stale : ℕ) → word < 2 ^ 63 →
+    (answer word stale ≡ word) × (failed (answer word stale) ≡ false)
+success word stale nonnegative = (grind, grind)
+
+pub failure : (word err : ℕ) → 2 ^ 63 ≤ word → word < modulus →
+    0 < err → err ≤ 4095 →
+    let result = answer word err in
+    (result < modulus) × (failed result ≡ true) × (modulus - result ≡ err)
+failure word err negative fits positive bounded = (grind, grind, grind)
+
+pub read_error : (err : ℕ) → 0 < err → err ≤ 4095 →
+    (failed (answer (modulus - 1) err) ≡ true)
+    × (modulus - answer (modulus - 1) err ≡ err)
+read_error err positive bounded =
+    let contract = failure (modulus - 1) err omega omega positive bounded in
+    (contract.1, contract.2)
