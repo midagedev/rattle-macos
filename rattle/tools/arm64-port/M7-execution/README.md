@@ -155,6 +155,24 @@ restored caller state and the final word map. `indirect-range` also
 reads the entry PC from the rebased pointer. `original-range` recovers
 the unchanged file inputs and execution at the fixture's own literal.
 
+[Outcomes.antt](Outcomes.antt) extends this to both stack traps.
+`indirect-outcome` starts from the pointer at `0x100028010 + z` after the
+fixups. It requires an eight-byte aligned slide that fits the image,
+a 16-byte aligned SP `s` in [208, 2⁶³), and any available byte count
+`gap ≤ s`. The lower limit is `s − gap`. The proof splits on the two
+thresholds in the execution table below and derives each guard decision.
+With fewer than 96 bytes available, step seven fetches BRK and leaves
+the incoming X0 intact. The literal substitution only applies at its
+own PC. With 96–207 bytes the child traps with X0 = x. With at least
+208 bytes X6 returns the decoded result x + 1.
+
+All three paths give the entire modeled state (PC, SP, FP, LR, X0, X6,
+GE and the word map), pointwise little-endian stack bytes and every
+aligned eight-byte load. The trap paths establish the source evaluation
+independently of the trap state. Only the return path equates that value
+to X6. The word map assumes the prologue saves can be written even
+before the guard. A guard-page fault is outside this model.
+
 The variants are symbolic. The proof does not regenerate checksums,
 certify new verdicts, re-sign files or prove a compiler emits exactly
 this layout for every source change. It assumes the same layout,

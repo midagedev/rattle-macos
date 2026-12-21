@@ -103,7 +103,8 @@ from A64Branches use holds
 """
 payload = imports + (mir/"Payload.antt").read_text()
 core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Packed.antt", "Envelope.antt"))
-machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text(), (here/"Range.antt").read_text()))
+machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text(), (here/"Range.antt").read_text(),
+                     (here/"Outcomes.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -227,6 +228,18 @@ bad-entry-id = refl"""
     check_mutants(base)
 
     for theorem, before, after in [
+        ("stop-first", "g m) x 0", "g m) x 1"),
+        ("stop-first", "l a (s - 16", "l x (s - 16"),
+        ("stop-second", "0x100004094 + z", "0x100004090 + z"),
+        ("stop-second", "x (u - 96) false", "a (u - 96) false"),
+        ("stop-second", "g m) x 8", "g m) x 7"),
+        ("stop-return", "g m) x 23", "g m) x 22"),
+        ("stop-return", "final-for z s f l x", "final-for z s f l a"),
+        ("indirect-outcome", "ltb gap 96", "ltb gap 97"),
+        ("indirect-outcome", "ltb gap 208", "ltb gap 207"),
+        ("indirect-outcome", "0x100028010", "0x100028000"),
+        ("indirect-outcome", "gap ≤ s", "gap ≤ s + 1"),
+        ("indirect-outcome", "x < 42", "x < 43"),
         ("variant-match", "(variant-app x)", "(variant-app (x + 1))"),
         ("variant-read", "variant-envelope x ++ leftover", "variant-envelope (x + 1) ++ leftover"),
         ("variant-packed", "some x", "some (x + 1)"),
@@ -262,7 +275,7 @@ bad-entry-id = refl"""
         ("linked-load", "load 8 (returned-bytes", "load 7 (returned-bytes"),
         ("aligned-write", "p % 8 ≡ 0", "p % 4 ≡ 0"),
         ("aligned-write", "offset : addr ≡ p → x % 8 ≡ x - p", "offset : addr ≡ p → x % 8 ≡ x - p + 1"),
-        ("final-agree", "s - 144 = omega", "s - 143 = omega"),
+        ("final-for-agree", "s - 144 = omega", "s - 143 = omega"),
         ("return-bytes", "take 30 child", "take 29 child"),
         ("first-trap-bytes", "saved-bytes s f l", "saved-bytes s l f"),
         ("second-trap-bytes", "nested-bytes z s f l", "nested-bytes z s l f"),

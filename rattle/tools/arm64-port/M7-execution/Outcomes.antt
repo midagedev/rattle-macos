@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Step seven may be BRK. Only change an instruction at the literal PC.
+abbrev pub seventh : ℕ → Cpu → ℕ → ℕ
+seventh z q x = cond (eqb q.pc (0x10000408C + z)) (variant-word z q.pc x) (program-word z q.pc)
+
+abbrev pub through : ℕ → ℕ → Cpu → ℕ → ℕ → Cpu
+through z k t x n =
+    let q = run-at z k t (take 6 child) in
+    run-at z k (issue k q (seventh z q x)) (take n child)
+
+pub stop-first : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 96 →
+    through z k (entry-at z s f l a b g m) x 0 ≡
+    cpu 1 (s - 16) (s - 16) l a (s - 16 - 80) false (outer s f l m)
+stop-first z s k f l a b x g m space room low top short =
+    let no : leb (k + 96) s ≡ false = grind in
+    let q = run-at z k (entry-at z s f l a b g m) (take 6 child) in
+    let path = ap (λ t. run-at z k t (take 2 child))
+        (first-guard z s k f l a b g m space room low top ∙ ap (at-parent z s f l a m) no) ∙
+        checked-trace z k (at-parent z s f l a m false) [ 0x100004080, 0x100004084 ]
+            (proved-21 z space, (proved-22 z space, refl)) (refl, (omega, refl)) in
+    let pc : q.pc ≡ 0x1000041A0 + z = ap (λ (t : Cpu). t.pc) path ∙ omega in
+    let miss : eqb q.pc (0x10000408C + z) ≡ false = grind only (pc) in
+    ap (λ h. issue k q (cond h (variant-word z q.pc x) (program-word z q.pc))) miss ∙
+    outer-trap z s k f l a b g m space room low top short
+
+pub stop-second : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k + 96 ≤ s → s < k + 208 → x < 42 →
+    let u = s - 16 - 80 - 16 in
+    through z k (entry-at z s f l a b g m) x 8 ≡
+    cpu 1 u u (0x100004094 + z) x (u - 96) false (inner z s f l m)
+stop-second z s k f l a b x g m space slide room low fits short allowed =
+    let entry = reach-literal z s k f l a b g m space room low fits in
+    let hit : eqb (0x10000408C + z) (0x10000408C + z) ≡ true = grind in
+    let word : seventh z (at-literal z s f l a m) x ≡ 0xD2800000 + 32 * x =
+        ap (λ h. cond h (variant-word z (0x10000408C + z) x) (program-word z (0x10000408C + z))) hit ∙
+        variant-fetch z x space slide allowed in
+    let u = s - 16 - 80 in
+    let call = λ (p : ℕ). cpu p u (s - 16) l x u true (outer s f l m) in
+    let next : 0x10000408C + z + 4 ≡ 0x100004090 + z = omega in
+    let jump : target26 (0x100004090 + z) 0x97FFFFE0 ≡ 0x100004010 + z = omega in
+    let ret : 0x100004090 + z + 4 ≡ 0x100004094 + z = omega in
+    ap (λ q. run-at z k (issue k q (seventh z q x)) (take 8 child)) entry ∙
+    ap (λ w. run-at z k (issue k (at-literal z s f l a m) w) (take 8 child)) word ∙
+    ap (λ t. run-at z k t (take 8 child))
+        (mov-arg-step k x (at-literal z s f l a m) omega ∙ ap call next) ∙
+    ap (λ t. run-at z k t (take 7 child))
+        (checked-trace z k (call (0x100004090 + z)) [ 0x100004090 ]
+             (proved-25 z space, refl) (refl, refl) ∙
+         (let step : cpu (target26 (0x100004090 + z) 0x97FFFFE0) u (s - 16)
+             (0x100004090 + z + 4) x u true (outer s f l m) ≡
+             leaf-entry z u (s - 16) (0x100004094 + z) x u true (outer s f l m) =
+             rw (jump, ret) refl in step)) ∙
+    leaf-trap z u k (s - 16) (0x100004094 + z) x u true (outer s f l m) space omega omega omega omega
+
+pub stop-return : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → s < 2 ^ 63 → k + 208 ≤ s → x < 42 →
+    let out = through z k (entry-at z s f l a b g m) x 23 in
+    (contract-result x ≡ some (int u8 (pos out.acc))) ×
+    (out ≡ cpu l s f l x (x + 1) true (final-for z s f l x m))
+stop-return z s k f l a b x g m space slide low fits allowed =
+    let q = run-at z k (entry-at z s f l a b g m) (take 6 child) in
+    let hit : eqb q.pc (0x10000408C + z) ≡ true =
+        ap (λ (t : Cpu). eqb t.pc (0x10000408C + z))
+            (literal-entry z s k f l a b g m space low fits) ∙ grind in
+    subst⁻¹ (λ (h : Bool).
+        let w = cond h (variant-word z q.pc x) (program-word z q.pc) in
+        let out = run-at z k (issue k q w) (take 23 child) in
+        (contract-result x ≡ some (int u8 (pos out.acc))) ×
+        (out ≡ cpu l s f l x (x + 1) true (final-for z s f l x m))) hit
+        (contract-range z s k f l a b x g m space slide low fits allowed)
+
+pub split-guard : (p : Bool) → (P : Bool → Type 0) →
+    (p ≡ true → P true) → (p ≡ false → P false) → P p
+split-guard true P ontrue onfalse = ontrue refl
+split-guard false P ontrue onfalse = onfalse refl
+
+abbrev pub Observed : Cpu → Cpu → Store → Type 0
+Observed out state bytes =
+    (out ≡ state) × Mirrors out.mem bytes ×
+    ((p : ℕ) → p % 8 ≡ 0 → load 8 bytes p ≡ out.mem p % 2 ^ 64)
+
+pub observe : (out state : Cpu) → (bytes : Store) →
+    out ≡ state → Mirrors state.mem bytes → Observed out state bytes
+observe out state bytes h agree =
+    let mirror : Mirrors out.mem bytes = subst⁻¹ (λ (t : Cpu). Mirrors t.mem bytes) h agree in
+    (h, mirror, λ p aligned. aligned-load out.mem bytes p aligned mirror)
+
+abbrev pub Outcome : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Cpu → Bool → Bool → Type 0
+Outcome z s k f l a x t true _ =
+    Observed (through z k t x 0)
+        (cpu 1 (s - 16) (s - 16) l a (s - 16 - 80) false (outer s f l t.mem))
+        (saved-bytes s f l (view-bytes t.mem))
+Outcome z s k f l a x t false true =
+    let u = s - 16 - 80 - 16 in
+    Observed (through z k t x 8)
+        (cpu 1 u u (0x100004094 + z) x (u - 96) false (inner z s f l t.mem))
+        (nested-bytes z s f l t.mem)
+Outcome z s k f l a x t false false =
+    let out = through z k t x 23 in
+    (contract-result x ≡ some (int u8 (pos out.acc))) ×
+    Observed out (cpu l s f l x (x + 1) true (final-for z s f l x t.mem))
+        (returned-for z s f l x t.mem)
+
+pub range-outcome : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → s % 16 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k ≤ s → x < 42 →
+    Outcome z s k f l a x (entry-at z s f l a b g m) (ltb (s - k) 96) (ltb (s - k) 208)
+range-outcome z s k f l a b x g m space slide aligned room low top allowed =
+    let t = entry-at z s f l a b g m in
+    let kind = Outcome z s k f l a x t in
+    split-guard (ltb (s - k) 96) (λ h. kind h (ltb (s - k) 208))
+        (λ short. observe _ _ _ (stop-first z s k f l a b x g m space room low top (grind only (short, top)))
+            (saved-agree m (view-bytes m) s f l aligned (λ p. refl)))
+        (λ fits.
+            let first : k + 96 ≤ s = grind only (fits, top) in
+            split-guard (ltb (s - k) 208) (kind false)
+                (λ short. observe _ _ _ (stop-second z s k f l a b x g m space slide room low first
+                    (grind only (short, top)) allowed) (nested-agree z s f l m aligned))
+                (λ enough.
+                    let end = stop-return z s k f l a b x g m space slide low (grind only (enough, top)) allowed in
+                    (end.0, observe _ _ _ end.1 (final-for-agree z s f l x m aligned room))))
+
+-- Classify by available bytes, without assuming either guard's verdict.
+pub indirect-outcome : (z s gap f l a b x : ℕ) → (g : Bool) → (raw : Store) →
+    pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 → s % 16 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    gap ≤ s → x < 42 →
+    let t = indirect (fixed-image raw z) 0x100028010 z s f l a b g in
+    (contract-result x ≡ evaluate (argument (variant-body x)) (increment callee)) ×
+    Outcome z s (s - gap) f l a x t (ltb gap 96) (ltb gap 208)
+indirect-outcome z s gap f l a b x g raw space slide aligned room low bound allowed =
+    let bytes = fixed-image raw z in
+    let m = initial-words bytes in
+    let valid : ltb x 42 ≡ true = grind only (allowed) in
+    let same : s - (s - gap) ≡ gap = omega in
+    (contract-eval x omega ∙ rw (valid) refl,
+     subst⁻¹ (λ (pc : ℕ). Outcome z s (s - gap) f l a x (cpu pc s f l a b g m)
+         (ltb gap 96) (ltb gap 208)) (final-pointers raw z space).1
+         (subst⁻¹ (λ (d : ℕ). Outcome z s (s - gap) f l a x (entry-at z s f l a b g m)
+             (ltb d 96) (ltb d 208)) (sym same)
+             (range-outcome z s (s - gap) f l a b x g m omega omega aligned room low omega allowed)))

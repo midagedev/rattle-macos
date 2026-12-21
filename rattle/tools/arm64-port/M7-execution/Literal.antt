@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Reach the literal site using the unchanged linked caller prefix.
-pub literal-entry : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
-    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
+pub reach-literal : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s →
     run-at z k (entry-at z s f l a b g m) (take 6 child) ≡ at-literal z s f l a m
-literal-entry z s k f l a b g m space low fits =
+reach-literal z s k f l a b g m space room low fits =
     let yes : leb (k + 96) s ≡ true = grind in
     let pc : 0x100004080 + z + 4 + 4 + 4 ≡ 0x10000408C + z = omega in
     ap (λ t. run-at z k t (take 2 child))
@@ -11,6 +11,12 @@ literal-entry z s k f l a b g m space low fits =
     checked-trace z k (at-parent z s f l a m true) [ 0x100004080, 0x100004088 ]
         (proved-21 z space, (proved-23 z space, refl)) (refl, (omega, refl)) ∙
     ap (λ p. cpu p (s - 16 - 80) (s - 16) l a (s - 16 - 80) true (outer s f l m)) pc
+
+pub literal-entry : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
+    run-at z k (entry-at z s f l a b g m) (take 6 child) ≡ at-literal z s f l a m
+literal-entry z s k f l a b g m space low fits =
+    reach-literal z s k f l a b g m space omega low omega
 
 -- Only step seven is supplied as a parameter. Preserve file-backed fetches
 -- for the six preceding steps and all 23 following steps.
