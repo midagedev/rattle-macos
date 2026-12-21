@@ -1,0 +1,124 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check event proofs and optionally bind them to Quick Mach-O code."""
+import json
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "M7-writes"))
+from measure import section
+
+
+def extract(obj):
+    code = section(obj.read_bytes())
+    symbols = subprocess.check_output(["nm", "-n", obj], text=True)
+    entries = [(int(a, 16), name) for a, name in re.findall(
+        r"^([0-9a-fA-F]+) [tT] (.+)$", symbols, re.M)]
+    info = subprocess.check_output(["otool", "-rv", obj], text=True)
+    header = "Relocation information (__TEXT,__text) "
+    text = info.split(header, 1)[1].split("Relocation information", 1)[0]
+    reloc = [int(a, 16) for a in re.findall(r"^([0-9a-fA-F]{8})\s+", text, re.M)]
+    if len(reloc) != int(text.split()[0]):
+        raise ValueError("unrecognized text relocation")
+
+    def body(symbol, offset, size, call=None):
+        candidates = []
+        for start, name in entries:
+            if name != symbol:
+                continue
+            end = min((a for a, _ in entries if a > start), default=len(code))
+            pc = start + offset
+            if pc % 4 or pc + 4 * size > end:
+                continue
+            words = list(struct.unpack_from(f"<{size}I", code, pc))
+            if call:
+                # Duplicate monomorphization names. Select by forward BL target.
+                i, target = call
+                if pc + 4 * (i + words[i] % (1 << 26)) != target:
+                    continue
+            if any(pc - 8 < a < pc + 4 * size for a in reloc):
+                raise ValueError("relocation overlaps " + name)
+            candidates.append((pc, words))
+        if len(candidates) != 1:
+            raise ValueError("review layout of " + symbol)
+        return candidates[0]
+
+    st, publish = body("atomic::publish", 0, 3)
+    ld, observe = body("atomic::observe", 0, 7)
+    w, writer = body("atomic::main::closure-3::FnOnce::call_once", 24, 5, (4, st))
+    r, reader = body("std::thread::join_task", 120, 14, (1, ld))
+    _, add = body("atomic::add", 0, 3)
+    _, attempt = body("atomic::attempt", 0, 7)
+    return f"""
+pub emitted : Layout quick {writer[4]} {reader[1]} {writer} {publish} {reader} {observe}
+emitted = (refl, refl, refl, refl)
+
+pub writer_call : Calls {w+16} {writer[4]} {st}
+writer_call = (refl, omega, refl)
+
+pub reader_call : Calls {r+4} {reader[1]} {ld}
+reader_call = (refl, omega, refl)
+
+pub preludes : Prelude {add} {attempt}
+preludes = (refl, refl)
+""".replace("[", "[ ").replace("]", " ]")
+
+
+def main():
+    if len(sys.argv) > 2:
+        raise SystemExit("usage: check.py [quick.o]")
+    os.nice(10)
+    project = json.loads((HERE / "antt-project.json").read_text())
+    project["mounts"] = {k: str((HERE / v).resolve()) for k, v in project["mounts"].items()}
+    source = (HERE / "src/Lib.antt").read_text()
+    if len(sys.argv) == 2:
+        source += extract(Path(sys.argv[1]))
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "antt-project.json").write_text(json.dumps(project))
+        (root / "src").mkdir()
+
+        def check(text, failure=None):
+            (root / "src/Lib.antt").write_text(text)
+            run = subprocess.run([os.environ["ANTT"], "check", "-j", "1", "--no-cache", "src"],
+                                 cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if failure is None:
+                if run.returncode or "0 rejected, 0 with holes" not in run.stdout:
+                    raise RuntimeError(run.stdout)
+                print(run.stdout.splitlines()[0], flush=True)
+            elif run.returncode != 1 or f"in `{failure}`" not in run.stdout:
+                raise RuntimeError(f"expected rejection in {failure}: {run.stdout[:1000]}")
+            else:
+                print("Rejected mutation in", failure, flush=True)
+
+        check(source)
+        mutations = [
+            ("imm quick.payload_literal ≡ 42", "imm quick.payload_literal ≡ 41", "decode"),
+            ("base quick.get_data ≡ 8", "base quick.get_data ≡ 0", "decode"),
+            ("0x54000081 % 32 ≡ 1", "0x54000081 % 32 ≡ 0", "branches"),
+            ("reads g quick 5 ≡ 42", "reads g quick 5 ≡ 43", "delivery"),
+            ("cond (writes word arg old) 2 1", "cond (writes word arg old) 2 2", "cas_read_only"),
+            ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
+        ]
+        if len(sys.argv) == 2:
+            pc = re.search(r"writer_call : Calls (\d+)", source)[1]
+            mutations.extend([
+                (f"writer_call : Calls {pc}", f"writer_call : Calls {int(pc)+4}", "writer_call"),
+                (str(0x54000081), str(0x54000080), "emitted"),
+                (str(0xC8DFFD06), str(0xF9400106), "emitted"),
+                (str(0xD2800223), str(0xD2800203), "preludes"),
+            ])
+        for old, new, failure in mutations:
+            if source.count(old) != 1:
+                raise RuntimeError(old)
+            check(source.replace(old, new), failure)
+
+
+if __name__ == "__main__":
+    main()

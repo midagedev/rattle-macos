@@ -1,0 +1,14 @@
+{
+  "name": "ArmEvents",
+  "mounts": {
+    "ArmOB": "../M7-arm-ob",
+    "RmwSync": "../M7-rmw-sync",
+    "A64Atomic": "../M7-atomic",
+    "FetchAdd": "../M7-fetch-add",
+    "DarwinMemory": "../M7-memory",
+    "DarwinFrame": "../M7-frame-preservation",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

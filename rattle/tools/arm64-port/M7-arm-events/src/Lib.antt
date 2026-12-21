@@ -1,0 +1,183 @@
+-- SPDX-License-Identifier: Apache-2.0
+from ArmOB use Graph, External, Payload, Rf, stlr_ldar, visible, A, L, Pair, W
+from A64Atomic use publish, observe, bits
+from FetchAdd use atomic
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, cond
+from std.Path use ◌≡◌, refl
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+
+-- Two MOVZ immediates and four ordered memory words from the object.
+pub record Code : Type 0 where
+    pub payload_literal : ℕ
+    pub put_data : ℕ
+    pub flag_literal : ℕ
+    pub put_flag : ℕ
+    pub get_flag : ℕ
+    pub get_data : ℕ
+
+abbrev pub quick : Code
+quick = record {
+    payload_literal = 0xD2800546; put_data = 0xC89FFC06;
+    flag_literal = 0xD2800021; put_flag = 0xC89FFC06;
+    get_flag = 0xC8DFFC06; get_data = 0xC8DFFD06
+}
+
+abbrev pub imm : ℕ → ℕ
+imm word = word / 32 % 65536
+
+abbrev pub base : ℕ → ℕ
+base word = word / 32 % 32
+
+abbrev pub width : ℕ → ℕ
+width word = 2 ^ (word / 1073741824)
+
+abbrev pub stores : ℕ → Bool
+stores word = eqb (word / 1024) 0x3227FF
+
+pub decode :
+    (quick.payload_literal / 2097152 ≡ 0x694) × (quick.payload_literal % 32 ≡ 6)
+    × (quick.flag_literal / 2097152 ≡ 0x694) × (quick.flag_literal % 32 ≡ 1)
+    × (imm quick.payload_literal ≡ 42) × (imm quick.flag_literal ≡ 1)
+    × (quick.put_data ≡ publish) × (quick.put_flag ≡ publish)
+    × (quick.get_flag ≡ observe) × (quick.get_data / 1024 ≡ 0x3237FF)
+    × (base quick.get_data ≡ 8) × (quick.get_data % 32 ≡ 6)
+    × (width quick.put_data ≡ 8) × (width quick.put_flag ≡ 8)
+    × (width quick.get_flag ≡ 8) × (width quick.get_data ≡ 8)
+decode = (refl, refl, refl, refl, refl, refl, refl, refl,
+          refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Positive BL displacement in both measured calls.
+abbrev pub Calls : ℕ → ℕ → ℕ → Type 0
+Calls pc word target = (word / 67108864 ≡ 37) × (word % 67108864 < 33554432)
+    × (pc + 4 * (word % 67108864) ≡ target)
+
+-- Handled instruction subsets: producer after the prologue, publish,
+-- poll, observe. The nonzero B.NE skips NOP/ISB/B. The zero path loops.
+abbrev pub Layout : Code → ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+Layout c call_st call_ld writer st reader ld =
+    (writer ≡ [ c.payload_literal, c.put_data, 0xAA0103E0, c.flag_literal, call_st ])
+    × (st ≡ [ 0xAA0103E6, c.put_flag, 0xD65F03C0 ])
+    × (reader ≡ [ 0xAA1403E0, call_ld, 0xAA0603E3, 0xEA03007F, 0x54000081,
+                  0xD503201F, 0xD5033FDF, 0x17FFFFF9, 0xF94003E8,
+                  0xCA0600C6, 0xEA0600DF, 0xD3407CC6, c.get_data, 0xAA0603F4 ])
+    × (ld ≡ [ 0xCA0600C6, 0xEA0600DF, 0xD3407CC6, c.get_flag,
+              0xAA0603E0, 0xAA0003E6, 0xD65F03C0 ])
+
+-- The only shared events in the terminating iteration are the flag
+-- and payload accesses. X0 carries each store address. Polling restores
+-- X0 from X20. The payload address is reloaded into X8 from [SP].
+abbrev pub op : Code → ℕ → ℕ
+op c e = cond (eqb e 2) c.put_data
+    (cond (eqb e 3) c.put_flag (cond (eqb e 4) c.get_flag c.get_data))
+
+abbrev pub address : Code → ℕ → ℕ → ℕ → ℕ
+address c payload flag e =
+    let rn = base (op c e) in
+    cond (eqb e 0) payload (cond (eqb e 1) flag
+        (cond (eqb e 2) (cond (eqb rn 0) payload 0)
+        (cond (eqb e 5) (cond (eqb rn 8) payload 0) (cond (eqb rn 0) flag 0))))
+
+-- Initial payload and flag are events 0 and 1. The publisher issues
+-- events 2 and 3. The poller's final two reads are 4 and 5.
+abbrev pub events : Code → ℕ → ℕ → ℕ → ℕ → Graph
+events c payload flag wf wp = record {
+    size = 6; thread = λ e. e / 2; slot = λ e. e;
+    location = address c payload flag;
+    writing = λ e. cond (leb e 1) true (stores (op c e));
+    opcode = λ e. cond (leb e 1) 0 (op c e);
+    source = λ e. cond (eqb e 4) wf wp;
+    version = λ e. e / 2
+}
+
+abbrev pub value : Code → ℕ → ℕ
+value c w = cond (eqb w 2) (imm c.payload_literal)
+    (cond (eqb w 3) (imm c.flag_literal) 0)
+
+abbrev pub reads : Graph → Code → ℕ → ℕ
+reads g c r = value c (g.source r)
+
+-- The read sources are arbitrary event indices. Require only that a read
+-- selects a write at its own address. The data and flag do not alias.
+pub positive_poll : (payload flag wf wp : ℕ) →
+    let g = events quick payload flag wf wp in
+    ¬ (payload ≡ flag) → Rf g wf 4 → ¬ (reads g quick 4 ≡ 0) → wf ≡ 3
+positive_poll payload flag wf wp apart ((active, writer), read, source, loc) nonzero = grind
+
+pub delivery : (payload flag wf wp : ℕ) →
+    let g = events quick payload flag wf wp in
+    ¬ (payload ≡ flag) → Rf g wf 4 → Rf g wp 5 →
+    External g → ¬ (reads g quick 4 ≡ 0) →
+    (g.source 4 ≡ 3) × (g.source 5 ≡ 2) × (reads g quick 5 ≡ 42)
+delivery payload flag wf wp apart flag_read data_read ok nonzero =
+    let g = events quick payload flag wf wp in
+    let source = positive_poll payload flag wf wp apart flag_read nonzero in
+    let edge = stlr_ldar g 2 3 4 5 (omega, omega, refl, omega)
+        ((omega, refl), (omega, refl), source, refl) (λ h. omega)
+        refl refl (omega, omega, refl, omega) in
+    let sites : Payload g 2 5 = ((omega, refl), data_read, refl, λ h. omega) in
+    let later = visible g 2 3 [] 4 5 ok edge sites in
+    let result : wp ≡ 2 = grind (later, data_read.0.0, data_read.0.1, data_read.3) in
+    (source, result, rw result refl)
+
+-- B.NE at poll+16 lands on the stack reload at poll+32. The unconditional
+-- backward branch at poll+28 executes when the observed flag is zero.
+pub branches :
+    (0x54000081 / 16777216 ≡ 0x54) × (0x54000081 % 32 ≡ 1)
+    × (16 + 4 * (0x54000081 / 32 % 524288) ≡ 32)
+    × (0x17FFFFF9 / 67108864 ≡ 5)
+    × (28 + 4 * (0x17FFFFF9 % 67108864) ≡ 4 * 67108864)
+branches = (refl, refl, refl, refl, refl)
+
+-- LDADDAL always updates. CASALB compares W16's low byte against the
+-- selected memory byte. The prelude sets X16 from the masked X1.
+abbrev pub writes : ℕ → ℕ → ℕ → Bool
+writes word arg old =
+    cond (eqb word atomic) true (eqb (arg % 256) (old % 256))
+
+abbrev pub rmw : ℕ → ℕ → ℕ → ℕ → Graph
+rmw word pointer arg old = record {
+    size = cond (writes word arg old) 2 1;
+    thread = λ e. 0; slot = λ e. 0;
+    location = λ e. cond (eqb (base word) 0) pointer 0;
+    writing = λ e. eqb e 1;
+    opcode = λ e. word;
+    source = λ e. 0; version = λ e. e
+}
+
+pub rmw_fields :
+    (width atomic ≡ 4) × (base atomic ≡ 0)
+    × (atomic / 65536 % 32 ≡ 6) × (atomic % 32 ≡ 16)
+    × (width bits ≡ 1) × (base bits ≡ 0)
+    × (bits / 65536 % 32 ≡ 16) × (bits % 32 ≡ 3)
+rmw_fields = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub add_pair : (pointer old : ℕ) →
+    let g = rmw atomic pointer 1 old in
+    (g.location 0 ≡ pointer) × Pair g 0 1 × A g 0 × L g 1
+add_pair pointer old =
+    (refl, ((omega, refl), (omega, refl), refl, refl, refl, refl, inl refl),
+     ((omega, refl), inr (inl refl)), ((omega, refl), inr (inl refl)))
+
+pub cas_pair : (pointer arg old : ℕ) → arg % 256 ≡ old % 256 →
+    let g = rmw bits pointer arg old in
+    (g.location 1 ≡ pointer) × Pair g 0 1 × A g 0 × L g 1
+cas_pair pointer arg old same =
+    let hit : eqb (arg % 256) (old % 256) ≡ true = grind in
+    (refl, ((grind (hit), refl), (grind (hit), refl), refl, refl, refl, refl, inr refl),
+     ((grind (hit), refl), inr (inr refl)), ((grind (hit), refl), inr (inr refl)))
+
+pub cas_read_only : (pointer arg old : ℕ) → ¬ (arg % 256 ≡ old % 256) →
+    let g = rmw bits pointer arg old in
+    A g 0 × ((e : ℕ) → W g e → ⊥)
+cas_read_only pointer arg old miss =
+    let bad : eqb (arg % 256) (old % 256) ≡ false = grind in
+    (((grind (bad), refl), inr (inr refl)), λ e (active, write). grind (bad))
+
+abbrev pub Prelude : List ℕ → List ℕ → Type 0
+Prelude add attempt =
+    (add ≡ [ 0xD2800026, atomic, 0x2A1003E6 ])
+    × (attempt ≡ [ 0xAA0103E1, 0xD3401C21, 0xAA0103E6, 0x9E670077,
+                   0xD2800223, 0xAA0603F0, bits ])
