@@ -1,0 +1,125 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, Valid, before, after, roundtrip, store, load, store_valid
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub immediate : ℕ
+immediate = 0xD2800026
+
+abbrev pub atomic : ℕ
+atomic = 0xB8E60010
+
+-- MOVZ X6,#1 then LDADDAL W6,W16,[X0]. Bits 23 and 22 select acquire and release.
+pub fields :
+    (immediate / 2097152 ≡ 1684) × (immediate % 32 ≡ 6)
+    × (atomic / 16777216 ≡ 184) × (atomic / 4194304 % 4 ≡ 3)
+    × (atomic / 2097152 % 2 ≡ 1) × (atomic / 65536 % 32 ≡ 6)
+    × (atomic / 32 % 2048 ≡ 0) × (atomic % 32 ≡ 16)
+fields = (refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub amount : ℕ
+amount = immediate / 32 % 65536
+
+abbrev pub limit : ℕ
+limit = 256 ^ 4
+
+pub bounded : (m : Bytes) (a : ℕ) → Valid m → load 4 m a < limit
+unfolding load
+bounded m a good = omega (good a, good (a + 1), good (a + 2), good (a + 3))
+
+pub record Transition : Type 0 where
+    pub mem : Bytes
+    pub old : ℕ
+
+abbrev pub step : Bytes → ℕ → Transition
+step m a =
+    let observed = load 4 m a in
+    let replacement = (observed + amount) % limit in
+    record { mem = store 4 m a replacement; old = observed % limit }
+
+pub effect : (m : Bytes) (a : ℕ) → Valid m →
+    let out = step m a in
+    (out.old ≡ load 4 m a) × (load 4 out.mem a ≡ (load 4 m a + 1) % limit)
+    × Valid out.mem
+    × ((i : ℕ) → i < a → out.mem i ≡ m i)
+    × ((i : ℕ) → a + 4 ≤ i → out.mem i ≡ m i)
+effect m a good =
+    let next = (load 4 m a + 1) % limit in
+    (omega (bounded m a good), roundtrip 4 m a next omega, store_valid 4 m a next good,
+     before 4 m a next, after 4 m a next)
+
+unfoldable pub many : ℕ → Bytes → ℕ → Bytes
+many zero m a = m
+many (suc n) m a = (step (many n m a) a).mem
+
+pub serial : (n : ℕ) (m : Bytes) (a : ℕ) → Valid m →
+    let final = many n m a in
+    Valid final × (load 4 final a ≡ (load 4 m a + n) % limit)
+    × ((i : ℕ) → i < a → final i ≡ m i)
+    × ((i : ℕ) → a + 4 ≤ i → final i ≡ m i)
+unfolding many
+serial zero m a good = (good, omega (bounded m a good), λ i h. refl, λ i h. refl)
+serial (suc n) m a good =
+    let prev = serial n m a good in
+    let one = effect (many n m a) a prev.0 in
+    (one.2, omega (prev.1, one.1), λ i h. rw (one.3 i h) (prev.2 i h),
+     λ i h. rw (one.4 i h) (prev.3 i h))
+
+-- The old value delivered by the next fetch_add at any position in the order.
+abbrev pub ticket : ℕ → Bytes → ℕ → ℕ
+ticket n m a = (step (many n m a) a).old
+
+pub observed : (n : ℕ) (m : Bytes) (a : ℕ) → Valid m →
+    ticket n m a ≡ (load 4 m a + n) % limit
+observed n m a good =
+    let prev = serial n m a good in
+    let next = effect (many n m a) a prev.0 in
+    omega (next.0, prev.1)
+
+pub distinct : (m : Bytes) (a i j : ℕ) → Valid m → i < j → j < i + limit →
+    ticket i m a ≡ ticket j m a → ⊥
+distinct m a i j good earlier near same =
+    omega (observed i m a good, observed j m a good, earlier, near, same)
+
+pub fixture : (m : Bytes) (a : ℕ) → Valid m → load 4 m a ≡ 4294967295 →
+    (ticket 0 m a ≡ 4294967295) × (ticket 1 m a ≡ 0) × (load 4 (many 20001 m a) a ≡ 20000)
+fixture m a good maximum =
+    let end = serial 20001 m a good in
+    (omega (observed 0 m a good, maximum), omega (observed 1 m a good, maximum), omega (end.1, maximum))
+
+-- A wrap can repeat an old value exactly one full cycle later.
+pub repeats : (m : Bytes) (a i : ℕ) → Valid m →
+    ticket i m a ≡ ticket (i + limit) m a
+repeats m a i good = omega (observed i m a good, observed (i + limit) m a good)
+
+-- Whole straight-line instruction sequence. The observed word is zero-extended
+-- by MOV W6,W16 and later extracted by UBFX X0,X0,#0,#32.
+abbrev pub body : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+body setup rmw scratch result keep narrow mirror ret =
+    (setup ≡ immediate) × (rmw ≡ atomic) × (scratch ≡ 0x2A1003E6)
+    × (result ≡ 0xAA0603E0) × (keep ≡ 0xAA0003E0) × (narrow ≡ 0xD3407C00)
+    × (mirror ≡ 0xAA0003E6) × (ret ≡ 0xD65F03C0)
+
+-- Operand projection for exactly this body. The update width comes from
+-- size and the source operand from MOVZ. MOV W6,W16 zero-extends the old word.
+unfoldable pub fetched : ℕ → ℕ → Bytes → ℕ → Transition
+fetched setup rmw m a =
+    let width = 2 ^ (rmw / 1073741824) in
+    let old = load width m a in
+    let delta = setup / 32 % 65536 in
+    record { mem = store width m a ((old + delta) % (256 ^ width)); old = old % limit }
+
+pub bridge : (setup rmw scratch result keep narrow mirror ret : ℕ) (m : Bytes) (a : ℕ) →
+    body setup rmw scratch result keep narrow mirror ret →
+    fetched setup rmw m a ≡ step m a
+unfolding fetched
+bridge setup rmw scratch result keep narrow mirror ret m a h = rw (h.0, h.1) refl
+
+pub issued : (setup rmw scratch result keep narrow mirror ret n : ℕ) (m : Bytes) (a : ℕ) →
+    body setup rmw scratch result keep narrow mirror ret → Valid m →
+    let out = fetched setup rmw (many n m a) a in
+    (out.old ≡ (load 4 m a + n) % limit) × (load 4 out.mem a ≡ (load 4 m a + suc n) % limit)
+unfolding many
+issued setup rmw scratch result keep narrow mirror ret n m a code good =
+    let same = bridge setup rmw scratch result keep narrow mirror ret (many n m a) a code in
+    rw same (observed n m a good, (serial (suc n) m a good).1)
