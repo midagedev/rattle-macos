@@ -186,5 +186,5 @@ The child theorem covers each input whose low byte is below 42.
 
 These are two entry scenarios. The call inside the caller still uses BL.
 The proof assumes private, accessible stack storage separate from the image.
-It models the two data fixups and assumes the remaining loader work is
-correct. Negative checks swap the two slot addresses independently.
+It models all 382 rebases in order and assumes the remaining loader work
+is correct. Negative checks swap the two slot addresses independently.

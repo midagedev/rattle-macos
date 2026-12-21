@@ -11,32 +11,32 @@ indirect bytes slot z s f l a b g =
 pub indirect-caller : (z s k f l a b p : ℕ) → (g : Bool) → (raw : Store) →
     pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 → s % 16 ≡ 0 → s < 2 ^ 63 →
     k + 208 ≤ s → p % 8 ≡ 0 →
-    let bytes = fixed-entries raw z in
+    let bytes = fixed-image raw z in
     let out = run-rx z k (indirect bytes 0x100028010 z s f l a b g) (take 30 child) in
     (evaluate (argument caller) (increment callee) ≡ some (int u8 (pos out.acc)))
     × (load 8 (returned-bytes z s f l (initial-words bytes)) p ≡ out.mem p % 2 ^ 64)
 indirect-caller z s k f l a b p g raw space slide aligned low fits at =
-    let bytes = fixed-entries raw z in
+    let bytes = fixed-image raw z in
     subst⁻¹ (λ (pc : ℕ).
         let out = run-rx z k (cpu pc s f l a b g (initial-words bytes)) (take 30 child) in
         (evaluate (argument caller) (increment callee) ≡ some (int u8 (pos out.acc)))
         × (load 8 (returned-bytes z s f l (initial-words bytes)) p ≡ out.mem p % 2 ^ 64))
-        (caller-pointer raw z space slide)
+        (final-pointers raw z space).1
         (rx-linked-load z s k f l a b p g (initial-words bytes) omega omega aligned low fits at)
 
 pub indirect-child : (z s k f l x b : ℕ) → (g : Bool) → (raw : Store) →
     pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 → s % 16 ≡ 0 → s < 2 ^ 63 →
     k + 112 ≤ s → x % 256 < 42 →
-    let bytes = fixed-entries raw z in
+    let bytes = fixed-image raw z in
     let out = run-rx z k (indirect bytes 0x100028000 z s f l x b g) (take 16 child) in
     evaluate (some (x % 256)) (increment (body-of (drop 1 (eighth-unit envelope)))) ≡
         some (int u8 (pos out.acc))
 indirect-child z s k f l x b g raw space slide aligned low room safe =
-    let m = initial-words (fixed-entries raw z) in
+    let m = initial-words (fixed-image raw z) in
     subst⁻¹ (λ (pc : ℕ).
         let out = run-rx z k (cpu pc s f l x b g m) (take 16 child) in
         evaluate (some (x % 256)) (increment callee) ≡ some (int u8 (pos out.acc)))
-        (child-pointer raw z space slide)
+        (final-pointers raw z space).0
         (subst⁻¹ (λ (t : Cpu). evaluate (some (x % 256)) (increment callee) ≡ some (int u8 (pos t.acc)))
             (rx-only z k (leaf-entry z s f l x b g m) (take 16 child) omega)
             (leaf-mir z s k f l x b g m omega low room omega))

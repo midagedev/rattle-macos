@@ -20,7 +20,7 @@ sys.path.insert(0, str(layout_dir))
 from macho_facts import trace_words
 from checked_layout import execution_layout
 sys.path.insert(0, str(here.parent/"M7-fixups"))
-from fixup_facts import fixup_source
+from fixup_facts import stream_source
 
 if len(sys.argv) != 2:
     raise SystemExit("usage: check.py M7_PATH_DIRECTORY")
@@ -66,7 +66,7 @@ config["mounts"]["DarwinMemory"] = "../M7-memory"
 config["mounts"]["DarwinFrame"] = "../M7-frame-preservation"
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
 imports = """pub mod Entries
-from MirStep.Entries use pointer-end, fixed-entries, child-pointer, caller-pointer
+from MirStep.Entries use pointer-end, fixed-image, final-pointers
 pub mod Loaded
 from MirStep.Loaded use program-word, read-rx, opcode, text-end, """ + ", ".join(f"proved-{i}" for i in range(len(expected))) + """
 pub mod Flags
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"antt-project.json").write_text(json.dumps(config))
     src = root/"src"
     src.mkdir()
-    (src/"Entries.antt").write_text(fixup_source(exe.read_bytes()))
+    (src/"Entries.antt").write_text(stream_source(exe.read_bytes()))
     (src/"Loaded.antt").write_text(layout_src)
     shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
     shutil.copyfile(here.parent/"M7-flags/src/Lib.antt", src/"Flags.antt")
