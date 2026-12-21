@@ -8,7 +8,8 @@ import sys
 LAYOUT = Path(__file__).resolve().parent.parent / "M7-layout"
 
 
-def linked(exe, cases):
+def linked(exe, cases, obj):
+    from callers import caller_words, generate
     sys.path.insert(0, str(LAYOUT))
     from macho_facts import facts
     subprocess.run(["codesign", "-v", exe], check=True)
@@ -35,6 +36,8 @@ def linked(exe, cases):
         expected[trap] = prefix[-1]
     if len(expected) != 53:
         raise ValueError("overlapping adapter instructions")
+    data = exe.read_bytes()
+    calls, census = caller_words(obj, data, names, delta, expected)
     indices = {pc: i for i, pc in enumerate(sorted(expected))}
 
     def rx(index, fields, permission):
@@ -58,11 +61,16 @@ rx-{i} z fits aligned =
                         "from Prim.Native.Nat use ◌%◌", "from native.Bool use ltb",
                         "from std.Bool use true, false",
                         (LAYOUT/"Lib.antt").read_text(), (LAYOUT/"Segment.antt").read_text(),
-                        facts(exe.read_bytes(), expected, None, emit_rx=rx)))
+                        facts(data, expected, None, emit_rx=rx)))
     imports = "pub mod Loaded\nfrom A64Absorb.Loaded use text-end, fetch, read-image, "
     imports += ", ".join(f"rx-{i}, fetch-{i}" for i in indices.values()) + "\n"
-    extra = ""
-    mutations = {}
+    imports += "from A64Steps use target26\n"
+    imports += "from Prim.Native.Nat use ◌/◌, bit_and as mask\n"
+    extra = census
+    mutations = {
+        "hidden-bl": "pub hidden-bl : call-destination 4096 0x94000001 ≡ 0\nhidden-bl = refl\n",
+        "hidden-blr": "pub hidden-blr : call-destination 4096 0xd63f0200 ≡ 0\nhidden-blr = refl\n",
+    }
     for start, rule, width, words, prefix in sites:
         entry, handler = prefix[:2]
         pcs = [start + i*4 for i in range(13)] + [trap]
@@ -73,7 +81,8 @@ rx-{i} z fits aligned =
         order = pcs[:7] + [trap] + pcs[7:-1]
         actual = f"u{width} {width} bit_{rule} bit_{inner} {start} {trap} "
         actual += " ".join(f"(read-image z ({pc} + z))" for pc in order)
-        reads = ", ".join(f"fetch-{indices[pc]} z fits" for pc in order)
+        inputs = " ".join(f"(read-image z ({pc} + z))" for pc in order)
+        reads = " ".join(f"(fetch-{indices[pc]} z fits)" for pc in order)
         label = f"loaded-{rule}{width}"
         claims = "\n    × ".join(f"(fetch z {pc} ≡ some {expected[pc]})" for pc in pcs)
         proofs = ",\n     ".join(f"rx-{indices[pc]} z fits aligned" for pc in pcs)
@@ -88,7 +97,7 @@ rx-{i} z fits aligned =
 pub {label} : {statement}
 {label} z fits aligned =
     (omega, omega, {proofs},
-     rw ({reads}) (guarded {args} (refl, refl, refl, refl, refl, refl, refl, refl, refl) cpu-{rule}{width}),
+     substitute {args} {inputs} {reads} (guarded {args} (refl, refl, refl, refl, refl, refl, refl, refl, refl) cpu-{rule}{width}),
      λ sp limit even low high bound. (omega, omega, omega, even, low, high, bound))
 """
         for what, before, after in (
@@ -103,4 +112,5 @@ pub {label} : {statement}
             if altered == statement:
                 raise ValueError(name)
             mutations[name] = f"pub {name} : {altered}\n{name} = {label}\n"
+        extra += "".join(generate(calls, indices, start, trap, rule, width, actual, label, mutations))
     return imports, loaded, extra, mutations

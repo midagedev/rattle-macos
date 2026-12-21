@@ -2,8 +2,8 @@
 pub mod Adapter
 pub mod Entry
 from A64Absorb.Entry use Prefix, Paths, paths, SafeStart, entered
-from A64Absorb.Adapter use control
-from A64Steps use resume
+from A64Absorb.Adapter use control, put
+from A64Steps use resume, execute, at
 from std.Option use some
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
 from A64Absorb.Adapter use Codes, Correct, correct, saved, move, Regs, Ready, restore
@@ -345,3 +345,52 @@ guarded ty width outer inner entry handler push fp sub compare branch error inst
         let values = cpu.2 c g rest after m pc (regs 29) (regs 30) ready frame link in
         (tail.1, tail.3, tail.4, tail.5 ∙ omega (ok.4), tail.6,
          values.0, values.1))
+
+-- BL writes a separate LR in the projected state. Install it in X30
+-- before executing the callee, including the pre-indexed pair store.
+abbrev pub RoundTrip : IntTy → ℕ → BinaryOp → BinaryOp →
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+RoundTrip ty width outer inner entry handler first transfer ret-word z pc bl =
+    (regs : Regs) →
+    let caller = control regs (pc + z) in
+    let link = pc + z + 4 in
+    (execute caller bl ≡ some (at caller (entry + z) link))
+    × ((c : Context) (g : Generics) (rest : List Ty) (m : Bytes) (sp : ℕ) →
+       SafeStart entry handler z sp (regs 27) → regs 29 < 2 ^ 64 → regs 27 + 64 ≤ sp →
+       let args = val ty (regs 0 % 2 ^ width) ∷ val ty (regs 1 % 2 ^ width) ∷ [] in
+       let t = Ty.int ty in
+       let f = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
+       let ordered = leaf g ty (t ∷ t ∷ []) (reordered ty outer inner) in
+       let exit = move (move (entered (put regs 30 link) sp) first) transfer in
+       let out = restore exit (saved m (sp - 16) (regs 29) link) in
+       (out 6 ≡ regs 0 % 2 ^ width) × (out 29 ≡ regs 29) × (out 30 ≡ link)
+       × (exit 29 + 16 ≡ sp)
+       × (resume (control out (entry + z + 28 + 20)) ret-word ≡ some (control out link))
+       × (run_function c f args ≡ pure (val ty (out 6)))
+       × (run_function c ordered args ≡ pure (val ty (out 6))))
+
+pub invoke : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
+    (entry handler push fp sub compare branch error install trap
+     first jump transfer stack pop ret-word z pc bl : ℕ) →
+    Complete ty width outer inner entry handler push fp sub compare branch error install trap
+        first jump transfer stack pop ret-word →
+    pc + z + 4 < 2 ^ 64 →
+    ((regs : Regs) → let s = control regs (pc + z) in
+        execute s bl ≡ some (at s (entry + z) (pc + z + 4))) →
+    RoundTrip ty width outer inner entry handler first transfer ret-word z pc bl
+invoke ty width outer inner entry handler push fp sub compare branch error install trap
+    first jump transfer stack pop ret-word z pc bl complete fits jump-ok regs =
+    (jump-ok regs, λ c g rest m sp ok frame room.
+        complete.3 c g rest (put regs 30 (pc + z + 4)) m z sp ok frame fits room)
+
+
+-- Rewrite word equalities once, independently of the backing file size.
+pub substitute : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
+    (entry handler push fp sub compare branch error install trap first jump transfer stack pop ret-word
+     a b c d e f g h i j k l m n : ℕ) →
+    (a ≡ push) → (b ≡ fp) → (c ≡ sub) → (d ≡ compare) → (e ≡ branch) → (f ≡ error) → (g ≡ install) → (h ≡ trap) → (i ≡ first) → (j ≡ jump) → (k ≡ transfer) → (l ≡ stack) → (m ≡ pop) → (n ≡ ret-word) →
+    Complete ty width outer inner entry handler push fp sub compare branch error install trap first jump transfer stack pop ret-word →
+    Complete ty width outer inner entry handler a b c d e f g h i j k l m n
+substitute ty width outer inner entry handler push fp sub compare branch error install trap first jump transfer stack pop ret-word
+    a b c d e f g h i j k l m n ra rb rc rd re rf rg rh ri rj rk rl rm rn proof =
+    rw (ra, rb, rc, rd, re, rf, rg, rh, ri, rj, rk, rl, rm, rn) proof

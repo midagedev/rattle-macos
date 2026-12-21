@@ -186,7 +186,7 @@ def main(path, obj, prefix_obj, exe):
     mutations = {}
     if exe:
         from linked import linked
-        imports, loaded, proofs, mutations = linked(exe, cases)
+        imports, loaded, proofs, mutations = linked(exe, cases, obj)
         source = imports + source + proofs
     project = json.loads((HERE/"antt-project.json").read_text())
     project["mounts"] = {k: str((HERE/v).resolve()) for k,v in project["mounts"].items()}
@@ -265,7 +265,7 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
         if path:
             print("Checked four compact rewrites, four trims and four O3 local reorderings")
         if exe:
-            print("Checked 53 slid RX instruction words in the signed executable")
+            print("Checked 64 BLs, 64 continuations and 53 adapter RX words in the signed executable")
         origin = "Mach-O" if obj or prefix_obj else "model"
         print(f"Checked four {origin} stack guards and", "Mach-O" if obj else "model", "tails")
 

@@ -116,3 +116,30 @@ The proof covers this uniform placement with unchanged PC-relative
 instruction words. It assumes correct symbol and load-command extraction,
 signature checking and unchanged mapped text. It does not establish
 general linker correctness, dyld behavior or reachability from main.
+
+### Calls in the absorption fixture
+
+With `--executable`, the checker also inspects the interval from
+`app::main` to `app::keep_and64`. The fullabs14 fixture has 2,644
+aligned words in this interval. AnTT classifies each extracted word as a
+direct BL with a specific destination, a BLR, or neither. There are 16
+BLs to each absorption leaf, 16 to each of the four controls and no BLR.
+The Python inventory checks the symbol boundaries, permits just the named
+entry and its thunk at each target, and rejects additional BLs to those
+four absorption entries in the rest of `__text`. It checks the same
+inventory before and after linking. The object has 84 text relocations,
+all outside the main interval. A relocation in the caller is rejected
+because these BL words are already resolved.
+
+For each of the 64 calls to absorption leaves AnTT checks the RX fetch
+of the BL and its continuation at PC + 4. `RoundTrip` proves the slid
+target and LR, installs that LR as X30 for `Complete`, and uses the
+successful callee path to return to that continuation with the MIR result
+in X6. Failure still follows the shared guard proof. The signed image
+therefore contributes 181 RX words including the 53 adapter words.
+
+Extraction of the census, symbols and relocations is trusted. The census
+covers BL and ordinary BLR encodings at fixed addresses. It does not
+prove reachability, absence of indirect calls elsewhere, or the effects
+of executing the continuation. The four control functions are counted
+but their bodies are outside this proof.
