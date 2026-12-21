@@ -2,6 +2,7 @@
 """Instantiate section bounds with a signed ARM64 Mach-O file."""
 import json
 import os
+import re
 from pathlib import Path
 import struct
 import subprocess
@@ -11,12 +12,64 @@ import tempfile
 here = Path(__file__).resolve().parent
 
 
-def facts(data):
+def trace_words(exe):
+    # Match the instruction layout in M7-compose, independently of file offsets.
+    symbols = subprocess.check_output(["nm", exe], text=True)
+    if "mylib::next.thunk" not in symbols:
+        return {}
+    model = (here.parent/"M7-compose/Trace.antt").read_text()
+    fields = {k: int(v, 16) for k, v in re.findall(r"^([a-z-]+) = (0x[0-9A-F]+)$", model, re.M)}
+    def words(text):
+        return [int(v, 16) for v in re.findall(r"some (0x[0-9A-F]{8})", text)]
+    frame = words(model.split("pub frame-words :")[1])
+    outer = words(model.split("pub outer-words :")[1].split("pub frame-words :")[0])
+    inner = words((here.parent/"M7-mir-step/Lib.antt").read_text().split("pub sequence :")[1])
+    if (len(frame), len(outer), len(inner)) != (9, 2, 7):
+        raise ValueError("review trace layout")
+    callee = frame[:5] + [fields["jump"]] + frame[5:6] + inner + frame[6:]
+    caller = (frame[:2] + outer[:1] + frame[3:5] + outer[1:] + frame[5:6]
+              + [fields["literal"], fields["bl"]] + inner[1:4] + frame[6:])
+    expected = {}
+    for name, pc, sequence in [("app::main.thunk", fields["call-pc"] - 32, caller),
+                               ("mylib::next.thunk", fields["entry"], callee),
+                               ("_overflow", fields["handler"], [fields["trap-word"]])]:
+        address, = re.findall(r"^([0-9a-f]+) [tT] " + re.escape(name) + "$", symbols, re.M)
+        if int(address, 16) != pc:
+            raise ValueError(name)
+        expected.update((pc + 4*i, w) for i, w in enumerate(sequence))
+    if len(expected) != 33:
+        raise ValueError("overlapping trace")
+    return expected
+
+
+def fetches(data, expected, idx, fields):
+    file, _, vm, span, off, addr, size = fields
+    if not expected:
+        expected = {addr: struct.unpack_from("<I", data, off)[0]}
+    entries, lines = [], []
+    for j, (pc, word) in enumerate(sorted(expected.items())):
+        i = pc - addr
+        if pc % 4 or i < 0 or i+4 > size or off+i+4 > len(data):
+            raise ValueError("instruction outside __text")
+        for k in range(off+i, off+i+4):
+            entries.append(f"cond (eqb pos {k}) {data[k]} (")
+        args = " ".join(map(str, fields))
+        lines.append(f"pub fetch-{j} : (slide : ℕ) → {vm} + {span} + slide ≤ 2 ^ 64 → "
+                     f"little (loaded image {file} {vm} slide) ({pc} + slide) ≡ {word}\n"
+                     f"fetch-{j} slide fits =\n"
+                     f"    let at-pc : {pc} + slide ≡ {addr} + slide + {i} = omega in\n"
+                     f"    rw at-pc (fetch-at image {args} {i} {word} mapped-{idx} omega refl slide fits)")
+    print(f"Instruction fetch count: {len(expected)}", flush=True)
+    image = "abbrev pub image : Bytes\nimage pos = " + "".join(entries) + "0" + ")"*len(entries)
+    return [image, *lines]
+
+
+def facts(data, expected):
     magic, cpu, _, kind, count, length = struct.unpack_from("<6I", data)
     if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 2) or 32 + length > len(data):
         raise ValueError("expected a thin arm64 executable")
     pos = 32
-    backed, sections, segments = [], [], []
+    backed, sections, segments, text = [], [], [], []
     for _ in range(count):
         cmd, width = struct.unpack_from("<II", data, pos)
         if width < 8 or width % 8 or pos + width > 32 + length:
@@ -33,6 +86,8 @@ def facts(data):
                     raise ValueError("wrong section owner")
                 sections.append((addr, length_s, vm, span))
                 if attrs & 255 not in (1, 12, 18):  # zero-fill, GB zero-fill, TLS zero-fill
+                    if name.rstrip(b"\0") == b"__TEXT" and label.rstrip(b"\0") == b"__text":
+                        text.append(len(backed))
                     backed.append((file, size, vm, span, off, addr, length_s))
         pos += width
     if pos != 32 + length or not backed:
@@ -48,6 +103,8 @@ def facts(data):
     for i, fields in enumerate(backed):
         args = " ".join(map(str, fields))
         lines.append(f"pub mapped-{i} : Mapped {args}\nmapped-{i} = map-section {args} omega omega omega omega")
+    idx, = text
+    lines.extend(fetches(data, expected, idx, backed[idx]))
     for tag, intervals in [
         ("vm", [(v, s) for v, s, _, _ in segments]),
         ("file", [(f, b) for _, _, f, b in segments]),
@@ -80,11 +137,15 @@ with tempfile.TemporaryDirectory() as tmp:
     src = folder/"src"
     src.mkdir()
     path = src/"Lib.antt"
-    body = (here/"Lib.antt").read_text() + "\n" + facts(exe.read_bytes()) + "\n"
+    body = (here/"Lib.antt").read_text() + "\n" + facts(exe.read_bytes(), trace_words(exe)) + "\n"
     path.write_text(body)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
+    first = re.search(r"image pos = cond \(eqb pos [0-9]+\) ([0-9]+) ", body)
+    corrupt = first[0][:first.start(1)-first.start()] + str(int(first[1]) ^ 1) + " "
     for old, new, claim in [
+        (first[0], corrupt, "fetch-0"),
+        ("pc - (vm + slide)", "pc - vm", "fetch-at"),
         ("(pos - file)", "(pos - file) + 1", "map-section"),
         ("off + size ≤ file + bytes →", "off + size ≤ file + bytes + 1 →", "map-section"),
         ("left + size ≤ right →", "left + size ≤ right + 1 →", "disjoint"),

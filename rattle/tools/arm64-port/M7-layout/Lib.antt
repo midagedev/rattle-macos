@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌
-from std.Path use ◌≡◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌
+from std.Path use ◌≡◌, refl
+from native.Bool use eqb
+from std.Bool use cond
 
 abbrev pub translate : ℕ → ℕ → ℕ → ℕ → ℕ
 translate file vm slide pos = vm + slide + (pos - file)
@@ -28,3 +30,26 @@ Separate left size right =
 
 pub disjoint : (left size right : ℕ) → left + size ≤ right → Separate left size right
 disjoint left size right ordered = (ordered, λ slide i j valid. omega)
+
+abbrev pub Bytes : Type 0
+Bytes = ℕ → ℕ
+
+abbrev pub little : Bytes → ℕ → ℕ
+little m a = m a + 256 * m (a + 1) + 65536 * m (a + 2) + 16777216 * m (a + 3)
+
+abbrev pub loaded : Bytes → ℕ → ℕ → ℕ → Bytes
+loaded m file vm slide pc = m (file + (pc - (vm + slide)))
+
+pub fetch-at : (m : Bytes) (file bytes vm span off addr size i w : ℕ) →
+    Mapped file bytes vm span off addr size → i + 3 < size →
+    little m (off + i) ≡ w →
+    (slide : ℕ) → vm + span + slide ≤ 2 ^ 64 →
+    little (loaded m file vm slide) (addr + slide + i) ≡ w
+fetch-at m file bytes vm span off addr size i w mapped room word slide fits =
+    let p = mapped.4 slide i fits omega in
+    let q = mapped.4 slide (i + 3) fits room in
+    let a = addr + slide + i in
+    let one : file + (a + 1 - (vm + slide)) ≡ off + i + 1 = omega (mapped.2, p.3) in
+    let two : file + (a + 2 - (vm + slide)) ≡ off + i + 2 = omega (mapped.2, p.3) in
+    let three : file + (a + 3 - (vm + slide)) ≡ off + i + 3 = omega q.3 in
+    rw (p.3, one, two, three) word

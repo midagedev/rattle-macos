@@ -23,3 +23,24 @@ The Python parser, sorting and coverage of the generated declarations
 are trusted. The proof assumes conventional low-address segment mapping
 and a common nonnegative slide. It does not model loader permissions,
 page remapping, zero initialization, fixups or signature enforcement.
+
+## From file bytes to instruction fetch
+
+`fetch-at` applies the inverse mapping at each of four consecutive bytes
+and reassembles them in little-endian order at the slid PC. Given the
+unstripped M7-path executable, the checker recognizes `mylib::next.thunk`
+and requires the [M7-compose](../M7-compose/) symbol addresses. It copies
+132 actual bytes into one sparse AnTT image indexed by file offset.
+AnTT checks 15 caller words, 17 callee words and the overflow breakpoint
+against the constants extracted from the trace and increment models.
+Every equation holds for any common slide that keeps the segment in
+range. A real ARM64 fetch also requires aligned code and a compatible
+slide. Other executables without that symbol exercise a single word at
+the start of the text section as a mapping smoke test.
+
+Two extra negative tests flip a bit in the first modeled file byte and
+omit the slide from the inverse mapping. The executable stays unchanged.
+The model assumes these file bytes are present unchanged after loading.
+Symbol lookup, extraction of the expected encodings and the sparse image
+construction are trusted. Bytes outside this projection are unspecified
+for proof purposes and default to zero in the generated model.
