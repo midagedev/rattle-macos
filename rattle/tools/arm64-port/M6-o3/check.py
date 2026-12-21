@@ -152,7 +152,12 @@ with tempfile.TemporaryDirectory() as tmp:
     changed = root / "changed.rt"
     changed.write_text(original.read_text().replace("x ^ y", "x | y", 1))
     lookup = here.parent / "M6-lookup/source.rt"
-    source_mir(root, lookup, compile_mir(root, lookup.read_bytes()))
+    leaves = root / "leaves.rt"
+    leaves.write_bytes(lookup.read_bytes() + b"""
+pub fn changed32(x: u32, y: u32) -> u32 { x & (x ^ y) }
+pub fn swapped_bic(x: u64, y: u64) -> u64 { y & (x ^ y) }
+""")
+    source_mir(root, leaves, compile_mir(root, leaves.read_bytes()))
     original_image = compile_mir(root, original.read_bytes())
     source_mir(root, original, original_image)
     updated, count = patch(root, original.read_bytes(), changed.read_bytes(), original_image)

@@ -48,14 +48,16 @@ fn baseline(op: BinOp, s: Size, x: u64, y: u64) -> u64 {
 
 fn main() {
     for name in ["keep_and32", "keep_or32", "keep_and64", "keep_or64",
-                 "other", "changed", "return32", "return64"] {
+                 "other", "changed", "changed32", "swapped_bic", "return32", "return64"] {
         let bytes = std::fs::read(format!("{}.packed", name)).unwrap();
         let mut reader = encoding::Decoder::new(&bytes[8..]);
         let packed = mir::PackedFunction::decode(&mut reader).ok().unwrap();
-        let words = select::absorption(&packed.get());
+        let words = select::bitwise_leaf(&packed.get());
         match name {
             "keep_and32" | "keep_or32" => assert!(words.unwrap() == vec![0x2a0003e0u32, 0xd65f03c0]),
             "keep_and64" | "keep_or64" => assert!(words.unwrap() == vec![0xaa0003e0u32, 0xd65f03c0]),
+            "changed" => assert!(words.unwrap() == vec![0x8a210000u32, 0xd65f03c0]),
+            "changed32" => assert!(words.unwrap() == vec![0x0a210000u32, 0xd65f03c0]),
             _ => assert!(words.is_none()),
         }
     }

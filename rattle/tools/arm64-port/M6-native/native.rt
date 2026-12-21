@@ -30,7 +30,7 @@ fn choose(old: &object::Code, named: &crate::Named<mir::PackedFunction>, f: &mut
     let items = ItemMap::new(limits);
     let layouts = Layouts::new(&function.generics, &mut &items).map_err(|_| "layout")?;
     if !x64_backend::can_start(&function, &layouts) { return Err("shape"); }
-    if let Some(words) = crate::select::absorption(&function) {
+    if let Some(words) = crate::select::bitwise_leaf(&function) {
         return Ok((words, false));
     }
     let lowered = to_mid::lower(named.id(), &function, &layouts, &x64_backend::Signatures::new())

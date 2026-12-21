@@ -383,10 +383,10 @@ pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
     Some(words)
 }
 
-// The two absorption rules in M7-absorb apply to copies of initialized
+// The M7-absorb and M7-bic rules apply to copies of initialized
 // parameters only. Match the entire entry, local layout and body. No
 // speculative removal of calls, memory accesses or potentially trapping ops.
-pub fn absorption(f: &mir::Function<'_>) -> Option<Vec<u32>> {
+pub fn bitwise_leaf(f: &mir::Function<'_>) -> Option<Vec<u32>> {
     use mir::{BinaryOp, Entry, IntTy, Operand::Copy, Rvalue::Binary, Statement, Ty};
     let ty = f.result;
     let size = match ty {
@@ -422,9 +422,13 @@ pub fn absorption(f: &mir::Function<'_>) -> Option<Vec<u32>> {
     if (tmp, dst) != expected || src != tmp || a != ty || b != ty
         || !matches!(body.next()?, Statement::Return(Copy(r)) if r == dst)
         || body.next().is_some() { return None; }
-    match (inner, outer) {
-        (BinaryOp::BitAnd, BinaryOp::BitOr) | (BinaryOp::BitOr, BinaryOp::BitAnd) => {}
+    let word = match (inner, outer) {
+        (BinaryOp::BitAnd, BinaryOp::BitOr) | (BinaryOp::BitOr, BinaryOp::BitAnd) =>
+            data::mov_reg(size, 0, 0),
+        // x & (x ^ y) = x & !y. Invert only the second source.
+        (BinaryOp::BitXor, BinaryOp::BitAnd) =>
+            data::logic_reg(size, Logic::And, true, 0, 0, 1, Shift::Lsl, 0),
         _ => return None,
-    }
-    Some(vec![data::mov_reg(size, 0, 0), arm64_encode::branch::ret()])
+    };
+    Some(vec![word, arm64_encode::branch::ret()])
 }
