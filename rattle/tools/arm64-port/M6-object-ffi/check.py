@@ -1,0 +1,100 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Run unproved separate ARM64 objects through the hosted C link boundary."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+RUNTIME = HERE.parents[2]/'compiler/backend/runtime/darwin'
+EXPORTS = {'_adjust', '_rattle_fee', '_split_amount', '_total'}
+
+
+def check(compiler, work):
+    def run(*args, status=0):
+        p = subprocess.run(args, cwd=work, text=True, capture_output=True, timeout=90,
+                           env={**os.environ, 'RATTLE_NATIVE_TRACE': '1'}, stdin=subprocess.DEVNULL)
+        if p.returncode != status:
+            raise ValueError((args, p.returncode, p.stdout, p.stderr))
+        return p
+
+    def step(action, name, out, *args):
+        return run(compiler, action, '--target', 'aarch64-macos', '--threads', '1',
+                   '--crate-name', name, '--output', out, *args).stderr
+
+    def execute(name, status):
+        run('codesign', '-v', name)
+        undefined = set(run('nm', '-u', name).stdout.split())
+        if undefined & (EXPORTS | {'_price_batch'}):
+            raise ValueError(('unresolved fixture import', name, undefined))
+        p = run(work/name, status=status)
+        if p.stdout or p.stderr:
+            raise ValueError((name, p.stdout, p.stderr))
+
+    def linked(label, inputs, client=None, status=42):
+        obj = label+'.o'
+        step('link', 'app', obj, '--unproved', *inputs)
+        symbols = run('nm', '-g', obj).stdout
+        if not EXPORTS <= set(re.findall(r' T (\S+)$', symbols, re.M)):
+            raise ValueError(('lost C exports', symbols))
+        if (' U _price_batch' in symbols) != bool(client):
+            raise ValueError(('unexpected import set', symbols))
+        if label.startswith('o3-'):
+            listing = run('otool', '-tvV', obj).stdout
+            if not re.search(r'ledger::fee(?:\.thunk)?:\n(?:[^\n]+\n){7}\w+\s+lsl\s+x1, x0, #4\b', listing):
+                raise ValueError('selected export lost its shift')
+        objects = ['shim.o', 'threads.o'] + ([client] if client else [])
+        run('cc', '-arch', 'arm64', obj, *objects, '-o', label)
+        execute(label, status)
+        extra = [arg for path in objects for arg in ('--native-object', path)]
+        step('link', 'app', label+'-direct', '--unproved', '--executable', *extra, *inputs)
+        execute(label+'-direct', status)
+
+    for name in ['shim', 'threads']:
+        run('cc', '-arch', 'arm64', '-O2', '-c', RUNTIME/(name+'.c'), '-o', name+'.o')
+    bad = (HERE/'client.c').read_text().replace('callback(-9) != -16', 'callback(-9) != -17')
+    (work/'bad.c').write_text(bad)
+    for source in [HERE/'client.c', work/'bad.c']:
+        run('cc', '-arch', 'arm64', '-O2', '-Wall', '-Werror', '-c', source)
+    if not re.search(r'\bblr\s+x\d+', run('otool', '-tvV', 'client.o').stdout):
+        raise ValueError('C did not make an indirect callback')
+
+    interface = ['--interface', 'ledger.rti', '--codegen-interface', 'ledger.rtc']
+    step('interface', 'ledger', 'ledger.rti', '--codegen-output', 'ledger.rtc', HERE/'lib.rt')
+    step('bodies', 'ledger', 'ledger.rtb', '--export-output', 'ledger.rtg', HERE/'lib.rt')
+    step('bodies', 'app', 'app.rtb', *interface, HERE/'main.rt')
+    for mode in ('baseline', 'dev', 'o3'):
+        inputs = [mode+'-ledger.rto', mode+'-app.rto']
+        if mode == 'baseline':
+            step('object', 'ledger', inputs[0], '--baseline', HERE/'lib.rt')
+            step('object', 'app', inputs[1], '--baseline', *interface, HERE/'main.rt')
+        else:
+            flags = ['-O3'] if mode == 'o3' else []
+            log = step('object', 'ledger', inputs[0], *flags, 'ledger.rtb')
+            step('object', 'app', inputs[1], *flags, 'app.rtb', 'ledger.rtb' if flags else 'ledger.rtg')
+            if flags:
+                for reason, name in [('selected', 'fee'), ('selected', 'adjust'),
+                                     ('mid', 'split_amount'), ('arity', 'total')]:
+                    if f'native-arm64 {reason} ledger::{name}' not in log:
+                        raise ValueError(log)
+        linked(mode+'-roundtrip', inputs, 'client.o')
+
+    # The C client must observe the actual callback result.
+    linked('o3-bad', ['o3-ledger.rto', 'o3-app.rto'], 'bad.o', 1)
+    # Without any C imports, export roots must still force hosted linking.
+    (work/'plain.rt').write_text('fn main() -> u8 { 42 }\n')
+    step('bodies', 'app', 'plain.rtb', *interface, 'plain.rt')
+    step('object', 'app', 'plain.rto', '-O3', 'plain.rtb', 'ledger.rtb')
+    linked('o3-exports', ['o3-ledger.rto', 'plain.rto'])
+    print('Four C-only roots, indirect callback, ninth argument and division fallback passed')
+    print('10 signed executions including two detected C callback mismatches')
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('compiler', type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        check(args.compiler.resolve(strict=True), Path(tmp))

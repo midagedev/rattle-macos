@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "C" {
+    safe fn price_batch(seed: u64) -> u64;
+}
+
+fn main() -> u8 {
+    if price_batch(37) != 592 { return 1; }
+    if price_batch(0) != 0 { return 2; }
+    if price_batch(0x0fffffffffffffff) != 0xfffffffffffffff0 { return 3; }
+    42
+}

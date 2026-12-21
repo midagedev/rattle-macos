@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+#[inline(never)]
+#[unsafe(export_name = "rattle_fee")]
+pub extern "C" fn fee(x: u64) -> u64 {
+    x * 16
+}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn adjust(x: i32) -> i32 {
+    x - 7
+}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn split_amount(x: u64, parts: u64) -> u64 {
+    x / parts
+}
+
+#[inline(never)]
+#[unsafe(no_mangle)]
+pub extern "C" fn total(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64,
+                        g: u64, h: u64, i: u64) -> u64 {
+    a + b + c + d + e + f + g + h + i * 3
+}
