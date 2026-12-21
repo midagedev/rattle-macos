@@ -33,3 +33,19 @@ and the existence of the shared rank witness. The model uses the exact
 opcode classes in M7-atomic. It neither proves those rules from the Arm
 architecture nor checks that compiler rewrites preserve them. It proves
 no scheduling, liveness or eventual success property.
+
+## Multiple payloads and a broken relay
+
+`batch` handles any finite set of payload samples sharing one relay path
+and rank witness. Each location has its own coherence order. A sample can
+equal the published version or be newer, as `together` and `newer` show.
+This does not give a consistent snapshot across locations.
+
+`stale-relay` gives explicit ranks admitting an older sample when a relay
+uses both a plain incoming load and a plain outgoing store. Either restoring
+LDAR or restoring STLR invalidates that witness. This counterexample concerns
+the projection only. It predicts no outcome frequency on hardware.
+
+The checker rechecks ten independent mutations. These include changing the
+source identity, reversing reads-from and from-read edges, weakening relay
+opcodes, forcing an older observation, and claiming exact snapshot equality.

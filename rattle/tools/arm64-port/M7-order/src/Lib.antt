@@ -89,3 +89,63 @@ mixed = (inr refl, (inl refl, refl))
 pub example : History (λ x. x) 0 first (middle ∷ final ∷ []) 7
 example = ((λ h. omega), ((refl, omega), (λ h. omega), (λ h. omega),
     ((refl, omega), (λ h. omega), (λ h. omega), ((refl, omega), (λ h. omega)))))
+
+-- Payloads may have separate writers' coherence histories. Every published
+-- write precedes the same initial flag store on the publishing thread.
+pub record Sample : Type 0 where
+  pub write : ℕ
+  pub read : ℕ
+  pub version : ℕ
+  pub seen : ℕ
+
+abbrev pub Samples : (ℕ → ℕ) → Hop → List Hop → List Sample → Type 0
+Samples rank h ks [] = true ≡ true
+Samples rank h ks (p ∷ ps) =
+    History rank p.write h ks p.read
+    × (p.seen < p.version → rank p.read < rank p.write)
+    × Samples rank h ks ps
+
+abbrev pub Current : List Sample → Type 0
+Current [] = true ≡ true
+Current (p ∷ ps) = (p.version ≤ p.seen) × Current ps
+
+pub batch : (rank : ℕ → ℕ) (h : Hop) (ks : List Hop) (ps : List Sample) →
+    Samples rank h ks ps → release h.st ≡ 0x3227FF → Ordered h ks → Current ps
+batch rank h ks [] samples rel ok = refl
+batch rank h ks (p ∷ ps) (hist, fr, rest) rel ok =
+    (fresh rank p.write h ks p.read p.seen p.version hist rel ok fr,
+     batch rank h ks ps rest rel ok)
+
+-- Coherent observations may include intervening writes.
+abbrev pub one : Sample
+one = record { write = 0; read = 7; version = 3; seen = 3 }
+
+abbrev pub another : Sample
+another = record { write = 1; read = 8; version = 4; seen = 5 }
+
+abbrev pub gate : Hop
+gate = pair 2 3 publish observe
+
+pub together : Samples (λ x. x) gate [] (one ∷ another ∷ [])
+together =
+    (((λ h. omega), ((refl, omega), (λ h. omega))), (λ h. omega),
+      (((λ h. omega), ((refl, omega), (λ h. omega))), (λ h. omega), refl))
+
+pub newer : Current (one ∷ another ∷ [])
+newer = batch (λ x. x) gate [] (one ∷ another ∷ []) together refl refl
+
+-- Without either local relay edge, the later publication can rank first.
+-- Ranks 0,1,2: outgoing flag store, receive, stale payload read.
+-- Ranks 3,4,5: payload write, initial flag store, incoming receive.
+abbrev pub incoming : Hop
+incoming = pair 4 5 publish 0xF9400006
+
+abbrev pub outgoing : Hop
+outgoing = pair 0 1 0xF9000006 observe
+
+abbrev pub missed : Sample
+missed = record { write = 3; read = 2; version = 1; seen = 0 }
+
+pub stale-relay : Samples (λ x. x) incoming (outgoing ∷ []) (missed ∷ [])
+stale-relay = (((λ h. omega), ((refl, omega), (λ h. omega), (λ h. omega),
+    ((refl, omega), (λ h. omega)))), (λ h. omega), refl)

@@ -14,6 +14,10 @@ cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1"]
 subprocess.run(cmd + [here / "src"], check=True)
 
 for old, new, name in [
+    ("version = 4; seen = 5", "version = 4; seen = 3", "together"),
+    ("pair 4 5 publish 0xF9400006", "pair 4 5 publish observe", "stale-relay"),
+    ("pair 0 1 0xF9000006 observe", "pair 0 1 publish observe", "stale-relay"),
+    ("(p.version ≤ p.seen)", "(p.version ≡ p.seen)", "batch"),
     ("h.source ≡ h.store", "h.source ≡ h.source", "forward"),
     ("rank h.source < rank h.load", "rank h.load < rank h.source", "forward"),
     ("seen < version → rank r < rank w", "seen < version → rank w < rank r", "fresh"),
