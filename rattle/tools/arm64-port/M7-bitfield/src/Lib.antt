@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, bit_or, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌, ◌<◌
 from native.Bits use bit_and-eq-zero, bit_or-add-bit_and
+from native.Bits use two-pow-pos, two-pow-le-two-pow
+from native.Nat use mod-lt, mod-eq_of_lt, div-eq_of_lt, pow-add, mul-sub, mul-one, mul-add-mod_self_left, div-eq_of_lt-le, mul_comm
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, false, true
 from std.Path use ◌≡◌, refl, ap, ◌∙◌
@@ -83,3 +85,48 @@ pub byte-sign : (x : ℕ) →
     × (extract true true 0 8 x % 256 ≡ x % 256)
     × (extract true true 0 8 x / 256 ≡ cond (ltb (x % 256) 128) 0 (2 ^ 56 - 1))
 byte-sign x = (omega, grind, grind, grind)
+
+pub high-ones : (b w v : ℕ) → w ≤ b → v < 2 ^ w →
+    let y = 2 ^ b - 2 ^ w + v in
+    (y < 2 ^ b) × (y % 2 ^ w ≡ v) × (y / 2 ^ w ≡ 2 ^ (b - w) - 1)
+high-ones b w v within small =
+    let m = 2 ^ w in
+    let q = 2 ^ (b - w) in
+    let y = 2 ^ b - m + v in
+    let fits = two-pow-le-two-pow w b within in
+    let scale : m * q ≡ 2 ^ b = rw (← pow-add 2 w (b - w)) (ap (λ n. 2 ^ n) omega) in
+    let ones : m * (q - 1) ≡ 2 ^ b - m = rw (mul-sub m q 1, scale, mul-one m) refl in
+    let lower : (q - 1) * m ≤ y = rw (mul_comm (q - 1) m, ones) omega in
+    let next : q - 1 + 1 ≡ q = omega (two-pow-pos (b - w)) in
+    let upper : y < (q - 1 + 1) * m = rw (next, mul_comm q m, scale) omega in
+    (omega, rw (← ones, mul-add-mod_self_left m (q - 1) v) (mod-eq_of_lt small),
+     div-eq_of_lt-le m lower upper)
+
+pub fill : (b w v : ℕ) (zero : Bool) → w ≤ b → v < 2 ^ w →
+    let y = cond zero v (2 ^ b - 2 ^ w + v) in
+    (y < 2 ^ b) × (y % 2 ^ w ≡ v)
+    × (y / 2 ^ w ≡ cond zero 0 (2 ^ (b - w) - 1))
+fill b w v true within small =
+    (omega (two-pow-le-two-pow w b within), mod-eq_of_lt small, div-eq_of_lt small)
+fill b w v false within small = high-ones b w v within small
+
+pub sign-extension : (wide : Bool) (low width x : ℕ) →
+    0 < width → low + width ≤ bits wide →
+    let v = x / 2 ^ low % 2 ^ width in
+    let y = extract wide true low width x in
+    (y < 2 ^ (bits wide)) × (y % 2 ^ width ≡ v)
+    × (y / 2 ^ width ≡ cond (ltb v (2 ^ (width - 1))) 0 (2 ^ (bits wide - width) - 1))
+sign-extension wide low width x pos room =
+    let v = x / 2 ^ low % 2 ^ width in
+    fill (bits wide) width v (ltb v (2 ^ (width - 1))) omega (mod-lt (x / 2 ^ low) (two-pow-pos width))
+
+pub signed-step : (wide : Bool) (low width n d : ℕ) (regs : ℕ → ℕ) →
+    0 < width → low + width ≤ bits wide → n < 31 → d < 31 →
+    let w = raw (prefix wide true) low width n d in
+    let y = step (decode w) regs d in
+    let v = regs n / 2 ^ low % 2 ^ width in
+    (y < 2 ^ (bits wide)) × (y % 2 ^ width ≡ v)
+    × (y / 2 ^ width ≡ cond (ltb v (2 ^ (width - 1))) 0 (2 ^ (bits wide - width) - 1))
+signed-step wide low width n d regs pos room rn rd =
+    let run = execute wide true low width n d d regs pos room rn rd in
+    rw run.0 (sign-extension wide low width (regs n) pos room)

@@ -11,7 +11,8 @@ data | helper | Opcode fields | arith_bits logic_bits pc_relative |
 data | word | Immediate arithmetic | arith_imm | instruction-step
 data | word | Immediate logic | logic_imm |
 data | word | Wide moves | move_wide | compose
-data | word | Bitfields and extraction | bitfield extr lsl_imm lsr_imm asr_imm ror_imm ubfx sbfx bfi |
+data | word | Non-wrapping bitfield extracts | bitfield ubfx sbfx | bitfield
+data | word | Extraction, shifts and insertion | extr lsl_imm lsr_imm asr_imm ror_imm bfi |
 data | word | PC-relative address | adr |
 data | word | Page-relative address | adrp | pages
 data | word | Register logic | logic_reg |

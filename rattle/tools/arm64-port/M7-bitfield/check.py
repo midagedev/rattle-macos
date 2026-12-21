@@ -66,13 +66,14 @@ word-{i} = refl
     function = ctypes.CFUNCTYPE(ctypes.c_uint64, ctypes.c_uint64)
     for i, (bits, signed, low, width) in enumerate(cases):
         call = function(address + 8*i)
-        for x in [0, 2**64-1, 1 << (low+width-1), 0xABCDEF0187654321]:
+        boundary = 1 << (low+width-1)
+        for x in [0, 2**64-1, boundary-1, boundary, boundary+1, 0xABCDEF0187654321]:
             value = (x >> low) % (1 << width)
             if signed and value >= 1 << (width-1):
                 value -= 1 << width
             if call(x) != value % (1 << bits):
                 raise ValueError((bits, signed, low, width, x))
-    print(f"Matched {len(words)} words and {4*len(words)} native extractions", flush=True)
+    print(f"Matched {len(words)} words and {6*len(words)} native extractions", flush=True)
 
     (root/"antt-project.json").write_text(json.dumps(config))
     src = root/"src"
@@ -85,7 +86,10 @@ word-{i} = refl
         ("(low + width - 1) * 1024))", "(low + width) * 1024))", "fields"),
         ("0x93400000", "0x93000000", "decoded"),
         ("regs ins.4", "regs ins.5", "execute"),
-        ("ltb v (2 ^ (width - 1))", "ltb v (2 ^ width)", "byte-sign"),
+        ("cond (ltb v (2 ^ (width - 1))) v", "cond (ltb v (2 ^ width)) v", "byte-sign"),
+        ("prefix wide true", "prefix wide false", "signed-step"),
+        ("2 ^ (bits wide) - 2 ^ width + v", "2 ^ 64 - 2 ^ width + v", "sign-extension"),
+        ("let y = 2 ^ b - 2 ^ w + v", "let y = 2 ^ b - 2 ^ w + v + 1", "high-ones"),
     ]:
         if model.count(old) != 1:
             raise ValueError(old)

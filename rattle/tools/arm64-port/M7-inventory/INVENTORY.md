@@ -1,6 +1,6 @@
 # Native ARM64 encoding inventory
 
-110 functions in 6 files across 46 review groups.
+110 functions in 6 files across 47 review groups.
 71 public word encoders, 31 public helpers and 8 private helpers.
 Links identify related work only. See [scope and limitations](README.md).
 
@@ -18,7 +18,8 @@ Links identify related work only. See [scope and limitations](README.md).
 | data | word | Immediate arithmetic | [`arith_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L103) | [instruction-step](../M7-instruction-step/README.md) |
 | data | word | Immediate logic | [`logic_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L108) | — |
 | data | word | Wide moves | [`move_wide`](../../../compiler/backend/arm64/encode/src/data.rt#L113) | [compose](../M7-compose/README.md) |
-| data | word | Bitfields and extraction | [`bitfield`](../../../compiler/backend/arm64/encode/src/data.rt#L122), [`extr`](../../../compiler/backend/arm64/encode/src/data.rt#L133), [`lsl_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L139), [`lsr_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L145), [`asr_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L150), [`ror_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L155), [`ubfx`](../../../compiler/backend/arm64/encode/src/data.rt#L161), [`sbfx`](../../../compiler/backend/arm64/encode/src/data.rt#L165), [`bfi`](../../../compiler/backend/arm64/encode/src/data.rt#L170) | — |
+| data | word | Non-wrapping bitfield extracts | [`bitfield`](../../../compiler/backend/arm64/encode/src/data.rt#L122), [`ubfx`](../../../compiler/backend/arm64/encode/src/data.rt#L161), [`sbfx`](../../../compiler/backend/arm64/encode/src/data.rt#L165) | [bitfield](../M7-bitfield/README.md) |
+| data | word | Extraction, shifts and insertion | [`extr`](../../../compiler/backend/arm64/encode/src/data.rt#L133), [`lsl_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L139), [`lsr_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L145), [`asr_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L150), [`ror_imm`](../../../compiler/backend/arm64/encode/src/data.rt#L155), [`bfi`](../../../compiler/backend/arm64/encode/src/data.rt#L170) | — |
 | data | word | PC-relative address | [`adr`](../../../compiler/backend/arm64/encode/src/data.rt#L183) | — |
 | data | word | Page-relative address | [`adrp`](../../../compiler/backend/arm64/encode/src/data.rt#L187) | [pages](../M7-pages/README.md) |
 | data | word | Register logic | [`logic_reg`](../../../compiler/backend/arm64/encode/src/data.rt#L194) | — |
