@@ -15,6 +15,8 @@ sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
 sys.path.insert(0, str(here.parent / "M7-mir-step"))
 from boundary import read_crate
+sys.path.insert(0, str(here.parent / "M6-patch"))
+from leaf_patch import compile_mir, patch
 
 
 def manifest(root):
@@ -39,12 +41,8 @@ def manifest(root):
     return output
 
 
-def source_mir(root, source):
-    out = root / "source.mir"
-    subprocess.run([os.environ["RATTLE_BIN"], "mir", "--threads", "1", "--target",
-                    "aarch64-macos", "--crate-name", "source", "--output", out,
-                    source], check=True)
-    data = out.read_bytes()
+def source_mir(root, source, data, changed_only=False):
+    written = []
     version, = re.findall(rb"^rattle ([a-f0-9]{16}) mir\n", data)
     # This fixture has empty versions. The four-byte limits field starts
     # at byte 46. read_crate checks the three envelope checksums.
@@ -56,9 +54,15 @@ def source_mir(root, source):
             raise ValueError(f"unexpected source MIR {name!r}")
         expected.remove(leaf)
         path = root / (leaf.decode("ascii") + ".packed")
-        path.write_bytes(key + struct.pack("<I", len(body)) + body)
+        payload = key + struct.pack("<I", len(body)) + body
+        if changed_only and path.read_bytes() == payload:
+            continue
+        path.write_bytes(payload)
+        written.append(leaf)
     if expected:
         raise ValueError(f"missing source MIR {expected}")
+    if changed_only and written != [b"combine"]:
+        raise ValueError(f"unexpected changed MIR files {written}")
 
 
 def control(i, ins):
@@ -147,12 +151,21 @@ with tempfile.TemporaryDirectory() as tmp:
     original = here / "source.rt"
     changed = root / "changed.rt"
     changed.write_text(original.read_text().replace("x ^ y", "x | y", 1))
-    source_mir(root, changed)
+    original_image = compile_mir(root, original.read_bytes())
+    source_mir(root, original, original_image)
+    updated, count = patch(root, original.read_bytes(), changed.read_bytes(), original_image)
+    if count != 1 or updated != compile_mir(root, changed.read_bytes()):
+        raise ValueError("patched XOR to OR differs from a full MIR rebuild")
+    source_mir(root, changed, updated, changed_only=True)
     subprocess.run([host], cwd=root, stdout=subprocess.DEVNULL, check=True)
     mutant = root / "mutant"
     (root / "self-linked").rename(mutant)
     mutant.chmod(0o755)
-    source_mir(root, original)
+    restored, count = patch(root, changed.read_bytes(), original.read_bytes(), updated)
+    if count != 1 or restored != original_image:
+        raise ValueError("MIR rollback differs from original")
+    source_mir(root, original, restored, changed_only=True)
+    print("Patched and restored combine.packed, retained 29 other MIR bodies")
     lines = iter(subprocess.check_output([host], cwd=root, text=True).splitlines())
     obj = root / "leaves.o"
     code = section(obj.read_bytes())
