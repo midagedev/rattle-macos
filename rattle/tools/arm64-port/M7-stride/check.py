@@ -14,6 +14,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'M7-writes'))
 from measure import section
+from liveness import audit, negatives
 
 PAIRS = [(0, 0), (0, 1), (1, 0), (1, 1)]
 
@@ -110,23 +111,6 @@ scratch-live s = refl
             print(log.strip())
 
 
-def census(path, words):
-    code = bytes(section(path.read_bytes()))
-    prefix = struct.pack('<2I', *words[0][:2])
-    known = {row[2]: 0 for row in words}
-    pos = code.find(prefix)
-    while pos >= 0:
-        if pos % 4 == 0:
-            add, = struct.unpack_from('<I', code, pos + 8)
-            if add not in known:
-                raise ValueError(('uncovered continuation', pos, hex(add)))
-            known[add] += 1
-        pos = code.find(prefix, pos+1)
-    if not sum(known.values()):
-        raise ValueError('expected a pre-optimization fixture with unit strides')
-    print('Exact aligned triples by (base, destination)', dict(zip(PAIRS, known.values())))
-
-
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--before', type=Path)
@@ -143,5 +127,9 @@ if __name__ == '__main__':
         root = Path(tmp)
         words = native(root)
         prove(root, words)
+        negatives(words[0][:3])
         if args.before:
-            census(args.before, words)
+            image = args.before.read_bytes()
+            if struct.unpack_from('<I', image, 12)[0] != 2:
+                raise ValueError('--before requires a linked Mach-O executable')
+            audit(section(image), words)
