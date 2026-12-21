@@ -47,4 +47,21 @@ theorem connects the two patches on zero-immediate ADRP and ADD to the
 decoded address. It adds the same nonnegative signed-24-bit value to the
 symbol before splitting the address. Negative tests omit each addend in
 turn or corrupt sign extension. This assumes the parsed relocations refer
-to the same symbol and addend. Negative page addends remain open.
+to the same symbol and addend.
+
+## Negative ADDEND crossing into the preceding page
+
+The fourth fixture requests a symbol at offset 8 minus 12 bytes. The
+signed 24-bit field 0xfffff4 must reach byte 4092 of the preceding page.
+The local assembler emitted type 15 instead of ADDEND for negative
+expressions. When this happens the probe fixes only the flags byte of
+each malformed relocation in its temporary object and reports both
+sites. It keeps the signed payload, checks the relocation listing and
+uses the Apple linker for both fixups. This tests the linker and resulting
+code, not the assembler's support for negative expressions.
+
+`negative-exact` establishes the signed subtraction given a symbol address
+at least as large as the magnitude. `negative-pair` applies the same
+adjusted address to both relocations and proves that decoding at a
+page-aligned slide preserves the signed address equation. Mutations
+reverse the sign, allow underflow or omit subtraction from PAGEOFF12.

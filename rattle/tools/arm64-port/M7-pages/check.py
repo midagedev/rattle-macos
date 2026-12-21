@@ -2,6 +2,7 @@
 """Check against the same slide model used in the native Mach-O fixture."""
 import json
 import re
+import struct
 import os
 from pathlib import Path
 import subprocess
@@ -18,13 +19,29 @@ with tempfile.TemporaryDirectory() as tmp:
     src = folder / "src"
     src.mkdir()
     def fixture(binary, instruction, padding, payload, placeholder, extra=0):
-        suffix = f"+{extra}" if extra else ""
+        suffix = f"{extra:+d}" if extra else ""
         (folder / "caller.s").write_text(
             f".text\n.globl _main\n_main:\n adrp x9,_payload@PAGE{suffix}\n"
             f" {instruction}\n ret\n")
+        prefix = ".byte 42\n.space 11\n" if extra == -12 else ""
         (folder / "data.s").write_text(
-            f".data\n.space {padding}\n.globl _payload\n_payload:\n{payload}\n")
+            f".data\n.space {padding}\n{prefix}.globl _payload\n_payload:\n{payload}\n")
         subprocess.run(["clang", "-arch", "arm64", "-c", "caller.s"], cwd=folder, check=True)
+        field = extra & 0xffffff
+        if extra < 0:
+            # Some assemblers sign-extend the payload into the type and flags.
+            # Repair only that high byte at each verified ADDEND site.
+            obj = folder/"caller.o"
+            data = obj.read_bytes()
+            for site in (0, 4):
+                bad = struct.pack("<III", site, 0xff000000 | field, site)
+                good = struct.pack("<III", site, 0xa4000000 | field, site)
+                if data.count(bad) + data.count(good) != 1:
+                    raise ValueError("unexpected negative ADDEND layout")
+                if bad in data:
+                    print("Correcting malformed ADDEND flags at", site, flush=True)
+                    data = data.replace(bad, good)
+            obj.write_bytes(data)
         subprocess.run(["clang", "-arch", "arm64", "caller.o", "data.s", "-o", binary], cwd=folder, check=True)
 
         def output(*args):
@@ -33,7 +50,7 @@ with tempfile.TemporaryDirectory() as tmp:
         rel = output("otool", "-rv", "caller.o")
         if extra:
             for site in ("00000004", "00000000"):
-                record = rf"^{site} False\s+long\s+False\s+ADDEND\s+False\s+addend = 0x{extra:06x}\n(?={site} )"
+                record = rf"^{site} False\s+long\s+False\s+ADDEND\s+False\s+addend = 0x{field:06x}\n(?={site} )"
                 rel, count = re.subn(record, "", rel, flags=re.M)
                 if count != 1:
                     raise ValueError(rel)
@@ -66,6 +83,10 @@ with tempfile.TemporaryDirectory() as tmp:
                                         4092, ".space 12\n.byte 42", 0x91000129, 12)
     if sym % 4096 != 4092:
         raise ValueError("expected a carry across the page boundary")
+    point, symbol, h, l, x, y = fixture("borrow", "add x9,x9,_payload@PAGEOFF-12\n ldrb w0,[x9]",
+                                         4092, ".byte 0", 0x91000129, -12)
+    if symbol % 4096 != 8:
+        raise ValueError("expected a borrow across the page boundary")
     body = (here / "Lib.antt").read_text() + f"""
 pub native-pair : Pair {pc} {dst} 9 {hi} {lo}
 native-pair = page-pair {pc} {dst} 9 omega omega omega
@@ -78,6 +99,12 @@ pub native-carry : Pair {site} ({sym} + 12) 9 {high} {low} ×
         decoded ({site} + slide) {high} {low} ≡ {sym} + 12 + slide)
 native-carry = relocated {site} {sym} 12 9 {a} {b} {high} {low}
     omega omega omega omega omega omega omega omega
+
+pub native-borrow : Pair {point} ({symbol} - 12) 9 {h} {l} ×
+    ((slide : ℕ) → slide % 4096 ≡ 0 →
+        decoded ({point} + slide) {h} {l} + 16777216 ≡ {symbol} + 16777204 + slide)
+native-borrow = negative-pair {point} {symbol} 16777204 9 {x} {y} {h} {l}
+    omega omega omega omega omega omega omega omega omega omega
 """
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     path = src / "Lib.antt"
@@ -92,7 +119,13 @@ native-carry = relocated {site} {sym} 12 9 {a} {b} {high} {low}
     if subprocess.run([folder / "carry"], timeout=10).returncode != 42:
         raise ValueError("failed to carry ADDEND into the next page")
     print("Paired ADDENDs crossed the page boundary and returned 42", flush=True)
+    if subprocess.run([folder / "borrow"], timeout=10).returncode != 42:
+        raise ValueError("failed to borrow into the previous page")
+    print("Negative ADDENDs reached the previous page and returned 42", flush=True)
     for theorem, old, new in [
+        ("negative-exact", "sym - (16777216 - field)", "sym + (16777216 - field)"),
+        ("negative-exact", "16777216 - field ≤ sym →", "16777216 - field ≤ sym + 1 →"),
+        ("negative-pair", "patch-low b (reduce-symbol sym field) 0", "patch-low b sym 0"),
         ("relocated", "let i = delta pc (sym + extra)", "let i = delta pc sym"),
         ("relocated", "1024 * ((sym + extra) % 4096)", "1024 * (sym % 4096)"),
         ("relocated", "- 8589934592 *", "- 4294967296 *"),
