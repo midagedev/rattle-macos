@@ -342,3 +342,131 @@ pub producer : (n wf wp : ℕ) (writer entry : Regs) →
     × (second (base quick.put_flag) ≡ g.location 3)
     × (second (quick.put_flag % 32) ≡ value quick 3)
 producer n wf wp writer entry payload flag = (payload, refl, flag, refl)
+
+-- Main builds a four-word capture at SP+32, after zeroing both atomics.
+abbrev pub Capture : ℕ → List ℕ → List ℕ → Type 0
+Capture call caller thunk =
+    (caller ≡ [ 0xD2800010, 0xF9000BF0, 0xD2800010, 0xF9000FF0,
+        0x910043E8, 0xF90013E8, 0x910063E8, 0xF90017E8,
+        0xD2800010, 0xF9001BF0, 0xD2800010, 0xF9001FF0,
+        0xCA000000, 0xEA00001F, 0xD3407C00, 0x910083E1, 0x910063E2, 0x910043E3, call ])
+    × (thunk ≡ [ 0xF9400401, 0xF9400000, 0x14000002 ])
+
+abbrev pub Start : ℕ → List ℕ → List ℕ → Type 0
+Start overflow prologue copy =
+    (prologue ≡ [ 0xD10143E6, 0xEB1B00DF, 0x5400004A, overflow,
+        0xA9BF7BFD, 0x910003FD, 0xD10103FF, 0xF9001FF3, 0xF9001BF4,
+        0xF90003E0, 0xF9400026, 0xF90007E6, 0xF9400426, 0xF9000BE6,
+        0xF9400826, 0xF9000FE6, 0xF9400C26, 0xF90013E6 ])
+    × (copy ≡ [ 0xF94007E8, 0xF9000268, 0xF9400BE8, 0xF9000668,
+        0xF9400FE8, 0xF9000A68, 0xF94013E8, 0xF9000E68,
+        0xF9001274, 0xD2800030, 0xF9001670 ])
+
+abbrev pub Spawn : ℕ → List ℕ → Type 0
+Spawn call path = path ≡ [ 0xF9400060, 0xAA1303E1, 0xF94003E2, call,
+    0xAA0603E3, 0x0B0363F0, 0x6A10021F, 0x54000140, 0xD503201F, 0xAA1403E6,
+    0xD2800022, 0xD2800041, 0xF9401FF3, 0xF9401BF4, 0x910103FF, 0xA8C17BFD, 0xD65F03C0 ]
+
+abbrev pub offset : ℕ → ℕ
+offset word = word / 1024 % 4096
+
+abbrev pub add_sp : ℕ → Regs → ℕ → Regs
+add_sp sp regs word = setreg regs (word % 32) (sp + offset word)
+
+abbrev pub args : ℕ → Regs → Regs
+args sp regs = add_sp sp (add_sp sp (add_sp sp regs 0x910083E1) 0x910063E2) 0x910043E3
+
+abbrev pub captures : ℕ → Regs → Regs
+captures sp mem =
+    let zeroed = literal mem 0xD2800010 in
+    let a = save (save mem zeroed 0xF9000BF0) zeroed 0xF9000FF0 in
+    let b = save a (add_sp sp mem 0x910043E8) 0xF90013E8 in
+    let c = save b (add_sp sp mem 0x910063E8) 0xF90017E8 in
+    save (save c zeroed 0xF9001BF0) zeroed 0xF9001FF0
+
+-- Load a word from a source region and store it in a separate region.
+abbrev pub transfer : Regs → Regs → ℕ → ℕ → Regs
+transfer src dest load store = save dest (restore src dest load) store
+
+abbrev pub copy_in : Regs → Regs → Regs
+copy_in src dest =
+    let a = transfer src dest 0xF9400023 0xF9000BE3 in
+    let b = transfer src a 0xF9400422 0xF9000FE2 in
+    let c = transfer src b 0xF9400824 0xF90013E4 in
+    transfer src c 0xF9400C21 0xF90017E1
+
+abbrev pub local : Regs → Regs → Regs → Regs
+local src dest regs =
+    let saved = save (save (save dest regs 0xF9001FF3) regs 0xF9001BF4) regs 0xF90003E0 in
+    let a = transfer src saved 0xF9400026 0xF90007E6 in
+    let b = transfer src a 0xF9400426 0xF9000BE6 in
+    let c = transfer src b 0xF9400826 0xF9000FE6 in
+    transfer src c 0xF9400C26 0xF90013E6
+
+abbrev pub job : Regs → Regs → Regs → Regs
+job src dest regs =
+    let a = transfer src dest 0xF94007E8 0xF9000268 in
+    let b = transfer src a 0xF9400BE8 0xF9000668 in
+    let c = transfer src b 0xF9400FE8 0xF9000A68 in
+    let d = transfer src c 0xF94013E8 0xF9000E68 in
+    save (save d regs 0xF9001274) (literal regs 0xD2800030) 0xF9001670
+
+abbrev pub packed : ℕ → Regs → Regs → Regs → Regs → Regs → Regs → Regs
+packed sp mem caller callee heap regs temp =
+    let input : Regs = λ i. captures sp mem (offset 0x910083E1 + i) in
+    let output = copy_in input caller in
+    let block = local (λ i. output (offset 0x910043E1 + i)) callee regs in
+    job block heap temp
+
+abbrev pub unpack : Regs → Regs → Regs
+unpack block regs = restore block (restore block regs 0xF9400401) 0xF9400000
+
+pub handoff : (sp : ℕ) (mem caller callee heap regs temp worker : Regs) →
+    let block = packed sp mem caller callee heap regs temp in
+    let closure = unpack block worker in
+    let reader = args sp regs in
+    (captures sp mem 16 ≡ 0) × (captures sp mem 24 ≡ 0)
+    × (reader 1 ≡ sp + 32) × (reader 3 ≡ sp + 16) × (reader 2 ≡ sp + 24)
+    × (closure 0 ≡ reader 3) × (closure 1 ≡ reader 2)
+    × (block 16 ≡ 0) × (block 24 ≡ 0) × (block 32 ≡ temp 20) × (block 40 ≡ 1)
+    × (reader 3 + 8 ≡ reader 2) × ¬ (reader 3 ≡ reader 2)
+handoff sp mem caller callee heap regs temp worker =
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, omega, λ h. omega)
+
+abbrev pub resume : Regs → Regs → Regs
+resume saved work = restore saved (restore saved work 0xF9401FF3) 0xF9401BF4
+
+-- SP relative to the bottom of the nested frame. The caller owns [80,88).
+pub preserved : (src dest entry after : Regs) →
+    let before = mov entry 0xAA0203F4 in
+    let saved = local src dest before in
+    let out = resume saved after in
+    (out 19 ≡ entry 19) × (out 20 ≡ entry 2)
+    × (saved 80 ≡ dest 80)
+    × (offset 0xD10103FF + 16 ≡ 80)
+    × (offset 0x910103FF + 8 * (0xA8C17BFD / 32768 % 128) ≡ 80)
+    × (off 0xF9001FF3 + 8 ≡ 64)
+    × (mov out 0xAA0603F3 20 ≡ ready entry after 20)
+preserved src dest entry after = (refl, refl, refl, refl, refl, refl, refl)
+
+-- At the runtime boundary _spawn takes the job pointer in X1.
+-- The closure thunk consumes its first two words in the same order.
+pub spawned : (n wf wp link sp : ℕ) (mem caller callee heap regs temp worker after : Regs) →
+    let closure = unpack (packed sp mem caller callee heap regs temp) worker in
+    let reader = args sp regs in
+    let g = history n (reader 3) (reader 2) wf wp in
+    let poll = retry n (ready reader after) link in
+    let out = sample poll link (reads g quick 4) in
+    Rf g wf 4 → Rf g wp 5 → External g → ¬ (reads g quick 4 ≡ 0) →
+    (mov temp 0xAA1303E1 1 ≡ temp 19)
+    × (closure 0 ≡ g.location 2) × (closure 1 ≡ g.location 3)
+    × (flag_addr poll ≡ g.location 4)
+    × (data_addr (frame reader after caller) out ≡ g.location 5)
+    × (mov (setreg out (quick.get_data % 32) (reads g quick 5)) 0xAA0603F4 20 ≡ imm quick.payload_literal)
+spawned n wf wp link sp mem caller callee heap regs temp worker after rf rp ok nz =
+    let reader = args sp regs in
+    let closure = unpack (packed sp mem caller callee heap regs temp) worker in
+    let h = handoff sp mem caller callee heap regs temp worker in
+    let sent = producer n wf wp closure reader h.5 h.6 in
+    let received = completed n wf wp link reader after caller h.12 rf rp ok nz in
+    (refl, sent.0, sent.2, received.0, received.2, received.3)

@@ -1,18 +1,29 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and eleven
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and fourteen
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and six
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and ten
 more negative checks. Object mode requires macOS `nm` and `otool`.
 
 ## What is checked
 
-* The harness reads the little-endian words of six slices from Mach-O
+* The harness reads the little-endian words of instruction slices from Mach-O
   text. It selects duplicate symbols by call destination, checks symbol
-  bounds, and rejects overlapping text relocations. AnTT checks three BL
+  bounds, and rejects overlapping text relocations. AnTT checks six BL
   destinations using the measured instruction addresses. It equates
   the publisher and poller including their entries, two helpers, and RMW
   prefixes with the model. Layout changes require review.
+* `handoff` tracks the two zeroed words at main's SP+16 and SP+24.
+  It follows their pointers through the four-word capture at SP+32,
+  the copy in `join_task`, the `try_start` frame, the allocated job
+  and the two closure thunk loads. The pointer order matches X3 and
+  X2 at poller entry. The two 8-byte locations are adjacent. `spawned`
+  uses this equality to connect the publisher and the polling proof.
+* `preserved` checks the projected save and restore of X19 and X20,
+  local writes below the caller's private slot and the stack adjustment
+  of 64 plus 16 bytes. Both successful returns from `try_start` have the
+  same epilogue. The object checks include both calls to `_spawn`, the
+  first attempt and the retry after releasing retained memory.
 * The writer loads 42 at offset 24 of the publishing closure. The
   reader enters the loop at offset 120 of `std::thread::join_task`.
   `producer` tracks the MOVZ and MOV operands through both stores.
@@ -41,13 +52,18 @@ more negative checks. Object mode requires macOS `nm` and `otool`.
 
 The graph projects two threads through a terminating iteration with two
 distinct aligned 64-bit locations in normal coherent memory. Both start
-at zero and each has one subsequent write. The closure receives the
-payload pointer in X0 and flag in X1, matching X3 and X2 respectively
-on entry to the poller. The calling convention and transfer of these
-captures are assumptions. The stack checks and thread start succeed.
-`try_start` preserves X20, SP and the caller's private slot at [SP].
-The projection omits unrelated register and frame operations. The
-untaken overflow and out-of-memory targets remain unconstrained.
+at zero and each has one subsequent write. The stack checks and
+thread start succeed. Stack and heap regions are disjoint, aligned
+and large enough for the accesses, without address wraparound. Stack
+saves and transfers model entire 64-bit slots by their byte offsets.
+The allocator supplies a fresh 48-byte job in X19. Runtime dispatch
+must deliver the job's first two words intact to the closure thunk.
+The proof does not interpret the generic worker or Darwin scheduler.
+
+The projected paths omit allocator calls, shortcut initialization,
+failure cleanup and unrelated registers. These omitted operations and
+nested calls must preserve the live private slots and return SP unchanged.
+The untaken overflow and out-of-memory targets remain unconstrained.
 
 For the RMW prefixes X0 is the target pointer
 and CAS takes the expected value in X1. The projection assumes standard

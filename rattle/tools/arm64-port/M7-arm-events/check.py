@@ -22,14 +22,17 @@ def extract(obj):
     info = subprocess.check_output(["otool", "-rv", obj], text=True)
     header = "Relocation information (__TEXT,__text) "
     text = info.split(header, 1)[1].split("Relocation information", 1)[0]
-    reloc = [int(a, 16) for a in re.findall(r"^([0-9a-fA-F]{8})\s+", text, re.M)]
+    # Mach-O long relocations affect four bytes. Conservatively allow
+    # up to eight bytes of overlap for other encodings.
+    reloc = [(int(a, 16), 4 if length == "long" else 8)
+             for a, length in re.findall(r"^([0-9a-fA-F]{8})\s+\S+\s+(\S+)", text, re.M)]
     if len(reloc) != int(text.split()[0]):
         raise ValueError("unrecognized text relocation")
 
-    def body(symbol, offset, size, call=None):
+    def body(symbol, offset, size, call=None, at=None):
         candidates = []
         for start, name in entries:
-            if name != symbol:
+            if name != symbol or (at is not None and start != at):
                 continue
             end = min((a for a, _ in entries if a > start), default=len(code))
             pc = start + offset
@@ -41,7 +44,7 @@ def extract(obj):
                 i, target = call
                 if pc + 4 * (i + words[i] % (1 << 26)) != target:
                     continue
-            if any(pc - 8 < a < pc + 4 * size for a in reloc):
+            if any(pc - width < a < pc + 4 * size for a, width in reloc):
                 raise ValueError("relocation overlaps " + name)
             candidates.append((pc, words))
         if len(candidates) != 1:
@@ -61,6 +64,13 @@ def extract(obj):
     start = rp + 80 + 4 * (second[20] % (1 << 26))
     if (start, "std::thread::try_start") not in entries:
         raise ValueError("unexpected thread entry point")
+    main, caller = body("atomic::main", 0x238, 19, (18, rp))
+    thunk_pc, thunk = body("atomic::main::closure-3::FnOnce::call_once.thunk", 0, 3)
+    _, prologue = body("std::thread::try_start", 0, 18, at=start)
+    _, copy = body("std::thread::try_start", 0xfc, 11, at=start)
+    spawn, = (a for a, name in entries if name == "_spawn")
+    s1, first_path = body("std::thread::try_start", 0x130, 17, at=start)
+    s2, retry_path = body("std::thread::try_start", 0x180, 17, at=start)
     _, add = body("atomic::add", 0, 3)
     _, attempt = body("atomic::attempt", 0, 7)
     return f"""
@@ -78,6 +88,21 @@ entries = (refl, refl)
 
 pub start_call : Calls {rp+80} {second[20]} {start}
 start_call = (refl, omega, refl)
+
+pub main_call : Calls {main+72} {caller[18]} {rp}
+main_call = (refl, omega, refl)
+
+pub captured : Capture {caller[18]} {caller} {thunk} × ({thunk_pc+8} + 8 ≡ {wp})
+captured = ((refl, refl), refl)
+
+pub started : Start {prologue[3]} {prologue} {copy}
+started = (refl, refl)
+
+pub direct : Spawn {first_path[3]} {first_path} × Calls {s1+12} {first_path[3]} {spawn}
+direct = (refl, (refl, omega, refl))
+
+pub retried : Spawn {retry_path[3]} {retry_path} × Calls {s2+12} {retry_path[3]} {spawn}
+retried = (refl, (refl, omega, refl))
 
 pub preludes : Prelude {add} {attempt}
 preludes = (refl, refl)
@@ -124,6 +149,10 @@ def main():
             ("g.slot (6 + i) < g.slot 4", "g.slot 4 < g.slot (6 + i)", "earlier"),
             ("0xAA0603F4 20 ≡ 42", "0xAA0603F4 20 ≡ 43", "completed"),
             ("mov first 0xAA0103E0", "mov first 0xAA0003E0", "producer"),
+            ("restore saved work 0xF9401FF3) 0xF9401BF4",
+             "restore saved work 0xF9401FF3) 0xF94017F4", "preserved"),
+            ("src dest 0xF94007E8 0xF9000268", "src dest 0xF9400BE8 0xF9000268", "handoff"),
+            ("mov temp 0xAA1303E1", "mov temp 0xAA1403E1", "spawned"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if len(sys.argv) == 2:
@@ -134,8 +163,14 @@ def main():
                 (str(0xC8DFFD06), str(0xF9400106), "emitted"),
                 (str(0xAA0203F4), str(0xAA0303F4), "entries"),
                 (str(0xF90003E3), str(0xF90007E3), "entries"),
+                (str(0xF9001BF4) + ", " + str(0xF90003E0),
+                 str(0xF90017F4) + ", " + str(0xF90003E0), "started"),
+                (str(0xF9400401), str(0xF9400001), "captured"),
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
+            for name in ("direct", "retried"):
+                line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
+                mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
         for old, new, failure in mutations:
             if source.count(old) != 1:
                 raise RuntimeError(old)
