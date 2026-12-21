@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// Appended to a private copy of adapter.rt to exercise its private guard.
+mod select;
+use mid::{Inst, Reg, UnOp};
+
+fn accepted(words: &[u32]) -> bool {
+    for i in 0..words.len() {
+        if words[i] != branch::ret() && !body_word(words, i) { return false; }
+    }
+    true
+}
+
+fn main() {
+    let a = Reg { id: 0 };
+    let b = Reg { id: 1 };
+    let c = Reg { id: 2 };
+    for s in [machine::Size::S32, machine::Size::S64] {
+        for (src, dst) in [(a, a), (b, b), (a, c), (b, a)] {
+            let inst = Inst::Un { op: UnOp::CountOnes, s, src, dst };
+            let words = select::leaf([a, b], &[inst], dst).unwrap();
+            assert!(accepted(&words));
+            for w in &words { println!("{}", *w); }
+            println!("end");
+        }
+    }
+    // Every possible pair of source/destination fields for each width.
+    for first in [0x1e270010u32, 0x9e670010] {
+        let mut n = 0u32;
+        while n < 32 {
+            let mut d = 0u32;
+            while d < 32 {
+                let words = [first | (n << 5), 0x0e205a10, 0x0e31ba10, 0x9e660200 | d, branch::ret()];
+                assert!(accepted(&words) == (n < 16 && d < 16));
+                d += 1;
+            }
+            n += 1;
+        }
+    }
+    let a = 0x9e670010u32;
+    let b = 0x0e205a10u32;
+    let c = 0x0e31ba10u32;
+    let d = 0x9e660200u32;
+    let ret = branch::ret();
+    for w in [a, b, c, d] {
+        assert!(!accepted(&[w, ret]));
+    }
+    assert!(!accepted(&[a, c, b, d, ret]));
+    assert!(!accepted(&[a, b, c, ret]));
+    assert!(!accepted(&[a, b, c, d]));
+    assert!(!accepted(&[a, b, ret, c, d, ret]));
+    assert!(!accepted(&[a, b, c, d ^ 32, ret]));
+    assert!(!accepted(&[a ^ 15, b, c, d, ret]));
+    assert!(!accepted(&[a, b ^ 0x40000000, c, d, ret]));
+    assert!(!accepted(&[a, b, c ^ 32, d, ret]));
+    assert!(accepted(&[a, b, c, d, a, b, c, d, ret]));
+    // B, CBZ W16, CBNZ W16, forwards and backwards.
+    for (op, shift) in [(0x14000000u32, 0u32), (0x34000010, 5), (0x35000010, 5)] {
+        let mask = if shift == 0 { 0x3ffffffu32 } else { 0x7ffff };
+        let mut j = 0u32;
+        while j < 4 {
+            let forward = op | ((j + 1) << shift);
+            let back = op | (((mask - 3) + j) << shift);
+            assert!(accepted(&[forward, a, b, c, d, ret]) == (j == 0));
+            assert!(accepted(&[a, b, c, d, back, ret]) == (j == 0));
+            j += 1;
+        }
+    }
+    println!("done");
+}

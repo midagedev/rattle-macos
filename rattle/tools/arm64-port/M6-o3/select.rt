@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-use arm64_encode::{Shift, Size};
+use arm64_encode::{Float, Shift, Size};
+use arm64_encode::float::{self, Convert};
 use arm64_encode::data::{self, Arith, Logic, OneSource, TwoSource};
 use mid::{BinOp, Cond, Inst, Operand, Reg, Test, UnOp};
 
@@ -141,7 +142,7 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 home(a, homes)?;
                 dst
             }
-            Inst::Un { op: UnOp::Not | UnOp::LeadingZeros | UnOp::TrailingZeros | UnOp::SwapBytes, dst, src, .. }
+            Inst::Un { op: UnOp::Not | UnOp::CountOnes | UnOp::LeadingZeros | UnOp::TrailingZeros | UnOp::SwapBytes, dst, src, .. }
             | Inst::Sext { from: machine::Width::W32, dst, src, .. }
             | Inst::AssumeIs { dst, src, bits: 1 }
             | Inst::AssumeFits { dst, src, w: machine::Width::W32 }
@@ -188,6 +189,15 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 match op {
                     UnOp::Not => words.push(data::logic_reg(size, Logic::Orr, true, d,
                         arm64_encode::ZR, n, Shift::Lsl, 0)),
+                    UnOp::CountOnes => {
+                        // Baseline also uses V16 as temporary. FMOV S16,Wn
+                        // clears the high bytes before counting all 8 lanes.
+                        let lane = if size == Size::W { Float::S } else { Float::D };
+                        words.push(float::convert(size, lane, Convert::FromGeneral, 16, n));
+                        words.push(float::count_bytes(16, 16));
+                        words.push(float::add_bytes(16, 16));
+                        words.push(float::convert(Size::X, Float::D, Convert::ToGeneral, d, 16));
+                    }
                     UnOp::LeadingZeros => words.push(data::one_source(size, OneSource::Clz, d, n)),
                     UnOp::TrailingZeros => {
                         // RBIT followed by CLZ also returns the lane width for zero.

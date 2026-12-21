@@ -17,6 +17,7 @@ def replay(path):
     text = bytes(section(path.read_bytes()))
     symbols = subprocess.check_output(["nm", "-n", path], text=True)
     entries = set(int(a, 16) for a in re.findall(r"^([a-fA-F0-9]+) [Tt] app::\w+$", symbols, re.M))
+    quartets = set()
     selected = 0
     words = set()
     frames = set()
@@ -32,13 +33,24 @@ def replay(path):
             continue
         frames.add(body[2])
         selected += 1
-        for w in body[7:-3]:
+        # Preserve context for SIMD CountOnes, whose individual words
+        # are deliberately rejected by the scalar data-word guard.
+        index = 7
+        while index < len(body)-3:
+            w = body[index]
+            if w & 0xfffffe1f in (0x1e270010, 0x9e670010):
+                if index+4 > len(body)-3:
+                    raise ValueError("truncated CountOnes quartet")
+                quartets.add(body[index:index+4])
+                index += 4
+                continue
             if w >> 26 != 5 and w & 0xFE00001F != 0x34000010:
                 words.add(w)
+            index += 1
     if not selected:
         raise ValueError(f"no selected ARM64 functions in {path}")
     print(f"{path.name}: {selected} selected, {len(words)} unique data words")
-    return words, frames
+    return words, frames, quartets
 
 
 def assembled_shifts():
@@ -82,13 +94,19 @@ def main():
                 0x53207C00, 0x531F8000, 0x13010000, 0x93410000,
                 0x53010800, 0xD3410800, 0xD340FFE0, 0xD340FFFD))
     frames = {0xD10003A6, 0xD13FC3A6}
+    quartets = set()
     for path in args.object:
-        words, prefix = replay(path)
+        words, prefix, groups = replay(path)
+        quartets.update(groups)
         good.update(words)
         frames.update(prefix)
     tests = [f"if !data_word({w}) {{ return 1; }}" for w in sorted(good)]
     tests += [f"if data_word({w}) {{ return 2; }}" for w in sorted(bad)]
     tests += [f"if !frame_word({w}) {{ return 3; }}" for w in sorted(frames)]
+    for group in sorted(quartets):
+        row = ", ".join(map(str, group))
+        tests.append(f"    let group = [{row}, 0xd65f03c0u32];")
+        tests.append("    for i in 0..4 { if count_slot(group[i]) != i+1 || !body_word(&group, i) { return 7; } }")
     tests.append("""    let mut k = 0u32;
     while k < 4096 {
         if frame_word(0xd10003a6 | (k << 10)) != (k % 16 == 0) { return 4; }
