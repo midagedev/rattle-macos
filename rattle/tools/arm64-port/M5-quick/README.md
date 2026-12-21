@@ -2,8 +2,18 @@
 
 Pass --quick-arm64 to tools/release/build-native.sh with a fresh work directory.
 The compiler's BUILDINFO records quick_arm64 1. No change is made to the shared
-x86 backend or to the default release. Use this compiler only for unproved
+x86 backend. Use this compiler only for unproved
 development builds. The original x86 contracts do not verify these ARM64 bodies.
+
+Without this flag, `baseline.py` stages a zero specialization budget for
+ARM64 macOS dev builds, including explicit `--fuel` requests. This keeps
+the dev artifact format and uses the baseline emitter. Otherwise the
+upstream Quick encoder could produce x86 instructions and `Field::Near`
+relocations for an ARM64 call. Other targets keep their original policy.
+The [calls regression](../M6-native/README.md#calls-and-callbacks) checks
+this route on a native O3 archive.
+
+For an ARM64 Quick archive run
 
     ./regression.sh /absolute/path/to/dist/rattle-aarch64-macos
 

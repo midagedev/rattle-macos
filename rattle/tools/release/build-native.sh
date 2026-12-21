@@ -124,6 +124,9 @@ M42=$R/tools/arm64-port/M4.2
 if [ "$quick_arm64" = 1 ]; then
   say "experimental ARM64 Quick emission"
   python3 "$R/tools/arm64-port/M5-quick/enable.py" "$work"
+elif [ -f "$R/tools/arm64-port/M5-quick/baseline.py" ]; then
+  say "ARM64 dev builds use baseline emission"
+  python3 "$R/tools/arm64-port/M5-quick/baseline.py" "$work"
 fi
 if [ "$m6_arm64" = 1 ]; then
   say "experimental ARM64 scaled products"
