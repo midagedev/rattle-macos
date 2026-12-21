@@ -32,7 +32,7 @@ static U reference(unsigned i, U x, U y) {
     return (z & mask) - ((i & 1) ? y : 0);
 }
 
-int main(void) {
+int run_checks(void) {
     unsigned i;
     U x, y, baseline;
     for (unsigned n = 0; n < 100 * sizeof(leaves) / sizeof(leaves[0]); ++n) {

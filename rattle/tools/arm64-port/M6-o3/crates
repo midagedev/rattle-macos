@@ -6,4 +6,10 @@ mid ../../../compiler/backend/codegen/optimizing/ir/mid/src/lib.rt core ids mach
 support ../../../compiler/backend/codegen/optimizing/support/src/lib.rt core std ids machine
 mid_func ../../../compiler/backend/codegen/optimizing/ir/mid_func/src/lib.rt core std ids mid support machine
 o3_eval ../../../compiler/backend/codegen/optimizing/passes/simplify/src/values/eval.rt core std machine mid support
-probe main.rt o3_eval core std mid machine arm64_encode ids mid_func
+limits ../../../compiler/limits/src/lib.rt core std
+base ../../../compiler/base/src/lib.rt core std limits
+encoding ../../../compiler/encoding/src/lib.rt core std base limits
+pool ../../../compiler/pool/src/lib.rt core std limits
+object ../../../compiler/backend/object/src/lib.rt core std base encoding limits pool
+link ../../../compiler/backend/link/src/lib.rt core std object base limits pool
+probe main.rt link object pool base o3_eval core std mid machine arm64_encode ids mid_func

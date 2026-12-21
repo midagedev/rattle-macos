@@ -19,9 +19,20 @@ The harness builds the selector and its reference calculations with baseline.
 [Mid builder](../../../compiler/backend/codegen/optimizing/ir/mid_func/src/build.rt),
 using nonzero offsets into parameter, instruction and return tables. The
 harness reuses one zero-initialized function as in the optimizer worker.
-Each emitted word comes from the ARM64
-encoder and passes through a literal `.long` to clang for Mach-O assembly and
-linking. A C caller executes 46 leaves on 100 input pairs each, checking both
+
+## Mach-O object and native link
+
+[writer.rt](writer.rt) packages each leaf as an `object::Code` with an
+exported C name. The compiler's [Mach-O linker](../../../compiler/backend/link/src/lib.rt)
+writes the relocatable object. Its required `Runtime::Start` supplies
+`_main` and tail-branches to the C caller through a `Branch26` relocation.
+The checker verifies the relocation and compares the bytes at all 46
+exported leaf symbols with the selector's output.
+
+Clang compiles the C caller. The same two objects go through both the
+system linker and Rattle's own executable writer. The checker verifies
+each code signature and runs both binaries. For each executable the C
+caller runs 46 leaves on 100 input pairs each, checking both
 the baseline and emitted results against independent unsigned C arithmetic.
 Chained leaves subtract the original second argument at full width after the
 first operation. Seventeen refusal tests cover malformed runs,
@@ -50,9 +61,9 @@ executes both versions against the same references.
 This opt-in experiment leaves the compiler unchanged. The normal
 [O3 pipeline](../../../compiler/backend/codegen/optimizing/pipeline/src/lib.rt)
 runs through x86 selection and allocation. An ARM64 integration needs to
-take Mid before that point, establish the platform ABI,
-then package code and relocations for the native linker. This test bypasses
-those steps and the full simplification pipeline. It provides no formal proof.
+route optimized Mid into selection before that point and establish the
+platform ABI for general functions. This test bypasses source lowering
+and the full simplification pipeline. It provides no formal proof.
 
 ## Integer conversions
 

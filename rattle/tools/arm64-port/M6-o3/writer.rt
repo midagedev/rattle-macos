@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: Apache-2.0
+use base::Name;
+use link::MachInput;
+use object::{Code, Contents, Declaration, Definition, Field, Object, Relocation, Runtime, Symbol};
+use pool::Pool;
+use std::fs;
+
+pub fn add(defs: &mut Vec<Definition>, words: &[u32]) {
+    let name = format!("leaf{}", defs.len());
+    let mut bytes = Vec::new();
+    for word in words {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    let code = Code::new(bytes, Vec::new());
+    defs.push(Definition::new(Declaration::foreign(name.as_str()), Contents::Code(code)));
+}
+
+pub fn finish(mut defs: Vec<Definition>) {
+    // The object writer exports Runtime::Start as _main. Tail-branch
+    // directly to the C caller, preserving the process entry's LR.
+    let caller = Declaration::foreign("run_checks");
+    let entry = Declaration::new(Symbol::Runtime(Runtime::Start), Name::new("start"), Vec::new());
+    let branch = arm64_encode::branch::branch(false, 0).to_le_bytes();
+    let reloc = Relocation::new(0, Field::Branch26, caller.symbol());
+    let code = Code::checked(&branch, vec![reloc]).unwrap();
+    defs.push(Definition::new(entry, Contents::Code(code)));
+    let obj = Object::new(defs, vec![caller]);
+    let pool = Pool::new(1);
+    let bytes = link::link_macho_object(&[obj], &pool).unwrap().to_vec();
+    fs::write("leaves.o", bytes.as_slice()).unwrap();
+    let inputs = [
+        MachInput { name: String::from("leaves.o"), bytes },
+        MachInput { name: String::from("oracle.o"), bytes: fs::read("oracle.o").unwrap() },
+    ];
+    let exe = link::link_macho_executable(&inputs, b"m6-o3", &pool).unwrap();
+    fs::write("self-linked", exe.as_slice()).unwrap();
+}

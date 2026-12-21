@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 mod select;
 mod fixture;
+mod writer;
 use machine::Size;
 use mid::{BinOp, Inst, Operand, Reg};
 use select::leaf;
@@ -61,6 +62,7 @@ fn main() {
     let mut funcs: Vec<mid::Func> = unsafe { Vec::one_zeroed() };
     let f = funcs.first_mut().unwrap();
     fixture::declines(f);
+    let mut leaves = Vec::new();
     let inputs = [0u64, 1, 31, 32, 63, 64, 0x80000000, 0xffffffffffffffff,
                   0x8000000000000000, 0x76543210fedcba98];
     for s in [Size::S32, Size::S64] {
@@ -69,6 +71,7 @@ fn main() {
             for chain in [false, true] {
                 fixture::make(f, op, s, chain);
                 let words = select::function(f).unwrap();
+                writer::add(&mut leaves, &words);
                 print!("words");
                 for w in words { print!(" {}", w); }
                 println!();
@@ -95,6 +98,7 @@ fn main() {
             lhs: Operand::Imm { bits: lhs }, rhs: Operand::Imm { bits: rhs } };
         for folds in [false, true] {
             let words = select::with_folding(f, folds).unwrap();
+            writer::add(&mut leaves, &words);
             print!("words");
             for w in words { print!(" {}", w); }
             println!();
@@ -106,4 +110,5 @@ fn main() {
             }
         }
     }
+    writer::finish(leaves);
 }
