@@ -73,7 +73,7 @@ WirePrefix = ℕ × ℕ × ℕ × List WireUnit
 abbrev pub wire-item : Decoder WireItem
 wire-item = do
     id ← little_endian w64
-    name ← short_byte_string
+    name ← text
     body ← byte_string
     return (id, name, body)
 
@@ -124,7 +124,7 @@ pub wire-checked :
     (wire-prefix.read window ≡ some (expected-wire envelope, leftover))
     × (window ≡ envelope ++ leftover)
     × (take 2 leftover ≡ [ 0, 0 ])
-unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string
+unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string text
 wire-checked = (refl, refl, refl)
 
 -- The eighth unit must supply its own final empty declaration list.
@@ -133,5 +133,16 @@ pub wire-framing :
     (wire-prefix.read envelope ≡ some (expected-wire envelope, []))
     × (wire-prefix.read (take (length envelope - 1) envelope) ≡ none)
     × (wire-prefix.read (take 12 window ++ [ 255, 15, 0, 0, 0 ] ++ drop 13 window) ≡ none)
-unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string
+unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string text
 wire-framing = (refl, refl, refl)
+
+-- Test the same text decoder that wire-item invokes. Lengths count bytes.
+pub wire-names :
+    (text.read [ 4, 0xf0, 0x9f, 0x8d, 0x8e, 7 ] ≡ some ([ 0xf0, 0x9f, 0x8d, 0x8e ], [ 7 ]))
+    × (text.read [ 1, 0x80 ] ≡ none)
+    × (text.read [ 2, 0xc0, 0x80 ] ≡ none)
+    × (text.read [ 3, 0xed, 0xa0, 0x80 ] ≡ none)
+    × (text.read [ 4, 0xf4, 0x90, 0x80, 0x80 ] ≡ none)
+    × (text.read [ 2, 0xe2, 0x82, 0xac ] ≡ none)
+unfolding ◌>>=◌ return fail compact little_endian raw_bytes short_byte_string text
+wire-names = (refl, refl, refl, refl, refl, refl)

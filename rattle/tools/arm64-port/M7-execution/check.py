@@ -75,9 +75,10 @@ config["mounts"]["DarwinMemory"] = "../M7-memory"
 config["mounts"]["DarwinFrame"] = "../M7-frame-preservation"
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
 imports = """pub mod Format
+pub mod Utf8
 pub mod Primitives
 from MirStep.Format use Format as Decoder, return, fail, ◌>>=◌
-from MirStep.Primitives use compact, little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string
+from MirStep.Primitives use compact, little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string, text
 pub mod Entries
 from MirStep.Entries use pointer-end, fixed-image, final-pointers
 pub mod Loaded
@@ -203,6 +204,9 @@ bad-entry-id = refl"""
     add_mutant("wire-checked", "wire-prefix.read window", "wire-prefix.read (drop 1 window)")
     add_mutant("wire-framing", "length envelope - 1", "length envelope - 0")
     add_mutant("wire-framing", "[ 255, 15, 0, 0, 0 ]", "[ 15 ]")
+    add_mutant("wire-names", "0xed, 0xa0", "0xed, 0x9f")
+    add_mutant("wire-names", "0xf4, 0x90", "0xf4, 0x8f")
+    add_mutant("wire-names", "2, 0xe2", "3, 0xe2")
     check_mutants(base)
 
     for theorem, before, after in [

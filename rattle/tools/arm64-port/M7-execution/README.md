@@ -62,10 +62,12 @@ The replay records still agree, but the path-derived ID rejects the change.
 
 This recognizer is specific to the fixture's unit ordering, short names
 and one-item verdict units. [wire.py](wire.py) stages the upstream
-format module and omits the target-dependent UTF-8 decoder from its
-primitives. Names are compared as bytes. The framing check does not run
-the general packed MIR grammar or prove that arbitrary tails preserve
-the result. Python supplies the files, object header lines, fixed verdict
+format and primitive modules with the target-independent UTF-8 recognizer
+from [core](../../../library/core/specs/Text/Str.antt). The decoder checks
+each name as UTF-8. Tests reject stray continuation bytes, overlong
+sequences, surrogates, out-of-range code points and split characters.
+The framing check does not run the general packed MIR grammar or prove
+that arbitrary tails preserve the result. Python supplies the files, object header lines, fixed verdict
 window and executable bytes. It still checks the full verdict,
 unit and verdict checksums, duplicate IDs beyond the prefix, the rest of
 `global` and all other crates. The proof assumes these inputs belong to the
