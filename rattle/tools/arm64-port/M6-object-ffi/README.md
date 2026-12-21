@@ -30,9 +30,11 @@ symbols before executing any image.
 
 For compilers staged with [enable-imports.py](../M6-native/enable-imports.py),
 run `python3 -B check.py /path/to/rattle-aarch64-macos --check-imports`.
-The five valid signed images must be byte-identical with the check on and
-off. Linking without client.o must diagnose `_price_batch` before writing
-the executable. The option also requires `--executable`.
+The five separate links and one direct `build -O3 --whole-program`
+must produce byte-identical signed images with the check on and off.
+The direct build must select ledger's optimized fee function and execute
+the callback through C. Both `build` and `link` must diagnose `_price_batch`
+before writing an executable when client.o is omitted. The option also requires `--executable`.
 
 The check looks up the remaining imports in the running Mac's already
 loaded libSystem and its reexports. It trusts Darwin's dynamic loader.

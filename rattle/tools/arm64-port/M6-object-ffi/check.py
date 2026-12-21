@@ -87,17 +87,32 @@ def check(compiler, work, check_imports=False):
         linked(mode+'-roundtrip', inputs, 'client.o')
 
     if check_imports:
-        for out, flags, expected in [
-            ('wrong-mode', [], '`--check-imports` needs `--executable`'),
-            ('missing-client', ['--executable', '--native-object', 'shim.o',
-                                '--native-object', 'threads.o'], 'unresolved Mach-O import _price_batch'),
+        # Exercise the whole-program executable writer directly from source.
+        # The only callers of ledger's exports are in the native C object.
+        source = [f'ledger={HERE}/lib.rt', f'app={HERE}/main.rt,ledger']
+        native = ['--executable', '--native-object', 'shim.o', '--native-object', 'threads.o']
+        whole = ['-O3', '--whole-program', *native]
+        for output, options in [('whole', []), ('whole-checked', ['--check-imports'])]:
+            log = step('build', 'app', output, '--unproved', *whole, *options,
+                       '--native-object', 'client.o', *source)
+            if 'native-arm64 selected ledger::fee' not in log:
+                raise ValueError(('direct O3 did not select ledger::fee', log))
+        if (work/'whole').read_bytes() != (work/'whole-checked').read_bytes():
+            raise ValueError('import checking changed direct O3 output')
+        execute('whole-checked', 42)
+        missing = 'unresolved Mach-O import _price_batch'
+        objects = ['o3-ledger.rto', 'o3-app.rto']
+        for action, out, flags, inputs, expected in [
+            ('link', 'wrong-mode', [], objects, '`--check-imports` needs `--executable`'),
+            ('link', 'missing-client', native, objects, missing),
+            ('build', 'whole-missing-client', whole, source, missing),
         ]:
-            p = run(compiler, 'link', '--target', 'aarch64-macos', '--threads', '1',
+            p = run(compiler, action, '--target', 'aarch64-macos', '--threads', '1',
                     '--crate-name', 'app', '--output', out, '--unproved', '--check-imports',
-                    *flags, 'o3-ledger.rto', 'o3-app.rto', status=None)
+                    *flags, *inputs, status=None)
             if expected not in p.stderr or (work/out).exists():
                 raise ValueError((out, p.stderr, (work/out).exists()))
-        print('Rejected missing client.o and import checking outside executable mode')
+        print('Direct O3 C callback passed. Both writers rejected the missing C definition.')
 
     # The C client must observe the actual callback result.
     linked('o3-bad', ['o3-ledger.rto', 'o3-app.rto'], 'bad.o', 1)
@@ -107,7 +122,7 @@ def check(compiler, work, check_imports=False):
     step('object', 'app', 'plain.rto', '-O3', 'plain.rtb', 'ledger.rtb')
     linked('o3-exports', ['o3-ledger.rto', 'plain.rto'])
     print('Four C-only roots, indirect callback, ninth argument and division fallback passed')
-    print('10 signed executions including two detected C callback mismatches')
+    print(11 if check_imports else 10, 'signed executions including two detected C callback mismatches')
 
 
 if __name__ == '__main__':
