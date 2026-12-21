@@ -1,0 +1,105 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from A64Immediate use allowed, key, encode, fields, effect, magnitude, execute,
+    direct-value, shifted-value, preserves, ordered, no-collision
+from A64Offset use packed
+from RattleLemmas.Widths use w32, w64
+from RattleLemmas.Words use wrapping_add, wrapping_sub, truncate
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, cond, true, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, refl, ◌∙◌
+
+-- The cached instruction is untrusted. Retain only bits 31:23 after
+-- checking their width, operation and fixed ADD/SUB-immediate opcode.
+abbrev pub prefix : ℕ → ℕ → ℕ
+prefix wide sub = 256 * wide + 128 * sub + 34
+
+abbrev pub field : ℕ → ℕ
+field m = cond (ltb m 4096) m (packed m)
+
+abbrev pub fits : ℕ → Bool
+fits m = ltb m 4096 || (ltb m 16777216 && eqb (m % 4096) 0)
+
+abbrev pub hit : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+hit tag seed wide sub left m n d =
+    leb wide 1 && leb sub 1 && leb left 1 &&
+    eqb tag (key wide sub left) && allowed tag &&
+    eqb (seed / 8388608) (prefix wide sub) &&
+    fits m && ltb n 16 && ltb d 16
+
+abbrev pub patch : ℕ → ℕ → ℕ → ℕ → ℕ
+patch seed m n d = seed / 8388608 * 8388608 + field m * 1024 + n * 32 + d
+
+pub same-shape : (a b c seed wide sub left m n d : ℕ) →
+    a ≤ 1 → b ≤ 1 → c ≤ 1 → hit (key a b c) seed wide sub left m n d ≡ true →
+    (a ≡ wide) × (b ≡ sub) × (c ≡ left)
+same-shape a b c seed wide sub left m n d x y z ok =
+    no-collision a b c wide sub left x y z grind grind grind grind
+
+pub admitted : (m : ℕ) → fits m ≡ true → field m < 8192
+admitted m ok = grind
+
+pub decoded : (wide sub m n d : ℕ) → wide ≤ 1 → sub ≤ 1 →
+    fits m ≡ true → n < 16 → d < 16 →
+    magnitude (encode wide sub (field m) n d) ≡ m
+decoded wide sub m n d w op ok src dst =
+    let direct = direct-value wide sub m n d w op in
+    let high = shifted-value wide sub m n d w op in
+    grind (direct, high)
+
+-- Input operands of the Mid operations are cut to the selected width.
+abbrev pub mid : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+mid wide sub left x m =
+    let size = cond (eqb wide 0) w32 w64 in
+    let a = truncate size (cond (eqb left 0) x m) in
+    let b = truncate size (cond (eqb left 0) m x) in
+    cond (eqb sub 0) (wrapping_add size a b) (wrapping_sub size a b)
+
+pub arithmetic : (wide sub left x m : ℕ) →
+    wide ≤ 1 → sub ≤ 1 → left ≤ 1 → allowed (key wide sub left) ≡ true →
+    fits m ≡ true → effect wide sub x m ≡ mid wide sub left x m
+arithmetic wide sub left x m w op side legal ok =
+    let order = ordered wide sub left w op side legal in
+    grind (order)
+
+pub sound : (tag seed wide sub left m n d : ℕ) →
+    hit tag seed wide sub left m n d ≡ true →
+    let out = patch seed m n d in
+    (out ≡ encode wide sub (field m) n d)
+    × (out / 32 % 32 ≡ n) × (out % 32 ≡ d)
+    × ((x : ℕ) → execute out x ≡ mid wide sub left x m)
+sound tag seed wide sub left m n d ok =
+    let w : wide ≤ 1 = grind in
+    let op : sub ≤ 1 = grind in
+    let valid : fits m ≡ true = grind in
+    let exact : patch seed m n d ≡ encode wide sub (field m) n d = grind in
+    let info = fields wide sub (field m) n d w op (admitted m valid) grind grind in
+    rw exact (refl, info.4, info.5, λ x.
+        preserves wide sub (field m) n d m x w op (admitted m valid) grind grind
+            (decoded wide sub m n d w op valid grind grind)
+        ∙ arithmetic wide sub left x m w op grind grind valid)
+
+abbrev pub apply : ℕ → (ℕ → ℕ) → ℕ → ℕ
+apply word regs i =
+    cond (eqb i (word % 32)) (execute word (regs (word / 32 % 32))) (regs i)
+
+pub current-registers : (tag seed wide sub left m n d : ℕ) →
+    hit tag seed wide sub left m n d ≡ true →
+    (regs : ℕ → ℕ) (i : ℕ) →
+    apply (patch seed m n d) regs i ≡
+        cond (eqb i d) (mid wide sub left (regs n) m) (regs i)
+current-registers tag seed wide sub left m n d ok regs i =
+    let proof = sound tag seed wide sub left m n d ok in
+    rw (proof.1, proof.2, proof.3 (regs n)) refl
+
+-- Even repeated specialization across direct and shifted literals gives
+-- exactly the same word as starting from the first checked template.
+pub reapply : (tag seed wide sub left m n d next src dst : ℕ) →
+    hit tag seed wide sub left m n d ≡ true →
+    hit tag seed wide sub left next src dst ≡ true →
+    (hit tag (patch seed m n d) wide sub left next src dst ≡ true)
+    × (patch (patch seed m n d) next src dst ≡ patch seed next src dst)
+reapply tag seed wide sub left m n d next src dst ok valid =
+    let limit = admitted m (let h : fits m ≡ true = grind in h) in
+    let same : patch seed m n d / 8388608 ≡ seed / 8388608 = grind in
+    rw same (valid, refl)
