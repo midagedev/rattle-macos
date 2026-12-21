@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Enable native O3 in a fresh native build archive after M6-mir."""
 from pathlib import Path
+import runpy
 import sys
 
 here = Path(__file__).resolve().parent
@@ -78,3 +79,5 @@ extra = deps([
 patch(src.parent / "BUILD.bazel", "    deps = [", [
     ('        "//library/std",', '        "//library/std",\n' + extra.rstrip()),
 ])
+
+runpy.run_path(str(here / "../M6-bool/enable.py"))["enable"](backend)

@@ -23,7 +23,8 @@ compare codegen, compiler_source and rattle cache keys.
 
 Only the copied archive changes. In this compiler,
 `build --unproved --target aarch64-macos -O3 --whole-program --notes`
-runs the M6-mir passes and builds baseline definitions first. Before the
+runs the M6-mir passes and builds baseline definitions with
+[direct Boolean results](../M6-bool/) first. Before the
 Mach-O link, the experimental path matches named functions by item ID
 against those definitions. The integer selector accepts one or
 two u32, u64, i32 or i64 parameters. Each must match the return type,
@@ -33,8 +34,9 @@ representable value. Truncation must be explicit. The integer path uses
 the compiler's MIR-to-Mid translation, graph loader and constant evaluator,
 the [selector](../M6-o3/) and the [X6 adapter](../M6-abi/). The adapter
 keeps the original declaration, frame, overflow guard and relocation.
-A declined candidate keeps its entire baseline body. The report counts
-actual replacements. Both body generation passes cost time.
+A declined candidate keeps that first body, including any direct
+Boolean results. The report counts whole-function replacements only.
+Both body generation passes cost time.
 
 The fixture exercises arithmetic, comparisons, nested branches and a
 back edge. A Rust oracle covers signed limits, bitwise NOT, arithmetic
