@@ -1,0 +1,72 @@
+name: arm64-darwin
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/arm64-darwin.yml'
+      - 'rattle/tests/rattle-mac/darwin/**'
+      - 'rattle/tools/arm64-port/M7-darwin/**'
+      - 'rattle/tools/arm64-port/M7-execution/**'
+      - 'rattle/tools/arm64-port/M7-path/**'
+      - 'rattle/compiler/backend/runtime/darwin/**'
+      - 'rattle/tools/prove/rattle-prove'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arm64-darwin-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native build tools
+        run: |
+          test "$(uname -m)" = arm64
+          brew install bash coreutils findutils gawk gnu-sed grep
+          cd antt
+          command -v rustc cargo
+          cargo fetch --locked
+          rustc -V
+      - name: Verify the stage 1b bootstrap compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download stage1b-arm64-macos-2026-12-19 \
+            --repo punnerud/rattle-macos --pattern stage1b-bootstrap-arm64-macos
+          echo "ed04ae30034c7e63659258f3a38b125de4ca09eb57d2631717e1c19b5360d891  stage1b-bootstrap-arm64-macos" | shasum -a 256 -c -
+          chmod +x stage1b-bootstrap-arm64-macos
+      - name: Build baseline compiler and AnTT from the checkout
+        run: |
+          /opt/homebrew/bin/bash rattle/tools/release/build-native.sh \
+            --compiler "$RUNNER_TEMP/stage1b-bootstrap-arm64-macos" \
+            --work "$RUNNER_TEMP/native" --cache "$RUNNER_TEMP/build-cache" \
+            --jobs 3 --no-bundle
+          echo "RATTLE_BIN=$RUNNER_TEMP/native/dist/rattle-aarch64-macos" >> "$GITHUB_ENV"
+          echo "ANTT=$RUNNER_TEMP/native/tree/rattle/build/cargo-mac/release/antt" >> "$GITHUB_ENV"
+          echo "RATTLE_PROVE_CACHE=$RUNNER_TEMP/proofs" >> "$GITHUB_ENV"
+          echo "RATTLE_PROVE_ARGS=--threads 3" >> "$GITHUB_ENV"
+      - name: Generate AnTT mounts
+        run: |
+          test -x "$ANTT"
+          test -x "$RATTLE_BIN"
+          cd rattle
+          source bootstrap/mac-env.sh
+          bash bootstrap/mounts/generate.sh
+      - name: Compare direct and proved file, process, thread and socket behavior
+        run: /opt/homebrew/bin/bash rattle/tests/rattle-mac/darwin/check.sh
+      - name: Replay verdict MIR and check the signed ARM64 executable
+        run: python3 -B rattle/tools/arm64-port/M7-path/check.py

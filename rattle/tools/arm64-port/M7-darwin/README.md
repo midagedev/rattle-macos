@@ -59,3 +59,15 @@ overwrites the caller-saved registers that the wrapper promises to restore.
 The harness checks x0–x2, x4–x5, all bits of q0–q7, x6, FP and SP.
 The extra saves, branch relocation, loader and external behavior are tested
 or trusted, outside the fragment proofs.
+
+## Native CI
+
+The [Darwin workflow](../../../../.github/workflows/arm64-darwin.yml)
+builds a baseline compiler on macOS 15 and 26 from a checksum-pinned
+bootstrap. It starts with an empty proof cache on each runner. The
+[parity test](../../../tests/rattle-mac/darwin/check.sh) compares direct
+and proved executions, checks the exit code and the expected syscall log,
+and exercises EOF after thread cleanup and TCP data transfer.
+The [linked execution test](../M7-path/) then uses the same compiler and
+proof cache. A successful run covers those programs on the runner.
+The external effects and the OS remain trusted.
