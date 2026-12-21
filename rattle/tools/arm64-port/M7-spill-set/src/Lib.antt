@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, roundtrip, store, load, load_before, load_after
+from StackSlots use slot, Registers, reload, outside, base
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false
+from std.Path use refl, ◌≡◌, ◌∙◌
+
+pub cases : (a b : ℕ) (P : Type 0) → (a < b → P) → (b ≤ a → P) →
+    (flag : Bool) → ltb a b ≡ flag → P
+cases a b P ltcase gecase true h = ltcase grind
+cases a b P ltcase gecase false h = gecase grind
+
+abbrev pub Map : Type 0
+Map = ℕ → ℕ
+
+pub record Plan : Type 0 where
+    pub sp : ℕ
+    pub blocks : ℕ
+    pub count : ℕ
+    pub reg : Map
+    pub index : Map
+    pub aligned : sp % 16 ≡ 0
+    pub room : 16 * blocks ≤ sp
+    pub fits : sp < 2 ^ 64
+    pub gpr : (i : ℕ) → i < count → reg i < 31
+    pub bound : (i : ℕ) → i < count → index i < 2 * blocks
+    pub regs : (i j : ℕ) → i < j → j < count → eqb (reg i) (reg j) ≡ false
+    pub slots : (i j : ℕ) → i < j → j < count → eqb (index i) (index j) ≡ false
+
+abbrev pub addr : Plan → ℕ → ℕ
+addr p i = slot p.sp p.blocks (p.index i)
+
+unfoldable pub spill : Plan → Registers → Bytes → ℕ → Bytes
+spill p r m zero = m
+spill p r m (suc n) = store 8 (spill p r m n) (addr p n) (r (p.reg n))
+
+unfoldable pub restore : Plan → Registers → Bytes → ℕ → Registers
+restore p r m zero = r
+restore p r m (suc n) = reload (restore p r m n) m (addr p n) (p.reg n)
+
+pub separate : (p : Plan) (i j x : ℕ) (m : Bytes) → i < j → j < p.count →
+    load 8 (store 8 m (addr p j) x) (addr p i) ≡ load 8 m (addr p i)
+separate p i j x m lt valid =
+    let distinct = p.slots i j lt valid in
+    cases (p.index i) (p.index j) _
+        (λ h. load_before 8 8 m (addr p j) x (addr p i) omega)
+        (λ h. load_after 8 8 m (addr p j) x (addr p i) (grind distinct))
+        (ltb (p.index i) (p.index j)) refl
+
+pub saved : (p : Plan) (r : Registers) (m : Bytes) (n i : ℕ) →
+    n ≤ p.count → i < n → r (p.reg i) < 256 ^ 8 →
+    load 8 (spill p r m n) (addr p i) ≡ r (p.reg i)
+unfolding spill
+saved p r m zero i bound valid bits = absurd omega
+saved p r m (suc n) i bound valid bits =
+    cases i n _
+        (λ h. separate p i n (r (p.reg n)) (spill p r m n) h omega ∙
+              saved p r m n i omega h bits)
+        (λ h. let same : i ≡ n = omega in
+              rw same (roundtrip 8 (spill p r m n) (addr p n) (r (p.reg n)) (grind same)))
+        (ltb i n) refl
+
+pub reloaded : (p : Plan) (r : Registers) (m : Bytes) (n i : ℕ) →
+    n ≤ p.count → i < n →
+    restore p r m n (p.reg i) ≡ load 8 m (addr p i)
+unfolding restore
+reloaded p r m zero i bound valid = absurd omega
+reloaded p r m (suc n) i bound valid =
+    cases i n _
+        (λ h. rw (p.regs i n h omega) (reloaded p r m n i omega h))
+        (λ h. let same : i ≡ n = omega in
+              let hit : eqb (p.reg n) (p.reg n) ≡ true = grind in
+              rw (same, hit) refl)
+        (ltb i n) refl
+
+pub preserved : (p : Plan) (r : Registers) (m : Bytes) (n k : ℕ) →
+    n ≤ p.count → ((i : ℕ) → i < p.count → eqb k (p.reg i) ≡ false) →
+    restore p r m n k ≡ r k
+unfolding restore
+preserved p r m zero k bound skip = refl
+preserved p r m (suc n) k bound skip =
+    rw (skip n omega) (preserved p r m n k omega skip)
+
+pub round_trip : (p : Plan) (initial current : Registers) (m : Bytes) (i : ℕ) →
+    i < p.count → initial (p.reg i) < 256 ^ 8 →
+    restore p current (spill p initial m p.count) p.count (p.reg i) ≡ initial (p.reg i)
+round_trip p initial current m i valid bits =
+    reloaded p current (spill p initial m p.count) p.count i omega valid ∙
+    saved p initial m p.count i omega valid bits
+
+pub inside : (p : Plan) (i : ℕ) → i < p.count →
+    (addr p i % 8 ≡ 0) × (base p.sp p.blocks ≤ addr p i) × (addr p i + 8 ≤ p.sp)
+inside p i valid = (omega (p.aligned, p.room), omega, omega (p.room, p.bound i valid))
+
+pub untouched : (p : Plan) (r : Registers) (m : Bytes) (n k : ℕ) →
+    n ≤ p.count →
+    (k < base p.sp p.blocks → spill p r m n k ≡ m k)
+    × (p.sp ≤ k → spill p r m n k ≡ m k)
+unfolding spill
+untouched p r m zero k bound = (λ h. refl, λ h. refl)
+untouched p r m (suc n) k bound =
+    let prev = untouched p r m n k omega in
+    let last = outside (spill p r m n) p.sp p.blocks (p.index n) (r (p.reg n)) k
+                   p.room (p.bound n omega) in
+    (λ h. last.0 h ∙ prev.0 h, λ h. last.1 h ∙ prev.1 h)
+
+-- Three increasing registers, three decreasing slots in a 32-byte frame.
+pub example : Plan
+example = record {
+    sp = 4096; blocks = 2; count = 3; reg = λ i. 19 + i; index = λ i. 3 - i;
+    aligned = refl; room = omega; fits = omega;
+    gpr = λ i h. omega; bound = λ i h. omega;
+    regs = λ i j h k. grind; slots = λ i j h k. grind }
