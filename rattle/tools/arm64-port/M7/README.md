@@ -23,17 +23,17 @@ layout, so review any changed instructions before updating its expectations.
 
 | Task | Evidence | Remaining work |
 | --- | --- | --- |
-| M7.1 | [CMP flags and ten integer conditions](../M7-flags/), [SIMD EOR](../M7-simd/), [branch bytes](../M7-branches/), [instruction steps](../M7-steps/) and [W immediates](../M7-instruction-step/) | Decode and prove the full emitted instruction set, including flags and exceptions. |
-| M7.2 | [Strict byte addition](../M7-mir-step/) matched to one verdict fragment, [u32 comparison edges](../M7-mir-edge/) and a [counted loop](../M7-loop/) | Relate every emitter input and control-flow edge to verified MIR. |
-| M7.3 | [Register saves](../M7-frame-preservation/) refined to [byte transfers](../M7-frame-bytes/), [variable frame slots](../M7-slots/) and [finite spill plans](../M7-spill-set/) | Prove arbitrary allocation and spill layouts. |
+| M7.1 | [CMP flags and ten integer conditions](../M7-flags/), [scalar FMOV](../M7-fp/), [SIMD EOR](../M7-simd/), [branch bytes](../M7-branches/), [instruction steps](../M7-steps/) and [W immediates](../M7-instruction-step/) | Decode and prove the full emitted instruction set, including flags and exceptions. |
+| M7.2 | [Strict byte addition](../M7-mir-step/) matched to one verdict fragment, [u32, u64 and i64 comparison edges](../M7-mir-edge/) and a [counted loop](../M7-loop/) | Relate every emitter input and control-flow edge to verified MIR. |
+| M7.3 | [Register saves](../M7-frame-preservation/) refined to [byte transfers](../M7-frame-bytes/), [variable frame slots](../M7-slots/) and [finite spill plans](../M7-spill-set/) with a [plan validator](../M7-plan-check/) | Prove arbitrary allocation and spill layouts. |
 | M7.4 | [Checked array reads and writes](../M7-bounds/), [memory](../M7-memory/), [64-bit CAS](../M7-cas/) and [atomics](../M7-atomic/) including a four-event publication example | Justify ordering assumptions and cover arbitrary threads, bounds and faults. |
-| M7.5 | [Writes](../M7-writes/), [relocations](../M7-relocations/) and [branch targets](../M7-reloc-compose/) with [signed addends](../M7-addends/), [PAGE21 and PAGEOFF12](../M7-pages/) and [indirect calls](../M7-long-call/) | Cover all relocation types and image loading. |
+| M7.5 | [Section layout](../M7-layout/), [writes](../M7-writes/), [relocations](../M7-relocations/) and [branch targets](../M7-reloc-compose/) with [signed addends](../M7-addends/), [PAGE21 and PAGEOFF12](../M7-pages/) and [indirect calls](../M7-long-call/) | Cover all relocation types and image loading. |
 | M7.6 | [Darwin wrappers](../M7-darwin/), [foreign calls](../M7-ffi-contract/) and [read results](../M7-ffi-result/) | Discharge foreign preconditions at each call site and specify external effects. |
 | M7.7 | [Shifted products](../M7-products/), [offset rewrite](../M7-offset/) and [32-bit ADD and SUB instructions](../M7-instruction-step/) | Prove the complete Quick and O3 pipelines. |
 | M7.8 | [Native trace](../M7-path/) and [stack restoration](../M7-compose/) | Generalize beyond one nested trace and compose the proofs for whole programs. |
 
 For separately built objects, follow the individual instructions for
-[Quick SIMD](../M7-simd/), [Quick atomics](../M7-atomic/), [optimized offsets](../M7-instruction-step/),
+[Quick FMOV](../M7-fp/), [Quick SIMD](../M7-simd/), [Quick atomics](../M7-atomic/), [optimized offsets](../M7-instruction-step/),
 [shifted products](../M7-products/) and [Darwin wrappers](../M7-darwin/). The commands above do not build
 those optional object fixtures. Passing checks give evidence within the
 stated models. The ARM64 backend, linker and runtime remain trusted.

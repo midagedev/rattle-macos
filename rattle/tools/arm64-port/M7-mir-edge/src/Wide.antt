@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌+◌, ◌%◌, ◌<◌, ◌^◌
+from native.Bool use leb, ltb, eqb
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Syntax use BinaryOp, IntTy, eq, ne, ge, gt, lt, le, u64, i64
+from RattleLanguage.Value use bool, fits, to_bits
+from RattleIntegers.Integer use ℤ, pos, negsuc, difference, eqb_ℤ, leb_ℤ, ltb_ℤ
+from RattleMiniA64.A64.Instructions use BCond, Condition, Eq, Ne, Hs, Lo, Hi, Ls, Ge, Gt, Lt, Le
+from RattleMiniA64.Code use bytes_of, emit, number_in
+from A64Flags use test, rank, equality, unsigned-order, signed-order, diff, sign, overflow
+from A64Steps use Test, State, at, Near, flags, first, near-complete
+from std.Bool use Bool, cond, true
+from std.Option use some
+from std.Path use ◌≡◌
+
+abbrev pub Match : IntTy → ℤ → ℤ → BinaryOp → Condition → Type 0
+Match ty x y op cc =
+    int_binary op ty x y ≡ some (bool (test cc (to_bits ty x) (to_bits ty y)))
+
+pub unsigned : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    Match u64 (pos x) (pos y) eq Eq × Match u64 (pos x) (pos y) ne Ne
+    × Match u64 (pos x) (pos y) ge Hs × Match u64 (pos x) (pos y) lt Lo
+    × Match u64 (pos x) (pos y) gt Hi × Match u64 (pos x) (pos y) le Ls
+unsigned x y a b =
+    let e = equality (to_bits u64 (pos x)) (to_bits u64 (pos y)) omega omega in
+    let o = unsigned-order (to_bits u64 (pos x)) (to_bits u64 (pos y)) omega omega in
+    (grind e.0, grind e.1, grind o.0, grind o.1, grind o.2, grind o.3)
+
+pub order : (x y : ℤ) → fits i64 x ≡ true → fits i64 y ≡ true →
+    (eqb_ℤ x y ≡ eqb (to_bits i64 x) (to_bits i64 y))
+    × (leb_ℤ x y ≡ leb (rank (to_bits i64 x)) (rank (to_bits i64 y)))
+    × (ltb_ℤ x y ≡ ltb (rank (to_bits i64 x)) (rank (to_bits i64 y)))
+order (pos x) (pos y) a b = (grind, grind, grind)
+order (pos x) (negsuc y) a b = (grind, grind, grind)
+order (negsuc x) (pos y) a b = (grind, grind, grind)
+order (negsuc x) (negsuc y) a b = (grind, grind, grind)
+
+pub small : (x : ℤ) → to_bits i64 x < 2 ^ 64
+small (pos x) = omega
+small (negsuc x) = omega
+
+pub signed : (x y : ℤ) → fits i64 x ≡ true → fits i64 y ≡ true →
+    Match i64 x y eq Eq × Match i64 x y ne Ne
+    × Match i64 x y ge Ge × Match i64 x y lt Lt
+    × Match i64 x y gt Gt × Match i64 x y le Le
+signed x y a b =
+    let e = equality (to_bits i64 x) (to_bits i64 y) (small x) (small y) in
+    let o = signed-order (to_bits i64 x) (to_bits i64 y) (small x) (small y) in
+    let f = order x y a b in
+    let r = order y x b a in
+    (grind (e.0, f.0), grind (e.1, f.0), grind (o.0, r.1),
+     grind (o.1, f.2), grind (o.2, r.2), grind (o.3, f.1))
+
+abbrev pub cmp-flags : ℕ → ℕ → Test
+cmp-flags a b = flags (sign (diff a b)) (eqb (diff a b) 0)
+    (leb (2 ^ 64) (2 ^ 64 + a - b)) (overflow a b)
+
+pub transfer : {A : Type 0} (s : State A) (dst : ℕ) (ty : IntTy) (x y : ℤ)
+    (op : BinaryOp) (cc : Condition) → Match ty x y op cc →
+    dst < 2 ^ 64 → Near s.pc dst →
+    let a = to_bits ty x in
+    let b = to_bits ty y in
+    let word = number_in (bytes_of (emit (BCond cc (difference dst s.pc)))) in
+    (taken : Bool) × (int_binary op ty x y ≡ some (bool taken))
+    × (first s (cmp-flags a b) word ≡ some (at s (cond taken dst ((s.pc + 4) % 2 ^ 64)) s.lr))
+transfer s dst ty x y op cc proof fit reach =
+    (test cc (to_bits ty x) (to_bits ty y), proof,
+     near-complete s (cmp-flags (to_bits ty x) (to_bits ty y)) cc dst fit reach)

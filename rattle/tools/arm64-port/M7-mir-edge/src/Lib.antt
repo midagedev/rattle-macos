@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
+pub mod Wide
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌^◌
 from native.Bool use leb, eqb
 from RattleLanguage.Operators use int_binary

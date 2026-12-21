@@ -21,6 +21,8 @@ the object and executable. [M7.8](../M7-compose/) checks the successful
 call path in that executable and models both stack frames and returns.
 The object and executable must agree on all 33 resolved words in the two
 functions and the breakpoint. External calls have separate relocation checks.
+[Section mapping](../M7-layout/) checks that file offsets and virtual
+addresses agree in this same signed executable under a common slide.
 These checks pin one lowering and its layout. They leave the rest of the
 verdict and Darwin exception delivery open. The checker verifies the branch
 and breakpoint encoding, then tests both stack limits in a separate probe.
