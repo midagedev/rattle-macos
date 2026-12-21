@@ -81,9 +81,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Reject unsupported native `-O3` output for `build`, `object` and `verdict`
     on macOS in [both flag orders and fallback modes](rattle/tools/arm64-port/M5-quick/target.sh).
   - [ ] Implement [native ARM64 O3](rattle/tools/arm64-port/M6/OPTIMIZING.md) through
-    Mach-O linking. The [experimental selector](rattle/tools/arm64-port/M6-o3/)
-    runs integer leaves from O3 Mid on Apple Silicon. The full compiler pipeline
-    and fallback checks remain open.
+    Mach-O linking. An [opt-in compiler](rattle/tools/arm64-port/M6-mir/) runs
+    whole-program MIR optimizations with baseline emission. It matched Rust
+    on [512 integer cases](rattle/tools/arm64-port/M6-differential/). The
+    [native selector](rattle/tools/arm64-port/M6-o3/) handles branches and
+    loops separately. Integration and fallback checks remain open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   checks one example. All eight areas have partial results. See the

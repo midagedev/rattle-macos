@@ -26,7 +26,9 @@ runs MIR optimizations before native emission. It skips these passes for
 library output and rejects that combination with `--no-fallback`. This fork
 offers [Quick](../tools/arm64-port/M5-quick/) for development in a source build
 and an [experimental LLVM route](../tools/arm64-port/M6/OPTIMIZING.md).
-Our [native O3 experiment](../tools/arm64-port/M6-o3/) exercises integer
+An [opt-in compiler](../tools/arm64-port/M6-mir/) runs whole-program MIR
+optimization for unproved builds with baseline ARM64 emission.
+Our separate [native O3 experiment](../tools/arm64-port/M6-o3/) exercises integer
 functions through the Mach-O linker. The regular native macOS `-O3`
 command remains disabled.
 
