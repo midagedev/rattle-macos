@@ -1,0 +1,69 @@
+// SPDX-License-Identifier: Apache-2.0
+// Late ARM64 entry selection. The checked frame owns [FP-32, FP-16).
+// Keep code length, every relocation and the final scratch value X6=X1.
+use arm64_encode::memory::{self, Access, Bytes, PairIndex};
+use object::{Code, Field, Runtime, Symbol};
+
+fn word(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i], b[i+1], b[i+2], b[i+3]])
+}
+
+// No local entry to the prologue or spill sequence. RET uses the caller's
+// link register. Reject indirect dispatch, including authenticated branches.
+fn safe_tail(b: &[u8], end: usize) -> bool {
+    let mut i = end;
+    while i < b.len() {
+        let w = word(b, i);
+        if w & 0xfe000000 == 0xd6000000 && w != 0xd65f03c0 { return false; }
+        let branch = if w & 0x7c000000 == 0x14000000 {
+            Some((w & 0x3ffffff, 1u32 << 25)) // B or BL
+        } else if w & 0xff000000 == 0x54000000 || w & 0x7e000000 == 0x34000000 {
+            Some(((w >> 5) & 0x7ffff, 1u32 << 18)) // B.cond or CBZ/CBNZ
+        } else if w & 0x7e000000 == 0x36000000 {
+            Some(((w >> 5) & 0x3fff, 1u32 << 13)) // TBZ/TBNZ
+        } else { None };
+        if let Some((field, sign)) = branch {
+            let delta = ((field ^ sign) as i64) - sign as i64;
+            let target = i as i64 + 4 * delta;
+            if target >= 0 && target < end as i64 { return false; }
+        }
+        i += 4;
+    }
+    true
+}
+
+pub fn optimize(old: &Code) -> Option<Code> {
+    let b = old.bytes();
+    if b.len() < 52 || b.len() % 4 != 0 || b.len() > 0xffffffff
+        || word(b, 0) != 0xa9bf7bfd || word(b, 4) != 0x910003fd { return None; }
+    let sub = word(b, 8);
+    let amount = (sub >> 10) & 4095;
+    let cmp = match sub & 0xffc003ff {
+        0xd10003a6 if amount >= 32 && amount % 16 == 0 => 12usize,
+        0xd14003a6 if amount != 0 && word(b, 12) & 0xffc03fff == 0xd10000c6 => 16,
+        _ => return None,
+    };
+    let start = cmp + 16;
+    let end = start + 16;
+    if word(b, cmp) != 0xeb1b00df || word(b, cmp+4) != 0x5400004a
+        || word(b, cmp+8) >> 26 != 5 || word(b, cmp+12) != 0x910000df
+        || word(b, start) != 0xaa0003e6 || word(b, start+4) != 0xf81e83a6
+        || word(b, start+8) != 0xaa0103e6 || word(b, start+12) != 0xf81e03a6 {
+        return None;
+    }
+    let mut overflow = false;
+    for r in old.relocations() {
+        if r.offset() as usize >= end { continue; }
+        if overflow || r.offset() as usize != cmp + 8 || r.field() != Field::Branch26
+            || r.target() != Symbol::Runtime(Runtime::Overflow) { return None; }
+        overflow = true;
+    }
+    if !overflow || !safe_tail(b, end) { return None; }
+    let pair = memory::pair(Access::Store, Bytes::Eight, PairIndex::Offset, 1, 0, 29, 124);
+    let mut bytes = b[..start].to_vec();
+    for w in [pair, 0xaa0103e6, 0xd503201f, 0xd503201f] {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    bytes.extend_from_slice(&b[end..]);
+    Code::checked(&bytes, old.relocations().to_vec())
+}
