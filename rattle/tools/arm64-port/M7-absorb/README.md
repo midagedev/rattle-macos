@@ -136,7 +136,7 @@ of the BL and its continuation at PC + 4. `RoundTrip` proves the slid
 target and LR, installs that LR as X30 for `Complete`, and uses the
 successful callee path to return to that continuation with the MIR result
 in X6. Failure still follows the shared guard proof. The signed image
-therefore contributes 375 RX words including the 53 adapter words.
+therefore contributes 382 RX words including the 53 adapter words and seven main prologue words.
 
 Extraction of the census, symbols and relocations is trusted. The census
 covers BL and ordinary BLR encodings at fixed addresses. It does not
@@ -153,10 +153,33 @@ All 32 narrow results pass through UBFX first. The proof checks each
 sequence against the bootstrap encoder. Its memory model specializes
 these encodings to an eight-byte little-endian store and load.
 
-`Continued` uses the restored X29 and X6 of `RoundTrip`. Given the
-caller's frame relation X29 = SP + 2064, each slot lies inside the
+`Continued` uses the restored X29 and X6 of `RoundTrip`. With the
+derived relation X29 = SP + 2064, each slot lies inside the
 caller frame, is aligned to eight bytes and reloads the original first
 argument modulo its width. Every byte outside the slot is unchanged
 relative to memory after the callee saved its register pair. This
-requires accessible stack memory and assumes the caller maintains that
-frame relation at the call site. The proof stops before comparison.
+requires accessible stack memory. The proof stops before comparison.
+
+### Caller frame
+
+The signed main prologue saves the pair, sets X29 to the incoming SP
+minus 16, subtracts 2064 and compares the candidate SP to X27 using
+signed GE. For low-half pointers with room for the initial pair,
+`passed` shows that a successful check establishes the frame relation,
+including the case where the subtraction could otherwise wrap.
+
+`main-frame` starts a `FrameAt` derivation at the first BL. There are
+63 `Progress` proofs between successive absorption calls. Each uses
+the proved restoration of SP and X29 from the preceding call, then
+checks a list of frame-preserving words at the intervening PCs. The
+path takes B.EQ +24 over the early return. Python validates the skipped
+exit sequence and extracts the path words from signed text. AnTT
+classifies the intervening instructions with a restricted whitelist,
+computes the next BL address and proves the frame relation by induction.
+`Continued` now takes that path evidence as its premise.
+
+This frame projection assumes the listed non-writeback instructions
+have their normal ARM64 effects. It does not prove that a comparison
+succeeds, that any particular path is reached, or that memory accesses
+cannot fault. The extracted path words outside the RX set are trusted
+inputs, as in the call census.

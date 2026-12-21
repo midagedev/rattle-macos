@@ -29,7 +29,7 @@ def balanced_image(source, data, count):
 
 
 def linked(exe, cases, obj):
-    from callers import caller_words, generate
+    from callers import caller_words, generate, prologue
     sys.path.insert(0, str(LAYOUT))
     from macho_facts import facts
     subprocess.run(["codesign", "-v", exe], check=True)
@@ -57,7 +57,7 @@ def linked(exe, cases, obj):
     if len(expected) != 53:
         raise ValueError("overlapping adapter instructions")
     data = exe.read_bytes()
-    calls, census = caller_words(obj, data, names, delta, expected)
+    calls, census, code = caller_words(obj, data, names, delta, expected)
     indices = {pc: i for i, pc in enumerate(sorted(expected))}
 
     def rx(index, fields, permission):
@@ -93,6 +93,7 @@ rx-{i} z fits aligned =
         "hidden-bl": "pub hidden-bl : call-destination 4096 0x94000001 ≡ 0\nhidden-bl = refl\n",
         "hidden-blr": "pub hidden-blr : call-destination 4096 0xd63f0200 ≡ 0\nhidden-blr = refl\n",
     }
+    extra += prologue(code, indices, calls, expected, trap, mutations)
     for start, rule, width, words, prefix in sites:
         entry, handler = prefix[:2]
         pcs = [start + i*4 for i in range(13)] + [trap]
@@ -134,5 +135,5 @@ pub {label} : {statement}
             if altered == statement:
                 raise ValueError(name)
             mutations[name] = f"pub {name} : {altered}\n{name} = {label}\n"
-        extra += "".join(generate(calls, indices, start, trap, rule, width, actual, label, mutations))
+        extra += "".join(generate(code, calls, indices, start, trap, rule, width, actual, label, mutations))
     return imports, loaded, extra, mutations

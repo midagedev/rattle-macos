@@ -99,11 +99,13 @@ def caller_words(obj, data, symbols, delta, expected):
             continue
         raise ValueError("caller mutation accepted")
     print(f"Caller census: {entries[LEAVES[0]]//4} words, {len(calls)} BL, four rejected inventory mutations")
-    return selected, census(loaded, code, entries, calls)
+    prologue = struct.unpack_from("<7I", original_code)
+    expected.update((loaded+4*k, w) for k,w in enumerate(prologue))
+    return selected, census(loaded, code, entries, calls), code
 
 
 
-def generate(calls, indices, start, handler, rule, width, actual, label, mutations):
+def generate(code, calls, indices, start, handler, rule, width, actual, label, mutations):
     # loaded-*.16 supplies Complete after two placement and 14 RX facts.
     inner = "and" if rule == "or" else "or"
     seen = 0
@@ -131,6 +133,19 @@ pub {ident} : {stmt}
             rw (fetch-{i} z fits, dst, lr) refl))
 """
         yield continuation(ident, width, start, handler, args, moves, pc, indices, d, spill, mutations)
+        pcs = list(calls)
+        k = pcs.index(pc)
+        if k+1 < len(pcs):
+            nxt = pcs[k+1]
+            ws = steps(code, min(indices), pc+4, nxt)
+            pair = " ".join(f"(read-image z ({start+off} + z))" for off in (28,36))
+            yield f"""
+pub forward-{ident} : (z : ℕ) → text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 →
+    Progress {start} {handler} {pair} z {pc} {nxt}
+forward-{ident} z fits aligned =
+    proceed {args} {moves} z {pc} (read-image z ({pc} + z)) {nxt} {ws}
+        ({ident} z fits aligned).3 refl
+"""
         if seen == 1:
             for key, before, after in (
                 ("wrong-target", args, args.replace(str(start), str(start+4))),
@@ -190,4 +205,52 @@ spill-{ident} z fits aligned c g rest =
     ({reads}, continue-at {args} {moves} z {pc} (read-image z ({pc} + z)) {d} {code}
         ({ident} z fits aligned).3 (λ h. grind) omega omega refl
         (refl, refl, refl, refl, refl) c g rest)
+"""
+
+
+def steps(code, base, pc, end):
+    words = []
+    while pc < end:
+        word, = struct.unpack_from("<I", code, pc-base)
+        words.append(str(word))
+        if word == 0x540000c0:
+            nop, mov, reset, pair, ret = struct.unpack_from("<5I", code, pc-base+4)
+            if (nop, mov & 0xffe0001f, reset, pair, ret) != (
+                    0xd503201f, 0xd2800006, 0x910003bf, 0xa8c17bfd, 0xd65f03c0):
+                raise ValueError("unexpected failure exit")
+            pc += 24
+        else:
+            pc += 4
+    if pc != end:
+        raise ValueError("path skipped the next BL")
+    return "(" + " ∷ ".join([*words, "[]"]) + ")"
+
+
+def prologue(code, indices, calls, expected, trap, mutations):
+    base = min(indices)
+    dst = min(calls)
+    ws = steps(code, base, base+28, dst)
+    instr = (0xa9bf7bfd, 0x910003fd, 0xd12043a6, 0xeb1b00df, 0x5400004a,
+             0x14000000 + (trap-base-20)//4, 0x910000df)
+    claims = " × ".join(f"(fetch z {base+4*k} ≡ some {w})" for k,w in enumerate(instr))
+    reads = ", ".join(f"rx-{indices[base+4*k]} z fits aligned" for k in range(7))
+    mutations.update({
+        "write-x29": "pub write-x29 : walk 4 (0xd280001d ∷ []) ≡ 8\nwrite-x29 = refl\n",
+        "write-sp": "pub write-sp : walk 4 (0x910003bf ∷ []) ≡ 8\nwrite-sp = refl\n",
+        "wrong-skip": "pub wrong-skip : walk 4 (0x540000a0 ∷ []) ≡ 28\nwrong-skip = refl\n",
+        "wrong-stack": f"pub wrong-stack : (z : ℕ) → text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → fetch z {base+8} ≡ some 0xd12003a6\nwrong-stack = rx-{indices[base+8]}\n",
+    })
+    return f"""
+pub main-frame : (z : ℕ) → text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 →
+    {claims}
+    × ((top limit : ℕ) (regs : Regs) → 16 ≤ top → top < 2 ^ 63 → limit < 2 ^ 63 →
+       cmp-test (stack top) limit 10 ≡ true →
+       let site = control regs ({base+16} + z) in
+       (test-step site (cmp-test (stack top) limit) 0x5400004a ≡ some (at site ({base+24} + z) site.lr))
+       × FrameAt {dst} (stack top) (top - 16))
+main-frame z fits aligned =
+    ({reads}, λ top limit regs low high bound taken.
+        let dst : dest19 ({base+16} + z) 0x5400004a ≡ {base+24} + z = omega in
+        (rw (taken, dst) refl,
+         begin {{base = {base}}} {{limit = limit}} {{ws = {ws}}} low high bound taken refl))
 """

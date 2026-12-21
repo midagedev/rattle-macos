@@ -196,6 +196,7 @@ def main(path, obj, prefix_obj, exe):
         (root/"src").mkdir()
         (root/"src/Adapter.antt").write_text((HERE/"src/Adapter.antt").read_text())
         (root/"src/Entry.antt").write_text((HERE/"src/Entry.antt").read_text())
+        (root/"src/Caller.antt").write_text((HERE/"src/Caller.antt").read_text())
         (root/"src/Spill.antt").write_text((HERE/"src/Spill.antt").read_text())
         if exe:
             (root/"src/Loaded.antt").write_text(loaded)
@@ -266,7 +267,7 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
         if path:
             print("Checked four compact rewrites, four trims and four O3 local reorderings")
         if exe:
-            print("Checked 64 BLs, 258 continuation words and 53 adapter RX words in the signed executable")
+            print("Checked 64 BLs, 258 continuation words, 53 adapter words and 7 main prologue words in the signed executable")
         origin = "Mach-O" if obj or prefix_obj else "model"
         print(f"Checked four {origin} stack guards and", "Mach-O" if obj else "model", "tails")
 

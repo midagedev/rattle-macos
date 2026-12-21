@@ -1,11 +1,13 @@
 -- SPDX-License-Identifier: Apache-2.0
 pub mod Adapter
 pub mod Entry
+pub mod Caller
+from A64Absorb.Caller use FrameAt, invariant, walk, onward, begin, stack
 pub mod Spill
 from A64Absorb.Spill use Readback, spill, SpillCode
-from A64Absorb.Entry use Prefix, Paths, paths, SafeStart, entered
+from A64Absorb.Entry use cmp-test, Prefix, Paths, paths, SafeStart, entered
 from A64Absorb.Adapter use control, put
-from A64Steps use resume, execute, at
+from A64Steps use resume, execute, at, first as test-step, dest19
 from std.Option use some
 from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
 from A64Absorb.Adapter use Codes, Correct, correct, saved, move, Regs, Ready, restore
@@ -402,7 +404,7 @@ Continued width entry handler first transfer z pc d narrow prep write again read
     SpillCode width d narrow prep write again read
     × ((regs : Regs) (m : Bytes) (sp : ℕ) →
        SafeStart entry handler z sp (regs 27) → regs 29 < 2 ^ 64 → regs 27 + 64 ≤ sp →
-       sp + 2064 ≡ regs 29 →
+       FrameAt pc sp (regs 29) →
        let link = pc + z + 4 in
        let exit = move (move (entered (put regs 30 link) sp) first) transfer in
        let mem = saved m (sp - 16) (regs 29) link in
@@ -425,4 +427,24 @@ continue-at ty width outer inner entry handler first transfer ret-word z pc bl
         let mem = saved m (sp - 16) (regs 29) link in
         let out = restore exit mem in
         spill width d sp (out 29) (out 6) (regs 0) mem size lo hi aligned
-            (base ∙ sym result.1) (omega (result.1)) ok.3 result.0)
+            (invariant pc sp (regs 29) base ∙ sym result.1) (omega (result.1)) ok.3 result.0)
+
+abbrev pub Progress : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Progress entry handler first transfer z pc next =
+    (c : Context) (g : Generics) (rest : List Ty) (regs : Regs) (m : Bytes) (sp : ℕ) →
+    SafeStart entry handler z sp (regs 27) → regs 29 < 2 ^ 64 → regs 27 + 64 ≤ sp →
+    FrameAt pc sp (regs 29) →
+    let link = pc + z + 4 in
+    let exit = move (move (entered (put regs 30 link) sp) first) transfer in
+    let out = restore exit (saved m (sp - 16) (regs 29) link) in
+    FrameAt next (exit 29 + 16) (out 29)
+
+pub proceed : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
+    (entry handler first transfer ret-word z pc bl next : ℕ) (ws : List ℕ) →
+    RoundTrip ty width outer inner entry handler first transfer ret-word z pc bl →
+    walk (pc + 4) ws ≡ next →
+    Progress entry handler first transfer z pc next
+proceed ty width outer inner entry handler first transfer ret-word z pc bl next ws trip path
+    c g rest regs m sp ok frame room prev =
+    let result = (trip regs).1 c g rest m sp ok frame room in
+    onward {ws = ws} prev result.3 result.1 path

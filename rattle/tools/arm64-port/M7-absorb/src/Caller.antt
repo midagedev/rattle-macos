@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌, bit_and
+from native.Bool use eqb, leb
+from A64Absorb.Entry use cmp-test
+from A64Flags use signed-ge, ge
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, ◌∙◌, refl
+from std.List use List, [], ◌∷◌
+from RattleMiniA64.A64.Instructions use X29, X6, Size64, Sub, AddSubImm
+from RattleMiniA64.A64.Encoding use encode
+from std.Option use some
+
+pub subtract : encode (AddSubImm Sub false Size64 X6 X29 2064) ≡ some 0xd12043a6
+unfolding encode
+subtract = refl
+
+abbrev pub stack : ℕ → ℕ
+stack top = (2 ^ 64 + (top - 16) - 2064) % 2 ^ 64
+
+pub passed : (top limit : ℕ) → 16 ≤ top → top < 2 ^ 63 → limit < 2 ^ 63 →
+    cmp-test (stack top) limit 10 ≡ true → stack top + 2064 ≡ top - 16
+passed top limit enough low bound taken =
+    let sign : cmp-test (stack top) limit 10 ≡ ge (stack top) limit = refl in
+    let ordered = sign ∙ signed-ge (stack top) limit omega omega in
+    grind (ordered)
+
+-- Restrict to the non-writeback instruction forms in this main.
+abbrev pub neutral : ℕ → Bool
+neutral w =
+    let op = bit_and w 0xff800000 in
+    let dst = w % 32 in
+    ((eqb op 0xd2800000 || eqb op 0xf2800000 || eqb op 0x92800000 || eqb op 0xb2000000)
+        && leb dst 17)
+    || eqb (bit_and w 0xffe00fff) 0xf80003a6 || eqb (bit_and w 0xffe00fff) 0xf84003a6
+    || eqb w 0xf8316ba6 || eqb w 0xf8716ba6 || eqb w 0xd3407cc6
+    || eqb w 0xb10004df || eqb w 0xeb0300df || eqb w 0xeb1100df
+    || eqb w 0xf10000df || eqb w 0xf10004df || eqb w 0x1a9f07e6
+
+-- The path to another BL must take BEQ +24 over the early return.
+abbrev pub walk : ℕ → List ℕ → ℕ
+walk pc [] = pc
+walk pc (w ∷ ws) = cond (eqb w 0x540000c0) (walk (pc + 24) ws)
+    (cond (neutral w) (walk (pc + 4) ws) 0)
+
+pub data FrameAt : ℕ → ℕ → ℕ → Type 0 where
+    begin : {base top limit next : ℕ} {ws : List ℕ} →
+        16 ≤ top → top < 2 ^ 63 → limit < 2 ^ 63 →
+        cmp-test (stack top) limit 10 ≡ true → walk (base + 28) ws ≡ next →
+        FrameAt next (stack top) (top - 16)
+    onward : {pc sp fp end next-sp next-fp : ℕ} {ws : List ℕ} →
+        FrameAt pc sp fp → next-sp ≡ sp → next-fp ≡ fp → walk (pc + 4) ws ≡ end →
+        FrameAt end next-sp next-fp
+
+pub invariant : (pc sp fp : ℕ) → FrameAt pc sp fp → sp + 2064 ≡ fp
+invariant _ _ _ (begin {base} {top} {limit} enough low bound taken _) =
+    passed top limit enough low bound taken
+invariant _ _ _ (onward {pc} {sp} {fp} prev stack-ok base-ok _) =
+    let prior = invariant pc sp fp prev in omega
