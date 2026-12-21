@@ -624,3 +624,42 @@ pub test-result : (r : Register) (w : ℕ) (regs : ℕ → ℕ) →
     × (tst % 32 ≡ 31) × (bit_and (after (tst / 32 % 32)) (after (tst / 65536 % 32)) ≡ alu-result w regs)
 test-result r w regs ordinary dest =
     (omega, omega, omega, grind (bit_and_self (alu-result w regs)))
+
+abbrev pub binary : ℕ → ℕ → ℕ → ℕ
+binary w a b =
+    let op = w / 536870912 % 4 in
+    cond (eqb op 3) (bit_and a b) (cond (eqb op 1) (bit_or a b) (bit_xor a b))
+
+abbrev pub reg-result : ℕ → (ℕ → ℕ) → ℕ
+reg-result w regs = binary w (regs (w / 32 % 32)) (regs (w / 65536 % 32))
+
+abbrev pub reg-step : ℕ → (ℕ → ℕ) → ℕ → ℕ
+reg-step w regs = put (w % 32) (reg-result w regs) regs
+
+abbrev pub reg-fields : ℕ → Register → Register → ℕ → Type 0
+reg-fields base d n w =
+    (w / 2097152 ≡ base / 2097152) × (w / 1024 % 64 ≡ 0)
+    × (w / 32 % 32 ≡ home d) × (w % 32 ≡ home d) × (w / 65536 % 32 ≡ home n)
+    × (home d < 31) × (home n < 31)
+
+pub and-reg : (d n : Register) (w : ℕ) → reg-fields 0xEA000000 d n w →
+    let ins = Alu And d (Reg n) in
+    Refines ins (reg-step w) × ((s : Core) (regs : ℕ → ℕ) → Matches s regs →
+        (execute ins 0 0 s).flags ≡ exchanged (eqb (reg-result w regs) 0))
+and-reg d n w h =
+    (λ s regs agree j. grind (agree j, agree d, agree n, h.0, h.2, h.3, h.4),
+     λ s regs agree. grind (agree d, agree n, h.0, h.2, h.4))
+
+pub or-reg : (d n : Register) (w : ℕ) → reg-fields 0xAA000000 d n w →
+    let ins = Alu Or d (Reg n) in
+    Refines ins (reg-step w) × ((s : Core) (regs : ℕ → ℕ) → Matches s regs →
+        (execute ins 0 0 s).flags ≡ exchanged (eqb (reg-result w regs) 0))
+or-reg d n w h =
+    (λ s regs agree j. grind (agree j, agree d, agree n, h.0, h.2, h.3, h.4),
+     λ s regs agree. grind (agree d, agree n, h.0, h.2, h.4))
+
+pub xor-reg : (d n : Register) (w : ℕ) → reg-fields 0xCA000000 d n w →
+    let ins = Alu Xor d (Reg n) in
+    Refines ins (reg-step w) × ((s : Core) → (execute ins 0 0 s).flags ≡ unknown_flags)
+xor-reg d n w h =
+    (λ s regs agree j. grind (agree j, agree d, agree n, h.0, h.2, h.3, h.4), λ s. refl)

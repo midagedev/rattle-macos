@@ -154,6 +154,25 @@ Six inputs per sequence yield 17,856 result and Z checks, including XOR.
 The suite omits SP, memory sources, unrepresentable immediates and
 observable flags other than Z for these operations.
 
+## AND, OR and XOR register operands
+
+Each of the 768 combinations of operation and ordered register pair has
+an emitted-word comparison and a register correspondence proof. Ordinary
+pairs instantiate the general decoded instruction lemmas. The general AND
+and OR results include the abstract zero observation. The harness checks
+the TST bytes separately where required.
+
+For SP as destination or source the model composes scratch copies via
+X16 or X17, respectively. All SP claims concern only mapped register
+values. Scratch liveness and the validity of the resulting stack remain
+assumptions. The extractor keeps the register arm of `operand` and checks
+the mode of the returned flags. It omits memory operands and constants
+that require materialization as an extra register.
+
+On Apple Silicon, the X0/X0 and X0/X1 variants execute with six values
+for each input, for 216 result and zero-condition checks. The native
+tests never overwrite SP.
+
 ## Extensions
 
 The harness checks all 128 combinations of signedness, register and width.
@@ -174,9 +193,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Twenty-five negative claims run together in a second uncached check. Each must
+Twenty-seven negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Two change the register source for an alias and an SP operation.
 Three change the TST destination, ORR opcode and EOR register.
 Two change the period search and the population bound.
 Two change the ORR field stride and a concrete rotation.

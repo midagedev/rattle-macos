@@ -64,6 +64,7 @@ def emitted(tmp):
     rust += logic.harness(text, (asm / "instruction.rt").read_text(), extract, names)
     rust += """
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("registers") { return register_probes(); }
     if std::env::args().nth(1).as_deref() == Some("logic") { return probes(); }
     if std::env::args().nth(1).is_some() {
         for line in std::io::stdin().lines() {
@@ -236,6 +237,7 @@ imm-{i} = {proof}
 """
     model = constants.run(tmp, model)
     model = logic.run(tmp, model)
+    model = logic.registers(tmp, model, names)
     path = src / "Lib.antt"
     path.write_text(model)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
@@ -281,6 +283,9 @@ imm-{i} = {proof}
     for name, flip in [("alu-or-0", 1 << 30), ("alu-xor-1", 32)]:
         claim = re.search(rf"^pub {name} : .*alu-step (\d+).*\n{name} = .*", model, re.M)
         mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), name))
+    for label, flip in [("reg-and-rax-rax", 65536), ("reg-xor-rsp-rdi", 32)]:
+        claim = re.search(rf"^pub {label} : .*?reg-step (\d+).*", model, re.M)
+        mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), label))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
     mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:
