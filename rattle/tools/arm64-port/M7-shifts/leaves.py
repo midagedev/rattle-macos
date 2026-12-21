@@ -78,4 +78,43 @@ return-{i} regs = leaf-{i} {inputs} ∙ grind
         if i in (12, 35):
             flip = 1024 if i == 12 else 1
             mutations.append((f"{name} : {w}", f"{name} : {w ^ flip}", name))
+    model += """
+-- A shift by zero uses the same unsigned bitfield word for LSL and LSR.
+-- The equality with the entire encoding restricts the decoder to aliases.
+abbrev pub alias-word : ℕ → ℕ → ℕ → ℕ
+alias-word b op k =
+    let prefix = cond (eqb op 10) 0x13000000 0x53000000 in
+    let wide = cond (eqb b 64) 0x80400000 0 in
+    let r = cond (eqb op 8) ((b - k) % b) k in
+    let s = cond (eqb op 8) (b - 1 - k) (b - 1) in
+    prefix + wide + r * 65536 + s * 1024
+
+abbrev pub alias-step : ℕ → ℕ → ℕ
+alias-step w x =
+    let b = cond (eqb (w / 2147483648) 1) 64 32 in
+    let r = w / 65536 % 64 in
+    let s = w / 1024 % 64 in
+    let v = x % 2 ^ b in
+    cond (ltb s (b - 1)) (shift b 8 v (b - r))
+        (cond (eqb (w / 1073741824 % 2) 0) (shift b 10 v r) (shift b 9 v r))
+"""
+    for i in range(128, 176):
+        w, ret = struct.unpack_from("<II", code, offsets[f"leaf{i}"])
+        if ret != 0xd65f03c0:
+            raise ValueError(f"missing RET in {i}")
+        b = 32 if i < 152 else 64
+        op = 8 + ((i - 128) // 8) % 3
+        k = (0, 1, 31, 32, 33, 63, 64, 65)[i % 8]
+        name = f"alias-{i}"
+        proof = "omega" if op == 8 and k % b == 0 else "refl"
+        model += f"""
+pub {name} : {w} ≡ alias-word {b} {op} ({k} % {b})
+{name} = refl
+
+pub result-{i} : (x : ℕ) →
+    alias-step {w} x ≡ shift {b} {op} (x % 2 ^ {b}) ({k} % {b})
+result-{i} x = {proof}
+"""
+        if i in (129, 138, 175):
+            mutations.append((f"{name} : {w}", f"{name} : {w ^ 65536}", name))
     return model, mutations

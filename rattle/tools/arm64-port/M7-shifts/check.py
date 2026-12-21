@@ -84,7 +84,7 @@ sample-{checks} = refl
         from leaves import claims
         proofs, extra = claims(Path(os.environ["M6_O3_OBJECT"]).resolve())
         model += proofs
-        print("Checking 16 M6-o3 shifts and four source return values", flush=True)
+        print("Checking 16 register shifts, 48 immediate shifts and four source return values", flush=True)
     (root/"antt-project.json").write_text(json.dumps(config))
     src = root/"src"
     src.mkdir()

@@ -89,13 +89,13 @@ harness reuses one zero-initialized function as in the optimizer worker.
 exported C name. The compiler's [Mach-O linker](../../../compiler/backend/link/src/lib.rt)
 writes the relocatable object. Its required `Runtime::Start` supplies
 `_main` and tail-branches to the C caller through a `Branch26` relocation.
-The checker verifies the relocation and compares the bytes at all 128
+The checker verifies the relocation and compares the bytes at all 176
 exported leaf symbols with the selector's output.
 
 Clang compiles the C caller. The same two objects go through both the
 system linker and Rattle's own executable writer. The checker verifies
 each code signature and runs both binaries. For each executable the C
-caller runs 128 leaves on 100 input pairs each, checking both
+caller runs 176 leaves on 100 input pairs each, checking both
 the baseline and emitted results against independent unsigned C arithmetic.
 Chained leaves subtract the original second argument at full width after the
 first operation. Twenty-eight Mid refusal tests cover malformed runs,
@@ -156,3 +156,13 @@ of the low words of two maximal u64 values should print 4294967295.
     out=$(mktemp -d)
     bash ../../rattle-mac/build.sh repro.crates -o "$out/repro"
     "$out/repro"
+
+## Immediate shifts
+
+Leaves 128–175 exercise LSL, LSR and ASR with literal counts 0, 1, 31,
+32, 33, 63, 64 and 65 at both register widths. Mid uses the low five
+or six bits of the count. Each body has one bitfield instruction and RET.
+The checker verifies both words, then runs the two linked executables
+against baseline and the C reference. The [shift proof](../M7-shifts/)
+reads the same Mach-O object. This test exercises Mid directly, so it
+does not relax source-level preconditions on shift counts.

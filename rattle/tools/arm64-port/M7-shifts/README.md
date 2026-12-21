@@ -60,3 +60,9 @@ This relies on the fixture's operation order, zero-based text section,
 Python extraction, nm and otool. For the original twelve leaves only the
 first instruction's register result is proved. RET control flow, linking,
 source translation and execution remain outside these proofs. M6-o3 has no variable rotate fixture.
+
+For leaves 128–175 the object check also binds 48 immediate shifts to
+the UBFM and SBFM aliases used for LSL, LSR and ASR. It checks the complete
+word and relates the decoded shift to the masked Mid count for any input
+register value. LSL and LSR by zero have the same encoding. The model
+covers just these aliases. The object reader checks the following RET.

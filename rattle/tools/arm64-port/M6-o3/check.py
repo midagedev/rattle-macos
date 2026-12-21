@@ -103,6 +103,15 @@ with tempfile.TemporaryDirectory() as tmp:
         field = n if n < 4096 else 4096 + n // 4096
         base = (0x91000000 if width == 64 else 0x11000000) | (int(sub) << 30)
         immediate_words.append(base | (field << 10) if direct else None)
+    shift_words = []
+    for width in (32, 64):
+        for kind in ("lsl", "lsr", "asr"):
+            for count in (0, 1, 31, 32, 33, 63, 64, 65):
+                k = count % width
+                r, top = ((-k) % width, width-1-k) if kind == "lsl" else (k, width-1)
+                base = 0x13000000 if kind == "asr" else 0x53000000
+                shift_words.append(base | (0x80400000 if width == 64 else 0) | r << 16 | top << 10)
+                lengths.append(2)
     names = [f"leaf{i}" for i in range(len(lengths))]
     declarations, calls = [], []
     for i, name in enumerate(names):
@@ -149,7 +158,10 @@ with tempfile.TemporaryDirectory() as tmp:
         at = offsets[names[i]]
         if tag != "words" or code[at:at + len(expected)] != expected:
             raise ValueError(f"unexpected leaf {i}")
-        if i >= 72:
+        if i >= 128:
+            if struct.unpack("<II", expected) != (shift_words[i-128], 0xD65F03C0):
+                raise ValueError(f"bad immediate shift in leaf {i}")
+        elif i >= 72:
             first, = struct.unpack_from("<I", expected)
             width, sub, left, _ = patterns[i - 72]
             direct = immediate_words[i - 72]

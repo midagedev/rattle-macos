@@ -6,6 +6,15 @@ typedef unsigned long long U;
 
 // Pairs of direct and chained leaves, W first then X, in main.rt order.
 static U reference(unsigned i, U x, U y) {
+    if (i >= 128) {
+        unsigned width = i < 152 ? 32 : 64;
+        unsigned kind = ((i - 128) / 8) % 3, k = y % width;
+        U mask = width == 32 ? UINT32_MAX : UINT64_MAX;
+        x &= mask;
+        if (!kind) return (x << k) & mask;
+        U high = kind == 2 && (x >> (width - 1)) ? mask ^ (mask >> k) : 0;
+        return (x >> k) | high;
+    }
     if (i >= 72) {
         unsigned shape = (i - 72) / 7;
         U result = !(shape & 2) ? x + y : (shape & 1) ? y - x : x - y;
@@ -67,7 +76,10 @@ int run_checks(void) {
         if (scanf("%u%llu%llu%llu", &i, &x, &y, &baseline) != 4 || i != n / 100u) return 2;
         if ((i == 66 || i == 67 || i == 69 || i == 71) &&
             (x > UINT32_MAX || y > UINT32_MAX)) return 2;
-        if (i >= 72) {
+        if (i >= 128) {
+            const U counts[] = {0, 1, 31, 32, 33, 63, 64, 65};
+            if (y != counts[(i - 128) % 8]) return 2;
+        } else if (i >= 72) {
             const U literal[] = {0, 7, 4095, 4096, 4097, 0xfff000, 0x1000000};
             if (y != literal[(i - 72) % 7]) return 2;
         } else if (i >= 70) {

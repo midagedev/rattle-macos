@@ -34,6 +34,18 @@ fn fold(inst: Inst) -> Inst {
 // Only ADD commutes. Keep the literal separate so each hit checks the
 // actual ARM64 field and uses the current register allocation.
 fn immediate(op: BinOp, width: machine::Size, left: bool, bits: u64, d: u32, n: u32) -> Option<u32> {
+    // Mid masks the right-hand shift count, including counts >= width.
+    // A literal on the left is data, and still needs a variable shift.
+    if !left {
+        let size = match width { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
+        let k = (bits & 63) as u32;
+        match op {
+            BinOp::Shl => return Some(data::lsl_imm(size, d, n, k)),
+            BinOp::Shr => return Some(data::lsr_imm(size, d, n, k)),
+            BinOp::Sar => return Some(data::asr_imm(size, d, n, k)),
+            _ => {}
+        }
+    }
     let wide = match width { machine::Size::S32 => 0u32, machine::Size::S64 => 4 };
     let kind = match op { BinOp::Add => 0u32, BinOp::Sub => 2, _ => return None };
     let key = wide | kind | if left { 1 } else { 0 };
