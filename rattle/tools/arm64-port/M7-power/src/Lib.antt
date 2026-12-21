@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from native.Nat use mul_comm, mul_assoc, div-add-mod', add-mul, add-mul-mod_self_right, pow-add
+from std.Path use ◌≡◌, ap, sym, ◌∙◌
+
+-- UBFM with immr = -k mod width and imms = width - 1 - k
+-- inserts the low width-k bits at position k, with zero fill.
+pub insert-low : (x a b : ℕ) →
+    (x % a * b) % (a * b) ≡ (x * b) % (a * b)
+insert-low x a b =
+    let sum : x * b ≡ x % a * b + x / a * (a * b) =
+        ap (λ v. v * b) (sym (div-add-mod' x a)) ∙
+        add-mul (x / a * a) (x % a) b ∙
+        ap (λ v. v + x % a * b) (mul_assoc (x / a) a b) ∙
+        (let h : x / a * (a * b) + x % a * b ≡ x % a * b + x / a * (a * b) = omega in h) in
+    sym (add-mul-mod_self_right (x % a * b) (x / a) (a * b)) ∙
+    ap (λ v. v % (a * b)) (sym sum)
+
+pub shift-product : (x width k : ℕ) → k < width →
+    (x % 2 ^ (width - k) * 2 ^ k) % 2 ^ width ≡ (x * 2 ^ k) % 2 ^ width
+shift-product x width k bound =
+    let split : 2 ^ width ≡ 2 ^ (width - k) * 2 ^ k =
+        ap (λ n. 2 ^ n) (let e : width ≡ width - k + k = omega in e) ∙
+        pow-add 2 (width - k) k in
+    rw split (insert-low x (2 ^ (width - k)) (2 ^ k))
+
+abbrev pub encode : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+encode base width k n d =
+    base + (width - k) % width * 65536 + (width - 1 - k) * 1024 + n * 32 + d
+
+-- The top ten bits include sf, opc and N. The k=0 alias has immr=0.
+abbrev pub Fields : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Fields base width k n d w =
+    (w / 4194304 ≡ base / 4194304) ×
+    (w / 65536 % 64 ≡ (width - k) % width) ×
+    (w / 1024 % 64 + 1 ≡ width - k) ×
+    (w / 32 % 32 ≡ n) × (w % 32 ≡ d) ×
+    ((width - (w / 65536 % 64)) % width ≡ k)
+
+pub word32 : (k n d : ℕ) → k < 32 → n < 31 → d < 31 →
+    Fields 0x53000000 32 k n d (encode 0x53000000 32 k n d)
+word32 k n d bound src dst = (omega, omega, omega, omega, omega, omega)
+
+pub word64 : (k n d : ℕ) → k < 64 → n < 31 → d < 31 →
+    Fields 0xD3400000 64 k n d (encode 0xD3400000 64 k n d)
+word64 k n d bound src dst = (omega, omega, omega, omega, omega, omega)
+
+abbrev pub execute : ℕ → ℕ → (ℕ → ℕ) → ℕ × ℕ
+execute width w regs =
+    let count = w / 1024 % 64 + 1 in
+    let value = regs (w / 32 % 32) % 2 ^ count in
+    (w % 32, (value * 2 ^ ((width - (w / 65536 % 64)) % width)) % 2 ^ width)
+
+pub selected : (base width k n d w : ℕ) → (regs : ℕ → ℕ) →
+    k < width → Fields base width k n d w →
+    execute width w regs ≡ (d, (regs n * 2 ^ k) % 2 ^ width)
+selected base width k n d w regs bound fields =
+    rw (fields.4, fields.3, fields.2, fields.5)
+        (ap (λ v. (d, v)) (shift-product (regs n) width k bound))
+
+pub selected-left : (base width k n d w : ℕ) → (regs : ℕ → ℕ) →
+    k < width → Fields base width k n d w →
+    execute width w regs ≡ (d, (2 ^ k * regs n) % 2 ^ width)
+selected-left base width k n d w regs bound fields =
+    selected base width k n d w regs bound fields ∙
+    ap (λ v. (d, v % 2 ^ width)) (mul_comm (regs n) (2 ^ k))
