@@ -251,6 +251,13 @@ def main():
             ("128 * count + r", "127 * count + r", "drain_bulk"),
             ("(n - w) r b tail", "(n - w - 1) r b tail", "drain_loop"),
             ("(pc + 96) 8", "(pc + 92) 8", "pipeline"),
+            ("(pc + 36) s d n cpu.ram", "(pc + 32) s d n cpu.ram", "exit_loop"),
+            ("chunk cpu.ram cpu.ram s d (n - w) w)", "chunk cpu.ram cpu.ram s d (n - w + 1) w)", "scalar_reverse"),
+            ("four_moves cpu.ram s d p (p + 32) (p + 64) (p + 96))", "four_moves cpu.ram s d p (p + 32) (p + 64) (p + 95))", "bulk_forward"),
+            ("four_moves cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 128))", "four_moves cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 127))", "bulk_reverse"),
+            ("(out.pc ≡ cpu.x 30)", "(out.pc ≡ cpu.x 29)", "return_edge"),
+            ("(s + n) (d + n) n cpu.ram", "(s + n) d n cpu.ram", "ends_trace"),
+            ("cond (forward_guard s d n) 196 416)", "cond (forward_guard s d n) 416 196)", "guard_trace"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if args.obj:
@@ -269,6 +276,7 @@ def main():
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
             for name, old, new in [
+                ("lr_loop_false_8", str(0x91002000), str(0x9100201e)),
                 ("op_entry", str(0x54000562), str(0x54000563)),
                 ("op_guard", str(0xEB0100C6), str(0xEB0000C6)),
                 ("op_edge_4", str(0xB81FC003), str(0xB81FE003)),

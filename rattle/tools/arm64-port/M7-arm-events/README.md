@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 34
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 41
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 27
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 28
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -162,12 +162,32 @@ the traces to construct a run for every length. `decoded_copy` applies
 `runs_safe` to this run. `forward_address` and `backward_address` bound
 the corresponding lane addresses for either buffer.
 
-The semantics are at basic-block granularity. Conditions at the entry,
-direction split and short path are checked against fixed decoded shapes.
-Their evaluation in `Runs`, the transfer effects of the loop constructors
-and instruction fetch still rely on the stated ARM64 interpretation.
-The proof assumes accessible ranges, ordinary scalar and SIMD lane
-semantics, no concurrent interference and the supplied worker layouts.
+### From single instructions to the byte effects
+
+`copy_step` executes one decoded instruction on a projected CPU. `walk`
+takes consecutive steps until the first taken branch, return or end of
+the supplied block. Each `Drains` constructor now requires an execution
+proof from `walk` for that loop iteration or exit. The proof checks
+the next PC, both pointers, remaining length and the entire memory.
+`reenter` shows that the successor can use the actual resulting CPU as
+its starting state. In particular, `bulk_forward` and `bulk_reverse`
+derive four successive load/store effects using `four_snapshots`.
+Every load sees all preceding writes, including overlapping writes.
+
+Object mode also proves the entry and direction decisions, backward
+end-pointer setup, loop bypasses, short copies, returns and preservation
+of the link register for each block. The short path stores two values
+loaded from the original snapshot. `zero_return` covers length zero.
+
+The abstract CPU tracks the carry flag and live registers. Loaded data
+is represented by byte lanes until consumed by a store. The scalar X6
+used by the direction test precedes all loads into the X6 data lane.
+Q30 and Q31 have a single 32-byte lane bank. Ordinary pointer updates
+use naturals on the bounded paths. Flag-setting arithmetic uses 64-bit
+wrapping. The proofs rely on these instruction semantics, accessible
+ranges and no concurrent interference. Sequential fetch from immutable
+code and chaining the checked entry, short path and loop blocks into a
+single machine trace remain outside the model.
 
 ## Remaining assumptions
 

@@ -6,7 +6,7 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, �
 from native.Bool use eqb, leb
 from native.Nat use mul-suc, mul-zero
 from std.Bool use Bool, true, false, cond
-from std.Path use ◌≡◌, refl
+from std.Path use ◌≡◌, refl, fun_ext, ap, sym, ◌∙◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from DarwinMemory use Bytes, load
@@ -1103,41 +1103,326 @@ bulk_block backward pc = [
     access_op backward true 32 96, access_op backward false 32 96,
     change backward 0 0 128, change backward 1 1 128, change true 2 2 128, branch_to pc ]
 
+-- Single-instruction semantics for the live state of this helper.
+-- The lane bank holds transient byte vectors. The only vector pair is
+-- Q30:Q31 and the only scalar data registers are X6 and X3. Arithmetic
+-- reads of X6 in the guard precede the first memory transfer.
+pub record CopyCPU : Type 0 where
+    pub pc : ℕ
+    pub carry : Bool
+    pub x : Regs
+    pub lanes : Regions
+    pub ram : Bytes
+
+abbrev pub spill_bytes : Bytes → Bytes → ℕ → ℕ → Bytes
+spill_bytes ram data_in addr size = λ i.
+    cond (leb addr i)
+        (cond (leb (addr + size) i) (ram i) (data_in (i - addr)))
+        (ram i)
+
+abbrev pub copy_access : CopyCPU → Bool → ℕ → ℕ → ℕ → ℕ → CopyCPU
+copy_access cpu read size rn bank disp =
+    let addr = cpu.x rn + disp - 1024 in
+    let next = record cpu { pc = cpu.pc + 4 } in
+    cond read
+        (record next { lanes = install cpu.lanes bank (λ j. cpu.ram (addr + j)) })
+        (record next { ram = spill_bytes cpu.ram (cpu.lanes bank) addr size })
+
+abbrev pub test_carry : ℕ → Bool → Bool
+test_carry cc carry = cond (eqb cc 2) carry (cond carry false true)
+
+abbrev pub copy_step : CopyOp → CopyCPU → CopyCPU
+copy_step invalid_copy cpu = cpu
+copy_step ret_copy cpu = record cpu { pc = cpu.x 30 }
+copy_step nop_copy cpu = record cpu { pc = cpu.pc + 4 }
+copy_step (branch_to target) cpu = record cpu { pc = target }
+copy_step (branch_if cc target) cpu =
+    record cpu { pc = cond (test_carry cc cpu.carry) target (cpu.pc + 4) }
+copy_step (compare_imm rn k) cpu =
+    record cpu { pc = cpu.pc + 4; carry = leb k (cpu.x rn) }
+copy_step (change sub rn rd k) cpu =
+    let result = cond sub (cpu.x rn - k) (cpu.x rn + k) in
+    record cpu { pc = cpu.pc + 4; x = setreg cpu.x rd result }
+copy_step (move_x rm rd) cpu =
+    record cpu { pc = cpu.pc + 4; x = setreg cpu.x rd (cpu.x rm) }
+copy_step (flagged sub rn rm rd) cpu =
+    let x = cpu.x rn in
+    let y = cpu.x rm in
+    let result = cond sub (x + 2 ^ 64 - y) (x + y) in
+    record cpu {
+        pc = cpu.pc + 4; carry = cond sub (leb y x) (leb (2 ^ 64) (x + y));
+        x = cond (eqb rd 31) cpu.x (setreg cpu.x rd (result % (2 ^ 64)))
+    }
+copy_step (scalar_op read size rn rt disp) cpu =
+    copy_access cpu read size rn rt disp
+copy_step (pair_op read rn rt rt2 disp) cpu =
+    copy_access cpu read 32 rn (32 + 32 * rt + rt2) disp
+
+-- A decoded block ends at the first taken branch, or after its last
+-- word. No fallthrough instruction after a taken branch is executed.
+abbrev pub stops : CopyOp → CopyCPU → Bool
+stops (branch_if cc target) cpu = test_carry cc cpu.carry
+stops (branch_to target) cpu = true
+stops ret_copy cpu = true
+stops _ cpu = false
+
+abbrev pub walk : List CopyOp → CopyCPU → CopyCPU
+walk [] cpu = cpu
+walk (op ∷ xs) cpu =
+    let next = copy_step op cpu in
+    cond (stops op cpu) next (walk xs next)
+
+pub write_snapshot : (original current : Bytes) (s d pos size : ℕ) →
+    spill_bytes current (λ j. original (s + pos + j)) (d + pos) size ≡
+    chunk original current s d pos size
+write_snapshot original current s d pos size = fun_ext λ i. grind
+
+-- Arbitrary incoming scratch registers, carry, link and memory.
+abbrev pub start_cpu : CopyCPU → ℕ → ℕ → ℕ → ℕ → CopyCPU
+start_cpu cpu pc s d n =
+    record cpu { pc = pc; x = setreg (setreg (setreg cpu.x 0 d) 1 s) 2 n }
+
+pub guard_trace : (cpu : CopyCPU) (s d n : ℕ) →
+    let ops = [ move_x 0 6, flagged true 6 1 6, flagged true 6 2 31, branch_if 3 416, nop_copy ] in
+    let out = walk ops (start_cpu cpu 176 s d n) in
+    (out.pc ≡ cond (forward_guard s d n) 196 416)
+    × (out.x 0 ≡ d) × (out.x 1 ≡ s) × (out.x 2 ≡ n) × (out.ram ≡ cpu.ram)
+guard_trace cpu s d n =
+    elim (split_bool (forward_guard s d n)) [
+        | inl f ↦ rw f (refl, refl, refl, refl, refl)
+        | inr b ↦ rw b (refl, refl, refl, refl, refl)
+    ]
+
+abbrev pub Round : CopyCPU → ℕ → ℕ → ℕ → ℕ → Bytes → Type 0
+Round cpu pc s d n ram =
+    (cpu.pc ≡ pc) × (cpu.x 0 ≡ d) × (cpu.x 1 ≡ s) × (cpu.x 2 ≡ n) × (cpu.ram ≡ ram)
+
+pub exit_loop : (cpu : CopyCPU) (pc w s d n : ℕ) (b : Bool) →
+    n < w → Round (walk (loop_block b pc w) (start_cpu cpu pc s d n)) (pc + 36) s d n cpu.ram
+exit_loop cpu pc w s d n b smaller =
+    let skip : leb w n ≡ false = grind in
+    rw skip (refl, refl, refl, refl, refl)
+
+pub scalar_forward : (cpu : CopyCPU) (pc w s d pos n : ℕ) →
+    w ≤ n → w ≤ 8 →
+    let input = start_cpu cpu pc (s + pos) (d + pos) n in
+    Round (walk (loop_block false pc w) input) pc (s + pos + w) (d + pos + w) (n - w)
+        (chunk cpu.ram cpu.ram s d pos w)
+scalar_forward cpu pc w s d pos n fits small =
+    let take : leb w n ≡ true = grind in
+    let scalar : eqb w 32 ≡ false = grind in
+    let src : s + pos + 1024 - 1024 ≡ s + pos = omega in
+    let dst : d + pos + 1024 - 1024 ≡ d + pos = omega in
+    rw (take, scalar, src, dst) (refl, refl, refl, refl, write_snapshot cpu.ram cpu.ram s d pos w)
+
+pub scalar_reverse : (cpu : CopyCPU) (pc w s d n : ℕ) →
+    w ≤ n → w ≤ 8 →
+    let input = start_cpu cpu pc (s + n) (d + n) n in
+    Round (walk (loop_block true pc w) input) pc (s + n - w) (d + n - w) (n - w)
+        (chunk cpu.ram cpu.ram s d (n - w) w)
+scalar_reverse cpu pc w s d n fits small =
+    let take : leb w n ≡ true = grind in
+    let scalar : eqb w 32 ≡ false = grind in
+    let src : s + n + (1024 - (0 + w)) - 1024 ≡ s + (n - w) = omega in
+    let dst : d + n + (1024 - (0 + w)) - 1024 ≡ d + (n - w) = omega in
+    rw (take, scalar, src, dst) (refl, refl, refl, refl, write_snapshot cpu.ram cpu.ram s d (n - w) w)
+
+pub pair_forward : (cpu : CopyCPU) (pc s d pos n : ℕ) → 32 ≤ n →
+    let input = start_cpu cpu pc (s + pos) (d + pos) n in
+    Round (walk (loop_block false pc 32) input) pc (s + pos + 32) (d + pos + 32) (n - 32)
+        (chunk cpu.ram cpu.ram s d pos 32)
+pair_forward cpu pc s d pos n fits =
+    let take : leb 32 n ≡ true = grind in
+    let src : s + pos + 1024 - 1024 ≡ s + pos = omega in
+    let dst : d + pos + 1024 - 1024 ≡ d + pos = omega in
+    rw (take, src, dst) (refl, refl, refl, refl, write_snapshot cpu.ram cpu.ram s d pos 32)
+
+pub pair_reverse : (cpu : CopyCPU) (pc s d n : ℕ) → 32 ≤ n →
+    let input = start_cpu cpu pc (s + n) (d + n) n in
+    Round (walk (loop_block true pc 32) input) pc (s + n - 32) (d + n - 32) (n - 32)
+        (chunk cpu.ram cpu.ram s d (n - 32) 32)
+pair_reverse cpu pc s d n fits =
+    let take : leb 32 n ≡ true = grind in
+    let src : s + n + 992 - 1024 ≡ s + (n - 32) = omega in
+    let dst : d + n + 992 - 1024 ≡ d + (n - 32) = omega in
+    rw (take, src, dst) (refl, refl, refl, refl, write_snapshot cpu.ram cpu.ram s d (n - 32) 32)
+
+abbrev pub four_moves : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes
+four_moves m s d i j k l =
+    let a = chunk m m s d i 32 in
+    let b = chunk a a s d j 32 in
+    let c = chunk b b s d k 32 in
+    chunk c c s d l 32
+
+abbrev pub pair_bytes : Bytes → ℕ → ℕ → Bytes
+pair_bytes m a b = spill_bytes m (λ j. m (a + j)) b 32
+
+pub four_snapshots : (m : Bytes) (s d i j k l : ℕ) →
+    let a = pair_bytes m (s + i) (d + i) in
+    let b = pair_bytes a (s + j) (d + j) in
+    let c = pair_bytes b (s + k) (d + k) in
+    pair_bytes c (s + l) (d + l) ≡ four_moves m s d i j k l
+four_snapshots m s d i j k l =
+    let a = chunk m m s d i 32 in
+    let b = chunk a a s d j 32 in
+    let c = chunk b b s d k 32 in
+    let h1 = write_snapshot m m s d i 32 in
+    let h2 = ap (λ z. pair_bytes z (s + j) (d + j)) h1 ∙ write_snapshot a a s d j 32 in
+    let h3 = ap (λ z. pair_bytes z (s + k) (d + k)) h2 ∙ write_snapshot b b s d k 32 in
+    ap (λ z. pair_bytes z (s + l) (d + l)) h3 ∙ write_snapshot c c s d l 32
+
+pub exit_bulk : (cpu : CopyCPU) (pc s d n : ℕ) (b : Bool) →
+    n < 128 → Round (walk (bulk_block b pc) (start_cpu cpu pc s d n)) (pc + 60) s d n cpu.ram
+exit_bulk cpu pc s d n b smaller =
+    let skip : leb 128 n ≡ false = grind in
+    rw skip (refl, refl, refl, refl, refl)
+
+pub bulk_forward : (cpu : CopyCPU) (pc s d p n : ℕ) → 128 ≤ n →
+    let input = start_cpu cpu pc (s + p) (d + p) n in
+    Round (walk (bulk_block false pc) input) pc (s + p + 128) (d + p + 128) (n - 128)
+        (four_moves cpu.ram s d p (p + 32) (p + 64) (p + 96))
+bulk_forward cpu pc s d p n fits =
+    let take : leb 128 n ≡ true = grind in
+    let s0 : s + p + 1024 - 1024 ≡ s + p = omega in
+    let s1 : s + p + 1056 - 1024 ≡ s + (p + 32) = omega in
+    let s2 : s + p + 1088 - 1024 ≡ s + (p + 64) = omega in
+    let s3 : s + p + 1120 - 1024 ≡ s + (p + 96) = omega in
+    let d0 : d + p + 1024 - 1024 ≡ d + p = omega in
+    let d1 : d + p + 1056 - 1024 ≡ d + (p + 32) = omega in
+    let d2 : d + p + 1088 - 1024 ≡ d + (p + 64) = omega in
+    let d3 : d + p + 1120 - 1024 ≡ d + (p + 96) = omega in
+    rw (take, s0, s1, s2, s3, d0, d1, d2, d3)
+        (refl, refl, refl, refl, four_snapshots cpu.ram s d p (p + 32) (p + 64) (p + 96))
+
+pub bulk_reverse : (cpu : CopyCPU) (pc s d n : ℕ) → 128 ≤ n →
+    let input = start_cpu cpu pc (s + n) (d + n) n in
+    Round (walk (bulk_block true pc) input) pc (s + n - 128) (d + n - 128) (n - 128)
+        (four_moves cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 128))
+bulk_reverse cpu pc s d n fits =
+    let take : leb 128 n ≡ true = grind in
+    let s0 : s + n + 992 - 1024 ≡ s + (n - 32) = omega in
+    let s1 : s + n + 960 - 1024 ≡ s + (n - 64) = omega in
+    let s2 : s + n + 928 - 1024 ≡ s + (n - 96) = omega in
+    let s3 : s + n + 896 - 1024 ≡ s + (n - 128) = omega in
+    let d0 : d + n + 992 - 1024 ≡ d + (n - 32) = omega in
+    let d1 : d + n + 960 - 1024 ≡ d + (n - 64) = omega in
+    let d2 : d + n + 928 - 1024 ≡ d + (n - 96) = omega in
+    let d3 : d + n + 896 - 1024 ≡ d + (n - 128) = omega in
+    rw (take, s0, s1, s2, s3, d0, d1, d2, d3)
+        (refl, refl, refl, refl, four_snapshots cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 128))
+
+pub skip_edge : (cpu : CopyCPU) (pc s d w n : ℕ) → n < w →
+    Round (walk (edge_block pc w) (start_cpu cpu pc s d n)) (pc + 40) s d n cpu.ram
+skip_edge cpu pc s d w n below =
+    let skip : leb w n ≡ false = grind in
+    rw skip (refl, refl, refl, refl, refl)
+
+pub return_edge : (cpu : CopyCPU) (pc s d w n : ℕ) → w ≤ n → w ≤ 8 →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    let out = walk (edge_block pc w) (start_cpu cpu pc s d n) in
+    (out.pc ≡ cpu.x 30) × (out.ram ≡ edges cpu.ram s d n w)
+return_edge cpu pc s d w n fits small src dst =
+    let take : leb w n ≡ true = grind in
+    let s0 : s + 1024 - 1024 ≡ s + 0 = omega in
+    let d0 : d + 1024 - 1024 ≡ d + 0 = omega in
+    let s1 : (s + n) % (2 ^ 64) + (1024 - w) - 1024 ≡ s + (n - w) = omega in
+    let d1 : (d + n) % (2 ^ 64) + (1024 - w) - 1024 ≡ d + (n - w) = omega in
+    let first = chunk cpu.ram cpu.ram s d 0 w in
+    let first_ok : spill_bytes cpu.ram (λ j. cpu.ram (s + 1024 - 1024 + j)) (d + 1024 - 1024) w ≡ first =
+        rw (s0, d0) (write_snapshot cpu.ram cpu.ram s d 0 w) in
+    let second : spill_bytes first (λ j. cpu.ram ((s + n) % (2 ^ 64) + (1024 - w) - 1024 + j))
+        ((d + n) % (2 ^ 64) + (1024 - w) - 1024) w ≡ edges cpu.ram s d n w =
+        rw (s1, d1) (write_snapshot cpu.ram first s d (n - w) w) in
+    rw take (refl, ap (λ z. spill_bytes z (λ j. cpu.ram ((s + n) % (2 ^ 64) + (1024 - w) - 1024 + j))
+        ((d + n) % (2 ^ 64) + (1024 - w) - 1024) w) first_ok ∙ second)
+
+pub ends_trace : (cpu : CopyCPU) (s d n : ℕ) →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+    let ops = [ flagged false 0 2 0, flagged false 1 2 1 ] in
+    Round (walk ops (start_cpu cpu 416 s d n)) 424 (s + n) (d + n) n cpu.ram
+ends_trace cpu s d n src dst = (refl, omega, omega, refl, refl)
+
+-- Hoare-style obligations retained by each Drains constructor. The
+-- scratch state is arbitrary at every loop head. Only the live registers
+-- and RAM are threaded to the next iteration.
+abbrev pub ExitRound : List CopyOp → ℕ → ℕ → ℕ → Type 0
+ExitRound ops pc target n = (cpu : CopyCPU) (s d : ℕ) →
+    Round (walk ops (start_cpu cpu pc s d n)) target s d n cpu.ram
+
+abbrev pub LiveRound : Bool → List CopyOp → ℕ → ℕ → ℕ → Type 0
+LiveRound false ops pc w n = (cpu : CopyCPU) (s d p : ℕ) →
+    let input = start_cpu cpu pc (s + p) (d + p) n in
+    Round (walk ops input) pc (s + p + w) (d + p + w) (n - w)
+        (chunk cpu.ram cpu.ram s d p w)
+LiveRound true ops pc w n = (cpu : CopyCPU) (s d : ℕ) →
+    let input = start_cpu cpu pc (s + n) (d + n) n in
+    Round (walk ops input) pc (s + n - w) (d + n - w) (n - w)
+        (chunk cpu.ram cpu.ram s d (n - w) w)
+
+abbrev pub LiveBulk : Bool → List CopyOp → ℕ → ℕ → Type 0
+LiveBulk false ops pc n = (cpu : CopyCPU) (s d p : ℕ) →
+    let input = start_cpu cpu pc (s + p) (d + p) n in
+    Round (walk ops input) pc (s + p + 128) (d + p + 128) (n - 128)
+        (four_moves cpu.ram s d p (p + 32) (p + 64) (p + 96))
+LiveBulk true ops pc n = (cpu : CopyCPU) (s d : ℕ) →
+    let input = start_cpu cpu pc (s + n) (d + n) n in
+    Round (walk ops input) pc (s + n - 128) (d + n - 128) (n - 128)
+        (four_moves cpu.ram s d (n - 32) (n - 64) (n - 96) (n - 128))
+
+abbrev pub LaneWidth : ℕ → Type 0
+LaneWidth w = (w ≡ 32) ⊎ (w ≤ 8)
+
+pub live_round : (b : Bool) (pc w n : ℕ) → LaneWidth w → w ≤ n →
+    LiveRound b (loop_block b pc w) pc w n
+live_round false pc w n (inl pair) fits =
+    rw pair (λ cpu s d p. pair_forward cpu pc s d p n omega)
+live_round true pc w n (inl pair) fits =
+    rw pair (λ cpu s d. pair_reverse cpu pc s d n omega)
+live_round false pc w n (inr small) fits =
+    λ cpu s d p. scalar_forward cpu pc w s d p n fits small
+live_round true pc w n (inr small) fits =
+    λ cpu s d. scalar_reverse cpu pc w s d n fits small
+
+pub live_bulk : (b : Bool) (pc n : ℕ) → 128 ≤ n → LiveBulk b (bulk_block b pc) pc n
+live_bulk false pc n fits = λ cpu s d p. bulk_forward cpu pc s d p n fits
+live_bulk true pc n fits = λ cpu s d. bulk_reverse cpu pc s d n fits
+
 -- A loop trace has a continuation (the remaining smaller loops).
 -- Each constructor checks the decoded compare, conditional exit,
 -- paired transfers, pointer updates, remaining count and back edge.
 pub data Drains : List CopyOp → ℕ → ℕ → List ℕ → List ℕ → Type 0 where
     loop_exit : {b : Bool} {pc w n : ℕ} {tail : List ℕ} →
-        n < w → Drains (loop_block b pc w) n n tail tail
+        n < w → ExitRound (loop_block b pc w) pc (pc + 36) n → Drains (loop_block b pc w) n n tail tail
     loop_step : {b : Bool} {pc w n r : ℕ} {xs tail : List ℕ} →
-        w ≤ n → Drains (loop_block b pc w) (n - w) r xs tail →
+        w ≤ n → LiveRound b (loop_block b pc w) pc w n → Drains (loop_block b pc w) (n - w) r xs tail →
         Drains (loop_block b pc w) n r (w ∷ xs) tail
     bulk_exit : {b : Bool} {pc n : ℕ} {tail : List ℕ} →
-        n < 128 → Drains (bulk_block b pc) n n tail tail
+        n < 128 → ExitRound (bulk_block b pc) pc (pc + 60) n → Drains (bulk_block b pc) n n tail tail
     bulk_step : {b : Bool} {pc n r : ℕ} {xs tail : List ℕ} →
-        128 ≤ n → Drains (bulk_block b pc) (n - 128) r xs tail →
+        128 ≤ n → LiveBulk b (bulk_block b pc) pc n → Drains (bulk_block b pc) (n - 128) r xs tail →
         Drains (bulk_block b pc) n r (32 ∷ 32 ∷ 32 ∷ 32 ∷ xs) tail
 
 pub drain_loop : (count w pc n r : ℕ) (b : Bool) (tail : List ℕ) →
-    n ≡ w * count + r → r < w →
+    n ≡ w * count + r → r < w → LaneWidth w →
     Drains (loop_block b pc w) n r (repeat_chunk count w tail) tail
 unfolding repeat_chunk
-drain_loop zero w pc n r b tail total small =
-    let same : n ≡ r = omega (mul-zero w) in rw same (loop_exit small)
-drain_loop (suc k) w pc n r b tail total small =
+drain_loop zero w pc n r b tail total small lane =
+    let same : n ≡ r = omega (mul-zero w) in
+    rw same (loop_exit small (λ cpu s d. exit_loop cpu pc w s d r b small))
+drain_loop (suc k) w pc n r b tail total small lane =
     let product = mul-suc w k in
-    loop_step (omega (product))
-        (drain_loop k w pc (n - w) r b tail (omega (product)) small)
+    loop_step (omega (product)) (live_round b pc w n lane (omega (product)))
+        (drain_loop k w pc (n - w) r b tail (omega (product)) small lane)
 
 pub drain_bulk : (count pc n r : ℕ) (b : Bool) (tail : List ℕ) →
     n ≡ 128 * count + r → r < 128 →
     Drains (bulk_block b pc) n r (repeat_chunk (4 * count) 32 tail) tail
 unfolding repeat_chunk
 drain_bulk zero pc n r b tail total small =
-    let same : n ≡ r = omega in rw same (bulk_exit small)
+    let same : n ≡ r = omega in rw same (bulk_exit small (λ cpu s d. exit_bulk cpu pc s d r b small))
 drain_bulk (suc k) pc n r b tail total small =
     let four : 4 * suc k ≡ suc (suc (suc (suc (4 * k)))) = omega in
-    rw four (bulk_step omega (drain_bulk k pc (n - 128) r b tail omega small))
+    rw four (bulk_step omega (live_bulk b pc n omega) (drain_bulk k pc (n - 128) r b tail omega small))
 
 -- The initial CMP against 32 may bypass both larger loops when n<32.
 -- In that case their traces are empty and n % 32 is the original n.
@@ -1169,10 +1454,10 @@ pipeline b pc n =
         let y : n % 128 / 32 ≡ 0 = omega in
         (omega, rw (z, y) refl) in
     (drain_bulk (n / 128) pc n (n % 128) b pair omega omega,
-     drain_loop (n % 128 / 32) 32 (pc + 60) (n % 128) (n % 32) b eight omega omega,
-     drain_loop (n % 32 / 8) 8 (pc + 96) (n % 32) (n % 8) b four omega omega,
-     drain_loop (n % 8 / 4) 4 (pc + 132) (n % 8) (n % 4) b one omega omega,
-     drain_loop (n % 4) 1 (pc + 168) (n % 4) 0 b [] omega omega, skip)
+     drain_loop (n % 128 / 32) 32 (pc + 60) (n % 128) (n % 32) b eight omega omega (inl refl),
+     drain_loop (n % 32 / 8) 8 (pc + 96) (n % 32) (n % 8) b four omega omega (inr omega),
+     drain_loop (n % 8 / 4) 4 (pc + 132) (n % 8) (n % 4) b one omega omega (inr omega),
+     drain_loop (n % 4) 1 (pc + 168) (n % 4) 0 b [] omega omega (inr omega), skip)
 
 pub record Loops : Type 0 where
     pub bulk : List CopyOp
@@ -1234,3 +1519,82 @@ pub backward_address : (a n remaining pos size : ℕ) →
     (at_byte ≡ a + (remaining - (pos + size))) × (a ≤ at_byte)
     × (at_byte + size ≤ a + n) × (at_byte + size < 2 ^ 64)
 backward_address a n remaining pos size fits room within scale = (omega, omega, omega, omega)
+
+-- Compare and branch blocks at entry (B.HS) and on the two paths
+-- that can bypass the larger loops (B.LO).
+pub entry_pc : (cpu : CopyCPU) (s d n : ℕ) →
+    let input = start_cpu cpu 0 s d n in
+    Round (walk [ compare_imm 2 17, branch_if 2 176, nop_copy ] input)
+        (cond (leb 17 n) 176 12) s d n cpu.ram
+entry_pc cpu s d n =
+    elim (split_bool (leb 17 n)) [
+        | inl up ↦ rw up (refl, refl, refl, refl, refl)
+        | inr down ↦ rw down (refl, refl, refl, refl, refl)
+    ]
+
+pub bypass_pc : (cpu : CopyCPU) (pc s d n : ℕ) →
+    let input = start_cpu cpu pc s d n in
+    Round (walk [ compare_imm 2 32, branch_if 3 (pc + 108), nop_copy ] input)
+        (cond (leb 32 n) (pc + 12) (pc + 108)) s d n cpu.ram
+bypass_pc cpu pc s d n =
+    elim (split_bool (leb 32 n)) [
+        | inl up ↦ rw up (omega, refl, refl, refl, refl)
+        | inr down ↦ rw down (refl, refl, refl, refl, refl)
+    ]
+
+-- X30 is live at every block boundary. Check the destination register
+-- of every operation, including unreachable instructions after a branch.
+abbrev pub safe_dest : ℕ → Bool
+safe_dest rd = cond (eqb rd 30) false true
+
+abbrev pub keeps_lr : CopyOp → Bool
+keeps_lr (change b rn rd k) = safe_dest rd
+keeps_lr (move_x rm rd) = safe_dest rd
+keeps_lr (flagged b rn rm rd) = safe_dest rd
+keeps_lr (scalar_op true sz rn rt disp) = safe_dest rt
+keeps_lr _ = true
+
+pub step_lr : (op : CopyOp) (cpu : CopyCPU) → keeps_lr op ≡ true →
+    (copy_step op cpu).x 30 ≡ cpu.x 30
+step_lr (change b rn rd k) cpu ok = grind
+step_lr (move_x rm rd) cpu ok = grind
+step_lr (flagged b rn rm rd) cpu ok = grind
+step_lr (scalar_op true sz rn rt disp) cpu ok = refl
+step_lr (scalar_op false sz rn rt disp) cpu ok = refl
+step_lr (pair_op true rn rt rt2 disp) cpu ok = refl
+step_lr (pair_op false rn rt rt2 disp) cpu ok = refl
+step_lr (compare_imm rn k) cpu ok = refl
+step_lr (branch_if cc target) cpu ok = refl
+step_lr (branch_to target) cpu ok = refl
+step_lr ret_copy cpu ok = refl
+step_lr nop_copy cpu ok = refl
+step_lr invalid_copy cpu ok = refl
+
+abbrev pub safe_block : List CopyOp → Bool
+safe_block [] = true
+safe_block (op ∷ rest) = cond (keeps_lr op) (safe_block rest) false
+
+pub walk_lr : (ops : List CopyOp) (cpu : CopyCPU) → safe_block ops ≡ true →
+    (walk ops cpu).x 30 ≡ cpu.x 30
+walk_lr [] cpu ok = refl
+walk_lr (op ∷ rest) cpu ok =
+    let first = step_lr op cpu (grind) in
+    let tail = walk_lr rest (copy_step op cpu) (grind) in
+    elim (split_bool (stops op cpu)) [
+        | inl taken ↦ rw taken first
+        | inr more ↦ rw more (tail ∙ first)
+    ]
+
+-- A successor may reuse the actual output state as its arbitrary
+-- scratch input. Installing its known live values changes nothing.
+pub reenter : (out : CopyCPU) (pc s d n : ℕ) (m : Bytes) →
+    Round out pc s d n m → start_cpu out pc s d n ≡ out
+reenter out pc s d n m (at_pc, dst, src, size, ram) =
+    let same : setreg (setreg (setreg out.x 0 d) 1 s) 2 n ≡ out.x =
+        fun_ext λ i. grind in
+    rw (same, sym at_pc) refl
+
+pub zero_return : (cpu : CopyCPU) (s d : ℕ) →
+    let out = walk [ ret_copy ] (start_cpu cpu 172 s d 0) in
+    (out.pc ≡ cpu.x 30) × (out.ram ≡ memmove cpu.ram s d 0)
+zero_return cpu s d = (refl, fun_ext λ i. grind)

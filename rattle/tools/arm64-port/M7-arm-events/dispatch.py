@@ -201,6 +201,9 @@ def dispatch(raw, start, thunk, body):
         encoded = ", ".join(map(str, words[at//4:at//4+count]))
         decoded_blocks[name] = f"read_block {at} [ {encoded} ]"
         emit("op_" + name, f"{decoded_blocks[name]} ≡ {expected}")
+        ops = decoded_blocks[name]
+        emit("lr_" + name, f"(cpu : CopyCPU) → (walk ({ops}) cpu).x 30 ≡ cpu.x 30",
+             f"λ cpu. walk_lr ({ops}) cpu refl")
         at += 4 * count
 
     decoded("entry", 3, "[ compare_imm 2 17, branch_if 2 176, nop_copy ]")
@@ -223,6 +226,40 @@ def dispatch(raw, start, thunk, body):
         output.append(f"\nabbrev pub {loops} : Loops\n{loops} = record {{ {fields} }}\n")
         emit("trace_" + backward, f"(n : ℕ) → Done {loops} n",
              f"pipeline {backward} {target-96}")
+
+    emit("machine_entry", f"""(cpu : CopyCPU) (s d n : ℕ) →
+        Round (walk ({decoded_blocks["entry"]}) (start_cpu cpu 0 s d n))
+            (cond (leb 17 n) 176 12) s d n cpu.ram""", "entry_pc")
+    emit("machine_guard", f"""(cpu : CopyCPU) (s d n : ℕ) →
+        let out = walk ({decoded_blocks["guard"]}) (start_cpu cpu 176 s d n) in
+        (out.pc ≡ cond (forward_guard s d n) 196 416)
+        × (out.x 0 ≡ d) × (out.x 1 ≡ s) × (out.x 2 ≡ n) × (out.ram ≡ cpu.ram)""",
+         "guard_trace")
+    emit("machine_ends", f"""(cpu : CopyCPU) (s d n : ℕ) →
+        s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+        Round (walk ({decoded_blocks["ends"]}) (start_cpu cpu 416 s d n))
+            424 (s + n) (d + n) n cpu.ram""", "ends_trace")
+    for pc, width in zip((12, 52, 92, 132), (8, 4, 2, 1)):
+        ops = decoded_blocks[f"edge_{width}"]
+        emit(f"skip_{width}", f"""(cpu : CopyCPU) (s d n : ℕ) → n < {width} →
+            Round (walk ({ops}) (start_cpu cpu {pc} s d n)) {pc+40} s d n cpu.ram""",
+             f"λ cpu s d n. skip_edge cpu {pc} s d {width} n")
+        emit(f"finish_{width}", f"""(cpu : CopyCPU) (s d n : ℕ) → {width} ≤ n →
+            s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+            let out = walk ({ops}) (start_cpu cpu {pc} s d n) in
+            (out.pc ≡ cpu.x 30) × (out.ram ≡ edges cpu.ram s d n {width})""",
+             f"λ cpu s d n fits. return_edge cpu {pc} s d {width} n fits omega")
+    for path, pc in (("false", 196), ("true", 424)):
+        ops = decoded_blocks["test_" + path]
+        emit("bypass_" + path, f"""(cpu : CopyCPU) (s d n : ℕ) →
+            Round (walk ({ops}) (start_cpu cpu {pc} s d n))
+            (cond (leb 32 n) {pc+12} {pc+108}) s d n cpu.ram""",
+             f"λ cpu. bypass_pc cpu {pc}")
+    for name in ("zero", "ret_false", "ret_true"):
+        ops = decoded_blocks[name]
+        emit("return_" + name, f"""(cpu : CopyCPU) →
+            ((walk ({ops}) cpu).pc ≡ cpu.x 30) × ((walk ({ops}) cpu).ram ≡ cpu.ram)""",
+             "λ cpu. (refl, refl)")
 
     emit("decoded_run", """(m : Bytes) (s d n : ℕ) →
         Runs forward_code reverse_code m s d n (memmove m s d n)""",
