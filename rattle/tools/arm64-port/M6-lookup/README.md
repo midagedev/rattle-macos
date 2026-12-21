@@ -18,7 +18,11 @@ the four matched bodies, leaves four other functions unchanged and
 compares the complete MIR file against freshly lowered simplified source.
 On the tested compiler the file shrank from 749 to 681 bytes.
 
-This is an offline experiment. The small index is reloaded in the test
+[The absorption proof](../M7-absorb/) checks the four rewrites in
+Rattle's function semantics. The [experimental native selector](../M6-o3/select.rt)
+matches the typed bodies directly and does not need an AST cache.
+
+The AST lookup is an offline experiment. The small index is reloaded in the test
 and discarded afterwards. It caches no proof verdicts. The comparison
 checks serialization and selection, not program equivalence, machine
 code performance or the correctness of the frontend.

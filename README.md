@@ -99,7 +99,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     ADD/SUB sequences and 26 register fallbacks. [Byte packing checks](rattle/tools/arm64-port/M7-pack/)
     compare 40 output bytes across six functions before and after selection.
     Native O3 now emits one instruction instead of three for supported
-    [Boolean results](rattle/tools/arm64-port/M7-bool/). Broader native coverage remains open.
+    [Boolean results](rattle/tools/arm64-port/M7-bool/). The standalone selector
+    passed 27,200 comparisons per linker, including [logical masks](rattle/tools/arm64-port/M7-logic-imm/).
+    Broader native coverage remains open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
@@ -144,6 +146,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 - [x] **Everyday development**. [60 local checks](rattle/tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
   compiler changes, diagnostics and rejected proofs.
+  A [live session](rattle/tools/arm64-port/M6-incremental/) reran one four-function
+  MIR batch after an edit in a 1,024-function fixture. A separate
+  [single-body experiment](rattle/tools/arm64-port/M6-patch/) reproduced
+  clean MIR byte for byte after an edit and rollback.
 - [ ] **Darwin and FFI**. Run the proved and unproved comparisons in CI. Cover process
   exit, socket data transfer and thread cleanup. Check both consumers of a multi-crate archive in CI.
 - [ ] **Compatibility**. Check the oldest supported macOS and M1 hardware, plus current
