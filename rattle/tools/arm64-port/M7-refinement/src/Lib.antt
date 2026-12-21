@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less
-from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb
+from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
 from native.Nat use mod-lt, div-add-mod, div-div-eq-div-mul, mul_assoc, pow-suc, div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
@@ -726,3 +726,69 @@ pub cmp-nzcv : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
     × (test Less (compared x y) ≡ xor n v)
 unfolding xor
 cmp-nzcv x y a b = (grind, grind, grind)
+
+-- The input C encodes Below directly after addition, inversely after
+-- subtraction. CFINV normalizes it before ADCS or SBCS.
+abbrev pub normalized : Bool → Bool → Bool → Bool
+normalized direct adding c = cond (xor direct adding) (not c) c
+
+pub polarity : (direct adding c : Bool) →
+    let cf = cond direct c (not c) in
+    normalized direct adding c ≡ cond adding cf (not cf)
+unfolding xor
+polarity direct adding c = grind
+
+abbrev pub chained : ℕ → (ℕ → ℕ) → Bool → Bool → ℕ
+chained w regs direct c =
+    let adding = eqb (w / 1073741824 % 2) 0 in
+    let carry = bit (normalized direct adding c) in
+    cond adding (left w regs + right w regs + carry)
+        (2 ^ 64 - 1 - right w regs + left w regs + carry)
+
+abbrev pub Chain : Instruction → ℕ → Register → Register → Type 0
+Chain ins w d n = (s : Core) (regs : ℕ → ℕ) (direct c : Bool) →
+    Matches s regs → s.register d < 2 ^ 64 → s.register n < 2 ^ 64 →
+    test Below s.flags ≡ cond direct c (not c) →
+    Matches (execute ins 0 0 s) (put (w % 32) (chained w regs direct c % 2 ^ 64) regs)
+
+pub adc-reg : (d n : Register) (w : ℕ) → arith-fields 0xBA000000 d n (home d) w →
+    let ins = Alu Adc d (Reg n) in
+    Chain ins w d n × ((s : Core) (regs : ℕ → ℕ) (direct c : Bool) →
+        Matches s regs → test Below s.flags ≡ cond direct c (not c) →
+        (execute ins 0 0 s).flags ≡ carried (leb (2 ^ 64) (chained w regs direct c)))
+adc-reg d n w h =
+    (λ s regs direct c agree a b prior j.
+        grind (agree d, agree n, agree j, h.0, h.2, h.3, h.4, polarity direct true c),
+     λ s regs direct c agree prior.
+        grind (agree d, agree n, h.0, h.2, h.4, polarity direct true c))
+
+abbrev pub signed-lt : ℕ → ℕ → ℕ → Bool
+signed-lt x y t =
+    let n = negative-bit (t % 2 ^ 64) in
+    let v = xor (negative-bit x) (negative-bit y) && xor (negative-bit x) n in
+    xor n v
+
+pub sbb-flags : (x y : ℕ) (borrow : Bool) → x < 2 ^ 64 → y < 2 ^ 64 →
+    let t = 2 ^ 64 - 1 - y + x + bit (not borrow) in
+    (ltb x (y + bit borrow) ≡ not (leb (2 ^ 64) t)) ×
+    (ltb (flip_sign x) (flip_sign y + bit borrow) ≡ signed-lt x y t)
+unfolding xor
+sbb-flags x y borrow a b = (grind, grind)
+
+pub sbb-reg : (d n : Register) (w : ℕ) → arith-fields 0xFA000000 d n (home d) w →
+    let ins = Alu Sbb d (Reg n) in
+    Chain ins w d n × ((s : Core) (regs : ℕ → ℕ) (direct c : Bool) →
+        Matches s regs → s.register d < 2 ^ 64 → s.register n < 2 ^ 64 →
+        test Below s.flags ≡ cond direct c (not c) →
+        let t = chained w regs direct c in
+        (execute ins 0 0 s).flags ≡ borrowed (not (leb (2 ^ 64) t))
+            (signed-lt (left w regs) (right w regs) t))
+sbb-reg d n w h =
+    (λ s regs direct c agree a b prior j.
+        grind (agree d, agree n, agree j, h.0, h.2, h.3, h.4, polarity direct false c),
+     λ s regs direct c agree a b prior.
+        let obs = sbb-flags (s.register d) (s.register n) (test Below s.flags) a b in
+        grind (agree d, agree n, h.0, h.2, h.4, polarity direct false c, obs.0, obs.1))
+
+pub carry-transition : (c : Bool) → normalized true false c ≡ not c
+carry-transition c = polarity true false c

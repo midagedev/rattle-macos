@@ -23,7 +23,6 @@ def harness(text, instruction, extract, names):
     scratch = re.search(r"^pub const OPERAND: .*;", text, re.M).group()
     return extract(instruction, "pub enum AluOp ") + extract(text, r"fn logic\(") + f"""
 use data::Logic;
-enum Flags {{ Unknown, Logic, AddLike, SubLike }}
 {scratch}
 fn operand(out: &mut Vec<u8>, from: Source) -> u32 {{
     match from {{

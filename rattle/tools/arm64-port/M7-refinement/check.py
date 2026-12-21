@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 import arithmetic
+import carry
 import constants
 import logic
 
@@ -62,10 +63,12 @@ def emitted(tmp):
     rust += mov[:arm.end()] + "\n" + immediate.group() + "\n    }\n}\n"
     if text.count("MovAbs(r, n) => set_constant(out, r, n),") != 1:
         raise ValueError("review MovAbs dispatch")
+    rust += carry.harness(text, (asm / "flags.rt").read_text(), extract, names)
     rust += arithmetic.harness(text, extract, names)
     rust += logic.harness(text, (asm / "instruction.rt").read_text(), extract, names)
     rust += """
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("carry") { return chain_probes(); }
     if std::env::args().nth(1).as_deref() == Some("arith") { return arithmetic_probes(); }
     if std::env::args().nth(1).as_deref() == Some("registers") { return register_probes(); }
     if std::env::args().nth(1).as_deref() == Some("logic") { return probes(); }
@@ -242,12 +245,15 @@ imm-{i} = {proof}
     model = logic.run(tmp, model)
     model = logic.registers(tmp, model, names)
     model = arithmetic.run(tmp, model, names)
+    model = carry.run(tmp, model, names)
     path = src / "Lib.antt"
     path.write_text(model)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
     # One additional dependency check for several independent broken claims.
     mutations = [
+        ("normalized true false c ≡ not c", "normalized true false c ≡ c", "carry-transition"),
+
         ("test Below (compared x y) ≡ not carry", "test Below (compared x y) ≡ carry", "cmp-nzcv"),
 
         ("0xEA00001F + d * 65536", "0xEA00001E + d * 65536", "test-result"),
@@ -295,6 +301,9 @@ imm-{i} = {proof}
     for label, flip in [("arith-add-rax-rax", 1 << 29), ("arith-cmp-rdi-rsi", 1)]:
         claim = re.search(rf"^pub {label} : .*?\) (\d+) .*\n{label} = .*", model, re.M)
         mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), label))
+    for label, flip in [("chain-adc-rax-rax", 1 << 30), ("chain-sbb-rdi-rsi", 65536)]:
+        claim = re.search(rf"^pub {label} : .*?\) (\d+) .*\n{label} = .*", model, re.M)
+        mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), label))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
     mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:
@@ -304,7 +313,7 @@ imm-{i} = {proof}
     # Positive coverage is exhaustive. In the rejection pass the thousands
     # of unaffected, independent register fixtures add no negative coverage.
     targets = {name for _, _, name in mutations}
-    model = re.sub(r"^pub ((?:reg|arith)-(?:add|sub|cmp|and|or|xor)-r[0-9a-z]+-r[0-9a-z]+) : .*?\n\n",
+    model = re.sub(r"^pub ((?:reg|arith|chain)-(?:adc|sbb|add|sub|cmp|and|or|xor)-r[0-9a-z]+-r[0-9a-z]+) : .*?\n\n",
                    lambda m: m.group() if m[1] in targets else "", model, flags=re.M | re.S)
     path.write_text(model)
     result = subprocess.run(cmd, capture_output=True, text=True)

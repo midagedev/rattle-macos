@@ -5,7 +5,7 @@ rustc (tested with 1.97.1) and the [bootstrap mounts](../M7-branches/README.md).
 generates the concrete theorems in a temporary directory. Checking just
 `src` omits the concrete emitter checks.
 
-The reference is `execute` for Mov, MovAbs, logical Alu operations, ZeroExtend and SignExtend from the original
+The reference is `execute` for Mov, MovAbs, logical and arithmetic Alu operations, ZeroExtend and SignExtend from the original
 [Machine.antt](../../../compiler/backend/x86/assembler/specs/Machine.antt).
 These instructions ignore the two extra arguments, both set to zero. The
 script checks that the mounted Machine, Loaded, Instructions and Encoding
@@ -195,6 +195,27 @@ combinations, including wrapping and signed extrema. The harness reads
 NZCV using MRS and compares all four flags with integer arithmetic,
 as well as checking X0, for 486 cases.
 
+## ADC and SBB with register operands
+
+AnTT proves register correspondence for the 450 ordinary pairs and both
+initial carry polarities. The incoming C bit must represent the reference
+Below condition either directly or inverted, as specified by the current
+assembler mode. The proof models CFINV as inversion of C and normalizes
+the input for ADCS or SBCS. ADC produces the reference carry. SBB produces
+both the reference borrow and signed-less observations, including the
+case where the right operand plus borrow reaches 2^64. The proof assumes
+that the input flags are available. It does not establish that a caller
+supplies a meaningful Below condition.
+
+The harness extracts `with_carry` and the original carry methods from
+`flags.rt`. It checks 2,048 sequences including SP, all four defined
+input flag modes, any scratch moves, the exact CFINV decision and output
+mode. SP sequences are checked at byte level. X0/X1 and X0/X0 execute on
+Apple Silicon with both incoming flag polarities produced by actual CMN
+or CMP instructions. For 1,296 cases the returned value and all NZCV
+bits must agree with a signed and unsigned Python calculation. The CPU
+must support CFINV for these tests.
+
 ## Extensions
 
 The harness checks all 128 combinations of signedness, register and width.
@@ -215,9 +236,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Thirty negative claims run together in a second uncached check. Each must
+Thirty-three negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Three change carry inversion, the ADC opcode and an SBB source.
 Three change ADD flag generation, CMP destination and borrow polarity.
 Two change the register source for an alias and an SP operation.
 Three change the TST destination, ORR opcode and EOR register.
