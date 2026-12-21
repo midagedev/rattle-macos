@@ -7,6 +7,7 @@ Use --expect-missing only to reproduce the archive24 reachability bug.
 Add --library-crates to exercise a helper named as a library in the source build.
 The serialized-bodies control must retain all dependencies. The import-only
 case also checks a C call reached via a helper without any Rattle export.
+Two module paths then import the same C function, each used in turn.
 """
 import argparse
 import os
@@ -49,6 +50,17 @@ MIXED = """unsafe extern "C" {
 pub fn read(x: u64) -> u64 { invoke(x) }
 #[inline(never)]
 pub fn never(x: u64) -> u64 { unrelated(x) }
+"""
+SHARED = """mod first {
+    unsafe extern "C" { pub safe fn invoke(seed: u64) -> u64; }
+}
+mod second {
+    unsafe extern "C" { pub safe fn invoke(seed: u64) -> u64; }
+}
+#[inline(never)]
+pub fn read(x: u64) -> u64 { LIVE::invoke(x) }
+#[inline(never)]
+pub fn never(x: u64) -> u64 { DEAD::invoke(x) }
 """
 READ = """fn main() -> u8 { if helper::read(21) == 42 { 42 } else { 1 } }
 """
@@ -161,6 +173,25 @@ def check(compiler, work, expect_missing, library, expect_unused_import):
     else:
         execute("mixed", trace, "read")
         print("Live and unused imports in the same crate returned 42")
+
+    if expect_unused_import:
+        return
+    # The C symbol must survive even though one of its adapters does not.
+    # Reverse the call sites without changing declaration order.
+    for live, dead in [("first", "second"), ("second", "first")]:
+        source = SHARED.replace("LIVE::", live+"::").replace("DEAD::", dead+"::")
+        (work/"shared.rt").write_text(source)
+        inputs = ["helper=shared.rt", "app=read.rt,helper"]
+        trace = step("build", "app", live, *flags, *runtime, "--native-object", "import.o",
+                     *extra, *inputs)
+        if f" helper::{live}::invoke\n" not in trace or f" helper::{dead}::invoke\n" in trace:
+            raise ValueError(f"wrong import wrappers retained for {live}: {trace}")
+        execute(live, trace, "read")
+        missing = live+"-missing"
+        trace = step("build", "app", missing, *flags, *runtime, *extra, *inputs, status=1)
+        if "unresolved Mach-O import _invoke:" not in trace or (work/missing).exists():
+            raise ValueError(f"lost shared C symbol for {live}: {trace}")
+    print("Each live wrapper kept the shared symbol and dropped its unused sibling")
 
 
 if __name__ == "__main__":
