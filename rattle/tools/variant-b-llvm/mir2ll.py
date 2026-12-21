@@ -618,6 +618,8 @@ class Fn:
     def emit(self):
         if self.f is None:
             self.m.notes.append("no MIR for %s (#%d)" % (self.p.names.get(self.fid, "?"), self.fid))
+            if self.m.args.strict:
+                raise Unsupported(self.m.notes[-1])
             self.m.out.append("define internal void @%s() {\n  call void @llvm.trap()\n  unreachable\n}\n" % self.name)
             self.m.declare("declare void @llvm.trap()")
             return

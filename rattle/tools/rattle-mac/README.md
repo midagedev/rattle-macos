@@ -84,6 +84,7 @@ tools/rattle-mac/build.sh app.crates -o app --check-with-rustc # also build the 
 tools/rattle-mac/build.sh app.crates -o app --self-link        # P5.1's own Mach-O writer instead of cc (see below)
 tools/rattle-mac/build.sh app.crates -o app --prove            # prove, and build what was proved (see below)
 tools/rattle-mac/build.sh app.crates -o app --o3              # prove, then optimize the verdict MIR with LLVM O3
+tools/rattle-mac/build.sh app.crates -o app --unproved-o3    # LLVM O3 with C crates, and no proof (see below)
 tests/rattle-mac/run.sh /tmp/rattle-mac-tests                  # the examples, with expected outputs
 ```
 
@@ -114,6 +115,13 @@ route does not currently link additional Rust or C crates, use `--self-link`, or
 `--link-option` arguments. Other LLVM prototype limitations are in [Variant B's README](../variant-b-llvm/README.md).
 The LLVM translator, optimizer and machine code are unproved and trusted, as is the ARM64 baseline
 machine-code generator. The checked theorem and verdict cover the MIR.
+
+**`--unproved-o3`** sends the MIR of every Rattle crate through the same LLVM backend without a proof, and
+links `c:` crates and libSystem with it. It is for programs that can't have a verdict on macOS, since they
+call C. No verdict covers the result, and LLVM is told none of the facts that `--o3` takes from one:
+arithmetic wraps and unreachable code traps. Only numbers, `bool`, `char` and pointers may cross
+`extern "C"`: a struct or a slice by value fails the build. Rust crates, `--self-link`, `--axiom` and
+`--link-option` are refused. `tests/rattle-mac/unproved-o3.sh` compares it with the baseline.
 
 **`--self-link`** links with Rattle's own Mach-O writer (P5.1) instead of `cc`: no cc, ld or codesign runs. If
 your `rattle` has `link --executable`, build.sh uses it; the release of 2026-12-19 predates P5.1 and does not,
@@ -156,6 +164,7 @@ not given to the driver.
 - `tests/rattle-mac/prove.sh` checks that `--prove`'s OUT is the proved build.
 - `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
   `extern "C"` and of constants with the baseline.
+- `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
   array constant, rejects a corrupted verdict MIR, and verifies that an invalid contract fails before a
   reused output is optimized.
