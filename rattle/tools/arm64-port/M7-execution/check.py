@@ -79,9 +79,10 @@ from std.Path use subst⁻¹, ap, ◌∙◌
 from Prim.Native.Nat use ◌≤◌
 from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
+from A64Branches use holds
 """
 payload = imports + (mir/"Payload.antt").read_text()
-core = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Envelope.antt"))
+core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
@@ -136,6 +137,8 @@ with tempfile.TemporaryDirectory() as temp:
         mutants.clear()
 
     for theorem, before, after in [
+        ("add-byte-flag", "x < 256", "x < 2 ^ 64"),
+        ("add-boundaries", "plus-ge (2 ^ 63) ≡ false", "plus-ge (2 ^ 63) ≡ true"),
         ("indirect-first", "take 7 child", "take 6 child"),
         ("indirect-second", "take 15 child", "take 14 child"),
         ("indirect-child", "0x100028000", "0x100028010"),

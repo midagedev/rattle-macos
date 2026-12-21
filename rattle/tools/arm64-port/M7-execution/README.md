@@ -116,7 +116,9 @@ storage for the register saves before each guard. An unmapped page may
 fault before BRK.
 
 Memory is an aligned word map. Only registers live on this path and the
-observed GE condition are represented. ADDS sets GE for this positive sum.
+observed GE condition are represented. [AddFlags.antt](AddFlags.antt) computes GE from the sign and overflow
+of ADDS X6, X6, #1. It proves GE for a byte operand and checks the signed
+and unsigned wrap boundaries separately.
 The proof assumes the opcode interpretations, successful memory accesses,
 private stack storage, correct extraction and unchanged text when loaded.
 It excludes Darwin exception delivery and process startup. See the

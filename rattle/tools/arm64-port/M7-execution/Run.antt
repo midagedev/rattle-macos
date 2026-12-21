@@ -53,7 +53,7 @@ issue limit t w =
     (cond (eqb w 0xF81E03A6) (cpu n s f l a b g (write m addr b))
     (cond (eqb w 0xF85E83A6) (set (m addr))
     (cond (eqb w 0xF85E03A6) (set (m addr))
-    (cond (eqb w 0xB10004C6) (cpu n s f l a ((b + 1) % 2 ^ 64) true m)
+    (cond (eqb w 0xB10004C6) (cpu n s f l a ((b + 1) % 2 ^ 64) (plus-ge b) m)
     (cond (eqb w 0x910003BF) (cpu n f f l a b g m)
     (cond (eqb w 0xA8C17BFD) (cpu n (s + 16) (m s) (m (s + 8)) a b g m)
     (cond (eqb w 0xD65F03C0) (go l)

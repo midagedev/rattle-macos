@@ -49,7 +49,7 @@ leaf-return z s k f l x b g m space low room safe =
         (proved-13 z space, (proved-14 z space, (proved-15 z space, (proved-16 z space, refl))))))))))))
         (refl, (omega, (omega, (omega, (omega, (omega,
         (omega, (omega, (omega, (omega, (omega, (omega, refl)))))))))))) ∙
-    (rw (same-slot saved (slot u 24) v, exact, same-slot first (slot u 32) (v + 1), fp, lr, sp) refl)
+    (rw (same-slot saved (slot u 24) v, add-byte-flag v omega, exact, same-slot first (slot u 32) (v + 1), fp, lr, sp) refl)
 
 pub leaf-trap : (z s k f l x b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → 112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →

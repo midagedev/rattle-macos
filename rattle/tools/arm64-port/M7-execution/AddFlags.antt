@@ -1,0 +1,25 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- GE observes N == V. For ADDS X6,X6,#1, overflow is possible only
+-- when a nonnegative operand becomes negative.
+abbrev pub plus-sign : ℕ → Bool
+plus-sign x = leb (2 ^ 63) ((x + 1) % 2 ^ 64)
+
+abbrev pub plus-overflow : ℕ → Bool
+plus-overflow x = ltb (x % 2 ^ 64) (2 ^ 63) && plus-sign x
+
+abbrev pub plus-ge : ℕ → Bool
+plus-ge x = holds 10 (plus-sign x) (eqb ((x + 1) % 2 ^ 64) 0)
+    (eqb (x % 2 ^ 64) (2 ^ 64 - 1)) (plus-overflow x)
+
+pub add-byte-flag : (x : ℕ) → x < 256 → plus-ge x ≡ true
+unfolding std.Bool.xor
+add-byte-flag x bound =
+    let pos : plus-sign x ≡ false = grind in
+    let small : ltb (x % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    rw (pos, small) refl
+
+pub add-boundaries :
+    (plus-ge (2 ^ 63 - 1) ≡ true) × (plus-ge (2 ^ 63) ≡ false)
+    × (plus-ge (2 ^ 64 - 2) ≡ false) × (plus-ge (2 ^ 64 - 1) ≡ true)
+unfolding std.Bool.xor
+add-boundaries = (refl, refl, refl, refl)
