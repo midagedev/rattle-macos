@@ -27,11 +27,25 @@ unchanged, including the saved FP and LR. The callee theorem composes
 both stores in execution order and recovers both words after the second
 store for arbitrary input and result values.
 
-Eight mutations cover frame alignment, FP alias, out-of-frame access,
+The [liveness checker](liveness.py) follows ten ordered scalar transfers
+from the argument in X0 through the callee's MOV, UBFX, spills, reloads
+and ADDS, then through the caller's UBFX and final spill pair. The extractor
+pins the surrounding instructions and checks the store before each reload.
+The model names stack words by frame and decoded distance from FP. For
+each transfer, `step` proves that agreement on live inputs implies agreement
+on live outputs for any deterministic unary value operation. Composing
+these steps proves that equal initial X0 values suffice for equal final X6
+values. It checks the expected live location at every boundary and permits
+an arbitrary X6 clobber between each store and reload.
+
+Thirteen mutations cover a swapped store and reload, clobbers of X0,
+the input slot, the ADDS operand and the return value, plus frame alignment, FP alias, out-of-frame access,
 a different reload address, the wrong value register, a short store,
 overwriting the input and aliasing two otherwise valid slots.
 
 This validates the projected memory effects. The proof assumes
 valid private stack memory, a successful guard, correct extraction and the
-modeled effects of these encodings. It does not derive live ranges, model
+modeled effects of these encodings. The liveness transfer abstracts away control,
+addresses, flags and exceptions. Frame identities are separate by assumption.
+The model does not derive live ranges across arbitrary branches, model
 the chronology of all FP/LR operations or verify the general allocator.

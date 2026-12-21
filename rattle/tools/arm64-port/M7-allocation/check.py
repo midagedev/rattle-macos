@@ -12,6 +12,7 @@ import tempfile
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
+from liveness import proof
 
 # Each None denotes an instruction whose allocation fields AnTT checks.
 prefix = [0xa9bf7bfd, 0x910003fd, None, 0xeb1b00df, 0x5400004a]
@@ -77,6 +78,7 @@ pub callee : (m : Bytes) (sp x y : ℕ) → local {sub} + 16 ≤ sp →
 callee m sp x y room lo hi =
     successive m sp {sub} {st} {ld} {second} {read} x y phase-0.0 phase-1.0 omega room lo hi
 """
+body += proof(phases, templates)
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "antt-project.json").write_text(json.dumps(project))
@@ -102,7 +104,24 @@ with tempfile.TemporaryDirectory() as tmp:
         if run.returncode != 1 or f"in `{theorem}`" not in run.stdout:
             raise ValueError(f"{label}: {run.stdout[:500]}")
         print("Rejected", label)
+    for label, position, target in [
+        ("destroy argument before MOV", 0, "0"),
+        ("destroy X6 before ADDS", 4, "6"),
+        ("destroy saved input before LDUR", 3, f"(32 + distance {st})"),
+        ("destroy X6 at return", 10, "6"),
+    ]:
+        broken = body + f"""
+pub clobber : (state : Map) (x : ℕ) →
+    agree live-{position} state (λ k. cond (eqb k {target}) x (state k))
+clobber state x = dead_write live-{position} state {target} x refl
+"""
+        file.write_text(broken)
+        run = subprocess.run(cmd, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if run.returncode != 1 or "in `clobber`" not in run.stdout:
+            raise ValueError(f"{label}: {run.stdout[:500]}")
+        print("Rejected", label)
     for label, words in [
+        ("reload before store", (sub, ld, st)),
         ("misaligned frame", (sub ^ (8 << 10), st, ld)),
         ("alias frame pointer", (sub, 0xf80003a6, 0xf84003a6)),
         ("past frame", (sub, 0xf81003a6, 0xf85003a6)),

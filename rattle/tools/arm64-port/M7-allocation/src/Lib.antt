@@ -112,3 +112,25 @@ successive m sp sub st ld next read x y valid ok separate room lo hi =
         omega ((decode_pair sub next read ok).3, (decode_pair sub st ld valid).0) in
     (load_after 8 8 first (at_word sp next) y (at_word sp ld) gap ∙ p.0,
      q.0, q.1 ∙ p.1, q.2 ∙ p.2)
+
+-- One-source, one-destination value moves on the successful path.
+-- A location is either a GPR or a distinct frame-local word.
+abbrev pub live_in : Map → ℕ → ℕ → Map
+live_in live src dst k = cond (eqb k src) 1 (cond (eqb k dst) 0 (live k))
+
+abbrev pub transfer : Map → ℕ → ℕ → Map → Map
+transfer state src dst op k = cond (eqb k dst) (op (state src)) (state k)
+
+abbrev pub agree : Map → Map → Map → Type 0
+agree live a b = (k : ℕ) → live k ≡ 1 → a k ≡ b k
+
+pub step : (live a b : Map) (src dst : ℕ) (op : Map) →
+    agree (live_in live src dst) a b →
+    agree live (transfer a src dst op) (transfer b src dst op)
+step live a b src dst op same k needed =
+    let input = same src grind in
+    grind (input, same k)
+
+pub dead_write : (live state : Map) (dst x : ℕ) → live dst ≡ 0 →
+    agree live state (λ k. cond (eqb k dst) x (state k))
+dead_write live state dst x dead k needed = grind
