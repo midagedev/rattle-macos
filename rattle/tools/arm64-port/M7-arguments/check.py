@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Verify Rattle's internal register to stack transition."""
+import argparse
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
-import sys
 
 import fixture
 
@@ -15,12 +15,12 @@ project = json.loads((here/"antt-project.json").read_text())
 project["mounts"] = {k: str((here/v).resolve()) for k, v in project["mounts"].items()}
 
 
-def compile_sample(root):
+def compile_sample(root, source):
     obj = root/"app.o"
     subprocess.run([os.environ["RATTLE_BIN"], "build", "--threads", "1", "--crate-name", "app",
                     "--output", obj, "--unproved", "--target", "aarch64-macos", "--baseline",
                     "--notes", "--library-crates", "core", f"core={base}/library/core/src/lib.rt",
-                    f"app={here}/app.rt,core"], check=True, timeout=900)
+                    f"app={here/source},core"], check=True, timeout=900)
     return obj
 
 
@@ -30,7 +30,7 @@ def run(obj, root):
                     "-o", root/"app"], check=True)
     status = subprocess.run([root/"app"], timeout=30).returncode
     if status != 42:
-        raise ValueError(f"nine-argument call returned {status}")
+        raise ValueError(f"argument fixture returned {status}")
 
 
 def check(root, model, mutations):
@@ -68,26 +68,29 @@ with tempfile.TemporaryDirectory() as tmp:
         ("cond (ltb i 6) (regs i)", "cond (ltb i 7) (regs i)", "handoff"),
         ("(incoming fp (i - 6))", "(incoming fp (i - 5))", "handoff"),
     ]
-    if len(sys.argv) > 2:
-        raise SystemExit("usage: check.py [app.o]")
-    if len(sys.argv) == 2 or "RATTLE_BIN" in os.environ:
-        obj = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else compile_sample(root)
-        object_words = fixture.read(obj)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--mixed", action="store_true", help="build the mixed f64 and integer fixture")
+    parser.add_argument("object", nargs="?", type=Path, help="link and execute a trusted fixture object")
+    args = parser.parse_args()
+    if args.mixed and not args.object and not os.environ.get("RATTLE_BIN"):
+        parser.error("provide RATTLE_BIN or the mixed fixture object")
+    if args.object or os.environ.get("RATTLE_BIN"):
+        source = "mixed.rt" if args.mixed else "app.rt"
+        obj = args.object.resolve() if args.object else compile_sample(root, source)
+        if args.mixed:
+            import floating
+            reader, proofs = floating.read, [floating.evidence]
+        else:
+            reader = fixture.read
+            proofs = [fixture.evidence, fixture.combined, fixture.comparisons, fixture.epilogues]
+        object_words = reader(obj)
         run(obj, root)
         subprocess.run(["codesign", "--verify", root/"app"], check=True)
-        if fixture.read(root/"app") != object_words:
+        if reader(root/"app") != object_words:
             raise ValueError("object and executable disagree")
-        extra, bad = fixture.evidence(*object_words)
-        combined, more = fixture.combined(*object_words)
-        extra += combined
-        path, failures = fixture.comparisons(*object_words)
-        extra += path
-        exits, wrong = fixture.epilogues(*object_words)
-        extra += exits
-        bad += wrong
-        bad += failures
-        bad += more
-        model += extra
-        mutations += bad
-        print("Checked baseline object, executable and exit status 42")
+        for proof in proofs:
+            extra, bad = proof(*object_words)
+            model += extra
+            mutations += bad
+        print("Checked", source, "baseline object, executable and exit status 42")
     check(root, model, mutations)

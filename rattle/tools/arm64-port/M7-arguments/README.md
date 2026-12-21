@@ -102,3 +102,18 @@ and six integer inputs are present, that all arguments are one full word,
 and that no conversion changes the bits. It does not address arbitrary
 initial interleavings, f32 values, aggregates, or numerical floating point
 comparisons.
+
+With both environment variables set, run `python3 -B check.py --mixed`
+to build the second fixture, or use `python3 -B check.py --mixed mixed.o`
+with a trusted object from [mixed.rt](mixed.rt). This extra build is opt-in.
+The BL target selects the direct internal entry rather than the separate
+adapter carrying the same symbol name. The object and executable must
+agree on the call and prologue. The callee checks fifteen input values and
+returns its fifteenth argument, 42.
+
+The checker verifies MOVZ, FMOV, general register moves, stack transfers
+and all sixteen local stores. AnTT projects the literal fields into
+`decoded-mixed` and recovers four boundary values in byte memory: 8.0 in
+D7, 9.0 in X0, 42 at SP and 16.0 at SP+8. Python supplies binary64 constant
+encodings. The formal mixed projection ends after the prologue. The mixed
+comparisons and return are exercised by the native test only.

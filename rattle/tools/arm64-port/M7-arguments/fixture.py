@@ -10,19 +10,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "M7-writes"))
 from measure import section
 
 
-def read(path):
+def bodies(path):
     symbols = subprocess.check_output(["nm", "-n", path], text=True)
     headers = subprocess.check_output(["otool", "-l", path], text=True)
     base, = re.findall(r"sectname __text\s+segname __TEXT\s+addr (0x[0-9a-fA-F]+)", headers)
     code = section(path.read_bytes())
 
-    def body(name, count):
-        addr, = re.findall(r"^([a-fA-F0-9]+) [Tt] app::"+name+r"\.thunk$", symbols, re.M)
+    def body(name, count, target=None):
+        suffix = r"\.thunk" if target is None else ""
+        candidates = re.findall(r"^([a-fA-F0-9]+) [Tt] app::"+name+suffix+"$", symbols, re.M)
+        addr, = [a for a in candidates if target is None or int(a, 16) == target + int(base, 16)]
         offset = int(addr, 16) - int(base, 16)
         if offset < 0 or offset % 4:
             raise ValueError(offset)
         return offset, struct.unpack_from(f"<{count}I", code, offset)
 
+    return body
+
+
+def read(path):
+    body = bodies(path)
     main, a = body("main", 32)
     nine, b = body("nine", 141)
     for words in (a, b):
