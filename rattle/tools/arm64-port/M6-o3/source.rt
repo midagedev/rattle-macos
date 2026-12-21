@@ -31,3 +31,27 @@ pub fn nested(x: u64, y: u64) -> u64 {
     if x < y { x } else if x == y { y } else { x ^ y }
 }
 pub fn divide(x: u32, y: u32) -> u32 { x / y }
+
+pub fn nested32(x: u32, y: u32) -> u32 {
+    if x < y { x } else if x == y { y } else { x ^ y }
+}
+
+pub fn repeat64(mut x: u64, mut n: u64) -> u64 {
+    while n != 0 {
+        x ^= n;
+        n -= 1;
+    }
+    x
+}
+
+pub fn repeat32(mut x: u32, mut n: u32) -> u32 {
+    while n != 0 {
+        x ^= n;
+        n -= 1;
+    }
+    x
+}
+
+pub fn too_deep(x: u64, y: u64) -> u64 {
+    if x < y { x } else if x == y { y } else if x > y { x ^ y } else { x | y }
+}

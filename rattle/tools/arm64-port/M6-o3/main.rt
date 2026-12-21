@@ -123,19 +123,21 @@ fn main() {
     // Same valid zero representation as o3_worker::zeroed_ids_signatures.
     let mut slots: Vec<ids::Signatures> = unsafe { Vec::one_zeroed() };
     let signatures = slots.first_mut().unwrap();
-    for name in ["unary", "mixed", "nested", "divide"] {
+    for name in ["unary", "mixed", "too_deep", "divide"] {
         assert!(lower::source(f, signatures, name, name == "divide").is_none());
     }
     let names = [
         "combine", "and64", "or64", "add64", "sub64", "mul64", "chain64", "shl64", "shr64",
         "xor32", "and32", "or32", "add32", "sub32", "mul32", "chain32", "shl32", "shr32",
         "minimum", "gap64", "maximum", "gap32",
+        "nested", "nested32", "repeat64", "repeat32",
     ];
     for i in 0..names.len() {
         let name = names[i];
-        let narrow = (i >= 9 && i < 18) || i >= 20;
+        let narrow = (i >= 9 && i < 18) || i == 20 || i == 21 || i == 23 || i == 25;
         let words = lower::source(f, signatures, name, narrow).expect(name);
         if name == "minimum" { fixture::branch_checks(f); }
+        if name == "repeat64" { fixture::loop_checks(f); }
         writer::add(&mut leaves, &words);
         print!("words");
         for w in words { print!(" {}", w); }
@@ -143,6 +145,7 @@ fn main() {
         for x in inputs {
             for y in inputs {
                 let (a, b) = arguments(if i >= 18 { 0 } else { i % 9 }, narrow, x, y);
+                let b = if i >= 24 { b & 63 } else { b };
                 println!("{} {} {}", a, b, reference(i, a, b));
             }
         }
@@ -167,6 +170,8 @@ fn arguments(op: usize, narrow: bool, x: u64, y: u64) -> (u64, u64) {
 
 #[inline(never)]
 fn reference(i: usize, x: u64, y: u64) -> u64 {
+    if i == 22 { return source::nested(x, y); }
+    if i == 24 { return source::repeat64(x, y); }
     if i == 18 { return source::minimum(x, y); }
     if i == 19 { return source::gap64(x, y); }
     if i >= 9 {
@@ -184,6 +189,8 @@ fn reference(i: usize, x: u64, y: u64) -> u64 {
             17 => source::shr32(a, b),
             20 => source::maximum(a, b),
             21 => source::gap32(a, b),
+            23 => source::nested32(a, b),
+            25 => source::repeat32(a, b),
             _ => panic!(),
         };
         return z as u64;

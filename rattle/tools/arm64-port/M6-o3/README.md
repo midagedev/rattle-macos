@@ -10,7 +10,7 @@ it generates them with AnTT in the temporary build directory. Set
 
 ## From source to ARM64
 
-Leaves 46 through 67 start in [source.rt](source.rt). The checker calls `rattle mir`
+Leaves 46 through 71 start in [source.rt](source.rt). The checker calls `rattle mir`
 for arm64 macOS and reads each named function with the
 [M7 envelope reader](../M7-mir-step/boundary.py). [lower.rt](lower.rt)
 checks the item ID and uses `PackedFunction::decode`, layout calculation,
@@ -22,7 +22,7 @@ result of the same unsigned type. Leaves 46–54 use u64 and 55–63 use u32.
 Both groups cover XOR, AND, OR, addition, subtraction, multiplication,
 `(x - y) * y + x` and both logical shifts. The C caller uses typed u32
 prototypes for the narrower group. Four additional source functions test
-refusal of a unary signature, mixed widths, nested branches and division.
+refusal of a unary signature, mixed widths, three levels of branches and division.
 
 Leaves 64–67 compute an unsigned minimum, maximum or absolute difference.
 Each path through the split compiles with an independent copy of the
@@ -34,6 +34,15 @@ and requires two complete returns. The C caller checks that the inputs
 exercise less than, equal and greater than for every conditional leaf.
 Removing one arm's result definition, adding a cycle or changing the
 zero test to an unsupported immediate must make selection decline.
+
+Leaves 68 and 69 compile a second decision inside the first one's false
+arm, with three return paths. Leaves 70 and 71 count down while XORing
+the remaining count into the accumulator. The C caller checks them against
+the closed form for XOR of 1 through n and requires zero, one, several and
+63 iterations. The checker verifies that the final B jumps back to the
+comparison, after the argument extensions on the W path. The native runs
+have a timeout. Negative tests remove the only return, redirect the back
+edge to an unconditional block and change the decrement to two.
 
 Exact arithmetic uses bounded inputs. The C caller checks that each
 intermediate fits and each shift count is in range before calling a leaf.
@@ -52,10 +61,13 @@ the envelope structure and checksums and does no semantic MIR validation.
 [select.rt](select.rt) accepts the optimizer's
 [Mid Func](../../../compiler/backend/codegen/optimizing/ir/mid/src/lib.rt).
 It runs `mid_func::shape::fits` before indexing any runs. It accepts up
-to 64 blocks and 4096 instruction rows with at most one conditional split,
-direct jumps and a register return on every path. It requires zero stack
-area, integer classes and two parameter registers. Up to 16 distinct assigned virtuals with IDs below 64 receive
-homes in X0 through X15.
+to 64 blocks and 4096 instruction rows with up to two nested conditional
+splits. It follows direct jumps and permits back edges to an earlier
+conditional block on the same path. Registers already assigned at that
+block retain their homes. At least one return must be reachable. This
+does not prove termination. It requires zero stack area, integer classes
+and two parameter registers. Up to 16 distinct assigned virtuals per path
+with IDs below 64 receive homes in X0 through X15.
 The selector handles register ADD, SUB, MUL, AND, OR, XOR and three variable
 shifts in both widths. W writes zero the high half. Unsupported instructions,
 missing definitions and out-of-range IDs decline the whole leaf.
@@ -72,16 +84,16 @@ harness reuses one zero-initialized function as in the optimizer worker.
 exported C name. The compiler's [Mach-O linker](../../../compiler/backend/link/src/lib.rt)
 writes the relocatable object. Its required `Runtime::Start` supplies
 `_main` and tail-branches to the C caller through a `Branch26` relocation.
-The checker verifies the relocation and compares the bytes at all 68
+The checker verifies the relocation and compares the bytes at all 72
 exported leaf symbols with the selector's output.
 
 Clang compiles the C caller. The same two objects go through both the
 system linker and Rattle's own executable writer. The checker verifies
 each code signature and runs both binaries. For each executable the C
-caller runs 68 leaves on 100 input pairs each, checking both
+caller runs 72 leaves on 100 input pairs each, checking both
 the baseline and emitted results against independent unsigned C arithmetic.
 Chained leaves subtract the original second argument at full width after the
-first operation. Twenty-five Mid refusal tests cover malformed runs,
+first operation. Twenty-eight Mid refusal tests cover malformed runs,
 unsupported block shapes, register classes and operand errors.
 
 ## Constant folding

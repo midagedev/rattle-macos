@@ -61,6 +61,29 @@ def source_mir(root, source):
         raise ValueError(f"missing source MIR {expected}")
 
 
+def control(i, ins):
+    sites = [j for j, w in enumerate(ins) if w & 0xff00001f == 0x35000010]
+    returns = [j for j, w in enumerate(ins) if w == 0xd65f03c0]
+    if len(sites) != (2 if i in (68, 69) else 1):
+        raise ValueError(f"wrong CBNZ count for leaf {i}")
+    for site in sites:
+        target = site + ((ins[site] >> 5) & 0x7ffff)
+        if not (site + 1 < target < len(ins) and target - 1 in returns):
+            raise ValueError(f"invalid forward CBNZ target for leaf {i}")
+    if i < 70:
+        if len(returns) != len(sites) + 1 or returns[-1] != len(ins) - 1:
+            raise ValueError(f"missing return for leaf {i}")
+        return
+    back = ins[-1]
+    target = len(ins) - 1 + (back & 0x3ffffff) - (1 << 26)
+    if (back >> 26 != 5 or target != (0 if i == 70 else 2)
+            or sites[0] != target + 4 or len(returns) != 1):
+        raise ValueError(f"invalid countdown edge for leaf {i}")
+    # A one-word error would skip the comparison on the next iteration.
+    if ins[target] != (0xeb1f003f if i == 70 else 0x6b1f003f):
+        raise ValueError(f"wrong countdown comparison for leaf {i}")
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     host = root / "host"
@@ -69,10 +92,11 @@ with tempfile.TemporaryDirectory() as tmp:
     lengths += [4, 4, 4, 7, 4, 4, 11, 4, 4]  # source u64
     lengths += [6, 6, 6, 7, 7, 7, 13, 6, 6]  # source u32
     lengths += [11, 13, 13, 17]  # minimum, gap64, maximum, gap32
+    lengths += [20, 22, 14, 17]  # nested decisions and countdown loops
     names = [f"leaf{i}" for i in range(len(lengths))]
     declarations, calls = [], []
     for i, name in enumerate(names):
-        if i < 55 or i in (64, 65):
+        if i < 55 or i in (64, 65, 68, 70):
             declarations.append(f"extern U {name}(U, U);")
             calls.append(name)
             continue
@@ -116,12 +140,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if tag != "words" or code[at:at + len(expected)] != expected:
             raise ValueError(f"unexpected leaf {i}")
         if i >= 64:
-            # The low-byte predicate skips one complete arm to another.
-            ins = struct.unpack(f"<{length}I", expected)
-            site, = [j for j, w in enumerate(ins) if w & 0xff00001f == 0x35000010]
-            target = site + ((ins[site] >> 5) & 0x7ffff)
-            if not (site + 1 < target < length and ins[target - 1] == ins[-1] == 0xd65f03c0):
-                raise ValueError(f"invalid forward CBNZ target for leaf {i}")
+            control(i, struct.unpack(f"<{length}I", expected))
         if 36 <= i < 46 and i % 2:
             op = ["Mul64", "Add32", "Shl64", "Sar32", "Xor64"][(i - 36) // 2]
             print(f"{op} before {lengths[i - 1]} words, folded {length} words")
@@ -135,12 +154,12 @@ with tempfile.TemporaryDirectory() as tmp:
     (root / "self-linked").chmod(0o755)
     for exe in ("native", "self-linked"):
         subprocess.run(["codesign", "--verify", root / exe], check=True)
-        subprocess.run([root / exe], input="".join(cases), text=True, check=True)
-        print(f"{exe} passed 68 Mach-O leaves, 6800 baseline comparisons")
-    mismatch = subprocess.run([mutant], input="".join(cases), text=True, capture_output=True)
+        subprocess.run([root / exe], input="".join(cases), text=True, timeout=30, check=True)
+        print(f"{exe} passed 72 Mach-O leaves, 7200 baseline comparisons")
+    mismatch = subprocess.run([mutant], input="".join(cases), text=True, timeout=30, capture_output=True)
     if mismatch.returncode != 1 or mismatch.stderr.strip() != (
             "leaf 46 (1,1) got 1 baseline 0 reference 0"):
         raise ValueError(f"unexpected source mutation verdict {mismatch}")
-    print("Rejected source XOR to OR mutation and 25 Mid plus 4 source cases")
+    print("Rejected source XOR to OR mutation and 28 Mid plus 4 source cases")
     if path := os.environ.get("M6_O3_OBJECT"):
         shutil.copyfile(obj, path)

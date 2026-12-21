@@ -83,6 +83,13 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 home(b, homes)?;
                 dst
             }
+            Inst::Bin { op: BinOp::Sub, dst, lhs: Operand::Reg { reg: a },
+                rhs: Operand::Imm { bits: 1 }, .. }
+            | Inst::Set { dst, test: Test::Int { lhs: Operand::Reg { reg: a },
+                rhs: Operand::Imm { bits: 0 }, .. } } => {
+                home(a, homes)?;
+                dst
+            }
             Inst::AssumeIs { dst, src, bits: 1 }
             | Inst::AssumeFits { dst, src, w: machine::Width::W32 }
             | Inst::Zext { from: machine::Width::W64 | machine::Width::W32, dst, src }
@@ -104,6 +111,11 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
         match row {
             Inst::Bin { op, s, lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b }, .. } =>
                 words.push(select(op, s, d, home(a, homes)?, home(b, homes)?)?),
+            Inst::Bin { op: BinOp::Sub, s, lhs: Operand::Reg { reg: a },
+                rhs: Operand::Imm { bits: 1 }, .. } => {
+                let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
+                words.push(data::arith_imm(size, Arith::Sub, d, home(a, homes)?, 1));
+            }
             Inst::Bin { op, s, lhs: Operand::Imm { bits: x }, rhs: Operand::Imm { bits: y }, .. } => {
                 // Leaf-local scratch registers, never live across a call.
                 constant(words, 16, x);
@@ -111,7 +123,7 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 words.push(select(op, s, d, 16, 17)?);
             }
             Inst::Set { test: Test::Int { cond, w,
-                lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b } }, .. } => {
+                lhs: Operand::Reg { reg: a }, rhs }, .. } => {
                 let size = match w {
                     machine::Width::W32 => Size::W,
                     machine::Width::W64 => Size::X,
@@ -126,7 +138,12 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                     Cond::Ne => arm64_encode::Cond::Ne,
                     _ => return None,
                 };
-                words.push(data::cmp_reg(size, home(a, homes)?, home(b, homes)?));
+                let right = match rhs {
+                    Operand::Reg { reg } => home(reg, homes)?,
+                    Operand::Imm { bits: 0 } => arm64_encode::ZR,
+                    _ => return None,
+                };
+                words.push(data::cmp_reg(size, home(a, homes)?, right));
                 words.push(data::cset(size, d, cc));
             }
             Inst::Zext { from: machine::Width::W32, src, .. } =>
@@ -154,28 +171,56 @@ fn finish(words: &mut Vec<u32>, homes: &[u32; 64], result: Reg) -> Option<()> {
     Some(())
 }
 
-// Follow direct jumps only. A path ends at a return or the first split.
-fn path(f: &mid::Func, mut label: ids::Label, seen: &mut [bool; 64],
-        words: &mut Vec<u32>, homes: &mut [u32; 64], folds: bool) -> Option<mid::Term> {
-    while !seen[label.id as usize] {
-        seen[label.id as usize] = true;
-        let block = f.blocks[label.id as usize];
+// Each path owns its register assignments and its previously emitted block
+// addresses. The result records whether any path reaches an actual return.
+fn walk(f: &mid::Func, mut label: ids::Label, reached: &mut [bool; 64],
+        words: &mut Vec<u32>, mut homes: [u32; 64], folds: bool,
+        mut starts: [usize; 64], depth: u32) -> Option<bool> {
+    loop {
+        let i = label.id as usize;
+        let block = f.blocks[i];
+        if starts[i] != 0 {
+            // A loop can only re-enter a conditional header on this path.
+            // Homes assigned before the header never change physical location.
+            let mid::Term::Branch { .. } = block.term else { return None; };
+            let back = words.len() - (starts[i] - 1);
+            if back == 0 { return None; }
+            let offset = arm64_encode::imm::branch26(-((back * 4) as i64))?;
+            words.push(arm64_encode::branch::branch(false, offset));
+            return Some(false);
+        }
+        reached[i] = true;
+        starts[i] = words.len() + 1;
         let first = block.insts.first as usize;
         let end = first + block.insts.len as usize;
-        emit(words, homes, &f.insts[first..end], folds)?;
+        emit(words, &mut homes, &f.insts[first..end], folds)?;
+        if words.len() > 65536 { return None; }
         match block.term {
             mid::Term::Jump { to } => label = to,
             mid::Term::Return { values } => {
                 if values.len != 1 { return None; }
                 let Operand::Reg { reg } = f.operands[values.first as usize] else { return None; };
-                finish(words, homes, reg)?;
-                return Some(block.term);
+                finish(words, &homes, reg)?;
+                return Some(true);
             }
-            mid::Term::Branch { .. } => return Some(block.term),
+            mid::Term::Branch { test, yes, no } => {
+                if depth >= 2 { return None; }
+                let Test::Int { cond, w: machine::Width::W8, lhs: Operand::Reg { reg },
+                    rhs: Operand::Imm { bits: 0 } } = test else { return None; };
+                let nonzero = match cond { Cond::Ne => true, Cond::Eq => false, _ => return None };
+                words.push(data::ubfx(Size::W, 16, home(reg, &homes)?, 0, 8));
+                let site = words.len();
+                words.push(0);
+                let a = walk(f, no, reached, words, homes, folds, starts, depth + 1)?;
+                let distance = ((words.len() - site) * 4) as i64;
+                let offset = arm64_encode::imm::branch19(distance)?;
+                words[site] = arm64_encode::branch::compare_branch(Size::W, nonzero, 16, offset);
+                let b = walk(f, yes, reached, words, homes, folds, starts, depth + 1)?;
+                return Some(a || b);
+            }
             _ => return None,
         }
     }
-    None
 }
 
 pub fn function(f: &mid::Func) -> Option<Vec<u32>> {
@@ -191,31 +236,14 @@ pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
         if f.classes[i] != ids::Class::Int { return None; }
     }
     let p = f.params.first as usize;
-    let mut homes = arguments([f.results[p], f.results[p + 1]])?;
-    let mut seen = [false; 64];
+    let homes = arguments([f.results[p], f.results[p + 1]])?;
+    let mut reached = [false; 64];
     let mut words = Vec::new();
-    let term = path(f, ids::ENTRY, &mut seen, &mut words, &mut homes, folds)?;
-    let mut other = seen;
-    if let mid::Term::Branch { test, yes, no } = term {
-        let Test::Int { cond, w: machine::Width::W8, lhs: Operand::Reg { reg },
-            rhs: Operand::Imm { bits: 0 } } = test else { return None; };
-        let nonzero = match cond { Cond::Ne => true, Cond::Eq => false, _ => return None };
-        // Only the low byte participates. X16 is never a virtual's home.
-        words.push(data::ubfx(Size::W, 16, home(reg, &homes)?, 0, 8));
-        let site = words.len();
-        words.push(0);
-        // Duplicate a shared suffix so neither path sees the other's assignments.
-        let mut taken = homes;
-        let mid::Term::Return { .. } = path(f, no, &mut seen, &mut words, &mut homes, folds)?
-            else { return None; };
-        let distance = ((words.len() - site) * 4) as i64;
-        let offset = arm64_encode::imm::branch19(distance)?;
-        words[site] = arm64_encode::branch::compare_branch(Size::W, nonzero, 16, offset);
-        let mid::Term::Return { .. } = path(f, yes, &mut other, &mut words, &mut taken, folds)?
-            else { return None; };
+    if !walk(f, ids::ENTRY, &mut reached, &mut words, homes, folds, [0; 64], 0)? {
+        return None;
     }
     for i in 0..f.nblocks {
-        if !seen[i] && !other[i] { return None; }
+        if !reached[i] { return None; }
     }
     Some(words)
 }

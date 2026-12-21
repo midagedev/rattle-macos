@@ -6,6 +6,12 @@ typedef unsigned long long U;
 
 // Pairs of direct and chained leaves, W first then X, in main.rt order.
 static U reference(unsigned i, U x, U y) {
+    if (i == 68 || i == 69) return x <= y ? x : x ^ y;
+    if (i == 70 || i == 71) {
+        // Closed form of 1 XOR ... XOR y, independent of the emitted loop.
+        const U prefix[] = {y, 1, y + 1, 0};
+        return x ^ prefix[y % 4];
+    }
     if (i == 64) return x < y ? x : y;
     if (i == 65 || i == 67) return x >= y ? x - y : y - x;
     if (i == 66) return x > y ? x : y;
@@ -50,12 +56,20 @@ static U reference(unsigned i, U x, U y) {
 }
 
 int run_checks(void) {
-    unsigned i, orders = 0;
+    unsigned i, orders = 0, trips = 0;
     U x, y, baseline;
     for (unsigned n = 0; n < 100 * sizeof(leaves) / sizeof(leaves[0]); ++n) {
         if (scanf("%u%llu%llu%llu", &i, &x, &y, &baseline) != 4 || i != n / 100u) return 2;
-        if (i >= 64) {
-            if (i >= 66 && (x > UINT32_MAX || y > UINT32_MAX)) return 2;
+        if ((i == 66 || i == 67 || i == 69 || i == 71) &&
+            (x > UINT32_MAX || y > UINT32_MAX)) return 2;
+        if (i >= 70) {
+            if (y > 63) return 2;
+            trips |= y == 0 ? 1 : y == 1 ? 2 : y == 63 ? 4 : 8;
+            if (n % 100 == 99) {
+                if (trips != 15) return 2;
+                trips = 0;
+            }
+        } else if (i >= 64) {
             orders |= x < y ? 1 : x > y ? 2 : 4;
             if (n % 100 == 99) {
                 if (orders != 7) return 2;
