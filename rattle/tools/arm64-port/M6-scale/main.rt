@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+mod select;
+use mid::{BinOp, Inst, Operand, Reg};
+use machine::Size;
+
+fn main() {
+    let a = Reg { id: 7 };
+    let b = Reg { id: 3 };
+    for (s, width) in [(Size::S32, 32u32), (Size::S64, 64u32)] {
+        for left in [false, true] {
+            let mut cases = vec![0u64, 3, 15, 17, 0xffffffffffffffff];
+            for i in 0..64u32 { cases.push(1u64 << i); }
+            for bits in cases {
+                let x = Operand::Reg { reg: b };
+                let y = Operand::Imm { bits };
+                let (lhs, rhs) = if left { (y, x) } else { (x, y) };
+                let inst = Inst::Bin { op: BinOp::Mul, s, dst: a, lhs, rhs };
+                let words = select::leaf([a,b], &[inst], a).unwrap();
+                print!("{} {} {}", width, left, bits);
+                for w in words { print!(" {}", w); }
+                println!();
+            }
+        }
+    }
+}
