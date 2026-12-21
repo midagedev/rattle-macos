@@ -5,9 +5,17 @@ still available, run `ANTT=/path/to/antt python3 -B check.py DIRECTORY`.
 
 The bridge uses the [MIR item matcher](../M7-mir-step/) and copies three
 spans of the signed executable into the AnTT project as byte lists.
-[Run.antt](Run.antt) fetches each word by the current PC. The trace is
-determined by the bytes, including both conditional branches, BL and RET.
-The input lists used as fuel contribute only their length.
+The [Mach-O parser](../M7-layout/macho_facts.py) separately locates the
+file bytes for 33 instruction words using the load commands. It generates
+a sparse file image, segment and section bounds, and an AnTT fetch proof
+for each word. The physical PC in `run-at` reads that image through the
+segment mapping. Only the length of the fuel list controls the step count.
+
+At each step `checked-trace` needs two facts. The current PC must match
+the claimed address plus the slide, and the corresponding mapped word
+must match the bytes used by [Run.antt](Run.antt). This joins the file
+mapping and execution proofs, including the branch to the trap handler.
+Tests substitute an adjacent fetch proof at both entry and the guard.
 
 [Stack.antt](Stack.antt) follows this same linked program for every entry
 stack pointer `s` from 208 through 2⁶³−1 and every lower limit `k ≤ s`.

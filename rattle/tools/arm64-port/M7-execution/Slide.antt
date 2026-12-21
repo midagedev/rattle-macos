@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
--- PCs and return addresses are physical. Only instruction fetch removes z.
+-- PCs and return addresses are physical. Each fetch uses the slid Mach-O mapping.
 abbrev pub run-at : ℕ → ℕ → Cpu → List ℕ → Cpu
 run-at z k t [] = t
-run-at z k t (_ ∷ ps) = run-at z k (issue k t (fetch (t.pc - z))) ps
+run-at z k t (_ ∷ ps) = run-at z k (issue k t (read-image z t.pc)) ps
 
 abbrev pub replay : ℕ → Cpu → List ℕ → Cpu
 replay k t [] = t
@@ -12,13 +12,17 @@ abbrev pub Trace : ℕ → ℕ → Cpu → List ℕ → Type 0
 Trace z k t [] = z ≡ z
 Trace z k t (p ∷ ps) = (t.pc ≡ p + z) × Trace z k (issue k t (fetch p)) ps
 
-pub checked-trace : (z k : ℕ) → (t : Cpu) → (ps : List ℕ) → Trace z k t ps →
+abbrev pub Reads : ℕ → List ℕ → Type 0
+Reads z [] = z ≡ z
+Reads z (p ∷ ps) = (read-image z (p + z) ≡ fetch p) × Reads z ps
+
+pub checked-trace : (z k : ℕ) → (t : Cpu) → (ps : List ℕ) → Reads z ps → Trace z k t ps →
     run-at z k t ps ≡ replay k t ps
-checked-trace z k t [] ok = refl
-checked-trace z k t (p ∷ ps) ok =
-    let addr : t.pc - z ≡ p = omega ok.0 in
-    ap (λ v. run-at z k (issue k t (fetch v)) ps) addr ∙
-        checked-trace z k (issue k t (fetch p)) ps ok.1
+checked-trace z k t [] words ok = refl
+checked-trace z k t (p ∷ ps) words ok =
+    let word : read-image z t.pc ≡ fetch p = ap (read-image z) ok.0 ∙ words.0 in
+    ap (λ v. run-at z k (issue k t v) ps) word ∙
+        checked-trace z k (issue k t (fetch p)) ps words.1 ok.1
 
 abbrev pub entry-at : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → Cpu
 entry-at z s f l a b g m = cpu (0x100004070 + z) s f l a b g m
@@ -32,12 +36,20 @@ route = [ 0x100004070, 0x100004074, 0x100004078, 0x10000407c, 0x100004080,
     0x100004098, 0x10000409c, 0x1000040a0, 0x1000040a4, 0x1000040a8 ]
 
 pub slid-call : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
-    0x1000041A4 + z ≤ 2 ^ 64 →
+    text-end + z ≤ 2 ^ 64 →
     let t = entry-at z 4096 f l a b g m in
     run-at z 3888 t route ≡ replay 3888 t route
 unfolding std.Bool.xor
 slid-call z f l a b g m fits =
     checked-trace z 3888 (entry-at z 4096 f l a b g m) route
+        (fetch-17 z fits, (fetch-18 z fits, (fetch-19 z fits, (fetch-20 z fits,
+        (fetch-21 z fits, (fetch-23 z fits, (fetch-24 z fits, (fetch-25 z fits,
+        (fetch-0 z fits, (fetch-1 z fits, (fetch-2 z fits, (fetch-3 z fits,
+        (fetch-4 z fits, (fetch-6 z fits, (fetch-7 z fits, (fetch-8 z fits,
+        (fetch-9 z fits, (fetch-10 z fits, (fetch-11 z fits, (fetch-12 z fits,
+        (fetch-13 z fits, (fetch-14 z fits, (fetch-15 z fits, (fetch-16 z fits,
+        (fetch-26 z fits, (fetch-27 z fits, (fetch-28 z fits, (fetch-29 z fits,
+        (fetch-30 z fits, (fetch-31 z fits, refl))))))))))))))))))))))))))))))
         (refl,
             (omega, (omega, (omega, (omega, (omega,
             (omega, (omega, (omega, (omega, (omega,
@@ -53,7 +65,7 @@ abbrev pub slid-map : ℕ → ℕ → ℕ → Store → Store
 slid-map z f l m = write (write (write (slid-pair z f l m) 3960 41) 3952 42) 4056 42
 
 pub slid-return : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
-    0x1000041A4 + z ≤ 2 ^ 64 →
+    text-end + z ≤ 2 ^ 64 →
     run-at z 3888 (entry-at z 4096 f l a b g m) route ≡
         cpu l 4096 f l 41 42 true (slid-map z f l m)
 unfolding std.Bool.xor
@@ -64,7 +76,7 @@ slid-return z f l a b g m fits =
         (write (write (write (write (write (saved-parent f l m) 3984 4080) 3992 v) 3960 41) 3952 42) 4056 42)) lr
 
 pub slid-mir : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
-    0x1000041A4 + z ≤ 2 ^ 64 →
+    text-end + z ≤ 2 ^ 64 →
     let out = run-at z 3888 (entry-at z 4096 f l a b g m) route in
     evaluate (argument caller) (increment callee) ≡ some (int u8 (pos out.acc))
 slid-mir z f l a b g m fits =
@@ -82,17 +94,23 @@ short-child = [ 0x100004070, 0x100004074, 0x100004078, 0x10000407C, 0x100004080,
     0x100004018, 0x10000401C, 0x100004020, 0x100004024, 0x1000041A0 ]
 
 pub slid-traps : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
-    0x1000041A4 + z ≤ 2 ^ 64 →
+    text-end + z ≤ 2 ^ 64 →
     let t = entry-at z 4096 f l a b g m in
     ((run-at z 4001 t short-parent).pc ≡ 1) × ((run-at z 3889 t short-child).pc ≡ 1)
 unfolding std.Bool.xor
 slid-traps z f l a b g m fits =
     let t = entry-at z 4096 f l a b g m in
     (ap (λ (out : Cpu). out.pc) (checked-trace z 4001 t short-parent
+        (fetch-17 z fits, (fetch-18 z fits, (fetch-19 z fits, (fetch-20 z fits,
+        (fetch-21 z fits, (fetch-22 z fits, (fetch-32 z fits, refl)))))))
         (refl,
             (omega, (omega, (omega, (omega, (omega,
             (omega, refl)))))))),
      ap (λ (out : Cpu). out.pc) (checked-trace z 3889 t short-child
+        (fetch-17 z fits, (fetch-18 z fits, (fetch-19 z fits, (fetch-20 z fits,
+        (fetch-21 z fits, (fetch-23 z fits, (fetch-24 z fits, (fetch-25 z fits,
+        (fetch-0 z fits, (fetch-1 z fits, (fetch-2 z fits, (fetch-3 z fits,
+        (fetch-4 z fits, (fetch-5 z fits, (fetch-32 z fits, refl)))))))))))))))
         (refl,
             (omega, (omega, (omega, (omega, (omega,
             (omega, (omega, (omega, (omega, (omega,

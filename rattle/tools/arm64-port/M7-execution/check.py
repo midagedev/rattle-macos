@@ -15,6 +15,9 @@ steps = here.parent/"M7-steps"
 sys.path[:0] = [str(mir), str(here.parent/"M7-writes")]
 from boundary import verify
 from measure import section
+layout_dir = here.parent / "M7-layout"
+sys.path.insert(0, str(layout_dir))
+from macho_facts import facts, trace_words
 
 if len(sys.argv) != 2:
     raise SystemExit("usage: check.py M7_PATH_DIRECTORY")
@@ -31,11 +34,17 @@ for field, pc, size in [("child", 0x100004010, 68), ("parent", 0x100004070, 60),
         raise ValueError(field)
     image[field] = text[pc-base:pc-base+size]
 
+expected, trace = trace_words(exe)
+if not trace or len(expected) != 33:
+    raise ValueError("expected all 33 words of the linked call")
+layout_src = (layout_dir/"Lib.antt").read_text() + "\n" + facts(exe.read_bytes(), expected, None) + "\n"
 config = json.loads((steps/"antt-project.json").read_text())
 config["name"] = "MirStep"
 config["mounts"]["A64Steps"] = "."
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
-imports = """pub mod Flags
+imports = """pub mod Loaded
+from MirStep.Loaded use read-image, text-end, """ + ", ".join(f"fetch-{i}" for i in range(len(expected))) + """
+pub mod Flags
 from MirStep.Flags use ge, compare
 from native.Bool use leb
 from std.Path use subst⁻¹, ap, ◌∙◌
@@ -50,6 +59,7 @@ with tempfile.TemporaryDirectory() as temp:
     (root/"antt-project.json").write_text(json.dumps(config))
     src = root/"src"
     src.mkdir()
+    (src/"Loaded.antt").write_text(layout_src)
     shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
     shutil.copyfile(here.parent/"M7-flags/src/Lib.antt", src/"Flags.antt")
     inputs = "".join(f"\nabbrev pub {k} : List ℕ\n{k} = [ {', '.join(map(str,v))} ]\n" for k,v in image.items())
@@ -94,6 +104,8 @@ with tempfile.TemporaryDirectory() as temp:
             raise ValueError("spill move also changed control flow or the result")
         print("Rejected", name, flush=True)
     for theorem, before, after in [
+        ("first-guard", "fetch-17 z space", "fetch-18 z space"),
+        ("outer-trap", "fetch-22 z space", "fetch-23 z space"),
         ("next-guard", "let ret : lr ≡ 0x100004094 + z", "let ret : lr ≡ 0x100004094"),
         ("finish", "0x100004098, 0x10000409C ]", "0x100004098, 0x1000040A0 ]"),
         ("slid-call", "0x10000404c, 0x100004050, 0x100004094,", "0x10000404c, 0x100004050, 0x100004098,"),
