@@ -98,10 +98,29 @@ mapping and do not model the actions of dyld before control reaches
 the entry point.
 
 The shared `facts` generator defaults to the original raw fetch model
-for M7-execution. The standalone M7-layout check requests the additional
+when called without options. The standalone M7-layout check requests the additional
 entry and permission obligations explicitly.
 
 Both the positive pass and the mutation pass run without the AnTT
 cache. The second pass appends independently named copies of each
 mutated definition and its affected theorem. The checker requires a
 diagnostic naming every expected failing theorem.
+
+### Checked reads for M7-execution
+
+Run `ANTT=/absolute/path/to/antt python3 -B check_rx.py /path/to/trace/p`
+on the signed fixture. To generate the Loaded module, call
+`checked_layout.execution_layout(exe.read_bytes(), expected)` with a
+mapping from unslid PCs to instruction words. This preserves the raw
+fetch indices for 17 child instructions, 15 caller instructions and
+one overflow instruction. The separate entry check above covers LC_MAIN.
+
+For a slide divisible by four that keeps the text segment within 64 bits,
+`rx-fetch` proves that each member of `trace-pc` yields
+`some (read-image z (p + z))` through the segment's checked RX reader.
+For example, `rx-0 z fits aligned ∙ ap some (fetch-0 z fits)` gives the
+actual word at the first PC. The test imports all 33 pairs and checks
+these equalities. It rejects altered address sets, invalid alignment,
+an address between functions and a wrong fetch index. The PC set is
+fixture-specific. The proof assumes the Python extraction of bytes and
+load commands and does not establish control-flow reachability.

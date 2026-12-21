@@ -101,7 +101,7 @@ main-entry slide fits aligned =
     return lines
 
 
-def facts(data, expected, trace, *, checked=False, start=None):
+def facts(data, expected, trace, *, checked=False, start=None, emit_rx=None):
     magic, cpu, _, kind, count, length = struct.unpack_from("<6I", data)
     if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 2) or 32 + length > len(data):
         raise ValueError("expected a thin arm64 executable")
@@ -163,6 +163,8 @@ def facts(data, expected, trace, *, checked=False, start=None):
     lines.extend(fetches(data, expected, idx, backed[idx], trace))
     if checked:
         lines.extend(checked_fetches(expected, idx, backed[idx], permissions[0], entry, start))
+    if emit_rx is not None:
+        lines.extend(emit_rx(idx, backed[idx], permissions[0]))
     for tag, intervals in [
         ("vm", [(v, s) for v, s, _, _ in segments]),
         ("file", [(f, b) for _, _, f, b in segments]),
