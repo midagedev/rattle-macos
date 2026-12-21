@@ -1,0 +1,47 @@
+# module | kind | family | functions | related M7 directories
+branch | word | Direct B and BL | branch | steps addends
+branch | word | Conditional B | branch_cond | mir-edge
+branch | word | Register and bit tests | compare_branch test_branch |
+branch | word | Indirect transfer | branch_reg ret | long-call
+branch | word | Exceptions | exception | compose
+branch | word | Undefined instruction | udf |
+branch | word | Hints | hint nop | steps
+branch | word | Synchronization and system registers | barrier system_read system_write |
+data | helper | Opcode fields | arith_bits logic_bits pc_relative |
+data | word | Immediate arithmetic | arith_imm | instruction-step
+data | word | Immediate logic | logic_imm |
+data | word | Wide moves | move_wide | compose
+data | word | Bitfields and extraction | bitfield extr lsl_imm lsr_imm asr_imm ror_imm ubfx sbfx bfi |
+data | word | PC-relative address | adr |
+data | word | Page-relative address | adrp | pages
+data | word | Register logic | logic_reg |
+data | word | Shifted register arithmetic | arith_reg | products
+data | word | Extended or carry arithmetic | arith_ext carry |
+data | word | One to three source operations | two_source one_source three_source mul |
+data | word | Conditional selection and comparison | select cset csetm cond_compare |
+data | word | Register moves | mov_reg mov_sp | compose
+data | word | Register comparison | cmp_reg | flags
+float | word | Binary scalar arithmetic | float_two | fp-arith
+float | word | Other scalar operations | float_one float_compare float_select float_three float_imm |
+float | word | Conversion and bit transfer | convert | fp
+float | word | Byte operations | count_bytes add_bytes |
+float | word | Vector XOR | vector_eor | simd
+float | word | Other vector logic | vector_orr vector_zero |
+float | word | Lane transfers | move_high insert_d extract_d |
+memory | helper | Address and opcode fields | scale access_bits nine index_bits ordered |
+memory | word | Scaled memory | load_store_scaled | pages
+memory | word | Signed displacement | load_store_unscaled | compose
+memory | word | Indexed and selected forms | load_store_post load_store_pre load_store_reg load_store_offset |
+memory | word | Literal loads | load_literal |
+memory | word | Pair memory | pair | compose
+memory | word | Acquire and release | load_acquire store_release | atomic
+memory | word | Exclusive operations | load_exclusive store_exclusive |
+memory | word | Compare and swap | compare_swap | atomic cas
+memory | word | Other atomic operations | atomic |
+imm | helper | Logical bitmasks | ones low rotate bitmask bitmask_value |
+imm | helper | Immediate arithmetic | arith split_arith | offset
+imm | helper | Constant materialization | half wide_moves materialize |
+imm | helper | Signed fields and branch offsets | fits_signed signed_field words branch26 branch19 branch14 adr adrp |
+imm | helper | Memory offsets | offset_form pair |
+imm | helper | Floating point immediates | float8 float8_single |
+lib | helper | Fields, registers and conditions | field reg sf size_bits cond_bits invert shift_bits extend_bits ftype |
