@@ -1,0 +1,110 @@
+-- SPDX-License-Identifier: Apache-2.0
+from std.List use List, [], ◌∷◌
+from Prim.Native.Nat use ℕ, bit_and, bit_or, bit_xor, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
+from A64Refinement use logical, patch
+from native.Bits use bit_and_comm, bit_or_comm, bit_xor_comm
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub cut : ℕ → ℕ → ℕ
+cut wide x = x % cond (eqb wide 0) 4294967296 18446744073709551616
+
+abbrev pub logic : ℕ → ℕ → ℕ → ℕ
+logic op a b = cond (eqb op 0) (bit_and a b)
+    (cond (eqb op 1) (bit_or a b) (bit_xor a b))
+
+abbrev pub mid : ℕ → ℕ → Bool → ℕ → ℕ → ℕ
+mid wide op left x m =
+    let v = cut wide x in
+    let literal = cut wide m in
+    cond left (logic op literal v) (logic op v literal)
+
+pub commute : (op a b : ℕ) → logic op a b ≡ logic op b a
+commute op a b = grind (bit_and_comm a b, bit_or_comm a b, bit_xor_comm a b)
+
+pub side : (wide op : ℕ) (left : Bool) (x m : ℕ) →
+    logic op (cut wide x) (cut wide m) ≡ mid wide op left x m
+side wide op false x m = refl
+side wide op true x m = commute op (cut wide x) (cut wide m)
+
+-- Reject N=1 in W, invalid size encodings, and all-ones elements.
+abbrev pub element : ℕ → ℕ
+element w =
+    let s = w / 1024 % 64 in
+    cond (eqb (w / 4194304 % 2) 1) 64
+        (cond (ltb s 32) 32 (cond (ltb s 48) 16
+        (cond (ltb s 56) 8 (cond (ltb s 60) 4 2))))
+
+abbrev pub legal : ℕ → Bool
+legal w =
+    let s = w / 1024 % 64 in
+    let size = element w in
+    leb (w / 4194304 % 2) (w / 2147483648) &&
+    ltb s (cond (eqb size 64) 64 62) && ltb (s % size + 1) size
+
+abbrev pub Fields : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Fields wide op n d m w =
+    (wide ≤ 1) × (op ≤ 2) × (n < 16) × (d < 16)
+    × (w / 2147483648 ≡ wide) × (w / 536870912 % 4 ≡ op)
+    × (w / 8388608 % 64 ≡ 36) × (w / 32 % 32 ≡ n) × (w % 32 ≡ d)
+    × (legal w ≡ true) × (cut wide (logical w) ≡ m)
+
+abbrev pub run : ℕ → (ℕ → ℕ) → ℕ → ℕ
+run w regs i =
+    let wide = w / 2147483648 in
+    let op = w / 536870912 % 4 in
+    let x = regs (w / 32 % 32) in
+    cond (eqb i (w % 32)) (logic op (cut wide x) (cut wide (logical w))) (regs i)
+
+pub direct : (wide op n d m w : ℕ) (left : Bool) →
+    Fields wide op n d m w → (regs : ℕ → ℕ) (i : ℕ) →
+    run w regs i ≡ cond (eqb i d) (mid wide op left (regs n) m) (regs i)
+direct wide op n d m w left ok regs i =
+    let fix : cut wide m ≡ m = grind (ok.10) in
+    let result = side wide op left (regs n) m in
+    rw (ok.4, ok.5, ok.7, ok.8, ok.10) (grind (result, fix))
+
+-- A mask can be reused only after independent decoding and legality checks.
+abbrev pub encode : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+encode wide op field n d =
+    wide * 2147483648 + op * 536870912 + 0x12000000 + field * 1024 + n * 32 + d
+
+pub encoded : (wide op field n d m : ℕ) → wide ≤ 1 → op ≤ 2 →
+    field < 8192 → n < 16 → d < 16 →
+    let w = encode wide op field n d in
+    legal w ≡ true → cut wide (logical w) ≡ m → Fields wide op n d m w
+encoded wide op field n d m sf kind bound rn rd valid value =
+    (sf, kind, rn, rd, omega, omega, omega, omega, omega, valid, value)
+
+-- Register fallback uses X16, starting with MOVZ, then zero or more
+-- MOVK instructions patching a halfword before the final logic operation.
+abbrev pub keeps : ℕ → List ℕ → ℕ
+keeps x [] = x
+keeps x (w ∷ ws) = keeps (patch x (w / 2097152 % 4) (w / 32 % 65536)) ws
+
+abbrev pub Moves : List ℕ → Type 0
+Moves [] = true ≡ true
+Moves (w ∷ ws) = (w / 8388608 ≡ 485) × (w % 32 ≡ 16) × Moves ws
+
+abbrev pub constant : ℕ → List ℕ → ℕ
+constant first ws = keeps (first / 32 % 65536) ws
+
+abbrev pub Register : ℕ → ℕ → Bool → ℕ → ℕ → List ℕ → ℕ → Type 0
+Register wide op left m first ws last =
+    (wide ≤ 1) × (op ≤ 2) × (first / 2097152 ≡ 1684) × (first % 32 ≡ 16)
+    × Moves ws × (constant first ws ≡ m)
+    × (last ≡ wide * 2147483648 + op * 536870912 + 0x0a000000 +
+        cond left (16 * 32) (16 * 65536))
+
+abbrev pub reg-run : ℕ → List ℕ → ℕ → ℕ → ℕ
+reg-run first ws last x =
+    let wide = last / 2147483648 in
+    let read = λ (n : ℕ). cut wide (cond (eqb n 16) (constant first ws) x) in
+    logic (last / 536870912 % 4) (read (last / 32 % 32)) (read (last / 65536 % 32))
+
+pub fallback : (wide op : ℕ) (left : Bool) (m first : ℕ) (ws : List ℕ) (last : ℕ) →
+    Register wide op left m first ws last →
+    (x : ℕ) → reg-run first ws last x ≡ mid wide op left x m
+fallback wide op false m first ws last ok x = grind (ok.0, ok.1, ok.5, ok.6)
+fallback wide op true m first ws last ok x = grind (ok.0, ok.1, ok.5, ok.6)
