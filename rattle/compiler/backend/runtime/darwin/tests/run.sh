@@ -14,7 +14,11 @@ sed -nE 's/^ *\("([a-z0-9_]+)", ([0-9]+), [0-9]+\),.*/{"\1", \2},/p' \
   "$here/../../src/calls.rt" > "$out/calls.inc"
 test -s "$out/calls.inc"
 
+echo "# compiling Darwin shim"
 flags=(-arch arm64 -Wall -Werror -O2 -g)
 clang "${flags[@]}" -c "$here/../shim.c" -o "$out/shim.o"
+echo "# linking Darwin shim tests"
 clang "${flags[@]}" -I"$out" "$here/test_shim.c" "$out/shim.o" -o "$out/test_shim"
-"$out/test_shim" "$out"
+echo "# running Darwin shim tests"
+# The descriptor-peek check needs an open fd 0 with deterministic flags.
+"$out/test_shim" "$out" </dev/null

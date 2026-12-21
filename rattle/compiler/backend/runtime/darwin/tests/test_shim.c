@@ -47,6 +47,24 @@ static int checks, failures;
         CHECK(actual_ == expected_, "got %ld, wanted %ld", actual_, expected_);    \
     } while (0)
 
+// A failed setup or receive invalidates the next operation. Stop before
+// waiting for an unsent byte or interpreting an untouched buffer as fds.
+static void require_result(long got, long want, const char *what, int line) {
+    checks++;
+    if (got != want) {
+        fprintf(stderr, "FAIL %s:%d: %s gave %ld, expected %ld\n", __FILE__, line, what, got, want);
+        exit(1);
+    }
+}
+#define REQUIRE_EQ(expr, want) require_result((expr), (want), #expr, __LINE__)
+
+static void timed_out(int sig) {
+    static const char message[] = "FAIL Darwin shim test timed out after 60s (see last checkpoint)\n";
+    (void)sig;
+    (void)write(STDERR_FILENO, message, sizeof message - 1);
+    _exit(124);
+}
+
 // A Linux call by name, with up to six arguments; the rest are 0.
 #define L(name, ...) call(RATTLE_LINUX_SYS_##name, (long[6]){__VA_ARGS__})
 #define A(x) ((long)(uintptr_t)(x))
@@ -725,8 +743,36 @@ static int open_descriptors(void) {
     return count;
 }
 
+// Use a native sender so the shim cannot limit the number of rights.
+// Try the 254-fd boundary first. Some kernels restrict the control buffer
+// more tightly. Retry only a rejected size, never a failed shim receive.
+static void send_rights(int fd, struct msghdr *msg, int *count) {
+    struct cmsghdr *header = msg->msg_control;
+    for (;;) {
+        msg->msg_controllen = CMSG_SPACE(*count * sizeof(int));
+        header->cmsg_len = CMSG_LEN(*count * sizeof(int));
+        printf("# SCM_RIGHTS send %d fds (%u control bytes)\n", *count, msg->msg_controllen);
+        ssize_t sent = sendmsg(fd, msg, MSG_DONTWAIT);
+        if (sent == 1) {
+            checks++;
+            return;
+        }
+        int err = errno;
+        fprintf(stderr, "SCM_RIGHTS sendmsg(%d fds) returned %zd, errno %d (%s)\n",
+                *count, sent, err, strerror(err));
+        if (sent != -1 || (err != EMSGSIZE && err != EINVAL) || *count <= 64) {
+            REQUIRE_EQ(sent, 1);
+        }
+        // 253 fits a 1024-byte control buffer, 128 and 64 retain truncation
+        // coverage on kernels with a lower limit. Log every attempted size.
+        if (*count == 254) *count = 253;
+        else if (*count == 253) *count = 128;
+        else *count = 64;
+    }
+}
+
 static void test_sockets(void) {
-    // TCP on loopback.
+    puts("# TCP loopback");
     long server = L(socket, 2 /* AF_INET */, 1 | 02000000 /* STREAM | CLOEXEC */, 0);
     CHECK(server >= 0, "socket gave %ld", server);
     EQ(L(fcntl, server, 1), 1);
@@ -734,8 +780,8 @@ static void test_sockets(void) {
     EQ(L(setsockopt, server, 1, 2 /* SO_REUSEADDR */, A(&one), 4), 0);
     unsigned char address[128];
     inet_address(address, 0);
-    EQ(L(bind, server, A(address), 16), 0);
-    EQ(L(listen, server, 0xffffffffL), 0);
+    REQUIRE_EQ(L(bind, server, A(address), 16), 0);
+    REQUIRE_EQ(L(listen, server, 0xffffffffL), 0);
     unsigned char bound[128];
     uint32_t size = sizeof bound;
     EQ(L(getsockname, server, A(bound), A(&size)), 0);
@@ -747,7 +793,7 @@ static void test_sockets(void) {
 
     long client = L(socket, 2, 1, 0);
     inet_address(address, port);
-    EQ(L(connect, client, A(address), 16), 0);
+    REQUIRE_EQ(L(connect, client, A(address), 16), 0);
     unsigned char peer[128];
     size = sizeof peer;
     long accepted = L(accept4, server, A(peer), A(&size), 02000000 | 04000);
@@ -807,7 +853,7 @@ static void test_sockets(void) {
     EQ(L(socket, 16 /* AF_NETLINK */, 3, 0), -97);
     EQ(L(connect, 12345, A(address), 16), -9);
 
-    // UDP on IPv6 loopback, with addresses both ways.
+    puts("# UDP IPv6 loopback");
     long u = L(socket, 10 /* AF_INET6 */, 2 /* DGRAM */, 0);
     CHECK(u >= 0, "AF_INET6 socket gave %ld", u);
     unsigned char six[28];
@@ -815,17 +861,17 @@ static void test_sockets(void) {
     uint16_t family = 10;
     memcpy(six, &family, 2);
     six[23] = 1;  // ::1
-    EQ(L(bind, u, A(six), 28), 0);
+    REQUIRE_EQ(L(bind, u, A(six), 28), 0);
     size = sizeof bound;
     EQ(L(getsockname, u, A(bound), A(&size)), 0);
     EQ(size, 28);
     EQ(u16_at(bound, 0), 10);
     EQ(bound[23], 1);
-    EQ(L(sendto, u, A("udp6"), 4, 0, A(bound), 28), 4);
+    REQUIRE_EQ(L(sendto, u, A("udp6"), 4, 0, A(bound), 28), 4);
     memset(peer, 0, sizeof peer);
     size = sizeof peer;
     memset(got, 0, sizeof got);
-    EQ(L(recvfrom, u, A(got), sizeof got, 0, A(peer), A(&size)), 4);
+    REQUIRE_EQ(L(recvfrom, u, A(got), sizeof got, 0, A(peer), A(&size)), 4);
     EQ(size, 28);
     EQ(u16_at(peer, 0), 10);
     CHECK(!memcmp(peer + 2, bound + 2, 2), "recvfrom port");
@@ -850,9 +896,10 @@ static void test_sockets(void) {
     EQ(L(setsockopt, v4, 1, 6 /* SO_BROADCAST */, A(&one), 4), 0);
     L(close, v4);
 
+    puts("# AF_UNIX socketpair");
     // AF_UNIX: a pair, the peer's credentials, and a descriptor passed with SCM_RIGHTS.
     int pair[2];
-    EQ(L(socketpair, 1, 1 | 02000000, 0, A(pair)), 0);
+    REQUIRE_EQ(L(socketpair, 1, 1 | 02000000, 0, A(pair)), 0);
     EQ(L(fcntl, pair[0], 1), 1);
     size = 128;
     EQ(L(getsockopt, pair[0], 1, 17 /* SO_PEERCRED */, A(option), A(&size)), 0);
@@ -872,7 +919,8 @@ static void test_sockets(void) {
     memcpy(control + 16, &descriptor, 4);
     struct { uint64_t name; uint32_t name_size, pad; uint64_t iov, iov_count, control, control_size;
              int32_t flags, pad2; } message = {0, 0, 0, A(&part), 1, A(control), 24, 0, 0};
-    EQ(L(sendmsg, pair[0], A(&message), 0x4000), 1);
+    enum { DONTWAIT = 0x40 };  // Linux MSG_DONTWAIT
+    REQUIRE_EQ(L(sendmsg, pair[0], A(&message), 0x4000 | DONTWAIT), 1);
     char byte = 0;
     struct iovec in = {&byte, 1};
     unsigned char back[64];
@@ -885,7 +933,10 @@ static void test_sockets(void) {
     CHECK(stdin_flags >= 0, "stdin must be open for the peek test");
     EQ(fcntl(STDIN_FILENO, F_SETFD, 0), 0);
     int before_peek = open_descriptors();
-    EQ(L(recvmsg, pair[1], A(&reply), 2 | 0x40000000), 1);
+    // A completed socketpair send has already queued this byte. Do not
+    // block if a peek loses it or an unexpected receive consumes it.
+    puts("# SCM_RIGHTS peek with CLOEXEC");
+    REQUIRE_EQ(L(recvmsg, pair[1], A(&reply), DONTWAIT | 2 | 0x40000000), 1);
     EQ(byte, 'm');
     EQ(reply.control_size, 0);
     CHECK(reply.flags & 8, "peek must signal MSG_CTRUNC, flags %#x", reply.flags);
@@ -895,9 +946,10 @@ static void test_sockets(void) {
     reply.control_size = sizeof back;
     reply.flags = 0;
     byte = 0;
-    EQ(L(recvmsg, pair[1], A(&reply), 0x40000000 /* MSG_CMSG_CLOEXEC */), 1);
+    puts("# SCM_RIGHTS consume after peek");
+    REQUIRE_EQ(L(recvmsg, pair[1], A(&reply), DONTWAIT | 0x40000000 /* MSG_CMSG_CLOEXEC */), 1);
     EQ(byte, 'm');
-    EQ(reply.control_size, 24);
+    REQUIRE_EQ(reply.control_size, 24);
     EQ(u64_at(back, 0), 20);
     EQ(u32_at(back, 8), 1);
     EQ(u32_at(back, 12), 1);
@@ -912,23 +964,21 @@ static void test_sockets(void) {
     L(close, pair[0]);
     L(close, pair[1]);
 
-    // A peer that sends more descriptors than the caller has room for: 254, the most that Darwin takes in
-    // one message. Darwin opens them all here, so the shim must close those it doesn't hand over, and no
-    // others. The sender is Darwin's own sendmsg, since the shim's takes at most 253.
+    // Darwin installs rights on a consuming read. The shim must close
+    // every descriptor that does not fit, and no others.
     enum { FLOOD = 254 };
     struct rlimit files, more_files;
-    EQ(getrlimit(RLIMIT_NOFILE, &files), 0);
+    REQUIRE_EQ(getrlimit(RLIMIT_NOFILE, &files), 0);
     more_files = files;
     if (more_files.rlim_cur < 1024) more_files.rlim_cur = 1024;
-    EQ(setrlimit(RLIMIT_NOFILE, &more_files), 0);
+    REQUIRE_EQ(setrlimit(RLIMIT_NOFILE, &more_files), 0);
     int flood_pair[2];
-    EQ(L(socketpair, 1, 1 | 02000000, 0, A(flood_pair)), 0);
+    REQUIRE_EQ(L(socketpair, 1, 1 | 02000000, 0, A(flood_pair)), 0);
     int flood_file = (int)L(open, A(path_of("file.txt")), 0);
     CHECK(flood_file >= 0, "flood open %d", flood_file);
     _Alignas(struct cmsghdr) unsigned char flood_control[CMSG_SPACE(FLOOD * 4)];
     memset(flood_control, 0, sizeof flood_control);
     struct cmsghdr *flood_header = (struct cmsghdr *)(void *)flood_control;
-    flood_header->cmsg_len = CMSG_LEN(FLOOD * 4);
     flood_header->cmsg_level = SOL_SOCKET;
     flood_header->cmsg_type = SCM_RIGHTS;
     for (int i = 0; i < FLOOD; i++) memcpy(CMSG_DATA(flood_header) + i * 4, &flood_file, 4);
@@ -936,18 +986,19 @@ static void test_sockets(void) {
     flood.msg_iov = &part;
     flood.msg_iovlen = 1;
     flood.msg_control = flood_control;
-    flood.msg_controllen = sizeof flood_control;
+    int flood_count = FLOOD;
     int open_before = open_descriptors();
 
     // Room for two of them.
-    EQ(sendmsg(flood_pair[0], &flood, 0), 1);
+    send_rights(flood_pair[0], &flood, &flood_count);
     memset(back, 0xaa, sizeof back);
     reply.control = A(back);
     reply.control_size = 24;
-    EQ(L(recvmsg, flood_pair[1], A(&reply), 0), 1);
+    printf("# SCM_RIGHTS consume %d fds, room %llu\n", flood_count, (unsigned long long)reply.control_size);
+    REQUIRE_EQ(L(recvmsg, flood_pair[1], A(&reply), DONTWAIT), 1);
     EQ(open_descriptors(), open_before + 2);
     CHECK(reply.flags & 8, "MSG_CTRUNC, flags %#x", reply.flags);
-    EQ(reply.control_size, 24);
+    REQUIRE_EQ(reply.control_size, 24);
     EQ(u64_at(back, 0), 24);
     for (int at = 16; at < 24; at += 4) {
         int flooded = (int)u32_at(back, at);
@@ -959,12 +1010,14 @@ static void test_sockets(void) {
 
     // No room at all, peeked at first. Darwin opens none for a peek and gives zeros in their place, so
     // closing those would close standard input.
-    EQ(sendmsg(flood_pair[0], &flood, 0), 1);
+    send_rights(flood_pair[0], &flood, &flood_count);
     reply.control = 0;
     reply.control_size = 0;
-    EQ(L(recvmsg, flood_pair[1], A(&reply), 2 /* MSG_PEEK */), 1);
+    printf("# SCM_RIGHTS peek %d fds, no room\n", flood_count);
+    REQUIRE_EQ(L(recvmsg, flood_pair[1], A(&reply), DONTWAIT | 2 /* MSG_PEEK */), 1);
     EQ(open_descriptors(), open_before);
-    EQ(L(recvmsg, flood_pair[1], A(&reply), 0), 1);
+    printf("# SCM_RIGHTS consume %d fds, room %llu\n", flood_count, (unsigned long long)reply.control_size);
+    REQUIRE_EQ(L(recvmsg, flood_pair[1], A(&reply), DONTWAIT), 1);
     EQ(open_descriptors(), open_before);
     CHECK(reply.flags & 8, "MSG_CTRUNC, flags %#x", reply.flags);
     EQ(reply.control_size, 0);
@@ -973,7 +1026,7 @@ static void test_sockets(void) {
     L(close, flood_pair[1]);
     EQ(setrlimit(RLIMIT_NOFILE, &files), 0);
 
-    // A named AF_UNIX socket.
+    puts("# named AF_UNIX socket");
     long listener = L(socket, 1, 1, 0);
     unsigned char un[110];
     memset(un, 0, sizeof un);
@@ -1036,7 +1089,7 @@ static int log_child(void) {
 
 static void test_log(const char *self) {
     int out[2];
-    pipe(out);
+    REQUIRE_EQ(pipe(out), 0);
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_adddup2(&actions, out[1], 2);
@@ -1044,7 +1097,8 @@ static void test_log(const char *self) {
     char *argv[] = {(char *)self, "--log-child", scratch, NULL};
     char *envp[] = {"RATTLE_SHIM_LOG=1", NULL};
     pid_t child;
-    EQ(posix_spawn(&child, self, &actions, NULL, argv, envp), 0);
+    REQUIRE_EQ(posix_spawn(&child, self, &actions, NULL, argv, envp), 0);
+    posix_spawn_file_actions_destroy(&actions);
     close(out[1]);
     char text[4096] = {0};
     size_t used = 0;
@@ -1052,7 +1106,7 @@ static void test_log(const char *self) {
     while ((n = read(out[0], text + used, sizeof text - 1 - used)) > 0) used += (size_t)n;
     close(out[0]);
     int status = 0;
-    waitpid(child, &status, 0);
+    REQUIRE_EQ(waitpid(child, &status, 0), child);
     EQ(WIFEXITED(status) && WEXITSTATUS(status) == 0, 1);
     CHECK(strstr(text, "rattle-shim: ENOSYS statx (332)"), "log: %s", text);
     CHECK(strstr(text, "rattle-shim: ENOSYS epoll_create1 (291)"), "log: %s", text);
@@ -1067,15 +1121,22 @@ static void test_log(const char *self) {
 static void test_exit(const char *self) {
     char *argv[] = {(char *)self, "--exit-child", scratch, NULL};
     pid_t child;
-    EQ(posix_spawn(&child, self, NULL, NULL, argv, environ), 0);
+    REQUIRE_EQ(posix_spawn(&child, self, NULL, NULL, argv, environ), 0);
     int status = 0;
-    waitpid(child, &status, 0);
+    REQUIRE_EQ(waitpid(child, &status, 0), child);
     EQ(WIFEXITED(status), 1);
     EQ(WEXITSTATUS(status), 300 & 0xff);
 }
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);  // a crash still shows the lines before it
+    // Cover all sections, including spawned children and blocking system
+    // calls outside the descriptor tests. The current section is line buffered.
+    if (signal(SIGALRM, timed_out) == SIG_ERR) {
+        perror("signal(SIGALRM)");
+        return 2;
+    }
+    alarm(60);
     const char *base = argc > 2 ? argv[2] : argc > 1 ? argv[1] : getenv("TMPDIR");
     if (argc > 1 && !strcmp(argv[1], "--exit-child")) {
         L(exit_group, 300);
