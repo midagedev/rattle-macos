@@ -281,6 +281,10 @@ def dispatch(raw, start, thunk, body):
     if len(copy_sites) != 4 or len({pc for pc, _, _ in copy_sites}) != 4:
         raise ValueError("review worker copy sites")
     calls = "(λ pc. 0)"
+    tail_pc = copy_sites[1][0] + 4
+    _, transfer = body("std::thread::run.thunk", tail_pc - worker, 9, at=worker)
+    for i, word in enumerate(transfer):
+        calls = f"(setreg {calls} {tail_pc + 4*i} {word})"
     prefixes = (7, 9, 9, 5)
     for (pc, bl, successor), length in zip(copy_sites, prefixes):
         start = pc - length * 4
@@ -379,5 +383,35 @@ def dispatch(raw, start, thunk, body):
             let second = invoke_task mid (rw same frame_ok) (rw ready.0 (omega (job_ok)))
                 (rw ready.1 task_ok) ready.2 ready.3 in
             rw (sym (resume_worker mid {task_pc - 36} here), sym ready.0, sym ready.1) second""")
+    work_pc = copy_sites[2][0]
+    emit("actual_tail", f"""(cpu : CopyCPU) →
+        let entry = setup_steps copy_image_words 9 (advance_to cpu {tail_pc}) in
+        (entry.pc ≡ {work_pc - 36}) × (entry.x 29 ≡ cpu.x 29)
+        × (entry.ram ≡ tail_effect cpu.ram (cpu.x 29))""", "λ cpu. (refl, refl, refl)")
+    after = f"""let fp = cpu.x 29 in
+        let entry = setup_steps copy_image_words 9 pair.1 in
+        let saved = tail_store pair.1.ram fp (load 8 m (s + 32)) (load 8 m (s + 40)) in"""
+    emit("task_to_work", f"""(cpu : CopyCPU) (s d t w : ℕ) (m : Bytes)
+        (pair : JobTask copy_image_words cpu {job_pc} {task_pc} s d t m) → {after}
+        120 ≤ fp → d + 48 ≤ fp - 80 → t + 32 ≤ fp - 80 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) →
+        d + 48 < 2 ^ 64 → t + 16 < 2 ^ 64 → w + 16 < 2 ^ 64 →
+        load 8 m (s + 32) < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
+        load 8 m (fp - 80) ≡ d → load 8 m (fp - 32) ≡ t → load 8 m (fp - 56) ≡ w →
+        tail_offset pair.1.ram fp ≡ 32 → WorkLayout saved fp →
+        WorkResult copy_image_words pair.1 {work_pc} fp s t w m""",
+         f"""λ cpu s d t w m pair valid dl tl apart fits tsafe wsafe l h ds ts ws offset layout.
+        {after}
+        let step = actual_tail pair.1 in
+        let edge = resume_worker pair.1 {tail_pc} pair.7 in
+        let same : entry.x 29 ≡ fp = rw (sym edge) (step.1 ∙ pair.9) in
+        let here : entry.pc ≡ {work_pc - 36} = rw (sym edge) step.0 in
+        let bytes : entry.ram ≡ tail_effect pair.1.ram fp =
+            rw (sym edge, sym pair.9) step.2 in
+        continue_work copy_image_words cpu {job_pc} {task_pc} {work_pc} s d t w m pair
+            valid dl tl apart fits l h ds ts ws offset layout bytes same λ a b info.
+            let result = invoke_work entry (rw same valid)
+                (rw (same, a) tsafe) (rw (same, b) wsafe)
+                (rw same info.0) (rw same info.1) in
+            rw (sym (resume_worker entry {work_pc - 36} here), sym a, sym b, sym same) result""")
     check_copy(words)
     return "".join(output)

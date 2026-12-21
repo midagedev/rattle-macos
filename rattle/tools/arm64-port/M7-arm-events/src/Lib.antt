@@ -9,7 +9,7 @@ from std.Bool use Bool, true, false, cond
 from std.Path use ◌≡◌, refl, fun_ext, ap, sym, subst, ◌∙◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from DarwinMemory use Bytes, load, store, roundtrip, load_after
+from DarwinMemory use Bytes, load, store, roundtrip, load_after, load_before, before, after
 
 -- Two MOVZ immediates and four ordered memory words from the object.
 pub record Code : Type 0 where
@@ -2262,3 +2262,123 @@ join_tasks image cpu job_pc task_pc s d t m safe layout first next =
 
 pub resume_worker : (cpu : CopyCPU) (pc : ℕ) → cpu.pc ≡ pc → advance_to cpu pc ≡ cpu
 resume_worker cpu pc at_start = rw (sym at_start) refl
+
+abbrev pub tail_store : Bytes → ℕ → ℕ → ℕ → Bytes
+tail_store m fp lo hi = store 8 (store 8 m (fp - 48) lo) (fp - 40) hi
+
+pub tail_saved : (m : Bytes) (fp lo hi : ℕ) → 120 ≤ fp →
+    lo < 2 ^ 64 → hi < 2 ^ 64 →
+    let out = tail_store m fp lo hi in
+    (load 8 out (fp - 48) ≡ lo) × (load 8 out (fp - 40) ≡ hi)
+    × ((i : ℕ) → i < fp - 48 → out i ≡ m i)
+    × ((i : ℕ) → fp - 32 ≤ i → out i ≡ m i)
+tail_saved m fp lo hi valid l h =
+    let mid = store 8 m (fp - 48) lo in
+    (load_before 8 8 mid (fp - 40) hi (fp - 48) omega ∙ roundtrip 8 m (fp - 48) lo omega,
+     roundtrip 8 mid (fp - 40) hi omega,
+     λ i low. before 8 mid (fp - 40) hi i omega ∙ before 8 m (fp - 48) lo i low,
+     λ i high. after 8 mid (fp - 40) hi i omega ∙ after 8 m (fp - 48) lo i omega)
+
+pub high_load : (k : ℕ) (m out : Bytes) (s d n a : ℕ) →
+    Moved m out s d n → d + n ≤ a → load k out a ≡ load k m a
+unfolding load
+high_load zero m out s d n a moved safe = refl
+high_load (suc k) m out s d n a moved safe =
+    rw (moved.2 a safe, high_load k m out s d n (a + 1) moved omega) refl
+
+pub intact_tail : (m mid out : Bytes) (s d t i : ℕ) → Moved m mid s d 48 →
+    Moved mid out d t 32 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) → i + 8 ≤ 48 →
+    load 8 out (d + i) ≡ load 8 m (s + i)
+intact_tail m mid out s d t i job task separate fit =
+    let kept : (j : ℕ) → j < 48 → out (d + j) ≡ m (s + j) =
+        λ j inside. (elim separate [
+            inl low ↦ task.2 (d + j) omega
+            | inr high ↦ task.1 (d + j) omega ]) ∙ job.0 j inside in
+    copy_load 8 m out s d 48 i kept fit
+
+abbrev pub tail_offset : Bytes → ℕ → ℕ
+tail_offset m fp = load 8 m (load 8 m (load 8 m (fp - 8) - 24) - 56)
+
+abbrev pub tail_effect : Bytes → ℕ → Bytes
+tail_effect m fp =
+    let p = (load 8 m (fp - 80) + tail_offset m fp) % (2 ^ 64) in
+    let low = load 8 m (p + 0) in
+    tail_store m fp low (load 8 (store 8 m (fp - 48) low) (p + 8))
+
+pub recover_tail : (m mid out : Bytes) (fp s d t : ℕ) → 120 ≤ fp →
+    d + 48 ≤ fp - 80 → t + 32 ≤ fp - 80 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) →
+    d + 48 < 2 ^ 64 → load 8 m (fp - 80) ≡ d → tail_offset out fp ≡ 32 →
+    Moved m mid s d 48 → Moved mid out d t 32 →
+    tail_effect out fp ≡ tail_store out fp (load 8 m (s + 32)) (load 8 m (s + 40))
+recover_tail m mid out fp s d t valid job_low task_low apart fits slot layout job task =
+    let base = high_load 8 mid out d t 32 (fp - 80) task task_low ∙
+        high_load 8 m mid s d 48 (fp - 80) job job_low ∙ slot in
+    let p = (load 8 out (fp - 80) + tail_offset out fp) % (2 ^ 64) in
+    let a : p + 0 ≡ d + 32 = omega (base, layout, fits) in
+    let b : p + 8 ≡ d + 40 = omega (base, layout, fits) in
+    let low = load 8 out (p + 0) in
+    let x : low ≡ load 8 m (s + 32) = rw a (intact_tail m mid out s d t 32 job task apart omega) in
+    let y : load 8 (store 8 out (fp - 48) low) (p + 8) ≡ load 8 m (s + 40) = load_before 8 8 out (fp - 48) low (p + 8) (omega (b, job_low, valid)) ∙
+        (rw b (intact_tail m mid out s d t 40 job task apart omega)) in
+    rw (y, x) refl
+
+abbrev pub WorkLayout : Bytes → ℕ → Type 0
+WorkLayout ram fp =
+    let root = load 8 ram (fp - 8) in
+    (load 8 ram (load 8 ram (root + 32) - 8) ≡ 16)
+    × (load 8 ram (load 8 ram (root - 16) - 48) ≡ 0)
+
+abbrev pub WorkResult : Image → CopyCPU → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Type 0
+WorkResult image cpu work_pc fp s t w m =
+    let entry = setup_steps image 9 cpu in
+    let lo = load 8 m (s + 32) in
+    let hi = load 8 m (s + 40) in
+    (out : CopyCPU) × (entry.ram ≡ tail_store cpu.ram fp lo hi)
+    × (load 8 entry.ram (fp - 48) ≡ lo) × (load 8 entry.ram (fp - 40) ≡ hi)
+    × ObjectTrace image (setup_steps image 9 entry) out
+    × (out.pc ≡ work_pc + 4) × (out.x 30 ≡ work_pc + 4) × (out.x 29 ≡ fp)
+    × Moved entry.ram out.ram t w 16
+    × ((i : ℕ) → i < 16 → out.ram (w + i) ≡ m (s + i))
+    × (w + 16 ≤ fp - 48 →
+        (load 8 out.ram (fp - 48) ≡ lo) × (load 8 out.ram (fp - 40) ≡ hi))
+
+pub continue_work : (image : Image) (cpu : CopyCPU) (job_pc task_pc work_pc s d t w : ℕ)
+    (m : Bytes) (pair : JobTask image cpu job_pc task_pc s d t m) →
+    let fp = cpu.x 29 in
+    let entry = setup_steps image 9 pair.1 in
+    let lo = load 8 m (s + 32) in
+    let hi = load 8 m (s + 40) in
+    let saved = tail_store pair.1.ram fp lo hi in
+    120 ≤ fp → d + 48 ≤ fp - 80 → t + 32 ≤ fp - 80 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) →
+    d + 48 < 2 ^ 64 → lo < 2 ^ 64 → hi < 2 ^ 64 →
+    load 8 m (fp - 80) ≡ d → load 8 m (fp - 32) ≡ t → load 8 m (fp - 56) ≡ w →
+    tail_offset pair.1.ram fp ≡ 32 → WorkLayout saved fp →
+    entry.ram ≡ tail_effect pair.1.ram fp → entry.x 29 ≡ fp →
+    (load 8 entry.ram (fp - 32) ≡ t → load 8 entry.ram (fp - 56) ≡ w →
+        WorkLayout entry.ram fp → WorkerMove image entry 9 work_pc t w 16 entry.ram) →
+    WorkResult image pair.1 work_pc fp s t w m
+continue_work image cpu job_pc task_pc work_pc s d t w m pair valid dl tl apart fits l h
+    ds ts ws offset layout bytes same invoke =
+    let fp = cpu.x 29 in
+    let lo = load 8 m (s + 32) in
+    let hi = load 8 m (s + 40) in
+    let ram = pair.1.ram in
+    let saved = tail_saved ram fp lo hi valid l h in
+    let state = bytes ∙ recover_tail m pair.0.ram ram fp s d t valid dl tl apart fits ds offset pair.5 pair.10 in
+    let slot : (a : ℕ) → fp - 80 ≤ a → load 8 ram a ≡ load 8 m a = λ a ok.
+        high_load 8 pair.0.ram ram d t 32 a pair.10 omega ∙
+        high_load 8 m pair.0.ram s d 48 a pair.5 omega in
+    let first = store 8 ram (fp - 48) lo in
+    let result = invoke
+        (rw state (load_after 8 8 first (fp - 40) hi (fp - 32) omega ∙
+            load_after 8 8 ram (fp - 48) lo (fp - 32) omega ∙ slot (fp - 32) omega ∙ ts))
+        (rw state (load_before 8 8 first (fp - 40) hi (fp - 56) omega ∙
+            load_before 8 8 ram (fp - 48) lo (fp - 56) omega ∙ slot (fp - 56) omega ∙ ws))
+        (rw state layout) in
+    (result.0, state, rw state saved.0, rw state saved.1,
+     result.1, result.2, result.3, result.5 ∙ same, result.4,
+     λ i inside. result.4.0 i inside ∙ (rw state (saved.2 (t + i) omega ∙ pair.11 i omega)),
+     λ low.
+        let entry = setup_steps image 9 pair.1 in
+        (high_load 8 entry.ram result.0.ram t w 16 (fp - 48) result.4 low ∙ (rw state saved.0),
+         high_load 8 entry.ram result.0.ram t w 16 (fp - 40) result.4 omega ∙ (rw state saved.1)))

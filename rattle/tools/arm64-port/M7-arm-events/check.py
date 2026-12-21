@@ -217,6 +217,9 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("load 8 out (fp - 48) ≡ lo", "load 8 out (fp - 48) ≡ hi", "tail_saved"),
+            ("tail_offset out fp ≡ 32", "tail_offset out fp ≡ 24", "recover_tail"),
+            ("out.ram (w + i) ≡ m (s + i)", "out.ram (w + i) ≡ m (s + i + 1)", "continue_work"),
             ("eqb rd 29", "eqb rd 28", "step_fp"),
             ("d + 48 ≤ a", "d + 47 ≤ a", "outside_load"),
             ("out (t + i) ≡ m (s + i)", "out (t + i) ≡ m (s + i + 1)", "task_bytes"),
@@ -316,6 +319,13 @@ def main():
             address = int(re.search(r"resume_worker mid (\d+) here", source).group(1))
             mutations.append((f"resume_worker mid {address} here",
                               f"resume_worker mid {address + 4} here", "job_then_task"))
+            tail = int(re.search(r"resume_worker pair.1 (\d+) pair.7", source).group(1))
+            for index, word, replacement in (
+                    (3, 0xF85C8091, 0xF85D0091),  # previous field offset
+                    (7, 0xF9400426, 0xF9400026),  # reread low word
+                    (8, 0xF81D83A6, 0xF81D03A6)):  # overwrite low word
+                location = tail + index * 4
+                mutations.append((f"{location} {word})", f"{location} {replacement})", "actual_tail"))
             # Corrupt one real prefix instruction per check. Address disambiguates
             # identical words at distinct sites in the sparse image.
             for role, distance, word, replacement in (
@@ -335,6 +345,8 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "actual_tail": ["copy_image_words"],
+            "continue_work": ["WorkResult"],
             "step_fp": ["safe_dest", "keeps_lr"],
             "outside_load": ["OutsideJob"],
             "join_tasks": ["JobTask"],

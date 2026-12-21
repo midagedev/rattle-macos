@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 51
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 54
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 44
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 47
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -278,9 +278,29 @@ For every index below 32 the final Task byte equals the corresponding
 Job source byte in RAM after the initial FP−88 spill. Relating that
 snapshot to the original heap assumes the spill does not alias the Job.
 
-The Task return at 0xb164 ends the joined trace. Intervening code and
-slot consistency up to Work and Final, and relocation to a process
-virtual address, remain open.
+### From Task to Work
+
+`task_to_work` takes the `JobTask` trace returned by `job_then_task`.
+It starts with that exact Task return state. `actual_tail` fetches nine
+instructions from 0xb164 through 0xb184. They read the Job field offset
+from its descriptor, compute the address, and move two 64-bit words to
+FP−48 and FP−40. `recover_tail` traces both words to the original Job
+snapshot at offsets 32 and 40. The second load sees the first store.
+Frame separation proves that this store leaves the high word intact.
+
+The same RAM and registers then enter the nine Work argument instructions
+at 0xb188. The Work call returns to 0xb1b0 with X29 preserved. Every byte
+of its 16-byte destination matches the original Job snapshot at the same
+index. When that destination ends at or below FP−48, both saved words
+also survive the Work copy.
+
+The theorem assumes separate Job and Task buffers ending at or below
+FP−80, valid pointers in the initial slots, and 64-bit values for both
+saved words. It assumes the Job tail offset is 32 in the Task return
+state and the Work size and field offset are 16 and 0 after the stores.
+Linking those descriptor values to table construction, following the
+deallocator on the path to Final and relocation to process addresses
+remain open.
 
 ## Remaining assumptions
 
