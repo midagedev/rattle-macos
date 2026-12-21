@@ -11,8 +11,8 @@ fn bin(op: BinOp, s: Size, dst: Reg, x: Reg, y: Reg) -> Inst {
 #[inline(never)]
 fn baseline(op: BinOp, s: Size, x: u64, y: u64) -> u64 {
     if s == Size::S32 {
-        let a = x as u32;
-        let b = y as u32;
+        let a: u32 = (x & 0xffffffff) as u32;
+        let b: u32 = (y & 0xffffffff) as u32;
         let v = match op {
             BinOp::Add => a.wrapping_add(b),
             BinOp::Sub => a.wrapping_sub(b),
@@ -22,10 +22,10 @@ fn baseline(op: BinOp, s: Size, x: u64, y: u64) -> u64 {
             BinOp::Xor => a ^ b,
             BinOp::Shl => a.wrapping_shl(b),
             BinOp::Shr => a.wrapping_shr(b),
-            BinOp::Sar => (a as i32).wrapping_shr(b) as u32,
+            BinOp::Sar => a.cast_signed().wrapping_shr(b).cast_unsigned(),
             _ => panic!(),
         };
-        return (v as u64) & 0xffffffff;
+        return v as u64;
     }
     match op {
         BinOp::Add => x.wrapping_add(y),
@@ -34,9 +34,9 @@ fn baseline(op: BinOp, s: Size, x: u64, y: u64) -> u64 {
         BinOp::And => x & y,
         BinOp::Or => x | y,
         BinOp::Xor => x ^ y,
-        BinOp::Shl => x.wrapping_shl(y as u32),
-        BinOp::Shr => x.wrapping_shr(y as u32),
-        BinOp::Sar => (x as i64).wrapping_shr(y as u32) as u64,
+        BinOp::Shl => x.wrapping_shl((y & 0xffffffff) as u32),
+        BinOp::Shr => x.wrapping_shr((y & 0xffffffff) as u32),
+        BinOp::Sar => x.cast_signed().wrapping_shr((y & 0xffffffff) as u32).cast_unsigned(),
         _ => panic!(),
     }
 }

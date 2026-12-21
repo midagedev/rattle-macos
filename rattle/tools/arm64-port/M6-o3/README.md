@@ -27,16 +27,14 @@ take Mid before that point, check the graph, register classes and ABI,
 then package code and relocations for the native linker. This test bypasses
 those steps and the optimization passes. It provides no formal proof.
 
-## Baseline discrepancy
+## Integer conversions
 
-The matrix explicitly masks the baseline W result to 32 bits. With compiler
-SHA-256 prefix `4017de8aedfd8262`, a direct cast after bitwise AND leaked
-high bits. To test the unmasked cast independently, run from this directory
-with RATTLE_BIN exported.
+Rattle integer `as` requires representability. The initial fixture passed
+out-of-range inputs to `as u32`, making its baseline comparison invalid.
+The reference now uses explicit truncation for low words and shift counts
+and bit-preserving conversions for signed shifts. A minimal check for AND
+of the low words of two maximal u64 values should print 4294967295.
 
     out=$(mktemp -d)
     bash ../../rattle-mac/build.sh repro.crates -o "$out/repro"
     "$out/repro"
-
-The expected result is 4294967295. The affected compiler prints
-18446744073709551615 and fails the assertion.

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
+// Integer as requires representability. Explicitly keep the low word here.
+
 #[inline(never)]
 fn truncate(x: u64, y: u64) -> u64 {
-    ((x as u32) & (y as u32)) as u64
+    let a: u32 = (x & 0xffffffff) as u32;
+    let b: u32 = (y & 0xffffffff) as u32;
+    (a & b) as u64
 }
 
 fn main() {
