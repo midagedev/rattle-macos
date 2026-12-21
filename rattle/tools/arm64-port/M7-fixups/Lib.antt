@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, store, load, before, after, load_before, load_after, roundtrip
+from std.Path use ◌∙◌
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌, ◌%◌
 from std.Path use ◌≡◌, refl
 from native.Bool use eqb, leb, ltb
@@ -31,3 +33,52 @@ safe-run text end vm bytes file off count i target good z fits aligned =
     let bound : target + z < 2 ^ 64 = grind in
     let exact : rebase target z ≡ target + z = omega in
     (omega, grind, grind, grind, grind, grind)
+
+-- One pointer opcode reads and updates an eight-byte little-endian word.
+abbrev pub adjust : Bytes → ℕ → ℕ → Bytes
+adjust m a z = store 8 m a (rebase (load 8 m a) z)
+
+pub adjust-word : (m : Bytes) (a x z : ℕ) →
+    load 8 m a ≡ x → x + z < 2 ^ 64 →
+    load 8 (adjust m a z) a ≡ x + z
+adjust-word m a x z raw fits =
+    let exact : rebase x z ≡ x + z = omega in
+    rw (raw, exact) (roundtrip 8 m a (x + z) omega)
+
+pub write-run : (text end vm bytes file pos slot target : ℕ) →
+    Safe text end vm bytes file pos slot target →
+    (m : Bytes) (z : ℕ) → vm + bytes + z ≤ 2 ^ 64 → z % 8 ≡ 0 →
+    load 8 m (slot + z) ≡ target → target < end → end ≤ vm →
+    let out = adjust m (slot + z) z in
+    (load 8 out (slot + z) ≡ target + z)
+    × ((k : ℕ) → k < end + z → out k ≡ m k)
+    × ((k : ℕ) → slot + z + 8 ≤ k → out k ≡ m k)
+write-run text end vm bytes file pos slot target safe m z fits aligned raw low high =
+    let start = (safe z fits aligned).2 in
+    (adjust-word m (slot + z) target z raw omega,
+     λ k h. before 8 m (slot + z) (rebase (load 8 m (slot + z)) z) k omega,
+     after 8 m (slot + z) (rebase (load 8 m (slot + z)) z))
+
+abbrev pub install : Bytes → ℕ → ℕ → ℕ → ℕ → Bytes
+install m a b x y = store 8 (store 8 m a x) b y
+
+abbrev pub adjust-pair : Bytes → ℕ → ℕ → ℕ → Bytes
+adjust-pair m a b z = adjust (adjust m a z) b z
+
+pub pair-loaded : (m : Bytes) (text end vm bytes file pos-a pos-b a b x y z : ℕ) →
+    Safe text end vm bytes file pos-a a x → Safe text end vm bytes file pos-b b y →
+    a + 8 ≤ b → x < end → y < end → end ≤ vm →
+    vm + bytes + z ≤ 2 ^ 64 → z % 8 ≡ 0 →
+    let out = adjust-pair (install m (a + z) (b + z) x y) (a + z) (b + z) z in
+    (load 8 out (a + z) ≡ x + z) × (load 8 out (b + z) ≡ y + z)
+pair-loaded m text end vm bytes file pos-a pos-b a b x y z sa sb apart hx hy upper fits aligned =
+    let u = a + z in
+    let v = b + z in
+    let raw = install m u v x y in
+    let first = adjust raw u z in
+    let left = load_before 8 8 (store 8 m u x) v y u omega ∙ roundtrip 8 m u x omega in
+    let right = load_after 8 8 raw u (rebase (load 8 raw u) z) v omega
+        ∙ roundtrip 8 (store 8 m u x) v y omega in
+    (load_before 8 8 first v (rebase (load 8 first v) z) u omega
+        ∙ (write-run text end vm bytes file pos-a a x sa raw z fits aligned left hx upper).0,
+     (write-run text end vm bytes file pos-b b y sb first z fits aligned right hy upper).0)

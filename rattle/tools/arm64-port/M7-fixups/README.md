@@ -26,6 +26,35 @@ target bound, run count and file position.
 
 The proof takes segment metadata, decoded runs and little-endian pointer
 values from Python as inputs. The Apple tool comparison tests this
-extraction. Neither the opcode parser nor dyld's execution and memory
-writes are formally verified. External symbol bindings, chained fixups,
+extraction. The model does not verify the opcode parser or the actual dyld implementation. External symbol bindings, chained fixups,
 other segment layouts and targets outside text are outside this check.
+
+## Reading the two adjusted entries
+
+Generate a standalone module with
+`(src / "Entries.antt").write_text(fixup_facts.fixup_source(data))`.
+Use the same signed executable bytes as the instruction projection, with
+DarwinMemory and DarwinFrame mounted. The helper extracts and checks the
+two __DATA entries. Signature and dyld_info checks belong to the driver.
+
+`adjust` reads eight little-endian bytes, adds the slide modulo 2^64 and
+writes eight bytes through DarwinMemory. Given an original pointer load,
+`write-run` lifts a slot certificate to a readback equality and preserves
+every byte in file-backed text and every byte above the slot. The driver
+instantiates the slot certificates for all decoded pointers.
+
+For any background byte memory m, `fixed-entries m z` installs the two
+original words in their slid slots and applies both adjustments in order.
+The pair proof shows the first store preserves the second input and the
+second store preserves the first result. Given `pointer-end + z ≤ 2 ^ 64`
+and `z % 8 ≡ 0`, the exported lemmas establish these eight-byte loads.
+
+| Lemma | Slot | Loaded PC |
+| --- | --- | --- |
+| child-pointer | 0x100028000 + z | 0x100004010 + z |
+| caller-pointer | 0x100028010 + z | 0x100004070 + z |
+
+The consumer test imports both lemmas. Mutations substitute a different
+valid text target, swap a claimed PC and reapply a slide. The pair starts
+with arbitrary surrounding memory and models these two final data writes.
+It does not replay all earlier constant-data writes or external bindings.
