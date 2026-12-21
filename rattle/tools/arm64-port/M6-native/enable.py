@@ -134,7 +134,7 @@ patch(app/"build.rt", "steps::check_versions(&build.versions)?;", [
     ("whole::write_executable(arguments, &build.bodies, pool)?;",
      "whole::write_executable(arguments, build.bodies, pool)?;")])
 patch(app/"build/whole.rt", "pub fn write_executable(", [
-    ("bodies: &[Bodies],", "bodies: Vec<Bodies>,"),
+    ("bodies: &[Bodies],", "mut bodies: Vec<Bodies>,"),
     ("for it in bodies {", "for it in &bodies {"),
     ("hints: bodies,", "hints: &bodies,"),
     ("Bodies::undefined(bodies, main)", "Bodies::undefined(&bodies, main)"),
@@ -148,6 +148,11 @@ patch(app/"build/whole.rt", "pub fn write_executable(", [
             driver::add_crossings(it.functions(), it.declarations(), &mut roots);
         }
         if !foreign.is_empty() || roots.len() > 1 {
+            // Source builds have naming summaries only. Restore references
+            // before pruning to main and the exported C entry points.
+            for it in &mut bodies {
+                it.refresh_mac_summaries();
+            }
             let merged = Bodies::program(bodies, roots).map_err(
                 |name| format!("error: two items have the id of `{}`", name.as_str()),
             )?;
@@ -161,3 +166,16 @@ patch(app/"bodies.rt", "pub fn object(", [
 patch(cli/"src/steps.rt", "pub fn write_mach_executable(", [
     ("\nfn link_hosted_mach_object(", "\npub fn link_hosted_mach_object(")])
 runpy.run_path(str(here / "enable-powers.py"))["stage"](work)
+
+# Match the caller's naming-hint policy without dropping linked or foreign items.
+bodies_src = backend / "bodies/src/bodies.rt"
+patch(bodies_src, "impl Bodies {", [
+    ("    fn summarized(&self) -> Bodies {", """    pub fn refresh_mac_summaries(&mut self) {
+        for function in &mut self.functions {
+            if let Some(source) = &mut function.source {
+                source.summary = Summary::of(&source.function.get(), source.summary.hint);
+            }
+        }
+    }
+
+    fn summarized(&self) -> Bodies {""")])
