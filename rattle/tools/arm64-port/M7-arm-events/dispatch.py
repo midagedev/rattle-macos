@@ -281,7 +281,12 @@ def dispatch(raw, start, thunk, body):
     if len(copy_sites) != 4 or len({pc for pc, _, _ in copy_sites}) != 4:
         raise ValueError("review worker copy sites")
     calls = "(λ pc. 0)"
-    for pc, bl, successor in copy_sites:
+    prefixes = (7, 9, 9, 5)
+    for (pc, bl, successor), length in zip(copy_sites, prefixes):
+        start = pc - length * 4
+        _, prefix = body("std::thread::run.thunk", start - worker, length, at=worker)
+        for i, word in enumerate(prefix):
+            calls = f"(setreg {calls} {start + 4*i} {word})"
         calls = f"(setreg (setreg {calls} {pc} {bl}) {pc+4} {successor})"
     output.append(f"\nabbrev pub copy_image_words : Image\ncopy_image_words = code_image {helper} [ {raw_words} ] {calls}\n")
 
@@ -317,5 +322,39 @@ def dispatch(raw, start, thunk, body):
         × CallCopy copy_image_words {pc} {size}""",
              f"""(refl, refl, call_copy copy_image_words {pc} {size} fetched_move
         landing_{role} omega omega omega)""")
+    # Independently specify the FP-relative locations and layout paths.
+    for (pc, _, _), length, (role, size, src, dst, desc, field) in zip(copy_sites, prefixes, (
+            ("job", 48, 24, 80, "- 24", None),
+            ("task", 32, 80, 32, "- 16", 24),
+            ("work", 16, 32, 56, "+ 32", 16),
+            ("final", 16, 56, 120, "+ 32", None))):
+        start = pc - 4 * length
+        base = f"""let fp = cpu.x 29 in
+        let s = load 8 cpu.ram (fp - {src}) in
+        let d = load 8 cpu.ram (fp - {dst}) in
+        let m = {"store 8 cpu.ram (fp - 88) s" if role == "job" else "cpu.ram"} in
+        let root = load 8 m (fp - 8) in"""
+        premises = f"""(cpu : CopyCPU) → {base}
+        120 ≤ fp → s + {size} < 2 ^ 64 → d + {size} < 2 ^ 64 →
+        load 8 m (load 8 m (root {desc}) - 8) ≡ {size} → """
+        args = "cpu frame_ok src_ok dst_ok size_ok"
+        proof = "refl, refl"
+        if role == "job":
+            spill = "(job_spill cpu.ram fp s frame_ok src_ok)"
+            proof = f"{spill}.0, {spill}.1"
+        if field:
+            offset = f"load 8 m (load 8 m (root - {field}) - 48)"
+            premises += f"{offset} ≡ 0 → "
+            args += " offset_ok"
+            proof = f"refl, zero_offset s ({offset}) offset_ok (omega (src_ok))"
+        entry = f"copy_image_words {length} (advance_to cpu {start})"
+        emit("arguments_" + role, premises +
+             f"Round (setup_steps {entry}) {pc} s d {size} m",
+             f"λ {args}. {base} (refl, {proof}, size_ok, refl)")
+        invocation = f"copy_image_words (advance_to cpu {start}) {length} {pc} s d {size} m"
+        emit("invoke_" + role, premises + f"WorkerMove {invocation}",
+             f"""λ {args}. {base}
+        worker_invoke {invocation} bl_{role}.2
+            (arguments_{role} {args}) src_ok dst_ok""")
     check_copy(words)
     return "".join(output)

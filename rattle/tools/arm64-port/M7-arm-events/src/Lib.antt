@@ -9,7 +9,7 @@ from std.Bool use Bool, true, false, cond
 from std.Path use ◌≡◌, refl, fun_ext, ap, sym, subst, ◌∙◌
 from std.List use List, [], ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from DarwinMemory use Bytes, load
+from DarwinMemory use Bytes, load, store, roundtrip, load_after
 
 -- Two MOVZ immediates and four ordered memory words from the object.
 pub record Code : Type 0 where
@@ -2122,3 +2122,47 @@ call_copy image site n local call high before fits cpu s d src dst =
     let next : object_pc image.origin trace.0.pc ≡ site + 4 = grind only (link, high) in
     (place image.origin trace.0, at_bl call (rw (bl_entry image cpu site s d n call) placed),
      next, return_lr image entry trace.0 trace.1, trace.3)
+
+abbrev pub worker_addr : ℕ → ℕ → ℕ
+worker_addr base disp = cond (leb 1024 disp) (base + (disp - 1024)) (base - (1024 - disp))
+
+abbrev pub worker_op : CopyOp → CopyCPU → CopyCPU
+worker_op (scalar_op true size rn rt disp) cpu =
+    let value = load size cpu.ram (worker_addr (cpu.x rn) disp) in
+    record cpu { pc = cpu.pc + 4; x = setreg cpu.x rt value }
+worker_op (scalar_op false size rn rt disp) cpu =
+    record cpu { pc = cpu.pc + 4; ram = store size cpu.ram (worker_addr (cpu.x rn) disp) (cpu.x rt) }
+worker_op op cpu = copy_step op cpu
+
+abbrev pub setup_steps : Image → ℕ → CopyCPU → CopyCPU
+setup_steps image zero cpu = cpu
+setup_steps image (suc n) cpu =
+    setup_steps image n (worker_op (copy_op cpu.pc (image.read cpu.pc)) cpu)
+
+abbrev pub advance_to : CopyCPU → ℕ → CopyCPU
+advance_to cpu pc = record cpu { pc = pc }
+
+abbrev pub WorkerMove : Image → CopyCPU → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Type 0
+WorkerMove image cpu count site s d n m =
+    (out : CopyCPU) × ObjectTrace image (setup_steps image count cpu) out
+    × (out.pc ≡ site + 4) × (out.x 30 ≡ site + 4) × Moved m out.ram s d n
+
+pub worker_invoke : (image : Image) (cpu : CopyCPU) (count site s d n : ℕ) (m : Bytes) →
+    CallCopy image site n → Round (setup_steps image count cpu) site s d n m →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 → WorkerMove image cpu count site s d n m
+worker_invoke image cpu count site s d n m call args src dst =
+    let next = setup_steps image count cpu in
+    let trace = call next s d src dst in
+    let same = reenter next site s d n m args in
+    (trace.0, subst (λ z. ObjectTrace image z trace.0) same trace.1,
+     trace.2, trace.3, rw (sym args.4) trace.4)
+
+pub zero_offset : (a k : ℕ) → k ≡ 0 → a < 2 ^ 64 → (a + k) % (2 ^ 64) ≡ a
+zero_offset a k h fit = omega
+
+pub job_spill : (m : Bytes) (fp s : ℕ) → 120 ≤ fp → s + 48 < 2 ^ 64 →
+    let saved = store 8 m (fp - 88) s in
+    (load 8 saved (fp - 80) ≡ load 8 m (fp - 80)) × (load 8 saved (fp - 88) ≡ s)
+job_spill m fp s frame_ok fit =
+    (load_after 8 8 m (fp - 88) s (fp - 80) omega,
+     roundtrip 8 m (fp - 88) s omega)

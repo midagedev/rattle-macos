@@ -309,6 +309,18 @@ def main():
                     rf"pub bl_{role} : \(copy_image_words.read (\d+) ≡ (\d+)\)", source).groups()
                 mutations.append((f"{site} {branch})", f"{site} {int(branch)^1})", "landing_" + role))
                 mutations.append((f"({site} + 4)", f"({site} + 8)", "bl_" + role))
+            # Corrupt one real prefix instruction per check. Address disambiguates
+            # identical words at distinct sites in the sparse image.
+            for role, distance, word, replacement in (
+                    ("job", 6, 0xF81A83A6, 0xF81A83A5),   # STUR X5 instead of X6
+                    ("task", 5, 0xAB110021, 0xAB100021),  # ADDS from X16
+                    ("work", 2, 0xF9401042, 0xF9401442),  # descriptor +40
+                    ("final", 5, 0xF85883A0, 0xF85803A0)):  # FP-128
+                site = int(re.search(
+                    rf"pub bl_{role} : \(copy_image_words.read (\d+)", source).group(1))
+                address = site - distance * 4
+                mutations.append((f"{address} {word})", f"{address} {replacement})",
+                                  "arguments_" + role))
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
@@ -327,6 +339,7 @@ def main():
         }
         for role in ("job", "task", "work", "final"):
             dependencies["landing_" + role] = ["copy_image_words"]
+            dependencies["arguments_" + role] = ["copy_image_words"]
         controls, negatives, labels = [], [], []
         for i, (old, new, failure) in enumerate(mutations):
             names = dependencies.get(failure, []) + [failure]

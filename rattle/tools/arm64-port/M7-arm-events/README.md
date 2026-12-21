@@ -2,7 +2,7 @@
 
 Run `ANTT=/path/to/antt python3 -B check.py` for the model and 47
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 39
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 43
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -216,7 +216,7 @@ decoder, or execution of the caller after return.
 ### Worker calls at object addresses
 
 The same image contains the four measured worker BL instructions, their
-successors and the copy routine. It is sparse outside those slices.
+argument setup sequences, successors and the copy routine. It is sparse outside those slices.
 `InImage` checks that decoding at the actual text offset translates every
 internal target by the helper's origin. It also checks confinement of
 internal transfers and preservation of X30. `placed_path` transports
@@ -237,10 +237,33 @@ both equal to the BL address plus four. `Moved` covers all RAM bytes.
 
 The checker extracts offsets anew. It supports the measured layout with
 the caller before the helper and return addresses above the relative
-instruction range 0–640. X0, X1 and X2 at call entry are supplied under
-the worker layout assumptions. The four theorems stop before executing
-the respective successor. They do not establish the entire intervening
-worker execution or relocation to a process virtual address.
+instruction range 0–640.
+
+The four `arguments_*` proofs fetch and execute the preceding 7, 9, 9
+and 5 instructions respectively. `worker_op` models scalar loads and
+stores as little-endian byte transfers to and from integer registers.
+The two ADDS reuse the helper's arithmetic semantics. Each `invoke_*`
+uses this resulting state as the actual BL input. Initial X0, X1 and
+X2 are arbitrary. The table lists the pointer slots relative to X29.
+
+| Call | Source | Destination | Size descriptor relative to root |
+| --- | ---: | ---: | ---: |
+| Job | −24 via −88 | −80 | −24 |
+| Task | −80 | −32 | −16 |
+| Work | −32 | −56 | +32 |
+| Final | −56 | −120 | +32 |
+
+The Job setup writes 8 bytes at FP−88. The proof recovers the source
+pointer from that spill and proves the destination load unaffected.
+Its `Moved` compares against RAM after the spill. Other setups preserve
+RAM. Each call assumes the layout reached from FP−8 contains the stated
+size at descriptor−8. Task and Work assume a zero field offset at the
+parent descriptor−48. These premises concern actual loads, including
+any effects of the spill. The caller must supply valid frame and table
+addresses, non-wrapping address arithmetic, byte-valued RAM, readable
+sources and writable destinations. The proofs stop before each successor.
+They leave the intervening worker code, consistency of slots across calls
+and relocation to a process virtual address open.
 
 ## Remaining assumptions
 
