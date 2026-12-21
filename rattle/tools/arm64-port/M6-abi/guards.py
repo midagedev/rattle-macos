@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Compile the two pure adapter guards alone and replay selected object words."""
+import argparse
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent/"M6-native"))
+from calls import program, section
+
+
+def replay(path):
+    text = bytes(section(path.read_bytes()))
+    symbols = subprocess.check_output(["nm", "-n", path], text=True)
+    entries = set(int(a, 16) for a in re.findall(r"^([a-fA-F0-9]+) [Tt] app::\w+$", symbols, re.M))
+    selected = 0
+    words = set()
+    frames = set()
+    for addr in entries:
+        if not text.startswith(bytes.fromhex("fd7bbfa9 fd030091"), addr):
+            continue
+        end = text.find(bytes.fromhex("c0035fd6"), addr+28, addr+512)
+        if end < addr + 44 or (end-addr) % 4:
+            continue
+        body = struct.unpack_from(f"<{(end-addr)//4}I", text, addr)
+        if body[-3:] not in ((0xAA0003E6, 0x910003BF, 0xA8C17BFD),
+                             (0x93407C06, 0x910003BF, 0xA8C17BFD)):
+            continue
+        frames.add(body[2])
+        selected += 1
+        for w in body[7:-3]:
+            if w >> 26 != 5 and w & 0xFE00001F != 0x34000010:
+                words.add(w)
+    if not selected:
+        raise ValueError(f"no selected ARM64 functions in {path}")
+    print(f"{path.name}: {selected} selected, {len(words)} unique data words")
+    return words, frames
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("object", type=Path, nargs="*")
+    args = parser.parse_args()
+    source = (HERE/"adapter.rt").read_text()
+    source = source[source.index("fn data_word("):source.index("// Keep the exact baseline")]
+    # Both widths, scratch registers, compare with ZR, and special aliases.
+    good = {0xD2EFFFF1, 0xF29FFFF0, 0x93407C20, 0x53001C10, 0x5AC00800, 0xDAC00C00}
+    for w in (0x0B010000, 0x4B100022, 0x1B117E03, 0x0A020001, 0x2A0003E0, 0x2A2103E0,
+              0x4A110201, 0x1AC12002, 0x1AC12402, 0x1AC12802, 0x5AC01000, 0x5AC00000,
+              0x6B1F001F, 0x6B01001F, 0x1A9F17E0, 0x1A9FD7EF, 0x117FFC01, 0x51000400):
+        good.update((w, w | 0x80000000))
+    bad = {0x10000000, 0x90000000, 0x910003FF, 0x910003E0, 0x8B130000, 0x9AC23000,
+           0xFFFFFFFF, 0x6B010000, 0x1A9FF7E0, 0xF9400000, 0x94000001, 0xD61F0000}
+    for r in range(18, 32):
+        for w in (0xAA0003E0, 0xD2800000, 0x91000000, 0x93407C00, 0x5AC00800, 0x1A9F17E0):
+            bad.add(w | r)
+    frames = {0xD10003A6, 0xD13FC3A6}
+    for path in args.object:
+        words, prefix = replay(path)
+        good.update(words)
+        frames.update(prefix)
+    tests = [f"if !data_word({w}) {{ return 1; }}" for w in sorted(good)]
+    tests += [f"if data_word({w}) {{ return 2; }}" for w in sorted(bad)]
+    tests += [f"if !frame_word({w}) {{ return 3; }}" for w in sorted(frames)]
+    tests.append("""    let mut k = 0u32;
+    while k < 4096 {
+        if frame_word(0xd10003a6 | (k << 10)) != (k % 16 == 0) { return 4; }
+        k += 1;
+    }""")
+    tests += ["if frame_word(0xd14003a6) || frame_word(0xd10003bf) { return 5; }"]
+    with tempfile.TemporaryDirectory() as tmp:
+        rt = Path(tmp)/"probe.rt"
+        obj = Path(tmp)/"probe.o"
+        rt.write_text(source + "\nfn main() -> u8 {\n" + "\n".join(tests) + "\n42\n}\n")
+        subprocess.run([os.environ["RATTLE_BIN"], "build", "--baseline", "--unproved", "--threads", "1",
+                        "--target", "aarch64-macos", "--crate-name", "app", "--output", obj, f"app={rt}"],
+                       check=True, timeout=120)
+        program(obj, 42)
+    print(f"Accepted {len(good)} and rejected {len(bad)} words, checked all 4096 frame sizes and two malformed forms")
+
+
+if __name__ == "__main__":
+    main()

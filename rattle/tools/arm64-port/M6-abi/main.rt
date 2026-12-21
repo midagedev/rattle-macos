@@ -25,7 +25,15 @@ fn rewrite(original: &Object, wrong: bool, f: &mut mid::Func,
                 if let Some(words) = lower::source(f, sigs, name, name == "narrow" || name == "gap") {
                     let code = adapter::internal_result(old, &words, false, wrong && name == "combine").expect(name);
                     if name == "minimum" {
-                        for unsafe_word in [0x14000040u32, 0x17ffffff, 0x35000810, 0x94000001] {
+                        let mut unaligned = old.bytes().to_vec();
+                        unaligned[9] ^= 4; // Toggle bit zero of SUB's imm12
+                        let bad = object::Code::checked(&unaligned, old.relocations().to_vec()).unwrap();
+                        assert!(adapter::internal_result(&bad, &words, false, false).is_none());
+                        for unsafe_word in [
+                            0x14000040u32, 0x17ffffff, 0x35000810, 0x94000001,
+                            0x10000000, 0x90000000, 0x910003ff, 0x910003e0, 0xaa0003fd,
+                            0xaa0003fe, 0xd2800012, 0x8b130000, 0x9ac23000, 0xffffffff,
+                        ] {
                             assert!(adapter::internal_result(old, &[unsafe_word, 0xd65f03c0], false, false).is_none());
                         }
                     }

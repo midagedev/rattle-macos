@@ -40,11 +40,11 @@ compiler always applies these checks.
 
 ## Review findings
 
-The adapter's instruction-class filter allows forms beyond the four
-packing shapes, including ADR, ADRP and writes to X29/X30. Its prefix
-filter does not require a 16-byte frame multiple. These are hardening
-opportunities for the shared adapter. The current pack selector itself
-emits only MOV, REV and RET. The M7-pack object projection checks the
+The original adapter's instruction-class filter allowed ADR, ADRP
+and writes to X29/X30. Its prefix filter did not require a 16-byte
+frame multiple. The [adapter](../M6-abi/adapter.rt) now checks these
+cases. This packing-specific test remains stricter because the pack
+selector emits only MOV, REV and RET. The M7-pack object projection checks the
 overflow B opcode but does not resolve its target. An altered BR26
 addend can therefore leave its proof obligations unchanged. This
 checker enforces the stronger conditions independently.

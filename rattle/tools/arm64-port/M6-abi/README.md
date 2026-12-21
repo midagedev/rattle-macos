@@ -22,7 +22,22 @@ selected integer instructions, conditional branches and loop back edges.
 [adapter.rt](adapter.rt) turns each RET into a direct branch to a shared
 exit that transfers X0 to X6, restores the frame and returns. Each old
 instruction keeps its slot so internal branch distances stay valid.
-Four negative tests reject out-of-range edges and a call.
+The replacement requires an unshifted SUB with a 16-byte-aligned
+frame size. The adapter accepts only the integer instruction forms issued
+by the current selector and packer. It checks that all written registers
+are X0–X17, except CMP discarding its result into ZR. Instruction forms
+that use SP, ADR/ADRP, access reserved registers or fall outside this
+list cause fallback. The probe tests an unaligned baseline frame and 14
+invalid body instructions, including out-of-range edges and a call.
+
+For a small independent check, run
+`RATTLE_BIN=/path/to/rattle python3 -B guards.py [native.o ...]`.
+It compiles only the adapter's two pure predicates with the baseline
+compiler and checks all 4096 immediate frame sizes. Optional inputs are existing zero-based Mach-O objects from
+M6-native. The test replays the data instructions and frame-size words
+of recognized selected leaves. It never executes input objects. This
+probe complements the full adapter test and does not check control flow
+or the semantics of individual arithmetic operations.
 
 The checker relinks through `rattle link` and the same Darwin shims.
 The original caller and library objects are reused unchanged. A temporary

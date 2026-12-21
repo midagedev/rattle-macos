@@ -7,11 +7,58 @@ fn word(bytes: &[u8], index: usize) -> u32 {
     u32::from_le_bytes([bytes[i], bytes[i+1], bytes[i+2], bytes[i+3]])
 }
 
+// Only the integer forms issued by M6-o3/select and the packing
+// selector. X0..X15 hold values and X16/X17 are scratch. Register 31
+// is admitted only where the encoding consumes ZR or discards CMP.
+fn data_word(w: u32) -> bool {
+    let d = w & 31;
+    let n = (w >> 5) & 31;
+    let m = (w >> 16) & 31;
+    let op = w & 0x7fe0fc00;
+    if op == 0x6b000000 { // CMP W/X
+        return d == 31 && n < 18 && (m < 18 || m == 31);
+    }
+    if d >= 18 { return false; }
+    match w & 0xff800000 {
+        0xd2800000 | 0xf2800000 => return true, // MOVZ/MOVK X
+        _ => {}
+    }
+    if w & 0x7fff0fe0 == 0x1a9f07e0 { return ((w >> 12) & 15) < 14; } // CSET
+    if op == 0x2a000000 || op == 0x2a200000 { // ORR, MOV and MVN
+        return (n < 18 || n == 31) && m < 18;
+    }
+    if n >= 18 { return false; }
+    match w & 0x7f800000 {
+        0x11000000 | 0x51000000 => return true, // ADD/SUB imm
+        _ => {}
+    }
+    match w & 0xfffffc00 {
+        0x93407c00 | 0x53001c00 | 0x5ac00800 | 0xdac00c00 => return true, // SXTW, UXTB, REV W/X
+        _ => {}
+    }
+    match w & 0x7ffffc00 {
+        0x5ac00000 | 0x5ac01000 => return true, // RBIT, CLZ
+        _ => {}
+    }
+    if m >= 18 { return false; }
+    match op {
+        0x0b000000 | 0x4b000000 | 0x1b007c00 | 0x0a000000 | 0x4a000000
+        | 0x1ac02000 | 0x1ac02400 | 0x1ac02800 => true,
+        _ => false,
+    }
+}
+
+fn frame_word(w: u32) -> bool {
+    // Unshifted SUB X6, X29, #imm12. The call-site SP stays aligned.
+    w & 0xffc003ff == 0xd10003a6 && (w >> 10) & 15 == 0
+}
+
 // Keep the exact baseline frame, stack guard and overflow relocation.
 pub fn internal_result(old: &Code, words: &[u32], signed32: bool, wrong: bool) -> Option<Code> {
     let b = old.bytes();
     if b.len() < 28 || word(b, 0) != 0xa9bf7bfd || word(b, 1) != 0x910003fd
-        || word(b, 2) & 0xffc003ff != 0xd10003a6 || word(b, 3) != 0xeb1b00df
+        || !frame_word(word(b, 2))
+        || word(b, 3) != 0xeb1b00df
         || word(b, 4) != 0x5400004a || word(b, 5) >> 26 != 5 || word(b, 6) != 0x910000df {
         return None;
     }
@@ -40,7 +87,7 @@ pub fn internal_result(old: &Code, words: &[u32], signed32: bool, wrong: bool) -
             return None;
         } else if w & 0xfe00001f == 0x34000010 {
             if !inside(i, words.len(), (w >> 5) & 0x7ffff, 1 << 18) { return None; }
-        } else if !matches!((w >> 25) & 15, 5 | 8 | 9 | 13) {
+        } else if !data_word(w) {
             return None;
         }
         bytes.extend_from_slice(&w.to_le_bytes());
