@@ -1,0 +1,191 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- baseline/call/slots.rt result_register, composed with ARM64 number.
+abbrev pub result-reg : ℕ → ℕ
+result-reg i = cond (eqb i 0) 6 (cond (eqb i 1) 2 (cond (eqb i 2) 3
+    (cond (eqb i 3) 1 (cond (eqb i 4) 0 (cond (eqb i 5) 4 5)))))
+
+pub result-distinct : (i j : ℕ) → i < j → j < 7 →
+    eqb (result-reg i) (result-reg j) ≡ false
+result-distinct i j earlier bound = grind
+
+unfoldable pub return-bank : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ
+return-bank zero args regs = regs
+return-bank (suc n) args regs = edit (return-bank n args regs) (result-reg n) (args n)
+
+pub returned : (n : ℕ) (args regs : ℕ → ℕ) (i : ℕ) →
+    n ≤ 7 → i < n → return-bank n args regs (result-reg i) ≡ args i
+unfolding return-bank
+returned zero args regs i bound never = absurd omega
+returned (suc n) args regs i bound valid =
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      | inl earlier ↦ grind (result-distinct i n earlier omega, returned n args regs i omega earlier)
+      | inr last ↦ grind
+    ]
+
+unfoldable pub receive-result : ℕ → ℕ → (ℕ → ℕ) → Bytes → Bytes
+receive-result zero base bank m = m
+receive-result (suc n) base bank m =
+    store 8 (receive-result n base bank m) (base + 8 * n) (bank (result-reg n))
+
+pub received : (n base : ℕ) (bank : ℕ → ℕ) (m : Bytes) (i : ℕ) →
+    i < n → bank (result-reg i) < 2 ^ 64 →
+    load 8 (receive-result n base bank m) (base + 8 * i) ≡ bank (result-reg i)
+unfolding receive-result
+received zero base bank m i never fits = absurd omega
+received (suc n) base bank m i valid fits =
+    let prev = receive-result n base bank m in
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      | inl earlier ↦ load_before 8 8 prev (base + 8 * n) (bank (result-reg n)) (base + 8 * i)
+        omega ∙ received n base bank m i earlier fits
+      | inr last ↦ rw last (roundtrip 8 prev (base + 8 * n) (bank (result-reg n)) (rw (← last) fits))
+    ]
+
+pub many-results : (n base : ℕ) (args regs : ℕ → ℕ) (m : Bytes) (i : ℕ) →
+    n ≤ 7 → i < n → args i < 2 ^ 64 →
+    load 8 (receive-result n base (return-bank n args regs) m) (base + 8 * i) ≡ args i
+many-results n base args regs m i bound valid fits =
+    let held = returned n args regs i bound valid in
+    received n base (return-bank n args regs) m i valid (rw held fits) ∙ held
+
+-- A forward copy from a caller-owned argument into a lower callee home.
+-- The argument pointer may initially occupy the destination's first word.
+unfoldable pub copy-words : ℕ → ℕ → ℕ → Bytes → Bytes
+copy-words zero src dst m = m
+copy-words (suc n) src dst m =
+    let prev = copy-words n src dst m in
+    store 8 prev (dst + 8 * n) (load 8 prev (src + 8 * n))
+
+pub copy-above : (n src dst : ℕ) (m : Bytes) →
+    dst + 8 * n ≤ src → (p : ℕ) → src ≤ p → copy-words n src dst m p ≡ m p
+unfolding copy-words
+copy-above zero src dst m apart p high = refl
+copy-above (suc n) src dst m apart p high =
+    let prev = copy-words n src dst m in
+    after 8 prev (dst + 8 * n) (load 8 prev (src + 8 * n)) p omega
+        ∙ copy-above n src dst m omega p high
+
+pub copied-word : (n src dst : ℕ) (m : Bytes) (i : ℕ) →
+    dst + 8 * n ≤ src → i < n → load 8 m (src + 8 * i) < 2 ^ 64 →
+    load 8 (copy-words n src dst m) (dst + 8 * i) ≡ load 8 m (src + 8 * i)
+unfolding copy-words
+copied-word zero src dst m i apart never fits = absurd omega
+copied-word (suc n) src dst m i apart valid fits =
+    let prev = copy-words n src dst m in
+    let value = load 8 prev (src + 8 * n) in
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      | inl earlier ↦ load_before 8 8 prev (dst + 8 * n) value (dst + 8 * i) omega
+          ∙ copied-word n src dst m i omega earlier fits
+      | inr last ↦
+        let preserved = read_same 8 m prev (src + 8 * n)
+            (λ p low high. copy-above n src dst m omega p omega) in
+        rw last (roundtrip 8 prev (dst + 8 * n) value (rw (preserved, ← last) fits) ∙ preserved)
+    ]
+
+abbrev pub via-address : ℕ → ℕ → ℕ → Bytes → Bytes
+via-address n src dst m =
+    let placed = store 8 m dst src in
+    copy-words n (load 8 placed dst) dst placed
+
+pub address-word : (n src dst : ℕ) (m : Bytes) (i : ℕ) →
+    dst + 8 * n ≤ src → src < 2 ^ 64 → i < n → load 8 m (src + 8 * i) < 2 ^ 64 →
+    load 8 (via-address n src dst m) (dst + 8 * i) ≡ load 8 m (src + 8 * i)
+address-word n src dst m i apart pointer valid fits =
+    let placed = store 8 m dst src in
+    let recovered = roundtrip 8 m dst src pointer in
+    let same = load_after 8 8 m dst src (src + 8 * i) omega in
+    rw recovered (copied-word n src dst placed i apart valid (rw same fits) ∙ same)
+
+-- Rax (X6) holds the low part. Only after storing it does the caller
+-- move Rdx (X2) into X6 to store the high part.
+abbrev pub take-two : ℕ → (ℕ → ℕ) → Bytes → Bytes
+take-two base bank m =
+    let prev = store 8 m base (bank 6) in
+    let moved = edit bank 6 (bank 2) in
+    store 8 prev (base + 8) (moved 6)
+
+pub take-two-result : (base : ℕ) (args regs : ℕ → ℕ) (m : Bytes) →
+    args 0 < 2 ^ 64 → args 1 < 2 ^ 64 →
+    let out = take-two base (return-bank 2 args regs) m in
+    (load 8 out base ≡ args 0) × (load 8 out (base + 8) ≡ args 1)
+unfolding return-bank
+take-two-result base args regs m small fits = pair-read m base (args 0) (args 1) small fits
+
+abbrev pub triple : Bytes → ℕ → ℕ → ℕ → ℕ → Bytes
+triple m base a b c = store 8 (spill-pair m base a b) (base + 16) c
+
+pub triple-fields : (m : Bytes) (base a b c : ℕ) →
+    a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64 →
+    let out = triple m base a b c in
+    (load 8 out base ≡ a) × (load 8 out (base + 8) ≡ b) × (load 8 out (base + 16) ≡ c)
+triple-fields m base a b c first second third =
+    let prev = spill-pair m base a b in
+    let prior = pair-read m base a b first second in
+    (load_before 8 8 prev (base + 16) c base omega ∙ prior.0,
+     load_before 8 8 prev (base + 16) c (base + 8) omega ∙ prior.1,
+     roundtrip 8 prev (base + 16) c third)
+
+-- Base is the lowest temporary at child FP−72. Recover the last and
+-- first fields from the local at base+32 and assemble the pair via
+-- the two temporaries at base+8 and base.
+abbrev pub rearrange : Bytes → ℕ → Bytes
+rearrange m base =
+    let t = store 8 m (base + 8) (load 8 m (base + 48)) in
+    let u = store 8 t base (load 8 t (base + 32)) in
+    let v = store 8 u (base + 16) (load 8 u (base + 8)) in
+    store 8 v (base + 24) (load 8 v base)
+
+pub rearranged : (m : Bytes) (base a c : ℕ) →
+    load 8 m (base + 32) ≡ a → load 8 m (base + 48) ≡ c →
+    a < 2 ^ 64 → c < 2 ^ 64 →
+    let out = rearrange m base in
+    (load 8 out (base + 16) ≡ c) × (load 8 out (base + 24) ≡ a)
+rearranged m base a c first last small fits =
+    let x = load 8 m (base + 48) in
+    let t = store 8 m (base + 8) x in
+    let y = load 8 t (base + 32) in
+    let u = store 8 t base y in
+    let z = load 8 u (base + 8) in
+    let v = store 8 u (base + 16) z in
+    let h = load 8 v base in
+    let left = load_after 8 8 m (base + 8) x (base + 32) omega ∙ first in
+    let low = load_after 8 8 t base y (base + 8) omega
+        ∙ roundtrip 8 m (base + 8) x (rw last fits) ∙ last in
+    let high = load_before 8 8 u (base + 16) z base omega
+        ∙ roundtrip 8 t base y (rw left small) ∙ left in
+    (load_before 8 8 v (base + 24) h (base + 16) omega
+        ∙ roundtrip 8 u (base + 16) z (rw low fits) ∙ low,
+     roundtrip 8 v (base + 24) h (rw high small) ∙ high)
+
+abbrev pub select-pair : Bytes → ℕ → ℕ → ℕ → (ℕ → ℕ) → Bytes
+select-pair m src base dst regs =
+    let local = via-address 3 src (base + 32) m in
+    let out = rearrange local base in
+    let bank = edit (edit regs 6 (load 8 out (base + 16))) 2 (load 8 out (base + 24)) in
+    take-two dst bank out
+
+pub read-at : (m : Bytes) (x y v : ℕ) → x ≡ y → load 8 m y ≡ v → load 8 m x ≡ v
+read-at m x y v same got = rw same got
+
+pub selected : (m : Bytes) (src base dst a c : ℕ) (regs : ℕ → ℕ) →
+    base + 56 ≤ src → src + 24 ≤ 2 ^ 64 → dst + 16 ≤ 2 ^ 64 →
+    load 8 m src ≡ a → load 8 m (src + 16) ≡ c →
+    a < 2 ^ 64 → c < 2 ^ 64 →
+    let out = select-pair m src base dst regs in
+    (load 8 out dst ≡ c) × (load 8 out (dst + 8) ≡ a)
+selected m src base dst a c regs apart pointer space first last small fits =
+    let local = via-address 3 src (base + 32) m in
+    let out = rearrange local base in
+    let zsrc : src + 8 * 0 ≡ src = omega in
+    let zbase : base + 32 ≡ base + 32 + 8 * 0 = omega in
+    let head : load 8 m (src + 8 * 0) ≡ a = rw zsrc first in
+    let low = address-word 3 src (base + 32) m 0 omega omega omega (rw head small) ∙ head in
+    let high = address-word 3 src (base + 32) m 2 omega omega omega (rw last fits) ∙ last in
+    let eq : base + 48 ≡ base + 32 + 8 * 2 = omega in
+    let values = rearranged local base a c (read-at local (base + 32) (base + 32 + 8 * 0) a zbase low) (read-at local (base + 48) (base + 32 + 8 * 2) c eq high) small fits in
+    let z = load 8 out (base + 16) in
+    let h = load 8 out (base + 24) in
+    let got = pair-read out dst z h (rw values.0 fits) (rw values.1 small) in
+    (got.0 ∙ values.0, got.1 ∙ values.1)

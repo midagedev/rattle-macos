@@ -88,19 +88,28 @@ with tempfile.TemporaryDirectory() as tmp:
     ]
     parser = argparse.ArgumentParser()
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--address", action="store_true", help="check a 24-byte argument and a two-word result")
     mode.add_argument("--pair", action="store_true", help="check a two-word argument split across X5 and SP")
     mode.add_argument("--mixed", action="store_true", help="build the mixed f64 and integer fixture")
     parser.add_argument("object", nargs="?", type=Path, help="link and execute a trusted fixture object")
     args = parser.parse_args()
-    if args.pair:
+    if args.pair or args.address:
         import pair
+        suite = pair
+        name = "pair"
+        projection = (here/"pair.antt").read_text()
+        if args.address:
+            import address
+            suite = address
+            name = "address"
+            projection += "\n" + (here/"address.antt").read_text()
         if not args.object and not os.environ.get("RATTLE_BIN"):
-            parser.error("provide RATTLE_BIN or the pair fixture object")
-        obj = args.object.resolve() if args.object else compile_sample(root, "pair.rt")
+            parser.error(f"provide RATTLE_BIN or the {name} fixture object")
+        obj = args.object.resolve() if args.object else compile_sample(root, f"{name}.rt")
         run(obj, root)
         subprocess.run(["codesign", "--verify", root/"app"], check=True)
-        extra, bad = pair.evidence(root, obj, base/"compiler/backend/runtime/darwin")
-        check(root, model + "\n" + (here/"pair.antt").read_text() + extra, bad)
+        extra, bad = suite.evidence(root, obj, base/"compiler/backend/runtime/darwin")
+        check(root, model + "\n" + projection + extra, bad)
         raise SystemExit(0)
     if args.mixed and not args.object and not os.environ.get("RATTLE_BIN"):
         parser.error("provide RATTLE_BIN or the mixed fixture object")

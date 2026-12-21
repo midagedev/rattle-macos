@@ -310,3 +310,46 @@ by guards, valid addresses, modeled instruction effects and a valid
 layout for the two u64 fields. Execution after the incoming stores
 is tested natively. Larger fixed arguments passed by address and
 multiword return values are outside this test.
+
+### Indirect arguments and aggregate results
+
+Use `ANTT=/path/to/antt RATTLE_BIN=/path/to/rattle python3 -B check.py --address`
+or supply `--address /path/to/address.o` for a trusted baseline build of
+`address.rt`. This mode checks the argument and result of one call
+together. The argument is a 24-byte triple. The result is a 16-byte pair
+with the last and first fields in that order.
+
+The generic result model follows
+[`result_register`](../../../compiler/backend/codegen/baseline/src/call/slots.rt),
+[ARM64 register numbering](../../../compiler/backend/arm64/assembler/src/encode.rt)
+and [result transfers](../../../compiler/backend/codegen/baseline/src/call/results.rt).
+It uses X6, X2, X3, X1, X0, X4, X5 in that order. `many-results` proves
+that any of up to seven full words survives all later register updates
+and destination stores. `take-two-result` covers the special two-word
+case where the caller reuses X6 to store the second word from X2.
+The physical test covers two words. The larger result counts are checked
+at the model level.
+
+`address-word` covers a forward copy from a higher caller area into a
+lower local. The destination temporarily stores the source pointer, then
+the first data word overwrites it. The model requires a representable
+pointer and disjoint areas. `copy-above` and `copied-word` prove source
+preservation and value transfer for any number of complete words. This
+is a model for such copies, not a claim that all argument types require
+a particular copy sequence.
+
+The object test checks the frame and operand shapes before and after
+linking. `indirect-values` constructs the triple from MOVZ literals,
+saves the frame record, follows X0 through the pointer spill and X1
+reload, and applies the three-word copy. `rearranged` follows both
+temporaries through the callee's result home. The register transfers
+then put 42 and 6 in the caller's result slots. Mutated objects changing
+the first or last input must return 81 or 82 instead of 42.
+
+Instruction classification and mapping to the modeled operations
+remain trusted. Separate offset checks justify normalization to the
+caller and callee bases. The proof assumes successful guards, valid
+storage, little-endian memory and preservation of the result registers
+across the epilogue. The execution after result reception is tested
+natively. The test does not prove an arbitrary address lifetime or
+cover returns larger than seven words.

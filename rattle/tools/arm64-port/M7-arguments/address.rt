@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+#[derive(Clone, Copy)]
+pub struct Triple { pub first: u64, pub middle: u64, pub last: u64 }
+
+#[derive(Clone, Copy)]
+pub struct Pair { pub low: u64, pub high: u64 }
+
+#[inline(never)]
+pub fn select(arg: Triple) -> Pair {
+    Pair { low: arg.last, high: arg.first }
+}
+
+fn main() -> u8 {
+    let result = select(Triple { first: 6, middle: 28, last: 42 });
+    if result.high != 6 { return 81; }
+    if result.low != 42 { return 82; }
+    result.low as u8
+}
