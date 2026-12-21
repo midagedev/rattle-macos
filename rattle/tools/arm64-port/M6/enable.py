@@ -10,7 +10,7 @@ backend = tree / "rattle/compiler/backend"
 encoder = backend / "codegen/quick/src/encode.rt"
 source = encoder.read_text()
 needle = """            self.copy_word(width, to, from);
-            self.native.emit(Instruction::Imul(rd, Source::Imm(value as i32)));"""
+            self.native.emit(Instruction::Imul(rd, Source::Imm(((value & 0xffffffff) as u32).cast_signed())));"""
 if source.count(needle) != 1:
     raise SystemExit("review Quick product_by")
 source = source.replace(needle, """            if from.scale == DIRECT
@@ -20,10 +20,10 @@ source = source.replace(needle, """            if from.scale == DIRECT
                 return;
             }
 """ + needle)
-lea = "                self.native.emit(Instruction::Lea(rd, Address { base, offset: from.offset as i32 }));"
+lea = "                self.native.emit(Instruction::Lea(rd, Address { base, offset: from.offset.cast_signed() }));"
 if source.count(lea) != 1:
     raise SystemExit("review Quick address_word")
-encoder.write_text(source.replace(lea, """                if width == 4 && self.native.offset32(rd, base, from.offset as i32) {
+encoder.write_text(source.replace(lea, """                if width == 4 && self.native.offset32(rd, base, from.offset.cast_signed()) {
                     return;
                 }
 """ + lea))

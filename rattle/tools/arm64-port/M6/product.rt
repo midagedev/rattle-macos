@@ -7,7 +7,7 @@ impl Assembler {
         let rd = encode::number(dst);
         let rn = encode::number(src);
         if rd == SP || rn == SP { return false; }
-        let factor = value as i32 as i64;
+        let factor = ((value & 0xffffffff) as u32).cast_signed() as i64;
         let delta = factor - 1;
         let magnitude = delta.unsigned_abs();
         if !magnitude.is_power_of_two() { return false; }

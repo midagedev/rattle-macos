@@ -46,7 +46,7 @@ fn leaf_address(place: Rm) -> Option<Address> {
         return None;
     }
     let base = address_base(place.base)?;
-    Some(Address { base, offset: place.offset as i32 })
+    Some(Address { base, offset: place.offset.cast_signed() })
 }
 
 impl Encoder {
@@ -63,7 +63,7 @@ impl Encoder {
             if place.scale < DIRECT && let Some(base) = address_base(place.base)
                 && let Some(index) = leaf_register(place.index)
             {
-                self.native.quick_access(load, reg, bits, base, index, place.scale, place.offset as i32);
+                self.native.quick_access(load, reg, bits, base, index, place.scale, place.offset.cast_signed());
                 return;
             }
         }
@@ -122,7 +122,7 @@ impl Encoder {
             self.native.quick_add_below(rd);
             self.compared = false;
         } else if to.scale == DIRECT && (width == 4 || fits(word, 32)) {
-            self.arithmetic(op, width, to.base, Source::Imm(word as i32));
+            self.arithmetic(op, width, to.base, Source::Imm(((word & 0xffffffff) as u32).cast_signed()));
         } else if op == CMP && let Some(address) = leaf_address(to)
             && let Some(bits) = memory_width(width) && (width < 8 || fits(word, 32))
         {
@@ -214,9 +214,9 @@ impl Encoder {
             && let Some(base) = address_base(from.base)
         {
             if from.index == NO_INDEX {
-                self.native.emit(Instruction::Lea(rd, Address { base, offset: from.offset as i32 }));
+                self.native.emit(Instruction::Lea(rd, Address { base, offset: from.offset.cast_signed() }));
             } else if let Some(index) = leaf_register(from.index) {
-                self.native.quick_address(rd, base, index, from.scale, from.offset as i32);
+                self.native.quick_address(rd, base, index, from.scale, from.offset.cast_signed());
             } else {
                 self.decline("unsupported address_word operands");
             }
@@ -350,7 +350,7 @@ impl Encoder {
         self.compared = false;
         if (width == 4 || width == 8 && fits(value, 32)) && let Some(rd) = leaf_register(to) {
             self.copy_word(width, to, from);
-            self.native.emit(Instruction::Imul(rd, Source::Imm(value as i32)));
+            self.native.emit(Instruction::Imul(rd, Source::Imm(((value & 0xffffffff) as u32).cast_signed())));
             self.narrow(rd, width);
         } else {
             self.decline("unsupported constant multiplication");
