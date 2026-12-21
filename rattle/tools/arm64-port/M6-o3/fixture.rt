@@ -84,7 +84,7 @@ pub fn branch_checks(f: &mut Func) {
 }
 
 // Mutate the real countdown graph. Reject a cycle with no return, an
-// unconditional cycle and a counter update outside this immediate subset.
+// unconditional cycle and a counter update with an unsupported opcode.
 pub fn loop_checks(f: &mut Func) {
     let exit = f.blocks[3];
     f.blocks[3].term = Term::Jump { to: ids::Label { id: 4 } };
@@ -97,7 +97,7 @@ pub fn loop_checks(f: &mut Func) {
     let update = f.insts[7];
     let Inst::Bin { op: BinOp::Sub, s, dst, lhs, rhs: Operand::Imm { bits: 1 } } = update
         else { panic!(); };
-    f.insts[7] = Inst::Bin { op: BinOp::Sub, s, dst, lhs, rhs: Operand::Imm { bits: 2 } };
+    f.insts[7] = Inst::Bin { op: BinOp::Rol, s, dst, lhs, rhs: Operand::Imm { bits: 2 } };
     assert!(function(f).is_none());
     f.insts[7] = update;
     assert!(function(f).is_some());

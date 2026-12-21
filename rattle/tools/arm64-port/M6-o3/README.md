@@ -42,7 +42,7 @@ the closed form for XOR of 1 through n and requires zero, one, several and
 63 iterations. The checker verifies that the final B jumps back to the
 comparison, after the argument extensions on the W path. The native runs
 have a timeout. Negative tests remove the only return, redirect the back
-edge to an unconditional block and change the decrement to two.
+edge to an unconditional block and replace the decrement with a rotate.
 
 Exact arithmetic uses bounded inputs. The C caller checks that each
 intermediate fits and each shift count is in range before calling a leaf.
@@ -66,10 +66,13 @@ splits. It follows direct jumps and permits back edges to an earlier
 conditional block on the same path. Registers already assigned at that
 block retain their homes. At least one return must be reachable. This
 does not prove termination. It requires zero stack area, integer classes
-and two parameter registers. Up to 16 distinct assigned virtuals per path
+and one or two parameter registers. Up to 16 distinct assigned virtuals per path
 with IDs below 64 receive homes in X0 through X15.
 The selector handles register ADD, SUB, MUL, AND, OR, XOR and three variable
-shifts in both widths. W writes zero the high half. Unsupported instructions,
+shifts in both widths. A literal on either side can use scratch X16.
+It also accepts NOT, sign extension from 32 bits, and both signed and
+unsigned integer comparisons. [M6-native](../M6-native/) exercises these
+forms through the compiler. W writes zero the high half. Unsupported instructions,
 missing definitions and out-of-range IDs decline the whole leaf.
 
 The harness builds the selector and its reference calculations with baseline.

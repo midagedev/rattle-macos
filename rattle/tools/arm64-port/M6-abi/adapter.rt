@@ -8,7 +8,7 @@ fn word(bytes: &[u8], index: usize) -> u32 {
 }
 
 // Keep the exact baseline frame, stack guard and overflow relocation.
-pub fn internal(old: &Code, words: &[u32], wrong: bool) -> Option<Code> {
+pub fn internal_result(old: &Code, words: &[u32], signed32: bool, wrong: bool) -> Option<Code> {
     let b = old.bytes();
     if b.len() < 28 || word(b, 0) != 0xa9bf7bfd || word(b, 1) != 0x910003fd
         || word(b, 2) & 0xffc003ff != 0xd10003a6 || word(b, 3) != 0xeb1b00df
@@ -47,7 +47,12 @@ pub fn internal(old: &Code, words: &[u32], wrong: bool) -> Option<Code> {
     }
     if returns == 0 { return None; }
     // Rattle's result is X6 (logical RAX), unlike the selector's X0.
-    let transfer = data::mov_reg(Size::X, 6, if wrong { 1 } else { 0 });
+    let transfer = if signed32 {
+        // The Rattle ABI represents a negative i32 as a sign-extended word.
+        data::sbfx(Size::X, 6, 0, 0, 32)
+    } else {
+        data::mov_reg(Size::X, 6, if wrong { 1 } else { 0 })
+    };
     for w in [transfer, 0x910003bf, 0xa8c17bfd, branch::ret()] {
         bytes.extend_from_slice(&w.to_le_bytes());
     }

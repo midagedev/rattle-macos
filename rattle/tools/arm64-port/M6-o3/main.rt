@@ -58,7 +58,7 @@ fn main() {
     assert!(leaf([a, a], &[], a).is_none());
     assert!(leaf(args, &[bin(BinOp::Add, s, Reg { id: 64 }, a, b)], a).is_none());
     assert!(leaf(args, &[Inst::Bin { op: BinOp::Add, s, dst: a,
-        lhs: Operand::Reg { reg: a }, rhs: Operand::Imm { bits: 3 } }], a).is_none());
+        lhs: Operand::Reg { reg: t }, rhs: Operand::Imm { bits: 3 } }], a).is_none());
 
     let mut pressure = Vec::new();
     for id in 0..17u32 {

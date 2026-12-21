@@ -23,10 +23,10 @@ fn rewrite(original: &Object, wrong: bool, f: &mut mid::Func,
                 assert!(id == ItemId::root("source").child(name));
                 let Contents::Code(old) = def.contents() else { panic!(); };
                 if let Some(words) = lower::source(f, sigs, name, name == "narrow" || name == "gap") {
-                    let code = adapter::internal(old, &words, wrong && name == "combine").expect(name);
+                    let code = adapter::internal_result(old, &words, false, wrong && name == "combine").expect(name);
                     if name == "minimum" {
                         for unsafe_word in [0x14000040u32, 0x17ffffff, 0x35000810, 0x94000001] {
-                            assert!(adapter::internal(old, &[unsafe_word, 0xd65f03c0], false).is_none());
+                            assert!(adapter::internal_result(old, &[unsafe_word, 0xd65f03c0], false, false).is_none());
                         }
                     }
                     defs.push(Definition::new(def.declaration().clone(), Contents::Code(code)));

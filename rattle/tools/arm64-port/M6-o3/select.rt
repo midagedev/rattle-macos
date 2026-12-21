@@ -83,14 +83,16 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 home(b, homes)?;
                 dst
             }
-            Inst::Bin { op: BinOp::Sub, dst, lhs: Operand::Reg { reg: a },
-                rhs: Operand::Imm { bits: 1 }, .. }
+            Inst::Bin { dst, lhs: Operand::Reg { reg: a }, rhs: Operand::Imm { .. }, .. }
+            | Inst::Bin { dst, lhs: Operand::Imm { .. }, rhs: Operand::Reg { reg: a }, .. }
             | Inst::Set { dst, test: Test::Int { lhs: Operand::Reg { reg: a },
-                rhs: Operand::Imm { bits: 0 }, .. } } => {
+                rhs: Operand::Imm { .. }, .. } } => {
                 home(a, homes)?;
                 dst
             }
-            Inst::AssumeIs { dst, src, bits: 1 }
+            Inst::Un { op: mid::UnOp::Not, dst, src, .. }
+            | Inst::Sext { from: machine::Width::W32, dst, src, .. }
+            | Inst::AssumeIs { dst, src, bits: 1 }
             | Inst::AssumeFits { dst, src, w: machine::Width::W32 }
             | Inst::Zext { from: machine::Width::W64 | machine::Width::W32, dst, src }
             | Inst::Move { dst, src: Operand::Reg { reg: src } } => {
@@ -116,6 +118,26 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                 let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
                 words.push(data::arith_imm(size, Arith::Sub, d, home(a, homes)?, 1));
             }
+            Inst::Bin { op, s, lhs: Operand::Reg { reg: a }, rhs: Operand::Imm { bits }, .. } => {
+                constant(words, 16, bits);
+                words.push(select(op, s, d, home(a, homes)?, 16)?);
+            }
+            Inst::Bin { op, s, lhs: Operand::Imm { bits }, rhs: Operand::Reg { reg: b }, .. } => {
+                constant(words, 16, bits);
+                words.push(select(op, s, d, 16, home(b, homes)?)?);
+            }
+            Inst::Un { op: mid::UnOp::Not, s, src, .. } => {
+                let size = match s { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
+                words.push(data::logic_reg(size, Logic::Orr, true, d,
+                    arm64_encode::ZR, home(src, homes)?, Shift::Lsl, 0));
+            }
+            Inst::Sext { from: machine::Width::W32, to, src, .. } => {
+                let n = home(src, homes)?;
+                words.push(match to {
+                    machine::Size::S64 => data::sbfx(Size::X, d, n, 0, 32),
+                    machine::Size::S32 => data::mov_reg(Size::W, d, n),
+                });
+            }
             Inst::Bin { op, s, lhs: Operand::Imm { bits: x }, rhs: Operand::Imm { bits: y }, .. } => {
                 // Leaf-local scratch registers, never live across a call.
                 constant(words, 16, x);
@@ -136,12 +158,15 @@ fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool
                     Cond::Ule => arm64_encode::Cond::Ls,
                     Cond::Eq => arm64_encode::Cond::Eq,
                     Cond::Ne => arm64_encode::Cond::Ne,
-                    _ => return None,
+                    Cond::Slt => arm64_encode::Cond::Lt,
+                    Cond::Sle => arm64_encode::Cond::Le,
+                    Cond::Sgt => arm64_encode::Cond::Gt,
+                    Cond::Sge => arm64_encode::Cond::Ge,
                 };
                 let right = match rhs {
                     Operand::Reg { reg } => home(reg, homes)?,
                     Operand::Imm { bits: 0 } => arm64_encode::ZR,
-                    _ => return None,
+                    Operand::Imm { bits } => { constant(words, 16, bits); 16 }
                 };
                 words.push(data::cmp_reg(size, home(a, homes)?, right));
                 words.push(data::cset(size, d, cc));
@@ -228,7 +253,7 @@ pub fn function(f: &mid::Func) -> Option<Vec<u32>> {
 }
 
 pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
-    if f.nblocks > 64 || f.ninsts > 4096 || f.area != 0 || f.nregs > 64 || f.params.len != 2
+    if f.nblocks > 64 || f.ninsts > 4096 || f.area != 0 || f.nregs > 64 || !matches!(f.params.len, 1 | 2)
         || !mid_func::shape::fits(f) {
         return None;
     }
@@ -236,7 +261,15 @@ pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
         if f.classes[i] != ids::Class::Int { return None; }
     }
     let p = f.params.first as usize;
-    let homes = arguments([f.results[p], f.results[p + 1]])?;
+    let homes = if f.params.len == 1 {
+        let id = f.results[p].id as usize;
+        if id >= 64 { return None; }
+        let mut one = [16u32; 64];
+        one[id] = 0;
+        one
+    } else {
+        arguments([f.results[p], f.results[p + 1]])?
+    };
     let mut reached = [false; 64];
     let mut words = Vec::new();
     if !walk(f, ids::ENTRY, &mut reached, &mut words, homes, folds, [0; 64], 0)? {
