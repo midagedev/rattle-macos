@@ -2341,6 +2341,8 @@ WorkResult image cpu work_pc fp s t w m =
     × ((i : ℕ) → i < 16 → out.ram (w + i) ≡ m (s + i))
     × (w + 16 ≤ fp - 48 →
         (load 8 out.ram (fp - 48) ≡ lo) × (load 8 out.ram (fp - 40) ≡ hi))
+    × (w + 16 ≤ fp - 80 → (load 8 out.ram (fp - 56) ≡ w)
+       × (load 8 out.ram (fp - 24) ≡ load 8 m (fp - 24)))
 
 pub continue_work : (image : Image) (cpu : CopyCPU) (job_pc task_pc work_pc s d t w : ℕ)
     (m : Bytes) (pair : JobTask image cpu job_pc task_pc s d t m) →
@@ -2381,4 +2383,136 @@ continue_work image cpu job_pc task_pc work_pc s d t w m pair valid dl tl apart 
      λ low.
         let entry = setup_steps image 9 pair.1 in
         (high_load 8 entry.ram result.0.ram t w 16 (fp - 48) result.4 low ∙ (rw state saved.0),
-         high_load 8 entry.ram result.0.ram t w 16 (fp - 40) result.4 omega ∙ (rw state saved.1)))
+         high_load 8 entry.ram result.0.ram t w 16 (fp - 40) result.4 omega ∙ (rw state saved.1)),
+     λ low.
+        let entry = setup_steps image 9 pair.1 in
+        (high_load 8 entry.ram result.0.ram t w 16 (fp - 56) result.4 omega ∙
+         (rw state (load_before 8 8 first (fp - 40) hi (fp - 56) omega ∙
+             load_before 8 8 ram (fp - 48) lo (fp - 56) omega ∙ slot (fp - 56) omega ∙ ws)),
+         high_load 8 entry.ram result.0.ram t w 16 (fp - 24) result.4 omega ∙
+         (rw state (load_after 8 8 first (fp - 40) hi (fp - 24) omega ∙
+             load_after 8 8 ram (fp - 48) lo (fp - 24) omega ∙ slot (fp - 24) omega))))
+
+-- Decode the two Task fields exactly in program order. The second load
+-- observes RAM after the first STUR, before the spill of the Job pointer.
+abbrev pub free_prefix : Bytes → ℕ → Bytes
+free_prefix m fp =
+    let root = load 8 m (fp - 8) in
+    let offset = load 8 m (load 8 m (root - 16) - 56) in
+    let p = (load 8 m (fp - 32) + offset) % (2 ^ 64) in
+    let first = store 8 m (fp - 72) (load 8 m (p + 0)) in
+    store 8 first (fp - 64) (load 8 first (p + 8))
+
+abbrev pub free_memory : Bytes → ℕ → Bytes
+free_memory m fp =
+    let values = free_prefix m fp in
+    store 8 values (fp - 96) (load 8 values (fp - 24))
+
+abbrev pub free_input : Image → CopyCPU → CopyCPU
+free_input image cpu = bl_step image (setup_steps image 14 cpu)
+
+abbrev pub AtFree : CopyCPU → CopyCPU → ℕ → ℕ → Type 0
+AtFree cpu call dest link =
+    let fp = cpu.x 29 in
+    let ram = free_memory cpu.ram fp in
+    (call.pc ≡ dest) × (call.x 30 ≡ link) × (call.x 29 ≡ fp)
+    × (call.ram ≡ ram) × (call.x 0 ≡ load 8 ram (fp - 96))
+    × (call.x 7 ≡ load 8 ram (load 8 ram (fp - 8) - 32))
+
+abbrev pub FreeReturns : CopyCPU → CopyCPU → ℕ → Type 0
+FreeReturns call post w =
+    let fp = call.x 29 in
+    (post.pc ≡ call.x 30) × (post.x 29 ≡ fp)
+    × (load 8 post.ram (fp - 56) ≡ load 8 call.ram (fp - 56))
+    × (load 8 post.ram (fp - 120) ≡ load 8 call.ram (fp - 120))
+    × (load 8 post.ram (fp - 40) ≡ load 8 call.ram (fp - 40))
+    × ((i : ℕ) → i < 16 → post.ram (w + i) ≡ call.ram (w + i))
+
+abbrev pub resumed_ram : Bytes → ℕ → Bytes
+resumed_ram ram fp = store 8 ram (fp - 104) (load 8 ram (fp - 40))
+
+pub free_frame : (m : Bytes) (fp s : ℕ) → 120 ≤ fp → s < 2 ^ 64 →
+    load 8 m (fp - 24) ≡ s →
+    let ram = free_memory m fp in
+    (load 8 ram (fp - 96) ≡ s)
+    × (load 8 ram (fp - 56) ≡ load 8 m (fp - 56))
+    × (load 8 ram (fp - 120) ≡ load 8 m (fp - 120))
+    × (load 8 ram (fp - 40) ≡ load 8 m (fp - 40))
+    × ((i : ℕ) → i < fp - 96 → ram i ≡ m i)
+free_frame m fp s valid fit source =
+    let offset = load 8 m (load 8 m (load 8 m (fp - 8) - 16) - 56) in
+    let p = (load 8 m (fp - 32) + offset) % (2 ^ 64) in
+    let x = load 8 m (p + 0) in
+    let first = store 8 m (fp - 72) x in
+    let y = load 8 first (p + 8) in
+    let values = free_prefix m fp in
+    let arg = load 8 values (fp - 24) in
+    let above : (a : ℕ) → fp - 56 ≤ a → load 8 values a ≡ load 8 m a =
+        λ a ok. load_after 8 8 first (fp - 64) y a omega ∙ load_after 8 8 m (fp - 72) x a omega in
+    let ptr : arg ≡ s = above (fp - 24) omega ∙ source in
+    (roundtrip 8 values (fp - 96) arg (omega (ptr, fit)) ∙ ptr,
+     load_after 8 8 values (fp - 96) arg (fp - 56) omega ∙ above (fp - 56) omega,
+     load_before 8 8 values (fp - 96) arg (fp - 120) omega ∙
+        load_before 8 8 first (fp - 64) y (fp - 120) omega ∙
+        load_before 8 8 m (fp - 72) x (fp - 120) omega,
+     load_after 8 8 values (fp - 96) arg (fp - 40) omega ∙ above (fp - 40) omega,
+     λ i low. before 8 values (fp - 96) arg i low ∙
+        before 8 first (fp - 64) y i omega ∙ before 8 m (fp - 72) x i omega)
+
+abbrev pub FinalResult : Image → CopyCPU → CopyCPU → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Type 0
+FinalResult image call post site fp s w dst target m =
+    let entry = setup_steps image 2 post in
+    (out : CopyCPU) × (call.pc ≡ target) × (call.x 0 ≡ s)
+    × (call.x 7 ≡ load 8 call.ram (load 8 call.ram (fp - 8) - 32))
+    × (post.pc ≡ call.x 30) × (load 8 entry.ram (fp - 104) ≡ load 8 m (s + 40))
+    × ObjectTrace image (setup_steps image 5 entry) out
+    × (out.pc ≡ site + 4) × (out.x 30 ≡ site + 4) × (out.x 29 ≡ fp)
+    × Moved entry.ram out.ram w dst 16
+    × ((i : ℕ) → i < 16 → out.ram (dst + i) ≡ m (s + i))
+
+pub free_argument : (cpu call : CopyCPU) (dest link fp s : ℕ) →
+    AtFree cpu call dest link → cpu.x 29 ≡ fp → 120 ≤ fp → s < 2 ^ 64 →
+    load 8 cpu.ram (fp - 24) ≡ s → call.x 0 ≡ s
+free_argument cpu call dest link fp s reached frame_ok valid fit ptr =
+    reached.4 ∙ (rw frame_ok (free_frame cpu.ram fp s valid fit ptr).0)
+
+pub finish_worker : (image : Image) (cpu post : CopyCPU)
+    (work_pc site target link fp s t w dst : ℕ) (m : Bytes)
+    (work : WorkResult image cpu work_pc fp s t w m) →
+    let call = free_input image work.0 in
+    let entry = setup_steps image 2 post in
+    120 ≤ fp → w + 16 ≤ fp - 120 → s < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
+    load 8 m (fp - 24) ≡ s → load 8 work.0.ram (fp - 120) ≡ dst →
+    AtFree work.0 call target link → FreeReturns call post w →
+    entry.x 29 ≡ fp → entry.ram ≡ resumed_ram post.ram fp →
+    (load 8 entry.ram (fp - 56) ≡ w → load 8 entry.ram (fp - 120) ≡ dst →
+         WorkerMove image entry 5 site w dst 16 entry.ram) →
+    FinalResult image call post site fp s w dst target m
+finish_worker image cpu post work_pc site target link fp s t w dst m work
+    valid low fit high ptr dest reached returns same resume invoke =
+    let call = free_input image work.0 in
+    let entry = setup_steps image 2 post in
+    let slots = work.11 omega in
+    let saved = free_frame work.0.ram fp s valid fit (slots.1 ∙ ptr) in
+    let frame_ok = reached.2 ∙ work.7 in
+    let ram : call.ram ≡ free_memory work.0.ram fp = rw (sym work.7) reached.3 in
+    let x0 = free_argument work.0 call target link fp s reached work.7 valid fit (slots.1 ∙ ptr) in
+    let x7 : call.x 7 ≡ load 8 call.ram (load 8 call.ram (fp - 8) - 32) =
+        rw (ram, sym work.7) reached.5 in
+    let post_w : load 8 post.ram (fp - 56) ≡ w =
+        (rw frame_ok at returns.2) ∙ (rw ram (saved.1 ∙ slots.0)) in
+    let post_dst : load 8 post.ram (fp - 120) ≡ dst =
+        (rw frame_ok at returns.3) ∙ (rw ram (saved.2 ∙ dest)) in
+    let hi = load 8 post.ram (fp - 40) in
+    let value : hi ≡ load 8 m (s + 40) =
+        (rw frame_ok at returns.4) ∙ (rw ram (saved.3 ∙ (work.10 omega).1)) in
+    let result = invoke
+        (rw resume (load_after 8 8 post.ram (fp - 104) hi (fp - 56) omega ∙ post_w))
+        (rw resume (load_before 8 8 post.ram (fp - 104) hi (fp - 120) omega ∙ post_dst)) in
+    let unchanged : (i : ℕ) → i < 16 → entry.ram (w + i) ≡ m (s + i) =
+        λ i h. rw resume (before 8 post.ram (fp - 104) hi (w + i) omega ∙
+            returns.5 i h ∙ (rw ram (saved.4 (w + i) omega ∙ work.9 i h))) in
+    (result.0, reached.0, x0, x7, returns.0,
+     rw resume (roundtrip 8 post.ram (fp - 104) hi (omega (value, high)) ∙ value),
+     result.1, result.2, result.3, result.5 ∙ same, result.4,
+     λ i h. result.4.0 i h ∙ unchanged i h)

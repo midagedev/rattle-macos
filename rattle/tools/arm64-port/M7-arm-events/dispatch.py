@@ -285,6 +285,12 @@ def dispatch(raw, start, thunk, body):
     _, transfer = body("std::thread::run.thunk", tail_pc - worker, 9, at=worker)
     for i, word in enumerate(transfer):
         calls = f"(setreg {calls} {tail_pc + 4*i} {word})"
+    free_pc = copy_sites[2][0] + 4
+    _, release = body("std::thread::run.thunk", free_pc - worker, 17, at=worker)
+    deallocator, = (a for label, sec, a in defined
+                    if label == "alloc::alloc::deallocate_one.thunk" and sec == 1)
+    for i, word in enumerate(release):
+        calls = f"(setreg {calls} {free_pc + 4*i} {word})"
     prefixes = (7, 9, 9, 5)
     for (pc, bl, successor), length in zip(copy_sites, prefixes):
         start = pc - length * 4
@@ -413,5 +419,54 @@ def dispatch(raw, start, thunk, body):
                 (rw (same, a) tsafe) (rw (same, b) wsafe)
                 (rw same info.0) (rw same info.1) in
             rw (sym (resume_worker entry {work_pc - 36} here), sym a, sym b, sym same) result""")
+    free_site, link_pc = free_pc + 56, free_pc + 60
+    final_pc = copy_sites[3][0]
+    emit("release_bl", f"Calls {free_site} (copy_image_words.read {free_site}) {deallocator}",
+         "(refl, omega, refl)")
+    emit("release_setup", f"""(cpu : CopyCPU) →
+        let start = advance_to cpu {free_pc} in
+        (setup_steps copy_image_words 14 start).pc ≡ {free_site}
+        × AtFree start (free_input copy_image_words start) {deallocator} {link_pc}""",
+         "λ cpu. (refl, (refl, refl, refl, refl, refl, refl))")
+    emit("release_pointer", f"""(cpu : CopyCPU) (fp s t w : ℕ) (m : Bytes)
+        (work : WorkResult copy_image_words cpu {work_pc} fp s t w m) →
+        let call = free_input copy_image_words work.0 in
+        120 ≤ fp → w + 16 ≤ fp - 80 → s < 2 ^ 64 → load 8 m (fp - 24) ≡ s →
+        (call.pc ≡ {deallocator}) × (call.x 30 ≡ {link_pc}) × (call.x 0 ≡ s)""",
+         f"""λ cpu fp s t w m work valid low fit ptr.
+        let call = free_input copy_image_words work.0 in
+        let reached : AtFree work.0 call {deallocator} {link_pc} =
+            rw (sym (resume_worker work.0 {free_pc} work.5)) (release_setup work.0).1 in
+        (reached.0, reached.1, free_argument work.0 call {deallocator} {link_pc}
+            fp s reached work.7 valid fit ((work.11 low).1 ∙ ptr))""")
+    emit("release_resume", f"""(cpu : CopyCPU) →
+        let entry = setup_steps copy_image_words 2 (advance_to cpu {link_pc}) in
+        (entry.pc ≡ {final_pc - 20}) × (entry.x 29 ≡ cpu.x 29)
+        × (entry.ram ≡ resumed_ram cpu.ram (cpu.x 29))""", "λ cpu. (refl, refl, refl)")
+    emit("work_to_final", f"""(cpu post : CopyCPU) (fp s t w dst : ℕ) (m : Bytes)
+        (work : WorkResult copy_image_words cpu {work_pc} fp s t w m) →
+        let call = free_input copy_image_words work.0 in
+        let ram = resumed_ram post.ram fp in
+        120 ≤ fp → w + 16 ≤ fp - 120 → s < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
+        load 8 m (fp - 24) ≡ s → load 8 work.0.ram (fp - 120) ≡ dst →
+        FreeReturns call post w → w + 16 < 2 ^ 64 → dst + 16 < 2 ^ 64 →
+        load 8 ram (load 8 ram (load 8 ram (fp - 8) + 32) - 8) ≡ 16 →
+        FinalResult copy_image_words call post {final_pc} fp s w dst {deallocator} m""",
+         f"""λ cpu post fp s t w dst m work valid low fit high ptr dest returns ws ds size.
+        let call = free_input copy_image_words work.0 in
+        let reached : AtFree work.0 call {deallocator} {link_pc} =
+            rw (sym (resume_worker work.0 {free_pc} work.5)) (release_setup work.0).1 in
+        let edge = resume_worker post {link_pc} (returns.0 ∙ reached.1) in
+        let post_fp = returns.1 ∙ reached.2 ∙ work.7 in
+        let entry = setup_steps copy_image_words 2 post in
+        let step = release_resume post in
+        let here : entry.pc ≡ {final_pc - 20} = rw (sym edge) step.0 in
+        let same : entry.x 29 ≡ fp = rw (sym edge) (step.1 ∙ post_fp) in
+        let bytes : entry.ram ≡ resumed_ram post.ram fp = rw (sym edge, sym post_fp) step.2 in
+        finish_worker copy_image_words cpu post {work_pc} {final_pc} {deallocator} {link_pc}
+            fp s t w dst m work valid low fit high ptr dest reached returns same bytes λ a b.
+            let result = invoke_final entry (rw same valid) (rw (same, a) ws)
+                (rw (same, b) ds) (rw (same, bytes) size) in
+            rw (sym (resume_worker entry {final_pc - 20} here), sym a, sym b, sym same) result""")
     check_copy(words)
     return "".join(output)

@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 54
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 57
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 47
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 51
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -298,9 +298,34 @@ The theorem assumes separate Job and Task buffers ending at or below
 FP−80, valid pointers in the initial slots, and 64-bit values for both
 saved words. It assumes the Job tail offset is 32 in the Task return
 state and the Work size and field offset are 16 and 0 after the stores.
-Linking those descriptor values to table construction, following the
-deallocator on the path to Final and relocation to process addresses
-remain open.
+Linking those descriptor values to table construction remains open.
+
+### From Work through deallocation to Final
+
+`release_setup` starts at the Work return (0xb1b0), fetches 14 worker
+instructions and executes the BL at 0xb1e8. It tracks the Task field
+loads, the two stores to FP−72 and FP−64, the Job pointer spill to
+FP−96, and the descriptor loaded into X7. The symbol lookup identifies
+`alloc::alloc::deallocate_one.thunk` at 0xbe90. `release_pointer` proves
+the branch target, X30 = 0xb1ec and X0 = the original Job address before
+assuming anything about return. It requires a valid Job pointer at FP−24
+in the initial snapshot and the Work buffer ending at or below FP−80.
+
+`FreeReturns` is the external contract. The deallocator must return to
+the incoming X30, restore X29, preserve the words at FP−56, FP−120 and
+FP−40, and preserve the 16 private Work bytes. It may change all other
+modeled memory, including the entire heap Job. Correct deallocation,
+ownership, descriptor validity and the deallocator body remain trusted.
+
+Under that contract `work_to_final` executes the two instructions at
+0xb1ec and 0xb1f0, the five Final argument instructions, and the copy
+through RET to 0xb20c. It proves the FP−104 spill matches the original
+Job word at offset 40 before copying. All 16 Final bytes match the
+original Job snapshot, and X29 survives. Work must end at or below
+FP−120, the Final pointer must be valid in FP−120 at the Work return,
+and the final size descriptor must read 16 after resumption. The
+remaining indirect callback path and relocation to process addresses
+are outside this joined trace.
 
 ## Remaining assumptions
 

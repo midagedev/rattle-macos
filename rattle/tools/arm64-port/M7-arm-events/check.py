@@ -217,6 +217,10 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("ram (fp - 96) ≡ s", "ram (fp - 88) ≡ s", "free_frame"),
+            ("post.ram (w + i) ≡ call.ram (w + i)", "post.ram (w + i) ≡ call.ram (w + i + 1)",
+             "finish_worker"),
+            ("post.pc ≡ call.x 30", "post.pc ≡ call.x 29", "finish_worker"),
             ("load 8 out (fp - 48) ≡ lo", "load 8 out (fp - 48) ≡ hi", "tail_saved"),
             ("tail_offset out fp ≡ 32", "tail_offset out fp ≡ 24", "recover_tail"),
             ("out.ram (w + i) ≡ m (s + i)", "out.ram (w + i) ≡ m (s + i + 1)", "continue_work"),
@@ -338,6 +342,15 @@ def main():
                 address = site - distance * 4
                 mutations.append((f"{address} {word})", f"{address} {replacement})",
                                   "arguments_" + role))
+            free = int(re.search(r"let start = advance_to cpu (\d+)", source).group(1))
+            for index, word, replacement, theorem in (
+                    (8, 0xF81C03A6, 0xF81B83A6, "release_setup"),
+                    (13, 0xF85A03A0, 0xF85A03A1, "release_setup"),
+                    (16, 0xF81983A6, 0xF81903A6, "release_resume")):
+                address = free + index * 4
+                mutations.append((f"{address} {word})", f"{address} {replacement})", theorem))
+            branch = int(re.search(rf" {free + 56} (\d+)\)", source).group(1))
+            mutations.append((f"{free + 56} {branch})", f"{free + 56} {branch ^ 1})", "release_bl"))
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
@@ -345,6 +358,10 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "finish_worker": ["FreeReturns"],
+            "release_bl": ["copy_image_words"],
+            "release_setup": ["copy_image_words"],
+            "release_resume": ["copy_image_words"],
             "actual_tail": ["copy_image_words"],
             "continue_work": ["WorkResult"],
             "step_fp": ["safe_dest", "keeps_lr"],
