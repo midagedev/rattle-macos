@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 57
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 61
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 51
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 57
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -295,7 +295,7 @@ index. When that destination ends at or below FP−48, both saved words
 also survive the Work copy.
 
 The theorem assumes separate Job and Task buffers ending at or below
-FP−80, valid pointers in the initial slots, and 64-bit values for both
+FP−120, valid pointers in the initial slots, and 64-bit values for both
 saved words. It assumes the Job tail offset is 32 in the Task return
 state and the Work size and field offset are 16 and 0 after the stores.
 Linking those descriptor values to table construction remains open.
@@ -326,6 +326,41 @@ FP−120, the Final pointer must be valid in FP−120 at the Work return,
 and the final size descriptor must read 16 after resumption. The
 remaining indirect callback path and relocation to process addresses
 are outside this joined trace.
+
+### Concrete worker stack
+
+The success path at 0xafe0 sets X29 after saving X29 and X30 and
+reserves 272 fixed bytes. Five 12-instruction blocks at 0xb02c–0xb118
+allocate the variable buffers. Each checks the descriptor selection,
+subtracts one byte and the size, rounds down to a 16-byte boundary,
+checks the limit and saves the new SP at a fixed offset. The checker
+validates the instruction templates, leaving the skipped overflow
+targets unconstrained. `project_frame` evaluates the SP and RAM effects
+using the extracted SUB immediates and decoded STUR addresses.
+
+| Buffer | Size | Address | Pointer slot |
+| --- | ---: | ---: | ---: |
+| Task | 32 | FP−320 | FP−32 |
+| Work | 16 | FP−352 | FP−56 |
+| Job | 48 | FP−416 | FP−80 |
+| Temporary | k | U = roundDown16(FP−417−k) | FP−112 |
+| Final | 16 | U−32 | FP−120 |
+
+`frame_spacing` and `frame_slots` cover every 16-byte aligned FP below
+2⁶⁴ with k + 464 ≤ FP. This numerical bound prevents underflow. It does
+not guarantee mapped storage. For nonnegative signed addresses,
+`worker_limits` shows that FP below 2⁶³ and X27 at or below Final suffice
+for every successful stack comparison. All five pointer stores round
+trip, and the root and heap Job pointer slots remain intact.
+
+`framed_job`, `framed_work` and `framed_final` feed these addresses into
+the connected copy proofs. They derive buffer disjointness, range bounds
+and the pointer at FP−120 after the Work return. The caller supplies a
+valid heap Job and private stack, a table root and relevant Job and Task
+descriptor pointers at or below Final, the selected sizes and field
+offsets, and the deallocation contract above. The projection starts from
+the RAM after table initialization. It does not execute initialization,
+prove the descriptor contents, or follow the overflow paths.
 
 ## Remaining assumptions
 

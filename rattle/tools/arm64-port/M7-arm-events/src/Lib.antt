@@ -2343,6 +2343,7 @@ WorkResult image cpu work_pc fp s t w m =
         (load 8 out.ram (fp - 48) ≡ lo) × (load 8 out.ram (fp - 40) ≡ hi))
     × (w + 16 ≤ fp - 80 → (load 8 out.ram (fp - 56) ≡ w)
        × (load 8 out.ram (fp - 24) ≡ load 8 m (fp - 24)))
+    × (w + 16 ≤ fp - 120 → load 8 out.ram (fp - 120) ≡ load 8 m (fp - 120))
 
 pub continue_work : (image : Image) (cpu : CopyCPU) (job_pc task_pc work_pc s d t w : ℕ)
     (m : Bytes) (pair : JobTask image cpu job_pc task_pc s d t m) →
@@ -2351,7 +2352,7 @@ pub continue_work : (image : Image) (cpu : CopyCPU) (job_pc task_pc work_pc s d 
     let lo = load 8 m (s + 32) in
     let hi = load 8 m (s + 40) in
     let saved = tail_store pair.1.ram fp lo hi in
-    120 ≤ fp → d + 48 ≤ fp - 80 → t + 32 ≤ fp - 80 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) →
+    120 ≤ fp → d + 48 ≤ fp - 120 → t + 32 ≤ fp - 120 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) →
     d + 48 < 2 ^ 64 → lo < 2 ^ 64 → hi < 2 ^ 64 →
     load 8 m (fp - 80) ≡ d → load 8 m (fp - 32) ≡ t → load 8 m (fp - 56) ≡ w →
     tail_offset pair.1.ram fp ≡ 32 → WorkLayout saved fp →
@@ -2366,7 +2367,7 @@ continue_work image cpu job_pc task_pc work_pc s d t w m pair valid dl tl apart 
     let hi = load 8 m (s + 40) in
     let ram = pair.1.ram in
     let saved = tail_saved ram fp lo hi valid l h in
-    let state = bytes ∙ recover_tail m pair.0.ram ram fp s d t valid dl tl apart fits ds offset pair.5 pair.10 in
+    let state = bytes ∙ recover_tail m pair.0.ram ram fp s d t valid omega omega apart fits ds offset pair.5 pair.10 in
     let slot : (a : ℕ) → fp - 80 ≤ a → load 8 ram a ≡ load 8 m a = λ a ok.
         high_load 8 pair.0.ram ram d t 32 a pair.10 omega ∙
         high_load 8 m pair.0.ram s d 48 a pair.5 omega in
@@ -2391,7 +2392,14 @@ continue_work image cpu job_pc task_pc work_pc s d t w m pair valid dl tl apart 
              load_before 8 8 ram (fp - 48) lo (fp - 56) omega ∙ slot (fp - 56) omega ∙ ws)),
          high_load 8 entry.ram result.0.ram t w 16 (fp - 24) result.4 omega ∙
          (rw state (load_after 8 8 first (fp - 40) hi (fp - 24) omega ∙
-             load_after 8 8 ram (fp - 48) lo (fp - 24) omega ∙ slot (fp - 24) omega))))
+             load_after 8 8 ram (fp - 48) lo (fp - 24) omega ∙ slot (fp - 24) omega))),
+     λ low.
+        let entry = setup_steps image 9 pair.1 in
+        high_load 8 entry.ram result.0.ram t w 16 (fp - 120) result.4 low ∙
+        (rw state (load_before 8 8 first (fp - 40) hi (fp - 120) omega ∙
+            load_before 8 8 ram (fp - 48) lo (fp - 120) omega ∙
+            high_load 8 pair.0.ram ram d t 32 (fp - 120) pair.10 tl ∙
+            high_load 8 m pair.0.ram s d 48 (fp - 120) pair.5 dl)))
 
 -- Decode the two Task fields exactly in program order. The second load
 -- observes RAM after the first STUR, before the spill of the Job pointer.
@@ -2516,3 +2524,160 @@ finish_worker image cpu post work_pc site target link fp s t w dst m work
      rw resume (roundtrip 8 post.ram (fp - 104) hi (omega (value, high)) ∙ value),
      result.1, result.2, result.3, result.5 ∙ same, result.4,
      λ i h. result.4.0 i h ∙ unchanged i h)
+
+-- The success path of the worker reserves a fixed frame then five
+-- variable-size buffers. ANDS #...fff0 rounds the new SP down.
+abbrev pub reserve : ℕ → ℕ → ℕ
+reserve sp size = ((sp - 1 - size) / 16) * 16
+
+abbrev pub task_sp : ℕ → ℕ
+task_sp fp = reserve (fp - 272) 32
+
+abbrev pub work_sp : ℕ → ℕ
+work_sp fp = reserve (task_sp fp) 16
+
+abbrev pub job_sp : ℕ → ℕ
+job_sp fp = reserve (work_sp fp) 48
+
+abbrev pub temp_sp : ℕ → ℕ → ℕ
+temp_sp fp size = reserve (job_sp fp) size
+
+abbrev pub final_sp : ℕ → ℕ → ℕ
+final_sp fp size = reserve (temp_sp fp size) 16
+
+abbrev pub FrameInput : ℕ → ℕ → Type 0
+FrameInput fp size = (fp % 16 ≡ 0) × (fp < 2 ^ 64) × (size + 464 ≤ fp)
+
+abbrev pub Spacing : ℕ → ℕ → Type 0
+Spacing fp size =
+    let t = task_sp fp in
+    let w = work_sp fp in
+    let d = job_sp fp in
+    let u = temp_sp fp size in
+    let f = final_sp fp size in
+    (120 ≤ fp) × (t + 32 ≤ fp - 272) × (w + 16 ≤ t) × (d + 48 ≤ w)
+    × (u + size ≤ d) × (f + 16 ≤ u)
+    × (t ≡ fp - 320) × (w ≡ fp - 352) × (d ≡ fp - 416)
+    × (f % 16 ≡ 0) × (u % 16 ≡ 0) × (f + 16 < 2 ^ 64)
+
+pub frame_spacing : (fp size : ℕ) → FrameInput fp size → Spacing fp size
+frame_spacing fp size (aligned, fits, enough) =
+    (omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+abbrev pub frame_writes : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes
+frame_writes m fp t w d u f =
+    let a = store 8 m (fp - 32) t in
+    let b = store 8 a (fp - 56) w in
+    let c = store 8 b (fp - 80) d in
+    let e = store 8 c (fp - 112) u in
+    store 8 e (fp - 120) f
+
+abbrev pub prepared : Bytes → ℕ → ℕ → Bytes
+prepared m fp size =
+    frame_writes m fp (task_sp fp) (work_sp fp) (job_sp fp) (temp_sp fp size) (final_sp fp size)
+
+abbrev pub FrameSlots : Bytes → ℕ → ℕ → Type 0
+FrameSlots m fp size =
+    let ram = prepared m fp size in
+    (load 8 ram (fp - 32) ≡ task_sp fp)
+    × (load 8 ram (fp - 56) ≡ work_sp fp)
+    × (load 8 ram (fp - 80) ≡ job_sp fp)
+    × (load 8 ram (fp - 112) ≡ temp_sp fp size)
+    × (load 8 ram (fp - 120) ≡ final_sp fp size)
+    × (load 8 ram (fp - 24) ≡ load 8 m (fp - 24))
+    × (load 8 ram (fp - 8) ≡ load 8 m (fp - 8))
+
+pub frame_slots : (m : Bytes) (fp size : ℕ) → FrameInput fp size → FrameSlots m fp size
+frame_slots m fp size (aligned, fits, enough) =
+    let t = task_sp fp in
+    let w = work_sp fp in
+    let d = job_sp fp in
+    let u = temp_sp fp size in
+    let f = final_sp fp size in
+    let a = store 8 m (fp - 32) t in
+    let b = store 8 a (fp - 56) w in
+    let c = store 8 b (fp - 80) d in
+    let e = store 8 c (fp - 112) u in
+    let keep : (x : ℕ) → fp - 32 ≤ x → load 8 (prepared m fp size) x ≡ load 8 a x =
+        λ x safe. load_after 8 8 e (fp - 120) f x omega ∙ load_after 8 8 c (fp - 112) u x omega ∙
+            load_after 8 8 b (fp - 80) d x omega ∙ load_after 8 8 a (fp - 56) w x omega in
+    (keep (fp - 32) omega ∙ roundtrip 8 m (fp - 32) t omega,
+     load_after 8 8 e (fp - 120) f (fp - 56) omega ∙ load_after 8 8 c (fp - 112) u (fp - 56) omega ∙
+        load_after 8 8 b (fp - 80) d (fp - 56) omega ∙ roundtrip 8 a (fp - 56) w omega,
+     load_after 8 8 e (fp - 120) f (fp - 80) omega ∙ load_after 8 8 c (fp - 112) u (fp - 80) omega ∙
+        roundtrip 8 b (fp - 80) d omega,
+     load_after 8 8 e (fp - 120) f (fp - 112) omega ∙ roundtrip 8 c (fp - 112) u omega,
+     roundtrip 8 e (fp - 120) f omega,
+     keep (fp - 24) omega ∙ load_after 8 8 m (fp - 32) t (fp - 24) omega,
+     keep (fp - 8) omega ∙ load_after 8 8 m (fp - 32) t (fp - 8) omega)
+
+abbrev pub framed_cpu : CopyCPU → ℕ → CopyCPU
+framed_cpu cpu size = record cpu { ram = prepared cpu.ram (cpu.x 29) size }
+
+abbrev pub spilled : Bytes → ℕ → Bytes
+spilled m fp = store 8 m (fp - 88) (load 8 m (fp - 24))
+
+abbrev pub ExternalTables : Bytes → ℕ → ℕ → Type 0
+ExternalTables ram fp size =
+    let root = load 8 ram (fp - 8) in
+    let task = load 8 ram (root - 16) in
+    let parent = load 8 ram (root - 24) in
+    (root ≤ final_sp fp size) × (task ≤ final_sp fp size) × (parent ≤ final_sp fp size)
+
+pub table_safety : (m : Bytes) (fp size : ℕ) → FrameInput fp size →
+    ExternalTables m fp size → TaskSafe m fp (job_sp fp)
+table_safety m fp size (aligned, fits, enough) (root, task, parent) =
+    (inr omega, inr omega, inr omega, inl omega, inl omega, inl omega, inl omega)
+
+pub live_slots : (m : Bytes) (fp size : ℕ) → FrameInput fp size →
+    let ram = spilled (prepared m fp size) fp in
+    (load 8 ram (fp - 80) ≡ job_sp fp) × (load 8 ram (fp - 32) ≡ task_sp fp)
+    × (load 8 ram (fp - 56) ≡ work_sp fp) × (load 8 ram (fp - 120) ≡ final_sp fp size)
+    × (load 8 ram (fp - 24) ≡ load 8 m (fp - 24))
+live_slots m fp size input =
+    let slots = frame_slots m fp size input in
+    let valid = (frame_spacing fp size input).0 in
+    let a = prepared m fp size in
+    let s = load 8 a (fp - 24) in
+    (load_after 8 8 a (fp - 88) s (fp - 80) omega ∙ slots.2,
+     load_after 8 8 a (fp - 88) s (fp - 32) omega ∙ slots.0,
+     load_after 8 8 a (fp - 88) s (fp - 56) omega ∙ slots.1,
+     load_before 8 8 a (fp - 88) s (fp - 120) omega ∙ slots.4,
+     load_after 8 8 a (fp - 88) s (fp - 24) omega ∙ slots.5)
+
+-- Project only successful allocation instructions. The skipped overflow
+-- branch is left unconstrained. Size loads are checked against the selected
+-- descriptor, with the values supplied by the layout contract.
+abbrev pub ReserveShape : List ℕ → ℕ → ℕ → Type 0
+ReserveShape words desc slot =
+    (words ≡ [ 0xF85F83A3, word_at words 1, 0xD10007E6, 0xF85F8071, 0xEB1100C6,
+        0xF27CECC6, 0xEB1B00DF, 0x5400004A, word_at words 8, 0x910000DF, 0x910003F0,
+        word_at words 11 ])
+    × (memory_op (word_at words 1) ≡ scalar_op true 8 3 3 desc)
+    × (memory_op (word_at words 11) ≡ scalar_op false 8 29 16 (1024 - slot))
+
+abbrev pub reserve_block : List ℕ → ℕ → ℕ → (ℕ × Bytes) → (ℕ × Bytes)
+reserve_block words fp size state =
+    let pad = offset (word_at words 2) in
+    let next = ((state.0 - pad - size) / 16) * 16 in
+    let op = memory_op (word_at words 11) in
+    let target : ℕ = elim op [ scalar_op false _ _ _ disp ↦ worker_addr fp disp | _ ↦ 0 ] in
+    (next, store 8 state.1 target next)
+
+-- Under the positive signed-address convention, every CMP/B.GE uses
+-- the same X27 stack limit. Establish all six comparisons at once.
+pub worker_limits : (fp size limit : ℕ) → FrameInput fp size →
+    fp < 2 ^ 63 → limit ≤ final_sp fp size →
+    let t = task_sp fp in
+    let w = work_sp fp in
+    let d = job_sp fp in
+    let u = temp_sp fp size in
+    let f = final_sp fp size in
+    (272 ≤ fp) × (33 ≤ fp - 272) × (17 ≤ t) × (49 ≤ w)
+    × (1 + size ≤ d) × (17 ≤ u)
+    × (limit ≤ fp - 272) × (limit ≤ t) × (limit ≤ w) × (limit ≤ d) × (limit ≤ u)
+    × (fp - 272 < 2 ^ 63) × (t < 2 ^ 63) × (w < 2 ^ 63)
+    × (d < 2 ^ 63) × (u < 2 ^ 63) × (f < 2 ^ 63) × (limit < 2 ^ 63)
+worker_limits fp size limit (aligned, fits, enough) signed low =
+    (omega, omega, omega, omega, omega, omega,
+     omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)

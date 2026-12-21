@@ -399,7 +399,7 @@ def dispatch(raw, start, thunk, body):
         let saved = tail_store pair.1.ram fp (load 8 m (s + 32)) (load 8 m (s + 40)) in"""
     emit("task_to_work", f"""(cpu : CopyCPU) (s d t w : ℕ) (m : Bytes)
         (pair : JobTask copy_image_words cpu {job_pc} {task_pc} s d t m) → {after}
-        120 ≤ fp → d + 48 ≤ fp - 80 → t + 32 ≤ fp - 80 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) →
+        120 ≤ fp → d + 48 ≤ fp - 120 → t + 32 ≤ fp - 120 → (t + 32 ≤ d) ⊎ (d + 48 ≤ t) →
         d + 48 < 2 ^ 64 → t + 16 < 2 ^ 64 → w + 16 < 2 ^ 64 →
         load 8 m (s + 32) < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
         load 8 m (fp - 80) ≡ d → load 8 m (fp - 32) ≡ t → load 8 m (fp - 56) ≡ w →
@@ -468,5 +468,79 @@ def dispatch(raw, start, thunk, body):
             let result = invoke_final entry (rw same valid) (rw (same, a) ws)
                 (rw (same, b) ds) (rw (same, bytes) size) in
             rw (sym (resume_worker entry {final_pc - 20} here), sym a, sym b, sym same) result""")
+    # Exact allocation projections on the successful path. _overflow and
+    # generic table setup are separate paths outside this model.
+    _, fixed = body("std::thread::run.thunk", 0, 7, at=worker)
+    emit("fixed_worker_frame",
+         f"""let actual : List ℕ = [ {", ".join(map(str, fixed))} ] in
+        actual ≡ [ 0xA9BF7BFD, 0x910003FD, 0xD10443A6, 0xEB1B00DF,
+            0x5400004A, word_at actual 5, 0x910000DF ]""")
+    projection = f"let start : ℕ × Bytes = (fp - offset {fixed[2]}, ram) in"
+    prev = "start"
+    for index, (name, desc, slot, length) in enumerate((
+            ("task", -16, 32, 32), ("work", 32, 56, 16), ("job", -24, 80, 48),
+            ("temp", 24, 112, "size"), ("final", 32, 120, 16))):
+        pc, block = body("std::thread::run.thunk", 0x4c + index * 48, 12, at=worker)
+        output.append(f"\nabbrev pub alloc_{name} : List ℕ\nalloc_{name} = [ {', '.join(map(str, block))} ]\n")
+        emit("shape_" + name, f"ReserveShape alloc_{name} {1024 + desc} {slot}",
+             "(refl, refl, refl)")
+        projection += f"\n        let {name}_buf = reserve_block alloc_{name} fp {length} {prev} in"
+        prev = name + "_buf"
+    if pc + 48 != job_pc - 28:
+        raise ValueError("allocation does not fall through to Job")
+    output.append(f"\nabbrev pub actual_frame : Bytes → ℕ → ℕ → (ℕ × Bytes)\n"
+                  f"actual_frame ram fp size = {projection}\n        final_buf\n")
+    emit("project_frame", """(ram : Bytes) (fp size : ℕ) →
+        actual_frame ram fp size ≡ (final_sp fp size, prepared ram fp size)""",
+         "λ ram fp size. refl")
+    init = f"""let fp = cpu.x 29 in
+        let ram = (actual_frame cpu.ram fp size).1 in
+        let start = advance_to (record cpu {{ ram = ram }}) {job_pc - 28} in
+        let s = load 8 ram (fp - 24) in
+        let m = spilled ram fp in"""
+    pair = f"JobTask copy_image_words start {job_pc} {task_pc} s (job_sp fp) (task_sp fp) m"
+    emit("framed_job", f"""(cpu : CopyCPU) (size : ℕ) → {init}
+        let root = load 8 m (fp - 8) in
+        FrameInput fp size → ExternalTables m fp size → s + 48 < 2 ^ 64 →
+        load 8 m (load 8 m (root - 24) - 8) ≡ 48 →
+        load 8 m (load 8 m (root - 16) - 8) ≡ 32 →
+        load 8 m (load 8 m (root - 24) - 48) ≡ 0 → {pair}""",
+         f"""λ cpu size input tables src jsize tsize off. {init}
+        let slots = frame_slots cpu.ram fp size input in
+        let fits = input.1 in
+        let enough = input.2 in
+        let safe = table_safety m fp size input tables in
+        let joined = job_then_task (framed_cpu cpu size) omega src (rw slots.2 omega)
+            (rw slots.0 omega) jsize tsize off (rw slots.2 safe) in
+        rw (slots.2, slots.0) at joined""")
+    work_result = f"WorkResult copy_image_words pair.1 {work_pc} fp s (task_sp fp) (work_sp fp) m"
+    emit("framed_work", f"""(cpu : CopyCPU) (size : ℕ) → {init}
+        (pair : {pair}) → FrameInput fp size →
+        load 8 m (s + 32) < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
+        tail_offset pair.1.ram fp ≡ 32 →
+        WorkLayout (tail_store pair.1.ram fp (load 8 m (s + 32)) (load 8 m (s + 40))) fp →
+        {work_result}""",
+         f"""λ cpu size. {init} λ pair input l h off layout.
+        let slots = live_slots cpu.ram fp size input in
+        let fits = input.1 in
+        let enough = input.2 in
+        task_to_work start s (job_sp fp) (task_sp fp) (work_sp fp) m pair
+            omega omega omega (inr omega) omega omega omega l h
+            slots.0 slots.1 slots.2 off layout""")
+    emit("framed_final", f"""(cpu post : CopyCPU) (size : ℕ) → {init}
+        (pair : {pair}) (work : {work_result}) →
+        let call = free_input copy_image_words work.0 in
+        let saved = resumed_ram post.ram fp in
+        FrameInput fp size → s < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
+        FreeReturns call post (work_sp fp) →
+        load 8 saved (load 8 saved (load 8 saved (fp - 8) + 32) - 8) ≡ 16 →
+        FinalResult copy_image_words call post {final_pc} fp s (work_sp fp) (final_sp fp size) {deallocator} m""",
+         f"""λ cpu post size. {init} λ pair work input fit high returns desc.
+        let fits = input.1 in
+        let enough = input.2 in
+        let slots = live_slots cpu.ram fp size input in
+        let ptr = slots.4 ∙ sym (frame_slots cpu.ram fp size input).5 in
+        work_to_final pair.1 post fp s (task_sp fp) (work_sp fp) (final_sp fp size) m work
+            omega omega fit high ptr (work.12 omega ∙ slots.3) returns omega omega desc""")
     check_copy(words)
     return "".join(output)

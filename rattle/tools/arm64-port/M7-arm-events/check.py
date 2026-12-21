@@ -217,6 +217,10 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("t ≡ fp - 320", "t ≡ fp - 304", "frame_spacing"),
+            ("size + 464 ≤ fp", "size + 448 ≤ fp", "worker_limits"),
+            ("load 8 ram (fp - 120) ≡ final_sp", "load 8 ram (fp - 112) ≡ final_sp", "frame_slots"),
+            ("load 8 ram (fp - 56) ≡ work_sp", "load 8 ram (fp - 80) ≡ work_sp", "live_slots"),
             ("ram (fp - 96) ≡ s", "ram (fp - 88) ≡ s", "free_frame"),
             ("post.ram (w + i) ≡ call.ram (w + i)", "post.ram (w + i) ≡ call.ram (w + i + 1)",
              "finish_worker"),
@@ -351,6 +355,15 @@ def main():
                 mutations.append((f"{address} {word})", f"{address} {replacement})", theorem))
             branch = int(re.search(rf" {free + 56} (\d+)\)", source).group(1))
             mutations.append((f"{free + 56} {branch})", f"{free + 56} {branch ^ 1})", "release_bl"))
+            for name, old, new in (
+                    ("shape_task", 0xD10007E6, 0xD1000BE6),  # SUB SP,#2
+                    ("shape_work", 0xF27CECC6, 0xF27BE8C6),  # changed ANDS mask
+                    ("shape_job", 0x5400004A, 0x5400006A),  # bypass SP update
+                    ("shape_temp", 0xF9400C63, 0xF9401063),  # wrong descriptor
+                    ("shape_final", 0xF81883B0, 0xF81903B0)):  # aliased spill
+                mutations.append((str(old), str(new), name))
+            mutations.append(("reserve_block alloc_job fp 48", "reserve_block alloc_job fp 32",
+                              "project_frame"))
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
@@ -358,6 +371,11 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "frame_spacing": ["Spacing"],
+            "worker_limits": ["FrameInput"],
+            "frame_slots": ["FrameSlots"],
+            "project_frame": ["actual_frame"],
+            **{"shape_" + r: ["alloc_" + r] for r in ("task", "work", "job", "temp", "final")},
             "finish_worker": ["FreeReturns"],
             "release_bl": ["copy_image_words"],
             "release_setup": ["copy_image_words"],
