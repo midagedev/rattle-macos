@@ -2,7 +2,7 @@
 from ArmOB use Graph, External, Payload, Rf, stlr_ldar, visible, A, L, Pair, W
 from A64Atomic use publish, observe, bits
 from FetchAdd use atomic
-from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌<◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use eqb, leb
 from std.Bool use Bool, true, false, cond
 from std.Path use ◌≡◌, refl
@@ -181,3 +181,164 @@ Prelude add attempt =
     (add ≡ [ 0xD2800026, atomic, 0x2A1003E6 ])
     × (attempt ≡ [ 0xAA0103E1, 0xD3401C21, 0xAA0103E6, 0x9E670077,
                    0xD2800223, 0xAA0603F0, bits ])
+
+-- Successful frame setup, with the untaken overflow and OOM paths
+-- parameterized. The BL to try_start is checked against its symbol.
+abbrev pub Entry : ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → Type 0
+Entry wo ro start oom writer reader =
+    (writer ≡ [ 0xD10043E6, 0xEB1B00DF, 0x5400004A, wo, 0xA9BF7BFD, 0x910003FD ])
+    × (reader ≡ [ 0xD10143E6, 0xEB1B00DF, 0x5400004A, ro, 0xA9BF7BFD,
+                  0x910003FD, 0xD10103FF, 0xF9001FF3, 0xF9001BF4,
+                  0xF90003E3, 0xAA0203F4, 0xF9400023, 0xF9400422, 0xF9400824,
+                  0xF9400C21, 0xF9000BE3, 0xF9000FE2, 0xF90013E4, 0xF90017E1,
+                  0x910043E1, start, 0xF90007E2, 0xAA0603F3, 0xD2800050,
+                  0x53081C31, 0x6B10623F, 0x54000080, 0xD503201F, oom, 0x14000001 ])
+
+abbrev pub Regs : Type 0
+Regs = ℕ → ℕ
+
+abbrev pub setreg : Regs → ℕ → ℕ → Regs
+setreg regs index v = λ i. cond (eqb i index) v (regs i)
+
+abbrev pub mov : Regs → ℕ → Regs
+mov regs word = setreg regs (word % 32) (regs (word / 65536 % 32))
+
+-- Byte offsets in a private, aligned frame of 64-bit slots.
+abbrev pub off : ℕ → ℕ
+off word = 8 * (word / 1024 % 4096)
+
+abbrev pub save : Regs → Regs → ℕ → Regs
+save mem regs word = setreg mem (off word) (regs (word % 32))
+
+abbrev pub restore : Regs → Regs → ℕ → Regs
+restore mem regs word = setreg regs (word % 32) (mem (off word))
+
+pub frame_fields :
+    (base 0xF90003E3 ≡ 31) × (base 0xF94003E8 ≡ 31)
+    × (off 0xF90003E3 ≡ 0) × (off 0xF94003E8 ≡ 0)
+    × (off 0xF90007E2 ≡ 8) × (off 0xF9000BE3 ≡ 16)
+    × (off 0xF9000FE2 ≡ 24) × (off 0xF90013E4 ≡ 32)
+    × (off 0xF90017E1 ≡ 40) × (104 + 4 * (0x54000080 / 32 % 524288) ≡ 120)
+frame_fields = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Volatile registers and unrelated slots may change across try_start.
+-- Its contract preserves X20 and the caller's private slot at offset 0.
+abbrev pub ready : Regs → Regs → Regs
+ready entry after =
+    let before = mov entry 0xAA0203F4 in
+    mov (setreg after 20 (before 20)) 0xAA0603F3
+
+abbrev pub frame : Regs → Regs → Regs → Regs
+frame entry after other =
+    let before = save other entry 0xF90003E3 in
+    save (setreg other 0 (before 0)) after 0xF90007E2
+
+-- BL sets X30, observe writes X6 and returns it through X0 and X6.
+abbrev pub sample : Regs → ℕ → ℕ → Regs
+sample regs link seen =
+    let call = setreg (mov regs 0xAA1403E0) 30 link in
+    let loaded = setreg call (quick.get_flag % 32) seen in
+    mov (mov (mov loaded 0xAA0603E0) 0xAA0003E6) 0xAA0603E3
+
+abbrev pub flag_addr : Regs → ℕ
+flag_addr regs = mov regs 0xAA1403E0 (base quick.get_flag)
+
+abbrev pub data_addr : Regs → Regs → ℕ
+data_addr mem regs = restore mem regs 0xF94003E8 (base quick.get_data)
+
+abbrev pub next_pc : Regs → ℕ
+next_pc regs = cond (eqb (regs (base 0xEA03007F)) 0) 0 32
+
+unfoldable pub retry : ℕ → Regs → ℕ → Regs
+retry zero regs link = regs
+retry (suc n) regs link = sample (retry n regs link) link 0
+
+pub retained : (n : ℕ) (regs : Regs) (link : ℕ) →
+    retry n regs link 20 ≡ regs 20
+unfolding retry
+retained zero regs link = refl
+retained (suc n) regs link = retained n regs link
+
+pub loop : (n : ℕ) (entry after other : Regs) (link : ℕ) →
+    let regs = retry n (ready entry after) link in
+    let miss = sample regs link 0 in
+    let hit = sample regs link 1 in
+    (flag_addr regs ≡ entry 2) × (next_pc miss ≡ 0)
+    × (flag_addr miss ≡ entry 2) × (miss 30 ≡ link)
+    × (next_pc hit ≡ 32) × (data_addr (frame entry after other) hit ≡ entry 3)
+loop n entry after other link =
+    let kept = retained n (ready entry after) link in
+    (kept, refl, kept, refl, refl, refl)
+
+-- Keep the final read IDs 4 and 5. Extra reads 6 .. 6+n-1 precede
+-- both in program order. Each zero read observes the initial flag.
+abbrev pub history : ℕ → ℕ → ℕ → ℕ → ℕ → Graph
+history n payload flag wf wp =
+    let g = events quick payload flag wf wp in
+    record {
+        size = 6 + n;
+        thread = λ e. cond (leb 6 e) 2 (g.thread e);
+        slot = λ e. cond (leb 6 e) e (g.slot e + 6 + n);
+        location = λ e. cond (leb 6 e) flag (g.location e);
+        writing = λ e. cond (leb 6 e) false (g.writing e);
+        opcode = λ e. cond (leb 6 e) quick.get_flag (g.opcode e);
+        source = λ e. cond (leb 6 e) 1 (g.source e);
+        version = g.version
+    }
+
+pub earlier : (n payload flag wf wp i : ℕ) → i < n →
+    let g = history n payload flag wf wp in
+    Rf g 1 (6 + i) × A g (6 + i) × (reads g quick (6 + i) ≡ 0)
+    × (g.thread (6 + i) ≡ g.thread 4) × (g.slot (6 + i) < g.slot 4)
+earlier n payload flag wf wp i prior =
+    let test : leb 6 (6 + i) ≡ true = grind in
+    (((omega, refl), (omega, grind (test)), grind (test), grind (test)),
+     ((omega, grind (test)), inl (grind (test))), grind (test), grind (test), grind (test))
+
+pub original : (n payload flag wf wp i : ℕ) →
+    W (history n payload flag wf wp) i → i < 6
+original n payload flag wf wp i (active, writing) = grind
+
+pub completed : (n wf wp link : ℕ) (entry after other : Regs) →
+    let g = history n (entry 3) (entry 2) wf wp in
+    let regs = retry n (ready entry after) link in
+    let out = sample regs link (reads g quick 4) in
+    ¬ (entry 3 ≡ entry 2) → Rf g wf 4 → Rf g wp 5 →
+    External g → ¬ (reads g quick 4 ≡ 0) →
+    (flag_addr regs ≡ g.location 4) × (next_pc out ≡ 32)
+    × (data_addr (frame entry after other) out ≡ g.location 5)
+    × (mov (setreg out (quick.get_data % 32) (reads g quick 5)) 0xAA0603F4 20 ≡ 42)
+completed n wf wp link entry after other apart flag_read data_read ok nonzero =
+    let p = entry 3 in
+    let f = entry 2 in
+    let g = history n p f wf wp in
+    let fw = original n p f wf wp wf flag_read.0 in
+    let dw = original n p f wf wp wp data_read.0 in
+    let small : Rf (events quick p f wf wp) wf 4 =
+        ((fw, grind (fw, flag_read.0.1)), (omega, refl), refl, grind (fw, flag_read.3)) in
+    let source = positive_poll p f wf wp apart small nonzero in
+    let edge = stlr_ldar g 2 3 4 5 (omega, omega, refl, omega)
+        ((omega, refl), (omega, refl), source, refl) (λ h. omega)
+        refl refl (omega, omega, refl, omega) in
+    let sites : Payload g 2 5 = ((omega, refl), data_read, refl, λ h. omega) in
+    let later = visible g 2 3 [] 4 5 ok edge sites in
+    let result : wp ≡ 2 = grind (later, dw, data_read.0.1, data_read.3) in
+    let inv = loop n entry after other link in
+    (inv.0, rw source refl, inv.5, rw result refl)
+
+-- The closure prologue only touches X6, FP, LR, flags and the private
+-- frame. Its incoming X0/X1 are the captured pointers, in reverse order
+-- to the poller's X2/X3.
+abbrev pub literal : Regs → ℕ → Regs
+literal regs word = setreg regs (word % 32) (imm word)
+
+pub producer : (n wf wp : ℕ) (writer entry : Regs) →
+    let g = history n (entry 3) (entry 2) wf wp in
+    let first = literal writer quick.payload_literal in
+    let second = mov (literal (mov first 0xAA0103E0) quick.flag_literal) 0xAA0103E6 in
+    writer 0 ≡ entry 3 → writer 1 ≡ entry 2 →
+    (first (base quick.put_data) ≡ g.location 2)
+    × (first (quick.put_data % 32) ≡ value quick 2)
+    × (second (base quick.put_flag) ≡ g.location 3)
+    × (second (quick.put_flag % 32) ≡ value quick 3)
+producer n wf wp writer entry payload flag = (payload, refl, flag, refl)

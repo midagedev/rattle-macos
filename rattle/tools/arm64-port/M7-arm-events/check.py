@@ -52,6 +52,15 @@ def extract(obj):
     ld, observe = body("atomic::observe", 0, 7)
     w, writer = body("atomic::main::closure-3::FnOnce::call_once", 24, 5, (4, st))
     r, reader = body("std::thread::join_task", 120, 14, (1, ld))
+    # Extend the same slices back to their respective function entries.
+    wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 11, (10, st))
+    rp, reader_full = body("std::thread::join_task", 0, 44, (31, ld))
+    if wp + 24 != w or rp + 120 != r:
+        raise ValueError("inconsistent entry")
+    first, second = writer_full[:6], reader_full[:30]
+    start = rp + 80 + 4 * (second[20] % (1 << 26))
+    if (start, "std::thread::try_start") not in entries:
+        raise ValueError("unexpected thread entry point")
     _, add = body("atomic::add", 0, 3)
     _, attempt = body("atomic::attempt", 0, 7)
     return f"""
@@ -63,6 +72,12 @@ writer_call = (refl, omega, refl)
 
 pub reader_call : Calls {r+4} {reader[1]} {ld}
 reader_call = (refl, omega, refl)
+
+pub entries : Entry {first[3]} {second[3]} {second[20]} {second[28]} {first} {second}
+entries = (refl, refl)
+
+pub start_call : Calls {rp+80} {second[20]} {start}
+start_call = (refl, omega, refl)
 
 pub preludes : Prelude {add} {attempt}
 preludes = (refl, refl)
@@ -104,6 +119,11 @@ def main():
             ("0x54000081 % 32 ≡ 1", "0x54000081 % 32 ≡ 0", "branches"),
             ("reads g quick 5 ≡ 42", "reads g quick 5 ≡ 43", "delivery"),
             ("cond (writes word arg old) 2 1", "cond (writes word arg old) 2 2", "cas_read_only"),
+            ("(next_pc miss ≡ 0)", "(next_pc miss ≡ 32)", "loop"),
+            ("sample (retry n regs link) link 0", "setreg (retry n regs link) 20 0", "retained"),
+            ("g.slot (6 + i) < g.slot 4", "g.slot 4 < g.slot (6 + i)", "earlier"),
+            ("0xAA0603F4 20 ≡ 42", "0xAA0603F4 20 ≡ 43", "completed"),
+            ("mov first 0xAA0103E0", "mov first 0xAA0003E0", "producer"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if len(sys.argv) == 2:
@@ -112,6 +132,8 @@ def main():
                 (f"writer_call : Calls {pc}", f"writer_call : Calls {int(pc)+4}", "writer_call"),
                 (str(0x54000081), str(0x54000080), "emitted"),
                 (str(0xC8DFFD06), str(0xF9400106), "emitted"),
+                (str(0xAA0203F4), str(0xAA0303F4), "entries"),
+                (str(0xF90003E3), str(0xF90007E3), "entries"),
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
         for old, new, failure in mutations:
