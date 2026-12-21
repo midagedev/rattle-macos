@@ -1,0 +1,185 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌-◌, ◌≤◌, ◌<◌
+from native.Bool use leb, ltb, eqb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use refl, ◌≡◌
+from std.Option use some, none
+from RattleIntegers.Integer use ℤ, difference, pos, negative
+from RattleMiniA64.A64.Encoding use branch_field
+from RattleMiniA64.A64.Instructions use Condition
+from RattleMiniA64.Code use branch_if_at, bytes_of, is_always, is_valid, number_in, size_of
+from A64Branches use Far, conditional-complete, conditional-reject, positive, negative as negative-field, too-high, too-low
+
+-- Fixed identities, variable lengths in instruction words. A label may
+-- occupy no words. The PC of a site excludes the site's own length.
+abbrev pub Widths : Type 0
+Widths = ℕ → ℕ
+
+abbrev pub pc : Widths → ℕ → ℕ
+pc w zero = 0
+pc w (suc i) = pc w i + w i
+
+abbrev pub span : Widths → ℕ → ℕ → ℕ
+span w lo zero = 0
+span w lo (suc n) = span w lo n + w (lo + n)
+
+pub split : (w : Widths) (lo n : ℕ) → pc w (lo + n) ≡ pc w lo + span w lo n
+split w lo zero = let e : lo + 0 ≡ lo = omega in rw e omega
+split w lo (suc n) =
+    let next : lo + suc n ≡ suc (lo + n) = omega in
+    rw next (omega (split w lo n))
+
+abbrev pub delta : Widths → ℕ → ℕ → ℤ
+delta w src dst = difference (pc w dst) (pc w src)
+
+pub forward : (w : Widths) (lo n : ℕ) →
+    delta w lo (lo + n) ≡ pos (span w lo n)
+forward w lo n = grind (split w lo n)
+
+pub backwards : (a n : ℕ) → difference a (a + n) ≡ negative n
+backwards a zero = grind
+backwards a (suc n) = grind
+
+pub backward : (w : Widths) (lo n : ℕ) →
+    delta w (lo + n) lo ≡ negative (span w lo n)
+backward w lo n = rw (split w lo n) (backwards (pc w lo) (span w lo n))
+
+-- Keep both sides nonnegative, so a batch can include growth and shrinkage.
+abbrev pub Batch : Widths → Widths → Widths → Widths → Type 0
+Batch old new grow drop = (i : ℕ) → new i + drop i ≡ old i + grow i
+
+pub batch : (old new grow drop : Widths) (lo n : ℕ) → Batch old new grow drop →
+    span new lo n + span drop lo n ≡ span old lo n + span grow lo n
+batch old new grow drop lo zero edits = refl
+batch old new grow drop lo (suc n) edits =
+    omega (batch old new grow drop lo n edits, edits (lo + n))
+
+pub signed-batch : (old new grow drop : Widths) (lo n : ℕ) → Batch old new grow drop →
+    let net = span old lo n + span grow lo n - span drop lo n in
+    (delta new lo (lo + n) ≡ pos net) × (delta new (lo + n) lo ≡ negative net)
+signed-batch old new grow drop lo n edits =
+    let total = batch old new grow drop lo n edits in
+    let exact : span old lo n + span grow lo n - span drop lo n ≡ span new lo n = omega in
+    rw exact (forward new lo n, backward new lo n)
+
+pub same-span : (a b : Widths) (lo n : ℕ) →
+    ((i : ℕ) → lo ≤ i → i < lo + n → a i ≡ b i) → span a lo n ≡ span b lo n
+same-span a b lo zero agree = refl
+same-span a b lo (suc n) agree =
+    let prev = same-span a b lo n (λ i h k. agree i h omega) in
+    omega (prev, agree (lo + n) omega omega)
+
+pub outside : (a b : Widths) (lo n : ℕ) →
+    ((i : ℕ) → lo ≤ i → i < lo + n → a i ≡ b i) →
+    (delta a lo (lo + n) ≡ delta b lo (lo + n))
+    × (delta a (lo + n) lo ≡ delta b (lo + n) lo)
+outside a b lo n agree =
+    rw (forward a lo n, forward b lo n, backward a lo n, backward b lo n,
+        same-span a b lo n agree) (refl, refl)
+
+abbrev pub short : ℕ → ℕ → Bool
+short p q = leb p (q + 262144) && ltb q (p + 262144)
+
+abbrev pub promote : ℕ → ℕ → ℕ → ℕ
+promote width p q = cond (short p q) width 2
+
+pub monotone : (width p q : ℕ) → 1 ≤ width → width ≤ 2 →
+    (width ≤ promote width p q) × (promote width p q ≤ 2)
+    × (promote width p q ≡ 1 → short p q ≡ true)
+    × (promote width p q ≡ 2 → promote 2 p q ≡ 2)
+monotone width p q low high = (grind, grind, λ h. grind, λ h. grind)
+
+pub expansion : (a b : Widths) (lo n : ℕ) →
+    ((i : ℕ) → a i ≤ b i) → span a lo n ≤ span b lo n
+expansion a b lo zero growth = omega
+expansion a b lo (suc n) growth =
+    omega (expansion a b lo n growth, growth (lo + n))
+
+-- Once compact reach fails, any further promotions keep it out of range.
+pub stays-wide : (a b : Widths) (lo n : ℕ) →
+    ((i : ℕ) → a i ≤ b i) →
+    (short (pc a lo) (pc a (lo + n)) ≡ false →
+        short (pc b lo) (pc b (lo + n)) ≡ false)
+    × (short (pc a (lo + n)) (pc a lo) ≡ false →
+        short (pc b (lo + n)) (pc b lo) ≡ false)
+stays-wide a b lo n growth =
+    let bigger = expansion a b lo n growth in
+    let left = split a lo n in
+    let right = split b lo n in
+    (λ h. grind, λ h. grind)
+
+-- Encoded B.cond displacement is signed imm19 in units of four bytes.
+pub compact-forward : (p n : ℕ) → short p (p + n) ≡ true →
+    branch_field 19 (difference (4 * (p + n)) (4 * p)) ≡ some n
+compact-forward p n ok = grind (positive 19 n)
+
+pub compact-back : (q n : ℕ) → short (q + n + 1) q ≡ true →
+    branch_field 19 (difference (4 * q) (4 * (q + n + 1))) ≡ some (524287 - n)
+compact-back q n ok = grind (negative-field 19 n)
+
+-- The unconditional word follows the inverse conditional skip.
+abbrev pub long : ℕ → ℕ → Bool
+long p q = leb (p + 1) (q + 33554432) && ltb q (p + 1 + 33554432)
+
+pub wide : (cc : Condition) (p q : ℕ) → is_always cc ≡ false → long p q ≡ true →
+    let code = branch_if_at cc (4 * p) (4 * q) in
+    (is_valid code ≡ true) × (size_of code ≡ 8)
+    × Far cc (4 * p) (4 * q) (number_in (bytes_of code))
+wide cc p q real ok =
+    conditional-complete cc (4 * p) (4 * q) real (grind, grind, omega)
+
+pub reject-forward : (p n : ℕ) → short p (p + n) ≡ false →
+    branch_field 19 (difference (4 * (p + n)) (4 * p)) ≡ none
+reject-forward p n ok = grind (too-high 19 n)
+
+pub reject-back : (q n : ℕ) → short (q + n + 1) q ≡ false →
+    branch_field 19 (difference (4 * q) (4 * (q + n + 1))) ≡ none
+reject-back q n ok = grind (too-low 19 n)
+
+-- Promoting a single one-word branch grows its own half-open span only
+-- for a later target. The second word is always one past the original site.
+abbrev pub widen : Widths → ℕ → Widths
+widen w i j = cond (eqb i j) 2 (w j)
+
+pub shift : (w : Widths) (i j : ℕ) → w i ≡ 1 →
+    pc (widen w i) j ≡ pc w j + cond (ltb i j) 1 0
+shift w i zero small = grind
+shift w i (suc j) small = grind (shift w i j small)
+
+pub moved-forward : (w : Widths) (i j : ℕ) → w i ≡ 1 → i < j →
+    difference (pc (widen w i) j) (pc (widen w i) i + 1) ≡ delta w i j
+moved-forward w i j small later = grind (shift w i i small, shift w i j small)
+
+pub moved-back : (w : Widths) (i j : ℕ) → w i ≡ 1 → j ≤ i →
+    difference (pc (widen w i) j) (pc (widen w i) i + 1)
+        ≡ difference (pc w j) (pc w i + 1)
+moved-back w i j small earlier = grind (shift w i i small, shift w i j small)
+
+pub needs-veneer : (cc : Condition) (p q : ℕ) → is_always cc ≡ false →
+    long p q ≡ false → is_valid (branch_if_at cc (4 * p) (4 * q)) ≡ false
+needs-veneer cc p q real bad =
+    conditional-reject cc (4 * p) (4 * q) real (λ h. grind (h.0, h.1))
+
+pub pc-order : (w : Widths) (i j : ℕ) → i ≤ j → pc w i ≤ pc w j
+pc-order w i j h =
+    let e : i + (j - i) ≡ j = omega in
+    let step = split w i (j - i) in
+    grind (step)
+
+-- The proposal uses d - 1 + int(fresh && d > 0). A one-word site
+-- makes d positive exactly when the target follows it, even with empty labels.
+abbrev pub proposal : Bool → ℕ → ℕ → ℤ
+proposal fresh p q = difference (q + cond (fresh && ltb p q) 1 0) (p + 1)
+
+pub fresh-proposal : (w : Widths) (i j : ℕ) → w i ≡ 1 →
+    proposal true (pc w i) (pc w j)
+        ≡ difference (pc (widen w i) j) (pc (widen w i) i + 1)
+fresh-proposal w i j small =
+    let later : i < j → pc w i < pc w j = λ h. omega (pc-order w (suc i) j h) in
+    let earlier = pc-order w j i in
+    let same : ltb (pc w i) (pc w j) ≡ ltb i j = grind (later, earlier) in
+    rw (shift w i j small, shift w i i small, same) grind
+
+pub existing-proposal : (p q : ℕ) →
+    proposal false p q ≡ difference q (p + 1)
+existing-proposal p q = grind
