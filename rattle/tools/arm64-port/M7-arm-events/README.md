@@ -1,15 +1,17 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and fourteen
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and sixteen
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and ten
-more negative checks. Object mode requires macOS `nm` and `otool`.
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and twelve
+more negative checks. Object mode also runs a native pthread check.
+It requires Apple Silicon, `nm`, `otool` and `clang`.
 
 ## What is checked
 
 * The harness reads the little-endian words of instruction slices from Mach-O
   text. It selects duplicate symbols by call destination, checks symbol
-  bounds, and rejects overlapping text relocations. AnTT checks six BL
+  bounds, and rejects overlapping text relocations in fixed slices.
+  The external call is checked separately. AnTT checks six direct BL
   destinations using the measured instruction addresses. It equates
   the publisher and poller including their entries, two helpers, and RMW
   prefixes with the model. Layout changes require review.
@@ -48,6 +50,28 @@ more negative checks. Object mode requires macOS `nm` and `otool`.
   write. These fragments use dummy source and version fields. They do
   not constitute complete executions.
 
+## Darwin thread boundary
+
+* The harness checks a unique external PC-relative BR26 relocation to
+  `_pthread_create` on a zero-displacement BL. The object supplies the
+  instruction words including the ADR that points 144 bytes ahead to the
+  callback. The words are checked before the harness executes them.
+* `request` models X0 pointing to writable pthread storage at SP, X1 as
+  null attributes, X2 as the start address and X3 as the header pointer.
+  Based on the Darwin `pthread_create(3)` manual, `Created` assumes success
+  (status zero), execution at X2 and the fourth argument in callback X0.
+  It imposes no order between parent return and child entry.
+* `Published` requires the initialized header and job words to be visible
+  and unchanged until consumed. `callback_args` derives the descriptor in
+  X7 and the job pointer in X0 at worker entry. `callback_job` proves
+  all six job words match the packed structure, including the ordered
+  payload and flag pointers. `bootstrap_fields` checks the descriptor
+  load at X7 minus eight and the BLR register.
+* The probe uses the selected instructions with a real pthread, then
+  joins it and checks the returned pointer. It substitutes its own
+  descriptor, worker, stack storage and epilogues. It omits VM setup,
+  detach, TLS initialization and the switch to a Rattle stack.
+
 ## Remaining assumptions
 
 The graph projects two threads through a terminating iteration with two
@@ -56,9 +80,12 @@ at zero and each has one subsequent write. The stack checks and
 thread start succeed. Stack and heap regions are disjoint, aligned
 and large enough for the accesses, without address wraparound. Stack
 saves and transfers model entire 64-bit slots by their byte offsets.
-The allocator supplies a fresh 48-byte job in X19. Runtime dispatch
-must deliver the job's first two words intact to the closure thunk.
-The proof does not interpret the generic worker or Darwin scheduler.
+The allocator supplies a fresh 48-byte job in X19. The runtime sets up
+a separate header region and preserves X20 and X28 until the header
+stores. Callback initialization preserves X19. The dynamic descriptor
+must select the intended worker. The generic worker has to deliver the
+first two job words to the closure thunk before their storage is reused.
+The proof does not interpret that worker or the Darwin scheduler.
 
 The projected paths omit allocator calls, shortcut initialization,
 failure cleanup and unrelated registers. These omitted operations and

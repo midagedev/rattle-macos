@@ -470,3 +470,115 @@ spawned n wf wp link sp mem caller callee heap regs temp worker after rf rp ok n
     let sent = producer n wf wp closure reader h.5 h.6 in
     let received = completed n wf wp link reader after caller h.12 rf rp ok nz in
     (refl, sent.0, sent.2, received.0, received.2, received.3)
+
+-- _spawn uses a positive ADR displacement from the instruction PC.
+abbrev pub adr : ℕ → ℕ → ℕ
+adr pc word = pc + 4 * (word / 32 % 524288) + (word / 536870912 % 4)
+
+abbrev pub Bootstrap : ℕ → ℕ → List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+Bootstrap pc callback keep request entry invoke =
+    (keep ≡ [ 0xAA0003F4, 0xAA0103FC ])
+    × (request ≡ [ 0xF9000274, 0xF900067C, 0xF9000A75, 0x910003E0,
+                   0xD2800001, 0x10000482, 0xD503201F, 0xAA1303E3 ])
+    × (entry ≡ [ 0xA9BF7BFD, 0x910003FD, 0xD10103FF, 0xF90007F3,
+                 0xF9000BFD, 0xF9000FF4, 0xF90013F5, 0xF90017FC,
+                 0xF9001BFB, 0xAA0003F3 ])
+    × (invoke ≡ [ 0xF9400267, 0xF9400660, 0xF85F80E6, 0xD63F00C0 ])
+    × (adr pc 0x10000482 ≡ callback)
+
+pub bootstrap_fields :
+    (base 0xF9000274 ≡ 19) × (base 0xF900067C ≡ 19) × (base 0xF9000A75 ≡ 19)
+    × (base 0xF9400267 ≡ 19) × (base 0xF9400660 ≡ 19)
+    × (base 0xF85F80E6 ≡ 7) × (0xF85F80E6 / 4096 % 512 + 8 ≡ 512)
+    × (0xF85F80E6 % 32 ≡ base 0xD63F00C0)
+    × (0x10000482 / 32 % 524288 < 262144)
+bootstrap_fields = (refl, refl, refl, refl, refl, refl, refl, refl, omega)
+
+-- A region is indexed by its base, then by byte offset of a 64-bit slot.
+abbrev pub Regions : Type 0
+Regions = ℕ → Regs
+
+abbrev pub install : Regions → ℕ → Regs → Regions
+install regions addr contents = λ a i. cond (eqb a addr) (contents i) (regions a i)
+
+abbrev pub retained_args : Regs → Regs
+retained_args regs = mov (mov regs 0xAA0003F4) 0xAA0103FC
+
+abbrev pub header : Regs → Regs → Regs
+header old regs =
+    save (save (save old regs 0xF9000274) regs 0xF900067C) regs 0xF9000A75
+
+abbrev pub request : ℕ → ℕ → Regs → Regs
+request pc sp regs =
+    let a = literal (add_sp sp regs 0x910003E0) 0xD2800001 in
+    mov (setreg a (0x10000482 % 32) (adr pc 0x10000482)) 0xAA1303E3
+
+-- Darwin contract, restricted to a successful pthread_create. No ordering
+-- between callback entry and the parent's return is required.
+abbrev pub Created : ℕ → ℕ → Regs → Regs → Type 0
+Created status callback parent child =
+    (status ≡ 0) × (callback ≡ parent 2) × (child 0 ≡ parent 3)
+
+-- Publication at thread entry, only for an initialized, live region.
+abbrev pub Published : Regions → Regions → ℕ → ℕ → Type 0
+Published before after addr count =
+    (i : ℕ) → i < count → after addr (8 * i) ≡ before addr (8 * i)
+
+abbrev pub invoke : Regions → Regs → Regs
+invoke memory regs =
+    let descriptor = restore (memory (regs (base 0xF9400267))) regs 0xF9400267 in
+    restore (memory (descriptor (base 0xF9400660))) descriptor 0xF9400660
+
+pub callback_args : (pc sp status target : ℕ) (regs prepared child running : Regs)
+    (before after : Regions) →
+    let parent = request pc sp prepared in
+    let start = mov child 0xAA0003F3 in
+    let h = prepared 19 in
+    let shared = install before h (header (before h) prepared) in
+    let args_out = invoke after running in
+    prepared 20 ≡ retained_args regs 20 → prepared 28 ≡ retained_args regs 28 →
+    Created status target parent child → Published shared after h 3 →
+    running 19 ≡ start 19 →
+    (parent 0 ≡ sp) × (parent 1 ≡ 0) × (target ≡ pc + 144)
+    × (args_out 7 ≡ regs 0) × (args_out 0 ≡ regs 1)
+callback_args pc sp status target regs prepared child running before after kept0 kept1
+    (ok, callback, arg) visible_header saved =
+    let same : running 19 ≡ prepared 19 = grind (saved, arg) in
+    let a = visible_header 0 omega in
+    let b = visible_header 1 omega in
+    (omega, refl, omega (callback), grind (same, a, kept0), grind (same, b, kept1))
+
+-- The parent installed the pre-spawn job in a distinct live region.
+-- State the result at the generic worker's entry, before it frees the job.
+pub callback_job : (pc sp status target caller_sp : ℕ)
+    (mem caller callee heap regs temp prepared child running worker : Regs)
+    (before after : Regions) →
+    let arg = mov temp 0xAA1303E1 in
+    let p = temp 19 in
+    let h = prepared 19 in
+    let contents_in = packed caller_sp mem caller callee heap regs temp in
+    let prior = install before p contents_in in
+    let shared = install prior h (header (prior h) prepared) in
+    let out = invoke after running in
+    let capture = unpack (after (out 0)) worker in
+    let reader = args caller_sp regs in
+    ¬ (p ≡ h) →
+    prepared 20 ≡ retained_args arg 20 → prepared 28 ≡ retained_args arg 28 →
+    Created status target (request pc sp prepared) child →
+    Published shared after h 3 → Published shared after p 6 →
+    running 19 ≡ mov child 0xAA0003F3 19 →
+    (out 0 ≡ p) × (out 7 ≡ temp 0)
+    × ((i : ℕ) → i < 6 → after (out 0) (8 * i) ≡ contents_in (8 * i))
+    × (capture 0 ≡ reader 3) × (capture 1 ≡ reader 2)
+callback_job pc sp status target caller_sp mem caller callee heap regs temp prepared child
+    running worker before after apart k0 k1 created visible_header visible_job saved =
+    let contents_in = packed caller_sp mem caller callee heap regs temp in
+    let prior = install before (temp 19) contents_in in
+    let out = invoke after running in
+    let delivered = callback_args pc sp status target (mov temp 0xAA1303E1)
+        prepared child running prior after k0 k1 created visible_header saved in
+    let job_ptr : out 0 ≡ temp 19 = delivered.4 in
+    let contents : (i : ℕ) → i < 6 → after (out 0) (8 * i) ≡ contents_in (8 * i) =
+        λ i bound. grind (job_ptr, apart, visible_job i bound) in
+    let h = handoff caller_sp mem caller callee heap regs temp worker in
+    (job_ptr, delivered.3, contents, grind (contents 0 omega, h.5), grind (contents 1 omega, h.6))

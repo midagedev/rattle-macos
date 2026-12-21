@@ -71,9 +71,26 @@ def extract(obj):
     spawn, = (a for a, name in entries if name == "_spawn")
     s1, first_path = body("std::thread::try_start", 0x130, 17, at=start)
     s2, retry_path = body("std::thread::try_start", 0x180, 17, at=start)
+    _, keep = body("_spawn", 0x24, 2)
+    request_pc, request = body("_spawn", 0xd0, 8)
+    callback, entry = body("_spawn", 0x174, 10)
+    _, invoke = body("_spawn", 0x298, 4)
+    call = request_pc + 32
+    # Only this particular BL is expected to carry a text relocation.
+    overlap = [a for a, width in reloc if call - width < a < call + 4]
+    if (overlap != [call] or not re.search(
+            rf"^{call:08x}\s+True\s+long\s+True\s+BR26\s+False\s+_pthread_create$", text, re.M)):
+        raise ValueError("expected unique BR26 relocation to _pthread_create")
+    branch, = struct.unpack_from("<I", code, call)
     _, add = body("atomic::add", 0, 3)
     _, attempt = body("atomic::attempt", 0, 7)
-    return f"""
+    return (keep, request, entry, invoke), f"""
+pub runtime : Bootstrap {request_pc+20} {callback} {keep} {request} {entry} {invoke}
+runtime = (refl, refl, refl, refl, refl)
+
+pub external_call : let bl : ℕ = {branch} in bl ≡ 0x94000000
+external_call = refl
+
 pub emitted : Layout quick {writer[4]} {reader[1]} {writer} {publish} {reader} {observe}
 emitted = (refl, refl, refl, refl)
 
@@ -109,6 +126,56 @@ preludes = (refl, refl)
 """.replace("[", "[ ").replace("]", " ]")
 
 
+def probe(work, keep, request, entry, invoke):
+    def words(seq):
+        return ".long " + ", ".join(map(hex, seq))
+
+    # Preserve the measured ADR distance. Replace the BR26 relocation
+    # with an assembler call and supply our own prologue and epilogues.
+    asm = work / "pthread.s"
+    asm.write_text(f"""
+.text
+.p2align 2
+.globl _launch
+_launch:
+    stp x29, x30, [sp, #-16]!
+    mov x29, sp
+    sub sp, sp, #64
+    stp x19, x20, [sp, #16]
+    stp x21, x28, [sp, #32]
+    str x3, [sp, #48]
+    mov x19, x2
+    mov x21, #48
+    {words(keep)}
+    {words(request[:5])}
+Ladr:
+    {words(request[5:])}
+    bl _pthread_create
+    cbnz w0, Lreturn
+    ldr x9, [sp]
+    ldr x10, [sp, #48]
+    str x9, [x10]
+Lreturn:
+    ldp x19, x20, [sp, #16]
+    ldp x21, x28, [sp, #32]
+    add sp, sp, #64
+    ldp x29, x30, [sp], #16
+    ret
+    .space 144 - (. - Ladr)
+Lcallback:
+    {words(entry)}
+    {words(invoke)}
+    ldr x19, [sp, #8]
+    add sp, sp, #64
+    ldp x29, x30, [sp], #16
+    ret
+""")
+    exe = work / "pthread"
+    subprocess.run(["clang", "-arch", "arm64", "-O2", "-Wall", "-Werror",
+                    HERE / "probe.c", asm, "-o", exe], check=True)
+    subprocess.run([exe], timeout=20, check=True)
+
+
 def main():
     if len(sys.argv) > 2:
         raise SystemExit("usage: check.py [quick.o]")
@@ -117,7 +184,8 @@ def main():
     project["mounts"] = {k: str((HERE / v).resolve()) for k, v in project["mounts"].items()}
     source = (HERE / "src/Lib.antt").read_text()
     if len(sys.argv) == 2:
-        source += extract(Path(sys.argv[1]))
+        slices, emitted = extract(Path(sys.argv[1]))
+        source += emitted
 
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -138,6 +206,8 @@ def main():
                 print("Rejected mutation in", failure, flush=True)
 
         check(source)
+        if len(sys.argv) == 2:
+            probe(root, *slices)
         mutations = [
             ("imm quick.payload_literal ≡ 42", "imm quick.payload_literal ≡ 41", "decode"),
             ("base quick.get_data ≡ 8", "base quick.get_data ≡ 0", "decode"),
@@ -152,7 +222,9 @@ def main():
             ("restore saved work 0xF9401FF3) 0xF9401BF4",
              "restore saved work 0xF9401FF3) 0xF94017F4", "preserved"),
             ("src dest 0xF94007E8 0xF9000268", "src dest 0xF9400BE8 0xF9000268", "handoff"),
-            ("mov temp 0xAA1303E1", "mov temp 0xAA1403E1", "spawned"),
+            ("mov temp 0xAA1303E1 1", "mov temp 0xAA1403E1 1", "spawned"),
+            ("(target ≡ pc + 144)", "(target ≡ pc + 140)", "callback_args"),
+            ("(capture 1 ≡ reader 2)", "(capture 1 ≡ reader 3)", "callback_job"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if len(sys.argv) == 2:
@@ -166,6 +238,8 @@ def main():
                 (str(0xF9001BF4) + ", " + str(0xF90003E0),
                  str(0xF90017F4) + ", " + str(0xF90003E0), "started"),
                 (str(0xF9400401), str(0xF9400001), "captured"),
+                (str(0xF9400660), str(0xF9400260), "runtime"),
+                (str(0x10000482), str(0x10000462), "runtime"),
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
             for name in ("direct", "retried"):
@@ -174,6 +248,7 @@ def main():
         for old, new, failure in mutations:
             if source.count(old) != 1:
                 raise RuntimeError(old)
+        for old, new, failure in mutations:
             check(source.replace(old, new), failure)
 
 
