@@ -718,6 +718,13 @@ static void inet_address(unsigned char out[16], uint16_t port) {
     out[7] = 1;
 }
 
+// How many descriptors are open, of the first 1024.
+static int open_descriptors(void) {
+    int count = 0;
+    for (int fd = 0; fd < 1024; fd++) count += fcntl(fd, F_GETFD) >= 0;
+    return count;
+}
+
 static void test_sockets(void) {
     // TCP on loopback.
     long server = L(socket, 2 /* AF_INET */, 1 | 02000000 /* STREAM | CLOEXEC */, 0);
@@ -872,6 +879,22 @@ static void test_sockets(void) {
     memset(back, 0, sizeof back);
     struct { uint64_t name; uint32_t name_size, pad; uint64_t iov, iov_count, control, control_size;
              int32_t flags, pad2; } reply = {0, 0, 0, A(&in), 1, A(back), sizeof back, 0, 0};
+    // Darwin returns placeholder zeros for peeked rights. They must never
+    // become visible as descriptors or change the flags on standard input.
+    int stdin_flags = fcntl(STDIN_FILENO, F_GETFD);
+    CHECK(stdin_flags >= 0, "stdin must be open for the peek test");
+    EQ(fcntl(STDIN_FILENO, F_SETFD, 0), 0);
+    int before_peek = open_descriptors();
+    EQ(L(recvmsg, pair[1], A(&reply), 2 | 0x40000000), 1);
+    EQ(byte, 'm');
+    EQ(reply.control_size, 0);
+    CHECK(reply.flags & 8, "peek must signal MSG_CTRUNC, flags %#x", reply.flags);
+    EQ(fcntl(STDIN_FILENO, F_GETFD), 0);
+    EQ(open_descriptors(), before_peek);
+    EQ(fcntl(STDIN_FILENO, F_SETFD, stdin_flags), 0);
+    reply.control_size = sizeof back;
+    reply.flags = 0;
+    byte = 0;
     EQ(L(recvmsg, pair[1], A(&reply), 0x40000000 /* MSG_CMSG_CLOEXEC */), 1);
     EQ(byte, 'm');
     EQ(reply.control_size, 24);
@@ -888,6 +911,67 @@ static void test_sockets(void) {
     L(close, passed);
     L(close, pair[0]);
     L(close, pair[1]);
+
+    // A peer that sends more descriptors than the caller has room for: 254, the most that Darwin takes in
+    // one message. Darwin opens them all here, so the shim must close those it doesn't hand over, and no
+    // others. The sender is Darwin's own sendmsg, since the shim's takes at most 253.
+    enum { FLOOD = 254 };
+    struct rlimit files, more_files;
+    EQ(getrlimit(RLIMIT_NOFILE, &files), 0);
+    more_files = files;
+    if (more_files.rlim_cur < 1024) more_files.rlim_cur = 1024;
+    EQ(setrlimit(RLIMIT_NOFILE, &more_files), 0);
+    int flood_pair[2];
+    EQ(L(socketpair, 1, 1 | 02000000, 0, A(flood_pair)), 0);
+    int flood_file = (int)L(open, A(path_of("file.txt")), 0);
+    CHECK(flood_file >= 0, "flood open %d", flood_file);
+    _Alignas(struct cmsghdr) unsigned char flood_control[CMSG_SPACE(FLOOD * 4)];
+    memset(flood_control, 0, sizeof flood_control);
+    struct cmsghdr *flood_header = (struct cmsghdr *)(void *)flood_control;
+    flood_header->cmsg_len = CMSG_LEN(FLOOD * 4);
+    flood_header->cmsg_level = SOL_SOCKET;
+    flood_header->cmsg_type = SCM_RIGHTS;
+    for (int i = 0; i < FLOOD; i++) memcpy(CMSG_DATA(flood_header) + i * 4, &flood_file, 4);
+    struct msghdr flood = {0};
+    flood.msg_iov = &part;
+    flood.msg_iovlen = 1;
+    flood.msg_control = flood_control;
+    flood.msg_controllen = sizeof flood_control;
+    int open_before = open_descriptors();
+
+    // Room for two of them.
+    EQ(sendmsg(flood_pair[0], &flood, 0), 1);
+    memset(back, 0xaa, sizeof back);
+    reply.control = A(back);
+    reply.control_size = 24;
+    EQ(L(recvmsg, flood_pair[1], A(&reply), 0), 1);
+    EQ(open_descriptors(), open_before + 2);
+    CHECK(reply.flags & 8, "MSG_CTRUNC, flags %#x", reply.flags);
+    EQ(reply.control_size, 24);
+    EQ(u64_at(back, 0), 24);
+    for (int at = 16; at < 24; at += 4) {
+        int flooded = (int)u32_at(back, at);
+        memset(first, 0, sizeof first);
+        EQ(L(pread64, flooded, A(first), 5, 0), 5);
+        CHECK(!strcmp(first, "hello"), "the flooded file read %s", first);
+        L(close, flooded);
+    }
+
+    // No room at all, peeked at first. Darwin opens none for a peek and gives zeros in their place, so
+    // closing those would close standard input.
+    EQ(sendmsg(flood_pair[0], &flood, 0), 1);
+    reply.control = 0;
+    reply.control_size = 0;
+    EQ(L(recvmsg, flood_pair[1], A(&reply), 2 /* MSG_PEEK */), 1);
+    EQ(open_descriptors(), open_before);
+    EQ(L(recvmsg, flood_pair[1], A(&reply), 0), 1);
+    EQ(open_descriptors(), open_before);
+    CHECK(reply.flags & 8, "MSG_CTRUNC, flags %#x", reply.flags);
+    EQ(reply.control_size, 0);
+    L(close, flood_file);
+    L(close, flood_pair[0]);
+    L(close, flood_pair[1]);
+    EQ(setrlimit(RLIMIT_NOFILE, &files), 0);
 
     // A named AF_UNIX socket.
     long listener = L(socket, 1, 1, 0);
