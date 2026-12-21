@@ -1,0 +1,85 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, bit_or, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bits use bit_and-eq-zero, bit_or-add-bit_and
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+
+abbrev pub prefix : Bool → Bool → ℕ
+prefix wide signed = cond wide (cond signed 0x93400000 0xD3400000)
+    (cond signed 0x13000000 0x53000000)
+
+abbrev pub raw : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+raw base low width n d =
+    bit_or (bit_or (bit_or (bit_or base (low * 65536))
+        ((low + width - 1) * 1024)) (n * 32)) d
+
+pub fields : (base low width n d : ℕ) →
+    base % 4194304 ≡ 0 → 0 < width → low + width ≤ 64 → n < 32 → d < 32 →
+    raw base low width n d ≡ base + low * 65536 + (low + width - 1) * 1024 + n * 32 + d
+fields base low width n d aligned positive fits a b =
+    let x = low * 65536 in
+    let y = (low + width - 1) * 1024 in
+    let z = bit_or base x in
+    let t = bit_or z y in
+    let u = bit_or t (n * 32) in
+    let f : z ≡ base + x = omega (bit_or-add-bit_and base x,
+        bit_and-eq-zero 22 base x omega omega) in
+    let g : t ≡ z + y = omega (bit_or-add-bit_and z y,
+        bit_and-eq-zero 16 z y omega omega) in
+    let h : u ≡ t + n * 32 = omega (bit_or-add-bit_and t (n * 32),
+        bit_and-eq-zero 10 t (n * 32) omega omega) in
+    omega (bit_or-add-bit_and u d, bit_and-eq-zero 5 u d omega omega)
+
+abbrev pub bits : Bool → ℕ
+bits wide = cond wide 64 32
+
+abbrev pub decode : ℕ → Bool × Bool × ℕ × ℕ × ℕ × ℕ
+decode w =
+    let low = w / 65536 % 64 in
+    (eqb (w / 2147483648) 1, eqb (w / 1073741824 % 2) 0,
+     low, w / 1024 % 64 + 1 - low, w / 32 % 32, w % 32)
+
+pub decoded : (wide signed : Bool) (low width n d : ℕ) →
+    0 < width → low + width ≤ bits wide → n < 32 → d < 32 →
+    let w = raw (prefix wide signed) low width n d in
+    (w < 2 ^ 32) × (w / 4194304 % 256 ≡ cond wide 77 76)
+    × (decode w ≡ (wide, signed, low, width, n, d))
+decoded true true low width n d pos room rn rd =
+    let f = fields (prefix true true) low width n d refl pos omega rn rd in
+    (omega, omega, grind f)
+decoded true false low width n d pos room rn rd =
+    let f = fields (prefix true false) low width n d refl pos omega rn rd in
+    (omega, omega, grind f)
+decoded false true low width n d pos room rn rd =
+    let f = fields (prefix false true) low width n d refl pos omega rn rd in
+    (omega, omega, grind f)
+decoded false false low width n d pos room rn rd =
+    let f = fields (prefix false false) low width n d refl pos omega rn rd in
+    (omega, omega, grind f)
+
+abbrev pub extract : Bool → Bool → ℕ → ℕ → ℕ → ℕ
+extract wide signed low width x =
+    let v = x / 2 ^ low % 2 ^ width in
+    cond signed (cond (ltb v (2 ^ (width - 1))) v (2 ^ (bits wide) - 2 ^ width + v)) v
+
+abbrev pub step : (Bool × Bool × ℕ × ℕ × ℕ × ℕ) → (ℕ → ℕ) → ℕ → ℕ
+step ins regs k = cond (eqb k ins.5)
+    (extract ins.0 ins.1 ins.2 ins.3 (regs ins.4)) (regs k)
+
+pub execute : (wide signed : Bool) (low width n d j : ℕ) (regs : ℕ → ℕ) →
+    0 < width → low + width ≤ bits wide → n < 31 → d < 31 →
+    let w = raw (prefix wide signed) low width n d in
+    let after = step (decode w) regs in
+    (after d ≡ extract wide signed low width (regs n))
+    × (eqb j d ≡ false → after j ≡ regs j)
+execute wide signed low width n d j regs pos room rn rd =
+    let h = (decoded wide signed low width n d pos room omega omega).2 in
+    (ap (λ f. step f regs d) h ∙ grind, λ diff. ap (λ f. step f regs j) h ∙ grind)
+
+pub byte-sign : (x : ℕ) →
+    (extract true false 0 8 x ≡ x % 256)
+    × (extract true true 0 8 x < 2 ^ 64)
+    × (extract true true 0 8 x % 256 ≡ x % 256)
+    × (extract true true 0 8 x / 256 ≡ cond (ltb (x % 256) 128) 0 (2 ^ 56 - 1))
+byte-sign x = (omega, grind, grind, grind)
