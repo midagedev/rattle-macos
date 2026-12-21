@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check ARM64 register extensions against the original abstract machine."""
+"""Check ARM64 register extensions and moves against the original abstract machine."""
 import json
 import os
 from pathlib import Path
@@ -36,6 +36,15 @@ def emitted(tmp):
     rust += re.search(r"^pub const TEMP: .*;", text, re.M).group() + "\n"
     for name in ("word", "number", "is_sp", "readable", "writable", "written", "bits_of", "extend"):
         rust += extract(text, r"(?:pub )?fn " + name + r"\(")
+    if text.count("Mov(r, from) => mov(out, r, from),") != 1:
+        raise ValueError("review Mov dispatch")
+    mov = extract(text, r"fn mov\(")
+    # Limit the Source type to the arm under test and keep that arm intact.
+    arm = re.search(r"^        Reg\(other\) => \{.*?^        \}", mov, re.M | re.S)
+    if not arm or not mov[:arm.start()].endswith("match from {\n"):
+        raise ValueError("review register move")
+    rust += "enum Source { Reg(Register) }\nuse Source::*;\n"
+    rust += mov[:arm.end()] + "\n    }\n}\n"
     rust += "fn main() {\n"
     for name in names:
         rust += f"""
@@ -48,6 +57,16 @@ def emitted(tmp):
                 print!("{{}} ", u32::from_le_bytes(bytes.try_into().unwrap()));
             }}
             println!();
+        }}
+    }}
+"""
+    registers = ",".join(f"Register::{name}" for name in names)
+    rust += f"""
+    for dst in [{registers}] {{
+        for src in [{registers}] {{
+            let mut out = Vec::new();
+            mov(&mut out, dst, Reg(src));
+            println!("{{}}", u32::from_le_bytes(out.try_into().unwrap()));
         }}
     }}
 """
@@ -72,9 +91,9 @@ with tempfile.TemporaryDirectory() as directory:
     src.mkdir()
     model = (here / "src/Lib.antt").read_text()
     words = emitted(tmp)
-    if len(words) != 128:
+    if len(words) != 128 + 256:
         raise ValueError("unexpected emitter count")
-    for i, sequence in enumerate(words):
+    for i, sequence in enumerate(words[:128]):
         r, w = names[i//8], (8, 16, 32, 64)[i%4]
         signed = i % 8 >= 4
         op = "SignExtend" if signed else "ZeroExtend"
@@ -108,6 +127,13 @@ pub refines-{i} : Refines ({op} {r} Bits{w}) ({run})
 pub bounded-{i} : (regs : ℕ → ℕ) → ({run}) regs (home {r}) < 2 ^ 64
 bounded-{i} regs = signed-range {w} {n} {source} omega omega omega
 """
+    for i, (code,) in enumerate(words[128:]):
+        dst, source = names[i//16], names[i%16]
+        fields = "(refl, refl, refl)" if "Rsp" in (dst, source) else "(refl, refl, refl, refl)"
+        model += f"""
+pub mov-{i} : move-code {dst} {source} {code} × Refines (Mov {dst} (Reg {source})) (move-step {code})
+mov-{i} = project-move {dst} {source} {code} {fields} refl
+"""
     path = src / "Lib.antt"
     path.write_text(model)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
@@ -122,6 +148,11 @@ bounded-{i} regs = signed-range {w} {n} {source} omega omega omega
         (f"stack {words[120][0]} {words[120][1]} {words[120][2]})\nrefines-120",
          f"stack {words[120][0]} {words[120][1]} {words[120][2] ^ 32})\nrefines-120", "refines-120"),
     ]
+    for i, flip in [(0, 32), (1, 65536), (15, 1024), (255, 1)]:
+        # Change the emitted word consistently in the claim and proof.
+        claim = re.search(rf"^pub mov-{i} : .*\nmov-{i} = .*", model, re.M).group()
+        code, = words[128+i]
+        mutations.append((claim, claim.replace(str(code), str(code ^ flip)), f"mov-{i}"))
     for old, new, _ in mutations:
         if model.count(old) != 1:
             raise ValueError(old)
@@ -131,4 +162,4 @@ bounded-{i} regs = signed-range {w} {n} {source} omega omega omega
     for _, new, name in mutations:
         if result.returncode != 1 or f"in `{name}`" not in result.stdout + result.stderr:
             raise ValueError((name, (result.stdout + result.stderr)[:600]))
-        print("Rejected", new, flush=True)
+        print("Rejected mutation in", name, flush=True)

@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov
 from Rattle.assembler.specs.Machine use Core, execute
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from native.Bool use eqb
-from std.Bool use true, false, cond
+from std.Bool use true, false, cond, ◌||◌
 from std.Path use ◌≡◌, refl
 
 abbrev pub home : Register → ℕ
@@ -55,3 +55,26 @@ pub signed-range : (w n : ℕ) (regs : ℕ → ℕ) → 0 < w → w ≤ 64 → n
     step (decode (raw (prefix true true) 0 w n n)) regs n < 2 ^ 64
 signed-range w n regs pos fits ok =
     (signed-step true 0 w n n regs pos omega ok ok).0
+
+-- ORR Xd,XZR,Xm,LSL #0 uses field 31 for the zero register.
+-- ADD Xd,Xn,#0 instead interprets 31 as SP in either operand.
+abbrev pub move-code : Register → Register → ℕ → Type 0
+move-code dst src w =
+    let d = home dst in
+    let n = home src in
+    cond (eqb d 31 || eqb n 31)
+        ((w / 1024 ≡ 0x91000000 / 1024) × (w / 32 % 32 ≡ n) × (w % 32 ≡ d))
+        ((w / 2097152 ≡ 0xAA000000 / 2097152) × (w / 65536 % 32 ≡ n)
+            × (w % 65536 / 32 ≡ 31) × (w % 32 ≡ d))
+
+abbrev pub move-step : ℕ → (ℕ → ℕ) → ℕ → ℕ
+move-step w = cond (eqb (w / 1024) (0x91000000 / 1024)) (move w)
+    (copy (w / 65536 % 32) (w % 32))
+
+pub project-copy : (dst src : Register) → Refines (Mov dst (Reg src)) (copy (home src) (home dst))
+project-copy dst src s regs agree r = grind (agree r, agree src)
+
+pub project-move : (dst src : Register) (w : ℕ) →
+    move-code dst src w → move-step w ≡ copy (home src) (home dst) →
+    move-code dst src w × Refines (Mov dst (Reg src)) (move-step w)
+project-move dst src w encoding form = (encoding, rw form (project-copy dst src))
