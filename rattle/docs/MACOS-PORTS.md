@@ -46,3 +46,24 @@ include the real loader, process startup and concurrent execution. Its
 [LLVM branch](https://github.com/roscopeco/rattle/tree/macos-arm64) has a
 different trust boundary. None of these results establishes a complete
 proof of arbitrary macOS processes running on Apple Silicon.
+
+
+## Other Apple Silicon projects
+
+These projects cover different parts of the toolchain. The last column
+lists ideas for this fork. Reported test counts belong to the linked project.
+
+| Project | Scope | Useful comparison |
+| --- | --- | --- |
+| [jiayaoqijia/rattle-arm](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/README.md) | MIR to C and Clang on Mac and ARM Linux | Compare programs against the same inputs on x86-64 Linux and record differences by target. |
+| [Scottcjn/rattle-power](https://github.com/Scottcjn/rattle-power/blob/b32a85ad1499f5dd142a946e302191d7c313fe4a/docs/MACOS.md) | Cross-compiles on x86-64 Linux for a Mac. Reports 47 Mac program tests. | Separate the proof for a low-level command language from the Mach-O writer and OS assumptions. |
+| [DeeStiz/rattle-macos](https://github.com/DeeStiz/rattle-macos/blob/74cd07d089e58dd79886606356ec95ca0e7b15a1/README.md) | Native Stage 0 and selected Stage 1 crates | Track bootstrap progress by the exact crates built without stubs. |
+| [bruce3401/rattle-arm64](https://github.com/bruce3401/rattle-arm64/blob/531d082eb44bd1d47fb9164cf627f85f9dd0bb17/README.md) | Small reference-frontend subset, C-callable integer leaves and a NEON dot product | Test the calling convention with one through eight arguments and an independent caller. |
+| [idejie/rattle-arm64](https://github.com/idejie/rattle-arm64/blob/9fec04546dd911645f2e6a54277ad352511756ac/README.md) | Scalar MIR through LLVM with saved inputs | Replay a single MIR edit to check that machine code and behavior change as expected. Reverify edited MIR before trusting it. |
+| [Ryuchen/Rattle-Metal](https://github.com/Ryuchen/Rattle-Metal/blob/b85eb9bc028fa52406dc9d1849a60a4e79f975ec/README.md) | Metal kernels and an experimental ARM64 assembly path | Compare SIMD and GPU results against an independent CPU implementation on real hardware. |
+
+
+### Tools that complement a compiler port
+
+- [saadfikri/rattle-mac](https://github.com/saadfikri/rattle-mac/blob/af939d66f0c3cc94d6c40b0463d0c18fa627a97d/README.md) packages a compiler from this fork with a precompiled standard library and a shorter build command. Compare startup and repeated builds with the same compiler and library versions.
+- [hehamalainen/antt-macos](https://github.com/hehamalainen/antt-macos/blob/305777507e5485e76a8a2f583f8cc0a00dcf3d23/README.md) focuses on both AnTT checkers, Mach-O build IDs and cache reuse. That makes it relevant to proof-cache invalidation after a compiler update.
