@@ -14,20 +14,25 @@ The Darwin C ABI returns it in X0.
 The harness first builds and runs the baseline program. It feeds the
 same source through `rattle mir` and the [M6-o3](../M6-o3/) lowering and
 selector. [main.rt](main.rt) reads the original crate object with Rattle's
-object library. It replaces only the code of three functions, retains
+object library. It replaces only the code of seven functions, retains
 their declarations, keeps thunks and other definitions, and leaves
 division on baseline. It checks the baseline frame and its one relocation
 to the overflow routine, keeps the guard and frame setup, and emits the
-selected register instructions followed by a transfer from X0 to X6,
-frame restoration and RET. It rejects internal branches in selected code.
+selected integer instructions, conditional branches and loop back edges.
+[adapter.rt](adapter.rt) turns each RET into a direct branch to a shared
+exit that transfers X0 to X6, restores the frame and returns. Each old
+instruction keeps its slot so internal branch distances stay valid.
+Four negative tests reject out-of-range edges and a call.
 
 The checker relinks through `rattle link` and the same Darwin shims.
 The original caller and library objects are reused unchanged. A temporary
 directory holds the replacement object. The checker verifies signatures,
 decodes BL targets in the final executables, compares call sites, guards
-and fallback instructions, and checks the X6 result transfer. Each build
-runs 180 selected or corresponding baseline calls and 60 division calls
-against an independent integer reference. A negative build returns X1 in
+and fallback instructions, and checks the X6 result transfer. It also checks each return path's branch to the
+shared exit and the backward edge to the loop comparison. Each build
+runs 420 selected or corresponding baseline calls and 60 division calls
+against an independent integer reference. The conditional and loop tests include minimum, absolute difference,
+a nested decision and countdown XOR. A negative build returns X1 in
 X6 for XOR. The checker requires the corresponding wrong output.
 
 This experiment operates on this fixed unproved crate with no static

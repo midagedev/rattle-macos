@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Relink a real baseline caller against three selected leaves and one fallback."""
+"""Relink a real baseline caller against seven selected leaves and one fallback."""
 import os
 from pathlib import Path
 import re
@@ -18,7 +18,7 @@ sys.path[:0] = [str(here.parent / "M7-mir-step"), str(here.parent / "M7-writes")
 from boundary import checked, read_crate
 from measure import section
 
-NAMES = ("combine", "chain", "narrow", "fallback")
+NAMES = ("combine", "chain", "narrow", "minimum", "gap", "nested", "repeat", "fallback")
 
 
 def host(root):
@@ -26,7 +26,7 @@ def host(root):
     # existing M6-o3 dependency list and shared content-keyed build store.
     src = root / "probe"
     src.mkdir()
-    for path in [here / "main.rt", o3 / "select.rt", o3 / "lower.rt"]:
+    for path in [here / "main.rt", here / "adapter.rt", o3 / "select.rt", o3 / "lower.rt"]:
         shutil.copyfile(path, src / path.name)
     lines = []
     for row in (o3 / "crates").read_text().splitlines():
@@ -96,7 +96,7 @@ def inspect(exe, variant):
         entry = offset("source::" + name)
         call, = calls[entry]
         first = entry // 4
-        end = words.index(0xd65f03c0, first, first + 64)
+        end = words.index(0xd65f03c0, first, first + 128)
         body = words[first:end+1]
         if body[5] >> 26 != 5 or target(entry + 20, body[5]) != offset("_overflow"):
             raise ValueError(f"wrong overflow target for {name}")
@@ -104,6 +104,14 @@ def inspect(exe, variant):
             transfer = 0xaa0103e6 if variant == "bad" and name == "combine" else 0xaa0003e6
             if body[-4:] != (transfer, 0x910003bf, 0xa8c17bfd, 0xd65f03c0):
                 raise ValueError(f"wrong X6 epilogue for {name}")
+            edges = [(i, target(i * 4, w) // 4) for i, w in enumerate(body[7:-4], 7)
+                     if w >> 26 == 5]
+            exits = {"minimum": 2, "gap": 2, "nested": 3}.get(name, 1)
+            if sum(to == len(body) - 4 for _, to in edges) != exits:
+                raise ValueError(f"wrong exit count for {name}")
+            back = [(i, to) for i, to in edges if to < i]
+            if len(back) != int(name == "repeat") or any(to != 7 for _, to in back):
+                raise ValueError(f"wrong backward jump for {name}")
         # Ignore only the relocated guard displacement.
         result[name] = (call, body[:5] + body[6:7], body[7:])
     return result
@@ -115,7 +123,12 @@ def expected(seed, bad=False):
         for y in (1, 2, 0xffffffff, seed | 1):
             a, b = (x & 65535) + 65536, y & 65535
             z = y if bad else x ^ y
-            rows.append(f"{x} {y} {z} {(a-b)*b+a} {(x|y)&0xffffffff} {x//y}\n")
+            gap = abs((x & 0xffffffff) - (y & 0xffffffff))
+            nested = x if x <= y else x ^ y
+            n = y & 63
+            repeated = x ^ (n, 1, n + 1, 0)[n % 4]
+            rows.append(f"{x} {y} {z} {(a-b)*b+a} {(x|y)&0xffffffff} {x//y} "
+                        f"{min(x,y)} {gap} {nested} {repeated}\n")
     return "".join(rows)
 
 
@@ -159,4 +172,4 @@ with tempfile.TemporaryDirectory() as tmp:
             old_call, old_guard, old_code = baseline[name]
             if call != old_call or guard != old_guard or (code == old_code) != (name == "fallback"):
                 raise ValueError(f"unexpected caller, guard or function replacement for {name}")
-    print("Rattle X6 ABI passed 180 selected calls, 60 fallback calls and wrong-result mutation")
+    print("Rattle X6 ABI passed 420 selected calls, 60 fallback calls and wrong-result mutation")

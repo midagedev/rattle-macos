@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{Size, branch, data};
+use object::{Code, Field, Runtime, Symbol};
+
+fn word(bytes: &[u8], index: usize) -> u32 {
+    let i = index * 4;
+    u32::from_le_bytes([bytes[i], bytes[i+1], bytes[i+2], bytes[i+3]])
+}
+
+// Keep the exact baseline frame, stack guard and overflow relocation.
+pub fn internal(old: &Code, words: &[u32], wrong: bool) -> Option<Code> {
+    let b = old.bytes();
+    if b.len() < 28 || word(b, 0) != 0xa9bf7bfd || word(b, 1) != 0x910003fd
+        || word(b, 2) & 0xffc003ff != 0xd10003a6 || word(b, 3) != 0xeb1b00df
+        || word(b, 4) != 0x5400004a || word(b, 5) >> 26 != 5 || word(b, 6) != 0x910000df {
+        return None;
+    }
+    let relocs = old.relocations();
+    if relocs.len() != 1 || relocs[0].offset() != 20
+        || relocs[0].target() != Symbol::Runtime(Runtime::Overflow)
+        || !matches!(relocs[0].field(), Field::Branch26) {
+        return None;
+    }
+    let mut bytes = b[..28].to_vec();
+    if words.is_empty() || words.len() > 131072 { return None; }
+    let mut returns = 0;
+    for i in 0..words.len() {
+        let w = words[i];
+        // Keep one slot per instruction so every existing PC-relative
+        // edge remains valid. All returns share one X6 frame exit.
+        if w == branch::ret() {
+            returns += 1;
+            let offset = arm64_encode::imm::branch26(((words.len() - i) * 4) as i64)?;
+            bytes.extend_from_slice(&branch::branch(false, offset).to_le_bytes());
+            continue;
+        }
+        if w >> 26 == 5 {
+            if !inside(i, words.len(), w & 0x3ffffff, 1 << 25) { return None; }
+        } else if i + 1 == words.len() {
+            return None;
+        } else if w & 0xfe00001f == 0x34000010 {
+            if !inside(i, words.len(), (w >> 5) & 0x7ffff, 1 << 18) { return None; }
+        } else if !matches!((w >> 25) & 15, 5 | 8 | 9 | 13) {
+            return None;
+        }
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    if returns == 0 { return None; }
+    // Rattle's result is X6 (logical RAX), unlike the selector's X0.
+    let transfer = data::mov_reg(Size::X, 6, if wrong { 1 } else { 0 });
+    for w in [transfer, 0x910003bf, 0xa8c17bfd, branch::ret()] {
+        bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    Code::checked(&bytes, relocs.to_vec())
+}
+
+
+fn inside(site: usize, len: usize, field: u32, sign: u32) -> bool {
+    let delta = ((field ^ sign) as i64) - (sign as i64);
+    let at = site as i64 + delta;
+    delta != 0 && at >= 0 && at < len as i64
+}

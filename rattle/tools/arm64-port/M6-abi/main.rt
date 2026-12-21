@@ -3,46 +3,11 @@
 mod lower;
 mod select;
 
-use arm64_encode::{Size, branch, data};
+mod adapter;
 use base::{ItemId, ItemIndex};
-use object::{Code, Contents, Definition, Field, Object, Runtime, Symbol};
+use object::{Contents, Definition, Object, Symbol};
 use pool::Pool;
 use std::fs;
-
-fn word(bytes: &[u8], index: usize) -> u32 {
-    let i = index * 4;
-    u32::from_le_bytes([bytes[i], bytes[i+1], bytes[i+2], bytes[i+3]])
-}
-
-// Keep the exact baseline frame, stack guard and overflow relocation.
-// Only a straight-line register leaf with one final RET may enter this adapter.
-fn internal(old: &Code, words: &[u32], wrong: bool) -> Option<Code> {
-    let b = old.bytes();
-    if b.len() < 28 || word(b, 0) != 0xa9bf7bfd || word(b, 1) != 0x910003fd
-        || word(b, 2) & 0xffc003ff != 0xd10003a6 || word(b, 3) != 0xeb1b00df
-        || word(b, 4) != 0x5400004a || word(b, 5) >> 26 != 5 || word(b, 6) != 0x910000df {
-        return None;
-    }
-    let relocs = old.relocations();
-    if relocs.len() != 1 || relocs[0].offset() != 20
-        || relocs[0].target() != Symbol::Runtime(Runtime::Overflow)
-        || !matches!(relocs[0].field(), Field::Branch26) {
-        return None;
-    }
-    if words.is_empty() || words[words.len() - 1] != branch::ret() { return None; }
-    let mut bytes = b[..28].to_vec();
-    for w in &words[..words.len() - 1] {
-        // Only data processing immediate/register major groups.
-        if !matches!((*w >> 25) & 15, 5 | 8 | 9 | 13) { return None; }
-        bytes.extend_from_slice(&w.to_le_bytes());
-    }
-    // Rattle's result is X6 (logical RAX), unlike the selector's X0.
-    let transfer = data::mov_reg(Size::X, 6, if wrong { 1 } else { 0 });
-    for w in [transfer, 0x910003bf, 0xa8c17bfd, branch::ret()] {
-        bytes.extend_from_slice(&w.to_le_bytes());
-    }
-    Code::checked(&bytes, relocs.to_vec())
-}
 
 fn rewrite(original: &Object, wrong: bool, f: &mut mid::Func,
            sigs: &mut ids::Signatures) -> Object {
@@ -57,8 +22,13 @@ fn rewrite(original: &Object, wrong: bool, f: &mut mid::Func,
                 let name = def.declaration().name().as_str().strip_prefix("source::").unwrap();
                 assert!(id == ItemId::root("source").child(name));
                 let Contents::Code(old) = def.contents() else { panic!(); };
-                if let Some(words) = lower::source(f, sigs, name, name == "narrow") {
-                    let code = internal(old, &words, wrong && name == "combine").expect(name);
+                if let Some(words) = lower::source(f, sigs, name, name == "narrow" || name == "gap") {
+                    let code = adapter::internal(old, &words, wrong && name == "combine").expect(name);
+                    if name == "minimum" {
+                        for unsafe_word in [0x14000040u32, 0x17ffffff, 0x35000810, 0x94000001] {
+                            assert!(adapter::internal(old, &[unsafe_word, 0xd65f03c0], false).is_none());
+                        }
+                    }
                     defs.push(Definition::new(def.declaration().clone(), Contents::Code(code)));
                     changed += 1;
                     continue;
@@ -69,7 +39,7 @@ fn rewrite(original: &Object, wrong: bool, f: &mut mid::Func,
             defs.push(def.clone());
         }
     }
-    assert!(changed == 3 && declined == 1);
+    assert!(changed == 7 && declined == 1);
     Object::new(defs, original.imports().to_vec())
 }
 

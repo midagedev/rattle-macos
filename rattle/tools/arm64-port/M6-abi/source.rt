@@ -10,3 +10,23 @@ pub fn narrow(x: u32, y: u32) -> u32 { x | y }
 
 #[inline(never)]
 pub fn fallback(x: u64, y: u64) -> u64 { x / y }
+
+#[inline(never)]
+pub fn minimum(x: u64, y: u64) -> u64 { if x < y { x } else { y } }
+
+#[inline(never)]
+pub fn gap(x: u32, y: u32) -> u32 { if x >= y { x - y } else { y - x } }
+
+#[inline(never)]
+pub fn nested(x: u64, y: u64) -> u64 {
+    if x < y { x } else if x == y { y } else { x ^ y }
+}
+
+#[inline(never)]
+pub fn repeat(mut x: u64, mut n: u64) -> u64 {
+    while n != 0 {
+        x ^= n;
+        n -= 1;
+    }
+    x
+}

@@ -9,7 +9,11 @@ fn main() {
             let w = source::chain(a, b);
             let n = source::narrow((x & 0xffffffff) as u32, (y & 0xffffffff) as u32);
             let q = source::fallback(x, y);
-            println!("{} {} {} {} {} {}", x, y, z, w, n, q);
+            let m = source::minimum(x, y);
+            let g = source::gap((x & 0xffffffff) as u32, (y & 0xffffffff) as u32);
+            let d = source::nested(x, y);
+            let r = source::repeat(x, y & 63);
+            println!("{} {} {} {} {} {} {} {} {} {}", x, y, z, w, n, q, m, g, d, r);
         }
     }
 }
