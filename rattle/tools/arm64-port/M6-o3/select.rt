@@ -51,6 +51,14 @@ fn immediate(op: BinOp, width: machine::Size, left: bool, bits: u64, d: u32, n: 
         }
         return Some(word);
     }
+    // Multiplication by 2^k is a left shift at the same Mid width.
+    // Do not let an out-of-width factor become an ARM64 masked shift.
+    if matches!(op, BinOp::Mul) && bits != 0 && (bits & (bits - 1)) == 0 {
+        let k = bits.trailing_zeros();
+        if size == Size::X || k < 32 {
+            return Some(data::lsl_imm(size, d, n, k));
+        }
+    }
     // Mid masks the right-hand shift count, including counts >= width.
     // A literal on the left is data, and still needs a variable shift.
     if !left {
