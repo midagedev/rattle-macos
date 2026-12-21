@@ -44,3 +44,32 @@ returned value. It does not require identical unused registers or PCs.
 Source checks tie the optimization guards and retry path to the model.
 They do not formally verify the selector implementation or the fallback
 compiler.
+
+## Six-argument native object check
+
+Run `ANTT=/path/to/antt python3 -B six.py BEFORE.o AFTER.o` with the
+two ARM64 Mach-O objects retained by `M6_NATIVE_OBJECT` from the
+[M6-native oracle](../M6-native/oracle.py), before and after enabling
+copy coalescing. It uses `nm` to locate `app::six`, reads the object
+words without executing either file, checks the frame and exit and
+excludes relocations in the executed instructions. The original is 23 words. The checker reports
+the actual reduction. Use `--removed 5` to require an 18-word candidate
+or `--removed 0` to check the unchanged control. The first native
+comparison (archive 32 against 34) gave identical 23-word sequences.
+That result establishes correctness for both inputs to the checker,
+without demonstrating copy elimination.
+
+[The object proof](six.antt) validates unshifted X-register ORR, EOR
+and AND encodings, including MOV as ORR with XZR. It decodes register
+fields from each concrete word, updates the bank and follows the final
+move into X6. Each version must compute
+`((x | y) & (z ^ a)) ^ (b | c)` for the incoming X0–X5. `same-six`
+permits different values of every other incoming register. `result`
+also bounds the output to 64 bits for u64 inputs. Eight mutations must
+fail formal checks and four must fail the frame or exit checks.
+
+This check assumes the guard succeeds, both stack accesses succeed and
+the caller supplies the internal ABI arguments. Python handles symbol
+lookup, byte extraction, prefix checks and the B +4 transfer to the exit.
+The proof compares X6 at return. It does not prove the overflow path,
+the Mach-O loader or the generated compiler itself.

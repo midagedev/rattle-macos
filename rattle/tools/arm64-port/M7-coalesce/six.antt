@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, bit_or, bit_xor, bit_and
+from std.List use List, [], ◌∷◌
+from native.Bool use eqb
+from native.Bits use zero-bit_or, bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
+from std.Path use ◌≡◌, refl, ◌∙◌, sym
+from std.Bool use Bool, true, cond, ◌&&◌, ◌||◌
+
+abbrev pub Bank : Type 0
+Bank = ℕ → ℕ
+
+abbrev pub assign : Bank → ℕ → ℕ → Bank
+assign x d v i = cond (eqb i d) v (x i)
+
+abbrev pub entered : Bank → ℕ → Bank
+entered x fp = assign (assign x 29 fp) 6 (fp - 112)
+
+-- Logical shifted-register class, X form, no shift, no inversion,
+-- LSL #0. The MOV alias requires ORR with Rn = XZR.
+abbrev pub kind : ℕ → ℕ
+kind w = w / 2097152
+
+abbrev pub valid : ℕ → Bool
+valid w =
+    let op = kind w in
+    let rn = w / 32 % 32 in
+    (eqb op (0x8A000000 / 2097152) || eqb op (0xAA000000 / 2097152)
+        || eqb op (0xCA000000 / 2097152)) &&
+    eqb (w / 1024 % 64) 0 && eqb (w / 16 % 2) 0 &&
+    eqb (w / 1048576 % 2) 0 &&
+    (eqb (rn / 16) 0 || (eqb rn 31 && eqb op (0xAA000000 / 2097152)))
+
+pub mov-orr : (v : ℕ) → bit_or 0 v ≡ v
+mov-orr v = zero-bit_or v
+
+abbrev pub step : Bank → ℕ → Bank
+step x w =
+    let rn = w / 32 % 32 in
+    let a = x rn in let b = x (w / 65536 % 32) in
+    let v = cond (eqb (kind w) (0x8A000000 / 2097152)) (bit_and a b)
+        (cond (eqb (kind w) (0xCA000000 / 2097152)) (bit_xor a b)
+            (cond (eqb rn 31) b (bit_or a b))) in
+    assign x (w % 32) v
+
+abbrev pub valid-all : List ℕ → Bool
+valid-all [] = true
+valid-all (w ∷ tail) = valid w && valid-all tail
+
+abbrev pub execute : Bank → List ℕ → Bank
+execute x [] = x
+execute x (w ∷ tail) = execute (step x w) tail
+
+abbrev pub expression : Bank → ℕ
+expression x = bit_xor (bit_and (bit_or (x 0) (x 1)) (bit_xor (x 2) (x 3))) (bit_or (x 4) (x 5))
+
+-- B +4 enters the shared exit. The final ADD, LDP and RET leave X6 alone.
+abbrev pub body : Bank → ℕ → List ℕ → ℕ → ℕ
+body x fp rows exit = step (execute (entered x fp) rows) exit 6
+
+-- OBJECT WORDS
+
+pub before-result : (x : Bank) (fp : ℕ) →
+    body x fp before before-exit ≡ expression x
+before-result x fp = refl
+
+pub after-result : (x : Bank) (fp : ℕ) →
+    body x fp after after-exit ≡ expression x
+after-result x fp = refl
+
+pub result : (x : Bank) (fp other : ℕ) →
+    ((i : ℕ) → i < 6 → x i < 2 ^ 64) →
+    (body x fp before before-exit ≡ body x other after after-exit) ×
+    (body x other after after-exit < 2 ^ 64)
+result x fp other fits =
+    let a = bit_or (x 0) (x 1) in
+    let b = bit_xor (x 2) (x 3) in
+    let c = bit_or (x 4) (x 5) in
+    let left : a < 2 ^ 64 = bit_or-lt-two-pow 64 (x 0) (x 1) (fits 0 omega) (fits 1 omega) in
+    let right : c < 2 ^ 64 = bit_or-lt-two-pow 64 (x 4) (x 5) (fits 4 omega) (fits 5 omega) in
+    let bound : bit_and a b < 2 ^ 64 = omega (bit_and-le_left a b) in
+    (before-result x fp ∙ sym (after-result x other),
+     bit_xor-lt-two-pow 64 (bit_and a b) c bound right)
+
+-- No equality needed for incoming scratch registers, frame pointers
+-- or other unrelated registers.
+pub same-six : (x y : Bank) (fp other : ℕ) →
+    ((i : ℕ) → i < 6 → x i ≡ y i) →
+    body x fp before before-exit ≡ body y other after after-exit
+same-six x y fp other agree =
+    let ext : expression x ≡ expression y =
+        grind (agree 0 omega, agree 1 omega, agree 2 omega, agree 3 omega, agree 4 omega, agree 5 omega) in
+    before-result x fp ∙ ext ∙ sym (after-result y other)
