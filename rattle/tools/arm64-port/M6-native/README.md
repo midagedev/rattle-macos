@@ -84,3 +84,19 @@ encoder crate. The former has five arguments including a mutable output
 slice. The latter returns an option. The separate diagnostic run selected
 all five retained encoder functions among 140 functions. Its 420 BL
 sites count unique instruction locations.
+
+## CLI mode checks
+
+Run `python3 -B "$port/M6-native/modes.py" "$RATTLE_BIN"` for the native
+archive. Optionally pass `--mir "$MIR_BIN" --guarded "$CONTROL_BIN"`
+to compare an MIR-only build and a compiler with the ARM64 O3 guard
+but neither O3 experiment. Each binary runs independently. No cache
+or build tree is needed.
+
+The matrix checks build, object and verdict routing with explicit and
+implicit host targets, both flag orders, retry and profile options,
+incremental/watch conflicts, invalid levels and foreign target rejection.
+It uses an absent input to distinguish early flag rejection from accepted
+input routes, and a real source to check forced selection. Every failed
+route must leave no object. The source-level comparisons above exercise
+the actual successful native and baseline builds.
