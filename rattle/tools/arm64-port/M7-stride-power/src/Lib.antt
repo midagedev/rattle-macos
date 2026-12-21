@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Stride use State, write, movz, mul, adds, nzcv
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use false
+from std.Path use refl, ◌≡◌, sym, ◌∙◌, ap
+from native.Nat use pow-add, div-add-mod', add-mul, mul_assoc, mul-add-mod_self_right,
+    mul-lt-mul_of_pos_right, mod-lt, mod-eq_of_lt
+from native.Bits use two-pow-pos
+
+pub scaled : (k : ℕ) → k < 64 → (x : ℕ) → x % 2 ^ (64 - k) * 2 ^ k ≡ x * 2 ^ k % 2 ^ 64
+scaled k ok x =
+    let n = 2 ^ (64 - k) in
+    let m = 2 ^ k in
+    let y = x % n * m in
+    let q = x / n in
+    let length : 64 - k + k ≡ 64 = omega in
+    let high : n * m ≡ 2 ^ 64 =
+        sym (pow-add 2 (64 - k) k) ∙ ap (λ a. 2 ^ a) length in
+    let small : y < n * m = mul-lt-mul_of_pos_right (mod-lt x (two-pow-pos (64 - k))) (two-pow-pos k) in
+    let split : x * m ≡ q * (n * m) + y =
+        ap (λ a. a * m) (sym (div-add-mod' x n)) ∙ add-mul (q * n) (x % n) m
+        ∙ ap (λ a. a + y) (mul_assoc q n m) in
+    rw (split, ← high, mul-add-mod_self_right q (n * m) y) (sym (mod-eq_of_lt small))
+
+
+-- UBFM wrapping form: take the low imms+1 bits and insert at 64-immr.
+abbrev pub shift : State → ℕ → State
+shift s w =
+    let low = s.reg (w / 32 % 32) % 2 ^ (w / 1024 % 64 + 1) in
+    write s w (low * 2 ^ (64 - w / 65536 % 64)) s.flags
+
+abbrev pub Same : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Same m p a l r k b d =
+    (m ≡ 0xd2800011 + 32 * 2 ^ k) × (p ≡ 0x9b117c63)
+    × (a ≡ 0xab030000 + 32 * b + d) × (a ≡ r)
+    × (l ≡ 0xd3400063 + (64 - k) * 65536 + (63 - k) * 1024)
+    × ((s : State) →
+        let old = adds (mul (movz s m) p) a in
+        let new = adds (shift s l) r in
+        let offset = s.reg 3 * 2 ^ k % 2 ^ 64 in
+        ((i : ℕ) → eqb i 17 ≡ false → old.reg i ≡ new.reg i)
+        × (old.flags ≡ new.flags)
+        × (new.flags ≡ nzcv (s.reg b) offset)
+        × (new.reg d ≡ (s.reg b + offset) % 2 ^ 64)
+        × (new.reg 3 ≡ offset)
+        × (old.pc ≡ s.pc + 12) × (new.pc ≡ s.pc + 8))
+
+pub certify : (k b d : ℕ) → 0 < k → k < 8 → b < 2 → d < 2 → 2 ^ k < 65536 →
+    let a = 0xab030000 + 32 * b + d in
+    Same (0xd2800011 + 32 * 2 ^ k) 0x9b117c63 a
+        (0xd3400063 + (64 - k) * 65536 + (63 - k) * 1024) a k b d
+certify k b d pos hi base dest size =
+    let scale = scaled k omega in
+    let a = 0xab030000 + 32 * b + d in
+    let m = 0xd2800011 + 32 * 2 ^ k in
+    let l = 0xd3400063 + (64 - k) * 65536 + (63 - k) * 1024 in
+    let ad : a % 32 ≡ d = omega in
+    let an : a / 32 % 32 ≡ b = omega in
+    let am : a / 65536 % 32 ≡ 3 = omega in
+    let md : m % 32 ≡ 17 = omega in
+    let imm : m / 32 % 65536 ≡ 2 ^ k = omega in
+    let ld : l % 32 ≡ 3 = omega in
+    let ln : l / 32 % 32 ≡ 3 = omega in
+    let width : l / 1024 % 64 + 1 ≡ 64 - k = omega in
+    let start : 64 - l / 65536 % 64 ≡ k = omega in
+    (refl, refl, refl, refl, refl, λ s.
+        let t = mul (movz s m) 0x9b117c63 in
+        let u = shift s l in
+        let offset = s.reg 3 * 2 ^ k % 2 ^ 64 in
+        let keep : (i : ℕ) → eqb i 17 ≡ false → t.reg i ≡ u.reg i =
+            λ i live. rw (md, imm, ld, ln, width, start, scale (s.reg 3), live) refl in
+        let x : u.reg (a / 32 % 32) ≡ s.reg b = rw (an, ld) grind in
+        let y : u.reg (a / 65536 % 32) ≡ offset =
+            rw (am, ld, ln, width, start, scale (s.reg 3)) refl in
+        let e = keep (a / 32 % 32) (rw (an) grind) in
+        let f = keep (a / 65536 % 32) (rw (am) refl) in
+        (λ i live. rw (e, f, keep i live) refl,
+         rw (e, f) refl, rw (x, y) refl, rw (x, y, ad) grind,
+         rw (ad, ld, ln, width, start, scale (s.reg 3)) grind, omega, omega))

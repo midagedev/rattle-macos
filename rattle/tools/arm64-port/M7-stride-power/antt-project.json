@@ -1,0 +1,9 @@
+{
+  "name": "A64StridePower",
+  "mounts": {
+    "A64Stride": "../M7-stride",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}
