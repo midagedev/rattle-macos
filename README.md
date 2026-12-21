@@ -92,6 +92,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       3 of 127 functions and [optimized parts of 84 more](rattle/tools/arm64-port/M6-forward/).
     - [x] Link [per-crate O3 objects](rattle/tools/arm64-port/M6-native/#separate-objects)
       and test [C callers and callbacks](rattle/tools/arm64-port/M6-object-ffi/).
+    - [x] Merge multiple crates into [one O3 object](rattle/tools/arm64-port/M6-native/#separate-objects)
+      and run it through both linkers. Reject duplicate crates.
     - [ ] Extend native selection beyond the current integer and stack
       patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.

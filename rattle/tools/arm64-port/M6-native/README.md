@@ -91,10 +91,15 @@ on the M3 Pro.
 The experimental compiler accepts `object -O3` with the crate's own
 `.rtb` and its dependencies' body files. Link the resulting `.rto` files
 using `link --unproved` and either the Apple linker or Rattle's
-`--executable` with both runtime objects. Run
-`python3 -B "$port/M6-native/modes.py" "$RATTLE_BIN" --direct-o3 --object-o3`.
-On source ID `a7463d7c1ed77284` the test passed 74 CLI checks, 20 signed
-executions and 30 expected refusals. An O3 caller built against a full
+`--executable` with both runtime objects. Add `--whole-program` to the
+object command to merge the bodies into one object. Duplicate crate
+names are rejected before emission. Run
+`python3 -B "$port/M6-native/modes.py" "$RATTLE_BIN" --direct-o3 --object-o3 --merged-o3`.
+On source ID `be946d5abe8d94ee` the test passed 74 CLI checks, 22 signed
+executions and 32 expected refusals. [Selection reports](report.py)
+count whole replacements, local rewrites and unchanged functions after
+the last successful attempt. [Integer ABI tests](../M6-object/) compare
+265 results for each of baseline, mixed and O3 builds. An O3 caller built against a full
 body requires its dependency's body version. A source-only baseline
 object lacks that version. Both link routes reject this case and stale
 bodies. A baseline caller can use an O3 library. See also the
