@@ -112,6 +112,22 @@ with tempfile.TemporaryDirectory() as tmp:
                 base = 0x13000000 if kind == "asr" else 0x53000000
                 shift_words.append(base | (0x80400000 if width == 64 else 0) | r << 16 | top << 10)
                 lengths.append(2)
+    masks = [0, 0xff, 0x1000, 0x55555555, 0x80000001, 0x1234, 0xffffffff, 0x8000000000000001]
+    logical = []
+    assembly = []
+    for width in (32, 64):
+        reg = "w0" if width == 32 else "x0"
+        for op in ("and", "orr", "eor"):
+            for left in (False, True):
+                for j, bits in enumerate(masks):
+                    direct = j in ((1, 2, 3, 4) if width == 32 else (1, 2, 6, 7))
+                    logical.append(len(assembly) if direct else None)
+                    if direct:
+                        assembly.append(f"{op} {reg}, {reg}, #{bits}")
+                    lengths.append(2 if direct else 3 + sum(bool((bits >> k) & 65535) for k in (16, 32, 48)))
+    subprocess.run(["clang", "-arch", "arm64", "-c", "-x", "assembler", "-", "-o", "logic.o"],
+                   input="\n".join(assembly)+"\n", text=True, cwd=root, check=True)
+    logic_bytes = section((root / "logic.o").read_bytes())
     names = [f"leaf{i}" for i in range(len(lengths))]
     declarations, calls = [], []
     for i, name in enumerate(names):
@@ -158,7 +174,11 @@ with tempfile.TemporaryDirectory() as tmp:
         at = offsets[names[i]]
         if tag != "words" or code[at:at + len(expected)] != expected:
             raise ValueError(f"unexpected leaf {i}")
-        if i >= 128:
+        if i >= 176:
+            slot = logical[i-176]
+            if slot is not None and expected != bytes(logic_bytes[4*slot:4*slot+4]) + struct.pack("<I", 0xd65f03c0):
+                raise ValueError(f"wrong logical immediate in leaf {i}")
+        elif i >= 128:
             if struct.unpack("<II", expected) != (shift_words[i-128], 0xD65F03C0):
                 raise ValueError(f"bad immediate shift in leaf {i}")
         elif i >= 72:

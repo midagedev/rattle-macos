@@ -89,13 +89,13 @@ harness reuses one zero-initialized function as in the optimizer worker.
 exported C name. The compiler's [Mach-O linker](../../../compiler/backend/link/src/lib.rt)
 writes the relocatable object. Its required `Runtime::Start` supplies
 `_main` and tail-branches to the C caller through a `Branch26` relocation.
-The checker verifies the relocation and compares the bytes at all 176
+The checker verifies the relocation and compares the bytes at all 272
 exported leaf symbols with the selector's output.
 
 Clang compiles the C caller. The same two objects go through both the
 system linker and Rattle's own executable writer. The checker verifies
 each code signature and runs both binaries. For each executable the C
-caller runs 176 leaves on 100 input pairs each, checking both
+caller runs 272 leaves on 100 input pairs each, checking both
 the baseline and emitted results against independent unsigned C arithmetic.
 Chained leaves subtract the original second argument at full width after the
 first operation. Twenty-eight Mid refusal tests cover malformed runs,
@@ -166,3 +166,14 @@ The checker verifies both words, then runs the two linked executables
 against baseline and the C reference. The [shift proof](../M7-shifts/)
 reads the same Mach-O object. This test exercises Mid directly, so it
 does not relax source-level preconditions on shift counts.
+
+### Logical masks on either side
+
+Leaves 176–271 cover AND, OR and XOR for both Mid widths and both
+literal positions. The selector asks the existing ARM64 bitmask encoder
+for an exact field and emits AND, ORR or EOR when it succeeds. For W
+operations, high bits in the supplied literal conservatively force the
+register path. The 48 direct instructions are compared byte for byte
+with Apple clang. Another 48 leaves exercise register fallback, including
+zero, noncontiguous runs and a mask that fits X but not W. Both linkers
+run the same 9,600 new input pairs against baseline and a C reference.

@@ -193,6 +193,30 @@ fn main() {
             }
         }
     }
+    for width in [Size::S32, Size::S64] {
+        for op in [BinOp::And, BinOp::Or, BinOp::Xor] {
+            for left in [false, true] {
+                for bits in [0u64, 0xff, 0x1000, 0x55555555, 0x80000001, 0x1234, 0xffffffff, 0x8000000000000001] {
+                    let reg = Operand::Reg { reg: a };
+                    let imm = Operand::Imm { bits };
+                    let (lhs, rhs) = if left { (imm, reg) } else { (reg, imm) };
+                    let row = Inst::Bin { op, s: width, dst: a, lhs, rhs };
+                    let words = leaf(args, &[row], a).unwrap();
+                    writer::add(&mut leaves, &words);
+                    print!("words");
+                    for w in words { print!(" {}", w); }
+                    println!();
+                    for x in inputs {
+                        for y in inputs {
+                            let v = x ^ y;
+                            let (p, q) = if left { (bits, v) } else { (v, bits) };
+                            println!("{} {} {}", v, bits, baseline(op, width, p, q));
+                        }
+                    }
+                }
+            }
+        }
+    }
     writer::finish(leaves);
 }
 

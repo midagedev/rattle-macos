@@ -31,13 +31,23 @@ fn fold(inst: Inst) -> Inst {
 }
 
 // Index a single Mid node by width, operation and literal position.
-// Only ADD commutes. Keep the literal separate so each hit checks the
+// ADD and the logical operations commute. Keep the literal separate so each hit checks the
 // actual ARM64 field and uses the current register allocation.
 fn immediate(op: BinOp, width: machine::Size, left: bool, bits: u64, d: u32, n: u32) -> Option<u32> {
+    let size = match width { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
+    let logic = match op {
+        BinOp::And => Some(Logic::And),
+        BinOp::Or => Some(Logic::Orr),
+        BinOp::Xor => Some(Logic::Eor),
+        _ => None,
+    };
+    if let Some(kind) = logic {
+        let field = arm64_encode::imm::bitmask(bits, size)?;
+        return Some(data::logic_imm(size, kind, d, n, field));
+    }
     // Mid masks the right-hand shift count, including counts >= width.
     // A literal on the left is data, and still needs a variable shift.
     if !left {
-        let size = match width { machine::Size::S32 => Size::W, machine::Size::S64 => Size::X };
         let k = (bits & 63) as u32;
         match op {
             BinOp::Shl => return Some(data::lsl_imm(size, d, n, k)),
