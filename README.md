@@ -98,7 +98,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Arithmetic checks](rattle/tools/arm64-port/M7-immediate/) cover 30 direct
     ADD/SUB sequences and 26 register fallbacks. [Byte packing checks](rattle/tools/arm64-port/M7-pack/)
     compare 40 output bytes across six functions before and after selection.
-    Broader native coverage remains open.
+    Native O3 now emits one instruction instead of three for supported
+    [Boolean results](rattle/tools/arm64-port/M7-bool/). Broader native coverage remains open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
@@ -123,6 +124,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [acquire/release visibility](rattle/tools/arm64-port/M7-rmw-sync/) cover selected operations.
   - [ ] **M7.5 — Linking.** Prove that [relocations](rattle/tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
+    An [offline branch layout test](rattle/tools/arm64-port/M6-layout/) checks
+    short and long jumps against exhaustive choices on small inputs.
+    [Displacement proofs](rattle/tools/arm64-port/M7-relax/) cover simultaneous edits.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
