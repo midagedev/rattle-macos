@@ -1,0 +1,38 @@
+# Local ARM64 selection in the 17-crate assembler
+
+The native O3 experiment can optimize parts of functions that the
+whole-function selector declines. The two counts are reported separately.
+In the unmodified assembler, three of 127 bodies used whole-function
+selection. Another 84 contained local changes, including 17 in
+`assembler` and both in `arm64_encode`.
+
+* In 44 of those 84, [pairing](../M6-native/pairs.rt) combines the first
+  two argument spills. Two NOPs keep every subsequent address fixed.
+* In all 84, [forwarding](../M6-native/forward.rt) replaces a redundant
+  LDUR immediately after STUR with a register move or NOP. There were
+  1,032 sites. The store remains in place. The pass restricts access to
+  eight-byte aligned slots in the private frame, excludes direct branch
+  targets and relocation overlaps, and declines indirect dispatch.
+
+The comparison uses the same sources and the same whole-program O3
+pipeline. The control compiler predates the local rewrites. Set
+`RATTLE_BIN` to the experimental compiler, `OLD` to the control and
+`ANTT` to the native checker. Run from the port directory.
+
+```sh
+python3 -B M6-forward/check.py
+python3 -B M6-pairs/check.py
+python3 -B M5-quick/compare-std.py "$RATTLE_BIN" --native-o3
+# Use the directory printed by compare-std as DIR.
+python3 -B M6-forward/control.py "$OLD" "$DIR"
+python3 -B M6-pairs/artifact.py "$DIR"
+python3 -B M7-forward/check.py --assembler "$DIR"
+python3 -B M6-forward/runtime.py "$DIR"
+```
+
+The [forwarding checker](../M7-forward/) compares the old and new object
+text, the linked executable and the compiler's trace. CPU state equivalence
+requires entry through the store and private, accessible memory. The
+compiler assumes that the baseline code preserves X29 and that no outside
+code enters at a private instruction. These are static counts. A site in
+a cold function can have no effect on elapsed time.

@@ -92,9 +92,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
     and 60 baseline fallback calls. The [experimental compiler](rattle/tools/arm64-port/M6-native/)
     selected 30 functions in a test with 48 loop iterations and 197 Rust
-    comparisons. On the [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-native/#assembler-diagnostics),
-    it now selects 3 of 127 functions. All three are rarely used byte conversions
-    in core. Direct calls matched Rust in 24 cases. No speedup has been established.
+    comparisons. On the [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-forward/),
+    it selected 3 of 127 whole functions and optimized parts of 84 others.
+    The linked code checks cover 1,032 forwarded loads and 44 paired spills.
+    [Power-of-two products](rattle/tools/arm64-port/M7-power/) use a single
+    shift. [Execution tests](rattle/tools/arm64-port/M6-scale-runtime/) found
+    faster dependent calls on an M3 Pro, with no gain for independent calls.
     [Arithmetic checks](rattle/tools/arm64-port/M7-immediate/) cover 30 direct
     ADD/SUB sequences and 26 register fallbacks. [Byte packing checks](rattle/tools/arm64-port/M7-pack/)
     compare 40 output bytes across six functions before and after selection.

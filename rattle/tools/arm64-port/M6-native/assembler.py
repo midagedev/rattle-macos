@@ -36,6 +36,26 @@ def diagnostics(notes, count):
     total, = re.findall(r"O3 declined \d+ of (\d+) functions", notes)
     if len(rows) != int(total) or sum(kind == "selected" for kind, _ in rows) != count:
         raise ValueError("incomplete native selector trace")
+    kinds = {n: k for k, n in rows}
+    local = {}
+    for line in notes.splitlines():
+        if not line.startswith("native-local "):
+            continue
+        match = re.fullmatch(r"native-local (pair|forward ([1-9][0-9]*)) (.+)", line)
+        if not match:
+            raise ValueError(line)
+        name = match[3]
+        operation = "forward" if match[2] else "pair"
+        sites = local.setdefault(name, {})
+        if operation in sites or name not in kinds:
+            raise ValueError(("inconsistent local rewrite", name))
+        sites[operation] = int(match[2] or "1")
+    if local:
+        if len(kinds) != len(rows) or any(kinds[n] in ("selected", "missing", "data") for n in local):
+            raise ValueError("ambiguous local rewrite owner")
+        print("Local rewrites in", len(local), "other functions,",
+              sum(v.get("pair", 0) for v in local.values()), "pairs and",
+              sum(v.get("forward", 0) for v in local.values()), "forwarded loads", flush=True)
     for prefix in ["", "assembler::", "arm64_encode::"]:
         reasons = Counter(kind for kind, name in rows if name.startswith(prefix))
         print(prefix or "all", dict(reasons), flush=True)
