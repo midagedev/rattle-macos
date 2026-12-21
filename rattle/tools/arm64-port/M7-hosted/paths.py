@@ -9,6 +9,7 @@ import tempfile
 
 from check import HERE, image, transitive
 import mixed
+import selection
 
 FIX = HERE / "paths"
 
@@ -58,6 +59,7 @@ def verify(path):
             continue
         raise ValueError(f"accepted corrupt instruction at {pc:#x}")
     mixed.verify(path)
+    selection.verify(names, text)
     result = subprocess.run([path], timeout=20, capture_output=True)
     if result.returncode != 42 or result.stderr or len(result.stdout) != 32:
         raise ValueError(result)

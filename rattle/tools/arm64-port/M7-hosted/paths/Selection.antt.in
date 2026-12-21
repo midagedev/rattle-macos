@@ -1,0 +1,126 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, load
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, true, false, cond, not
+from native.Bool use eqb, leb
+
+-- W0 starts after pthread_getspecific. For null TLS the call of
+-- _adopt_thread must succeed and provide the replacement record in X6.
+abbrev pub tlsRecord : ℕ → ℕ → ℕ
+tlsRecord tls adopted = cond (eqb tls 0) adopted tls / 2 * 2
+
+pub tagged : (base tag adopted : ℕ) → base % 2 ≡ 0 → 0 < base → tag ≤ 1 →
+    tlsRecord (base + tag) adopted ≡ base
+tagged base tag adopted aligned nonzero low =
+    let present : eqb (base + tag) 0 ≡ false = grind in
+    rw present omega
+
+pub fresh : (adopted : ℕ) → adopted % 2 ≡ 0 → tlsRecord 0 adopted ≡ adopted
+fresh adopted aligned = omega
+
+-- Unsigned CMP sets C on no borrow. Codes 2 and 3 are HS and LO.
+abbrev pub takeBranch : ℕ → ℕ → ℕ → Bool
+takeBranch word x y =
+    let carry = leb (2 ^ 64) (2 ^ 64 + x - y) in
+    cond (eqb (word % 16) 2) carry (not carry)
+
+abbrev pub destination : ℕ → ℕ → ℕ
+destination pc word = pc + 4 * (word / 32 % 524288)
+
+abbrev pub advance : ℕ → ℕ → ℕ
+advance sp word = (sp + (word / 1024 % 4096) * 4096) % (2 ^ 64)
+
+abbrev pub probe : ℕ → ℕ
+probe sp = advance (advance sp W13) W14
+
+pub guard : (sp : ℕ) → sp < 2 ^ 63 → probe sp ≡ sp + 1150976
+guard sp small = omega
+
+-- PC relative to _enter. The first taken branch skips the limit load.
+abbrev pub dispatchPC : ℕ → ℕ → ℕ → ℕ
+dispatchPC sp top limit =
+    cond (takeBranch W10 sp top) (destination 112 W10)
+      (cond (takeBranch W16 (probe sp) limit) (destination 136 W16) 144)
+
+pub upper : (sp top any : ℕ) → top ≤ sp → dispatchPC sp top any ≡ 208
+upper sp top any reaches =
+    let hs : takeBranch W10 sp top ≡ true = grind in
+    rw hs refl
+
+pub lower : (sp top limit : ℕ) → sp < 2 ^ 63 → sp < top →
+    sp + 1150976 < limit → dispatchPC sp top limit ≡ 208
+lower sp top limit small inside below =
+    let hs : takeBranch W10 sp top ≡ false = grind in
+    let lo : takeBranch W16 (probe sp) limit ≡ true = rw (guard sp small) grind in
+    rw (hs, lo) refl
+
+pub same : (sp top limit : ℕ) → sp < 2 ^ 63 → sp < top →
+    limit ≤ sp + 1150976 → dispatchPC sp top limit ≡ 144
+same sp top limit small inside above =
+    let hs : takeBranch W10 sp top ≡ false = grind in
+    let lo : takeBranch W16 (probe sp) limit ≡ false = rw (guard sp small) grind in
+    rw (hs, lo) refl
+
+-- W8 loads the record's STACK. A fresh record has no stack yet.
+abbrev pub readTop : Bytes → ℕ → ℕ → ℕ
+readTop m tls adopted = load 8 m (tlsRecord tls adopted + (W8 / 1024 % 4096) * 8)
+
+pub noStack : (m : Bytes) (adopted sp any : ℕ) → adopted % 2 ≡ 0 →
+    load 8 m (adopted + 8) ≡ 0 → dispatchPC sp (readTop m 0 adopted) any ≡ 208
+noStack m adopted sp any aligned empty =
+    let zero : readTop m 0 adopted ≡ 0 = rw (fresh adopted aligned) empty in
+    rw zero (upper sp 0 any omega)
+
+-- A same-stack call with room for the continuation passes the lower test.
+pub direct : (m : Bytes) (base tag adopted sp top limit : ℕ) →
+    base % 2 ≡ 0 → 0 < base → tag ≤ 1 → load 8 m (base + 8) ≡ top →
+    load 8 m top ≡ limit → sp < 2 ^ 63 → sp < top → limit ≤ sp - 96 →
+    dispatchPC sp (readTop m (base + tag) adopted) (load 8 m top) ≡ 144
+direct m base tag adopted sp top limit aligned positive low stack bound small inside room =
+    let value : readTop m (base + tag) adopted ≡ top =
+        rw (tagged base tag adopted aligned positive low) stack in
+    rw (value, bound) (same sp top limit small inside omega)
+
+-- Both unsigned threshold equalities and one unit on each side.
+pub boundaries : (dispatchPC 4096 4096 0 ≡ 208) ×
+    (dispatchPC 4096 4097 1155072 ≡ 144) ×
+    (dispatchPC 4096 4097 1155073 ≡ 208)
+boundaries = (refl, refl, refl)
+
+-- Distinguish reaching the direct path from passing the continuation's
+-- later stack check. A pointer in the reserve can select the direct path.
+pub reserve : (sp top limit : ℕ) → sp < 2 ^ 63 → sp < top → sp < limit →
+    limit ≤ sp + 1150976 → (dispatchPC sp top limit ≡ 144) × (sp - 96 < limit)
+reserve sp top limit small inside below near = (same sp top limit small inside near, omega)
+
+-- NE skips NOP and BL when TLS was present.
+pub lookup : (W2 % 16 ≡ 1) × (destination 80 W2 ≡ 92) ×
+    (W10 % 16 ≡ 2) × (W16 % 16 ≡ 3) × (destination 112 W10 ≡ 208) ×
+    (destination 136 W16 ≡ 208)
+lookup = (refl, refl, refl, refl, refl, refl)
+
+-- A decision in byte memory. No read at top is required when HS holds.
+abbrev pub choose : Bytes → ℕ → ℕ → ℕ → ℕ
+choose m tls adopted sp =
+    let top = readTop m tls adopted in
+    dispatchPC sp top (load 8 m (top + W12 / 1024 % 4096 * 8))
+
+pub chooseUpper : (m : Bytes) (tls adopted sp : ℕ) → readTop m tls adopted ≤ sp →
+    choose m tls adopted sp ≡ 208
+chooseUpper m tls adopted sp high =
+    upper sp (readTop m tls adopted) (load 8 m (readTop m tls adopted + 0)) high
+
+pub chooseLower : (m : Bytes) (tls adopted sp top : ℕ) → readTop m tls adopted ≡ top →
+    sp < 2 ^ 63 → sp < top → sp + 1150976 < load 8 m top →
+    choose m tls adopted sp ≡ 208
+chooseLower m tls adopted sp top atTop small inside low =
+    let offset : top + 0 ≡ top = omega in
+    rw (atTop, offset) (lower sp top (load 8 m top) small inside low)
+
+pub chooseSame : (m : Bytes) (tls adopted sp top : ℕ) → readTop m tls adopted ≡ top →
+    sp < 2 ^ 63 → sp < top → load 8 m top ≤ sp + 1150976 →
+    choose m tls adopted sp ≡ 144
+chooseSame m tls adopted sp top atTop small inside high =
+    let offset : top + 0 ≡ top = omega in
+    rw (atTop, offset) (same sp top (load 8 m top) small inside high)

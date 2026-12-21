@@ -190,7 +190,7 @@ the stated same-stack limit or an exclusive disjoint borrowed region,
 and keep the frame and argument words intact during record updates.
 In particular the thread record must not alias those words. We assume
 normal instruction execution without asynchronous interference. The
-middle of `_enter` (TLS, adoption, mapping, path selection), the return
+external work inside `_enter` (TLS, adoption and mapping), the return
 through the runtime, register arguments and C execution are outside the
 mixed-width proof. The ordinary mixed test leaves the runtime dispatch unobserved.
 The separate probe below distinguishes the two paths.
@@ -232,3 +232,37 @@ borrowed-stack BLR. This is execution evidence for these callbacks under
 the checked frame layout. It does not prove the runtime selection rules,
 determine whether a borrowed allocation was reused, or cover concurrent
 callbacks. The probe changes only the test program.
+
+### How the runtime chooses a stack
+
+`paths.py` also checks [the decision proof](paths/Selection.antt.in) on
+the executable used for the observation. It starts immediately after
+`pthread_getspecific`. A null result calls `_adopt_thread`. Otherwise the
+NE branch skips that call. The runtime clears the low tag bit of the
+record pointer and loads its current stack address from byte offset 8.
+Call that address **top** and the current stack pointer **sp**
+(the architectural SP after saving the registers, C entry SP minus 240).
+
+| Unsigned condition | Next instruction relative to `_enter` |
+| --- | --- |
+| sp ≥ top | +0xd0, call `_borrowed_size` without dereferencing top |
+| sp < top and sp + 1,150,976 < limit | +0xd0, call `_borrowed_size` |
+| sp < top and limit ≤ sp + 1,150,976 | +0x90, same-stack dispatch |
+
+The limit is the word at top. The two shifted additions contribute
+102,400 and 1,048,576 bytes. The proof derives the unsigned HS and LO
+outcomes from the no-borrow carry and checks their encoded destinations.
+A zero stack address on a newly adopted record takes the first branch.
+The lower equality stays on the same stack. That decision does not imply
+the continuation can reserve another 96 bytes. Its own stack check still
+applies. Eight negative checks cover the conditions, branch destinations,
+record offset and both addition immediates.
+
+This result assumes a valid initialized TLS key, a successful lookup or
+adoption with a valid record and an unchanged runtime frame, readable
+stable record fields and, only when sp < top, a readable limit. SP must
+be in the low half of the address space. The proof starts after the TLS
+call and ends at the dispatch block entry. It does not prove adoption,
+mapping or eventual arrival at BLR after a borrow request. The measured
+return PCs distinguish direct and borrowed dispatches, without identifying
+which of the two borrow conditions was true for a particular callback.
