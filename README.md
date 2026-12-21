@@ -83,13 +83,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] Implement [native ARM64 O3](rattle/tools/arm64-port/M6/OPTIMIZING.md) through
     Mach-O linking. An [opt-in compiler](rattle/tools/arm64-port/M6-mir/) runs
     whole-program MIR optimizations with baseline emission. It matched Rust
-    on [512 integer cases](rattle/tools/arm64-port/M6-differential/). The
-    [native selector](rattle/tools/arm64-port/M6-o3/) handles branches and
-    loops separately. Integration and fallback checks remain open.
+    on [512 integer cases](rattle/tools/arm64-port/M6-differential/).
+    A [separate calling convention test](rattle/tools/arm64-port/M6-abi/)
+    ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
+    and 60 baseline fallback calls. Compiler integration remains open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
-  checks one example. All eight areas have partial results. See the
-  [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
+  covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
+  tracks register restoration and the final stack contents for arbitrary
+  initial memory at a fixed entry SP. All eight areas have partial results.
+  See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics.
     [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
