@@ -62,7 +62,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Emit jump tables, terminal symbol transfers and traps.
   - [x] Implement integer/float conversions, fused arithmetic and packed SIMD.
   - [x] Compare generated programs with baseline and inspect ARM64 instructions.
-- [x] **Regression tests**. The [Quick matrix](https://github.com/punnerud/rattle-macos/actions/runs/50776368138)
+- [x] **Regression tests**. The [Quick matrix](https://github.com/punnerud/rattle-macos/actions/runs/50853168833)
   passed on macOS 15 and 26. The workflow runs on relevant changes to main or by manual dispatch.
   Prioritize functional coverage. Keep clean and incremental build times,
   peak memory and executable size as secondary checks.
