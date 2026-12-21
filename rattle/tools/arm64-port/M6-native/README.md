@@ -86,6 +86,51 @@ object build, verifies the signature and architecture, and compares
 program output against Apple-linked O3 and baseline. All three passed
 on the M3 Pro.
 
+## Separate objects
+
+The experimental compiler accepts `object -O3` with the crate's own
+`.rtb` and its dependencies' body files. Link the resulting `.rto` files
+using `link --unproved` and either the Apple linker or Rattle's
+`--executable` with both runtime objects. Run
+`python3 -B "$port/M6-native/modes.py" "$RATTLE_BIN" --direct-o3 --object-o3`.
+On source ID `a7463d7c1ed77284` the test passed 74 CLI checks, 20 signed
+executions and 30 expected refusals. An O3 caller built against a full
+body requires its dependency's body version. A source-only baseline
+object lacks that version. Both link routes reject this case and stale
+bodies. A baseline caller can use an O3 library. See also the
+[C export and callback tests](../M6-object-ffi/).
+
+## Selection coverage
+
+An [opt-in compiler](../M6-mir/) runs
+whole-program MIR optimizations with baseline emission. It matched Rust
+on [512 integer cases](../M6-differential/).
+A [separate calling convention test](../M6-abi/)
+ran 420 calls to [selected functions](../M6-o3/)
+and 60 baseline fallback calls. The [experimental compiler](../M6-native/)
+selected 30 functions in a test with 48 loop iterations and 197 Rust
+comparisons. On the [unmodified 17-crate assembler](../M6-forward/),
+it selected 3 of 127 whole functions and optimized parts of 84 others.
+The linked code checks cover 1,032 adjacent loads, 2,584
+[indexed loads](../M7-indexed/) and 44 [paired spills](../M7-pairs/).
+[Direct signed O3 output](../M6-native/#direct-signed-mach-o-output)
+matched Apple-linked O3 and baseline on the same program. Both O3
+versions ran faster than baseline in [this workload](../M6-forward/#execution-on-one-m3-pro).
+[Power-of-two products](../M7-power/) use a single
+shift. [Execution tests](../M6-scale-runtime/) found
+faster dependent calls on an M3 Pro, with no gain for independent calls.
+[Arithmetic checks](../M7-immediate/) cover 30 direct
+ADD/SUB sequences and 26 register fallbacks. [Byte packing checks](../M7-pack/)
+compare 40 output bytes across six functions before and after selection.
+Native O3 now emits one instruction instead of three for supported
+[Boolean results](../M7-bool/). The standalone selector
+passed 27,200 comparisons per linker, including [logical masks](../M7-logic-imm/).
+[Native mask tests](../M6-logic/) check 12 shorter
+functions and 12 unchanged fallbacks. Broader native coverage remains open.
+The additional indexed pass runs on 65 of the 84 functions.
+The [cross-library scan](../M6-library/) measures candidate syntax
+and MIR matches independently of these emitted instructions.
+
 ## Assembler diagnostics
 
 Set `RATTLE_NATIVE_TRACE=1` to log the first refusal or successful

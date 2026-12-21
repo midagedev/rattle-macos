@@ -85,30 +85,15 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     the experimental native, MIR-only and guarded compilers, including
     rejected modes and fallback flags.
   - [ ] Implement [native ARM64 O3](rattle/tools/arm64-port/M6/OPTIMIZING.md) through
-    Mach-O linking. An [opt-in compiler](rattle/tools/arm64-port/M6-mir/) runs
-    whole-program MIR optimizations with baseline emission. It matched Rust
-    on [512 integer cases](rattle/tools/arm64-port/M6-differential/).
-    A [separate calling convention test](rattle/tools/arm64-port/M6-abi/)
-    ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
-    and 60 baseline fallback calls. The [experimental compiler](rattle/tools/arm64-port/M6-native/)
-    selected 30 functions in a test with 48 loop iterations and 197 Rust
-    comparisons. On the [unmodified 17-crate assembler](rattle/tools/arm64-port/M6-forward/),
-    it selected 3 of 127 whole functions and optimized parts of 84 others.
-    The linked code checks cover 1,032 forwarded loads and 44 paired spills.
-    [Direct signed O3 output](rattle/tools/arm64-port/M6-native/#direct-signed-mach-o-output)
-    matched Apple-linked O3 and baseline on the same program. Both O3
-    versions ran faster than baseline in [this workload](rattle/tools/arm64-port/M6-forward/#execution-on-one-m3-pro).
-    [Power-of-two products](rattle/tools/arm64-port/M7-power/) use a single
-    shift. [Execution tests](rattle/tools/arm64-port/M6-scale-runtime/) found
-    faster dependent calls on an M3 Pro, with no gain for independent calls.
-    [Arithmetic checks](rattle/tools/arm64-port/M7-immediate/) cover 30 direct
-    ADD/SUB sequences and 26 register fallbacks. [Byte packing checks](rattle/tools/arm64-port/M7-pack/)
-    compare 40 output bytes across six functions before and after selection.
-    Native O3 now emits one instruction instead of three for supported
-    [Boolean results](rattle/tools/arm64-port/M7-bool/). The standalone selector
-    passed 27,200 comparisons per linker, including [logical masks](rattle/tools/arm64-port/M7-logic-imm/).
-    [Native mask tests](rattle/tools/arm64-port/M6-logic/) check 12 shorter
-    functions and 12 unchanged fallbacks. Broader native coverage remains open.
+    Mach-O linking. The experimental compiler selects integer functions
+    and retains baseline code for unsupported operations.
+    - [x] Build the unmodified 17-crate assembler as a [signed executable](rattle/tools/arm64-port/M6-native/#direct-signed-mach-o-output).
+      Rattle and Apple linking matched baseline. The selector replaced
+      3 of 127 functions and [optimized parts of 84 more](rattle/tools/arm64-port/M6-forward/).
+    - [x] Link [per-crate O3 objects](rattle/tools/arm64-port/M6-native/#separate-objects)
+      and test [C callers and callbacks](rattle/tools/arm64-port/M6-object-ffi/).
+    - [ ] Extend native selection beyond the current integer and stack
+      patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
