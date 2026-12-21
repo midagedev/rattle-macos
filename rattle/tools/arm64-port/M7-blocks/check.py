@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check the finite path simulation and five deliberately faulty variants."""
+"""Check the finite path simulation and eight deliberately faulty variants."""
 import json
 import os
 from pathlib import Path
@@ -28,6 +28,9 @@ with tempfile.TemporaryDirectory() as tmp:
         ("λ t. run t bs", "λ t. run s bs", "simulate"),
         ("loop (pos 0) false", "loop (pos 0) true", "witness"),
         ("op = ge; cc = Hs", "op = ge; cc = Lt", "witness"),
+        ("bind (image s.pc)", "bind (image (s.pc + 4))", "fixed"),
+        ("0x5400010B", "0x5400010A", "installed"),
+        ("site = 288; dst = 256", "site = 288; dst = cond taken 256 260", "installed"),
     ]:
         if body.count(old) != 1:
             raise ValueError(old)
@@ -35,4 +38,6 @@ with tempfile.TemporaryDirectory() as tmp:
         bad = subprocess.run(cmd, capture_output=True, text=True)
         if bad.returncode != 1 or f"in `{proof}`" not in bad.stdout + bad.stderr:
             raise ValueError((bad.stdout + bad.stderr)[:700])
+        if "cond taken 256" in new and "in `witness`" in bad.stdout + bad.stderr:
+            raise ValueError("mutated loop must still have the same MIR path")
         print("Rejected", new, flush=True)

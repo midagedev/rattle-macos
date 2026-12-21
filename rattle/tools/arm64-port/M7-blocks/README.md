@@ -18,8 +18,16 @@ It visits 256, 288, 256 and 288 before falling through to 292. Five negative
 checks reverse displacement, corrupt fallthrough, restart from the previous
 state, force a wrong outcome or change the unsigned branch condition.
 
+`fixed` proves the same result for `fetch-run`, which reads branch
+words from a single immutable partial map at the current PC. Every visit
+requires an `Installed` proof. The concrete program contains 0x5400010B
+at 256 and 0x54FFFF02 at 288. The checker rejects fetching at PC+4 and
+changing the signed condition. A third mutation changes the destination
+on the final untaken edge only. That preserves the MIR path but fails
+installation because the branch at 288 would require two different words.
+
 This projects only comparison and branch behavior. It assumes the supplied
 operands at each visit, including the changed loop input, and a valid Match
-proof for each comparison. It does not establish a fixed code image, the
+proof for each comparison. It does not establish a mapping from a Mach-O file to this word image, the
 instructions between sites, register allocation, arbitrary MIR block bodies
-or termination. The witness is a projected trace, not an executable loop.
+or termination. The witness models a projected trace.

@@ -10,8 +10,9 @@ from RattleMiniA64.A64.Instructions use BCond, Condition, Lt, Hs
 from RattleMiniA64.Code use bytes_of, emit, number_in
 from A64Steps use State, at, Near, first
 from std.Bool use Bool, cond, true, false
+from native.Bool use eqb
 from std.List use List, [], ◌∷◌
-from std.Option use Option, some
+from std.Option use Option, some, none
 from std.Path use ◌≡◌, refl
 
 pub record Block : Type 0 where
@@ -74,3 +75,45 @@ witness =
 pub four-edges : {A : Type 0} (s : State A) →
     run (at s 256 s.lr) sample ≡ some (at s 292 s.lr)
 four-edges s = simulate (at s 256 s.lr) 292 sample witness
+
+-- Partial immutable instruction memory at branch sites.
+abbrev pub Image : Type 0
+Image = ℕ → Option ℕ
+
+abbrev pub encoded : Block → ℕ
+encoded b = number_in (bytes_of (emit (BCond b.cc (difference b.dst b.site))))
+
+abbrev pub Installed : Image → List Block → Type 0
+Installed image [] = true ≡ true
+Installed image (b ∷ bs) =
+    (image b.site ≡ some (encoded b)) × Installed image bs
+
+abbrev pub fetch-run : {A : Type 0} → Image → State A → List Block → Option (State A)
+fetch-run image s [] = some s
+fetch-run image s (b ∷ bs) =
+    let flags = cmp-flags (to_bits b.ty b.x) (to_bits b.ty b.y) in
+    bind (image s.pc) λ word. bind (first s flags word) λ t. fetch-run image t bs
+
+pub fixed : {A : Type 0} (image : Image) (s : State A) (end : ℕ) (bs : List Block) →
+    Path s.pc end bs → Installed image bs →
+    fetch-run image s bs ≡ some (at s end s.lr)
+fixed image s end [] done code = rw (← done) refl
+fixed image s end (b ∷ bs) path code =
+    let hit : image s.pc ≡ some (encoded b) = rw path.0 code.0 in
+    let step = transfer s b.dst b.ty b.x b.y b.op b.cc path.1 path.3 path.4 in
+    let same : step.0 ≡ b.taken = grind (step.1, path.2) in
+    let actual : first s (cmp-flags (to_bits b.ty b.x) (to_bits b.ty b.y)) (encoded b)
+               ≡ some (at s (successor b) s.lr) = rw (← path.0, ← same) step.2 in
+    rw (hit, actual) (fixed image (at s (successor b) s.lr) end bs path.5 code.1)
+
+abbrev pub program : Image
+program pc = cond (eqb pc 256) (some 0x5400010B)
+    (cond (eqb pc 288) (some 0x54FFFF02) none)
+
+pub installed : Installed program sample
+unfolding RattleMiniA64.Code.bytes_before emit RattleMiniA64.A64.Encoding.encode Rattle.object.specs.Code.little_endian
+installed = (refl, (refl, (refl, (refl, refl))))
+
+pub fetched : {A : Type 0} (s : State A) →
+    fetch-run program (at s 256 s.lr) sample ≡ some (at s 292 s.lr)
+fetched s = fixed program (at s 256 s.lr) 292 sample witness installed
