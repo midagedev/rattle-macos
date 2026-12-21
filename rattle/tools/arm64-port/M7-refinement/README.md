@@ -90,10 +90,24 @@ the encoded run. The original word follows from periodicity. `physical-sum`
 checks that ORing the instruction prefix, 13-bit field, XZR source and
 destination bits equals the arithmetic encoding. The composed theorem
 uses the decoded destination and mask to refine MovAbs for every ordinary
-destination. It assumes the period and run facts above. The implementation
-of rotate, population count, trailing zeros and the period-search loop
-has not been translated from Rust to AnTT. Completeness of recognition
-is tested on the finite mask set.
+destination.
+
+The `host-*` theorems discharge those period and run facts. They model
+the halving loop with its early exits at sizes 64 down to 2. For a
+nonzero input below all ones, `found-period` and `nontrivial` prove
+that the computed period repeats a nonempty, nonfull element. Induction
+over the element width proves population and trailing-zero bounds and
+exact divisibility by the corresponding power of two. Two further
+inductions show that counting in a 64-bit register agrees with the
+element-width computation. This includes the complemented 64-bit value
+used to count trailing ones.
+
+For each possible loop exit, only the input and register bounds, the
+computed exit and the successful shifted-run equality are required.
+The model uses upstream AnTT bit counts and arithmetic rotation. Agreement
+of these operations with Rust intrinsics and of the modeled control flow
+with the compiler implementation remains a trust boundary. Completeness
+of recognition is tested on the finite mask set.
 
 The test independently constructs all 5,334 distinct logical immediates
 by placing individual bits. For each mask it checks the recognizer premises,
@@ -138,9 +152,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Twenty negative claims run together in a second uncached check. Each must
+Twenty-two negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Two change the period search and the population bound.
 Two change the ORR field stride and a concrete rotation.
 Two mutations change the seed selection and a concrete plan claim.
 Three MovAbs mutations change rotation, MOVN inversion and the high lane.

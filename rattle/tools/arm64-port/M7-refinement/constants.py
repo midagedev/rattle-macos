@@ -158,13 +158,13 @@ plan-{i} = (refl, refl, refl)
 pub actual-{i} : Refines (MovAbs Rdi {v}) (put (home Rdi) {expr})
 actual-{i} = absolute Rdi _ {v} refl
 """
-    # Generate the same three declarations for each smaller element.
+    # Generate the same five declarations for each smaller element.
     # Preserve the 64-bit X width, the 6-bit immr stride and the numerator
     # of the replication factor when specializing the element size.
     for size in SIZES[:-1]:
         prefix = -2*size & 63
         base = 0xB20003E0 + (prefix << 10)
-        for theorem in ("logical", "recognize", "sound"):
+        for theorem in ("logical", "recognize", "sound", "checked", "host"):
             part = model[model.index(f"pub {theorem}-64"):].split("\n\n")[0]
             part = part.replace("64", str(size)).replace("0xB24003E0", hex(base))
             part = part.replace(f"v < 2 ^ {size}", "v < 2 ^ 64")
@@ -180,5 +180,8 @@ actual-{i} = absolute Rdi _ {v} refl
 pub {claim} : logical {word} ≡ {v}
 {claim} = (recognize-{size} {branch} {v} {length} {t} 0 omega omega refl
     (omega, omega, omega, (omega, (refl, refl)))).3
+
+pub period-{size}-{branch} : period-size {v} ≡ {size}
+period-{size}-{branch} = refl
 """
     return model

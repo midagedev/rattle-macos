@@ -1,11 +1,15 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, bit_or, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use ℕ, suc, zero, bit_or, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs
 from Rattle.assembler.specs.Machine use Core, execute
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc
-from native.Nat use div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
+from native.Nat use mod-lt, div-add-mod, div-div-eq-div-mul, mul_assoc, pow-suc, div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
 from native.Bits use two-pow-pos, two-pow-le-two-pow, bit_and-eq-zero, bit_or-add-bit_and
+from RattleLemmas.Bits use count_low_ones, count_trailing_zeros
+from RattleLemmas.Proofs.Bits.Counting use count_trailing_zeros_even, count_trailing_zeros_odd
+from RattleLemmas.Proofs.Numbers use odd_or_even
+from std.Logic use inl, inr
 from native.Bool use eqb, ltb
 from std.Bool use Bool, true, false, cond, ◌||◌
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
@@ -214,10 +218,10 @@ pub advance-ok : (inv : Bool) (i x : ℕ) (s : ℕ × ℕ) →
     (t.1 ≡ patch s.1 i x) × Good inv (i + 1) t
 advance-ok true i x s valid small h =
     (grind (h.0, h.1, seed-n i x valid small, skip-same s.1 i valid),
-     (λ zero. grind (h.0, h.1), grind (h.0, h.1)))
+     (λ unused. grind (h.0, h.1), grind (h.0, h.1)))
 advance-ok false i x s valid small h =
     (grind (h.0, h.1, seed-z i x valid small, skip-same s.1 i valid),
-     (λ zero. grind (h.0, h.1), grind (h.0, h.1)))
+     (λ unused. grind (h.0, h.1), grind (h.0, h.1)))
 
 abbrev pub plan : Bool → ℕ → ℕ × ℕ
 plan inv v =
@@ -236,7 +240,7 @@ planned inv v bound =
     let a = advance inv 0 (lane-at v 0) s in
     let b = advance inv 1 (lane-at v 1) a in
     let c = advance inv 2 (lane-at v 2) b in
-    let x = advance-ok inv 0 (lane-at v 0) s omega omega (λ zero. refl, refl) in
+    let x = advance-ok inv 0 (lane-at v 0) s omega omega (λ unused. refl, refl) in
     let y = advance-ok inv 1 (lane-at v 1) a omega omega x.1 in
     let z = advance-ok inv 2 (lane-at v 2) b omega omega y.1 in
     let t = advance-ok inv 3 (lane-at v 3) c omega omega z.1 in
@@ -385,3 +389,181 @@ sound-64 wrapped r v count t ordinary small period ok =
         omega (physical-sum field (home r) valid ordinary) in
     let dest : w % 32 ≡ home r = ap (λ z. z % 32) raw ∙ a.2 in
     rw dest (selection r v true w small (λ yes. ap logical raw ∙ a.3))
+
+pub population : (e x : ℕ) → x < 2 ^ e →
+    (0 < x → 0 < count_low_ones e x)
+    × (count_low_ones e x + count_low_ones e (2 ^ e - 1 - x) ≡ e)
+    × (count_low_ones e x + count_trailing_zeros e x ≤ e)
+unfolding count_low_ones count_trailing_zeros
+population zero x small = (λ pos-x. absurd omega, refl, omega)
+population (suc e) x small =
+    let p = pow-suc 2 e in
+    let h = population e (x / 2) (omega p) in
+    let high : (2 ^ suc e - 1 - x) / 2 ≡ 2 ^ e - 1 - x / 2 = omega p in
+    (λ pos-x. grind (h.0), rw high (omega (h.1, p)), grind (h.2))
+
+pub trailing-exact : (e x : ℕ) →
+    let t = count_trailing_zeros e x in
+    x ≡ 2 ^ t * (x / 2 ^ t)
+unfolding count_trailing_zeros
+trailing-exact zero x = omega
+trailing-exact (suc e) x = elim (odd_or_even x) [
+    | inl odd ↦ rw (count_trailing_zeros_odd e x odd) omega
+    | inr even ↦
+        let t = count_trailing_zeros e (x / 2) in
+        let recur = trailing-exact e (x / 2) in
+        let split : x / 2 ^ suc t ≡ x / 2 / 2 ^ t =
+            rw (pow-suc 2 t, mul_comm (2 ^ t) 2, ← div-div-eq-div-mul x 2 (2 ^ t)) refl in
+        rw (count_trailing_zeros_even e x even, split, pow-suc 2 t, mul_comm (2 ^ t) 2,
+            mul_assoc 2 (2 ^ t) (x / 2 / 2 ^ t), ← recur) omega
+]
+
+pub trailing-run : (e x count : ℕ) →
+    x / 2 ^ count_trailing_zeros e x ≡ 2 ^ count - 1 →
+    Run x (count_trailing_zeros e x) count
+trailing-run e x count test =
+    let t = count_trailing_zeros e x in
+    (omega (trailing-exact e x, div-add-mod x (2 ^ t)), test)
+
+abbrev pub repeats : ℕ → ℕ → Bool
+repeats e v = eqb (v / 2 ^ e + v % 2 ^ e * 2 ^ (64 - e)) v
+
+abbrev pub period-size : ℕ → ℕ
+period-size v = cond (repeats 32 v)
+    (cond (repeats 16 v) (cond (repeats 8 v)
+        (cond (repeats 4 v) (cond (repeats 2 v) 2 4) 8) 16) 32) 64
+
+pub found-period : (v : ℕ) → v < 2 ^ 64 → Period (period-size v) v
+found-period v small = grind
+
+pub nontrivial : (v : ℕ) → 0 < v → v < 2 ^ 64 - 1 →
+    (0 < v % 2 ^ (period-size v)) × (v % 2 ^ (period-size v) < 2 ^ (period-size v) - 1)
+nontrivial v pos-v small = (grind, grind)
+
+abbrev pub run-x : Bool → ℕ → ℕ → ℕ
+run-x wrapped e x = cond wrapped (2 ^ e - 1 - x) x
+
+abbrev pub run-count : Bool → ℕ → ℕ → ℕ
+run-count wrapped e x = cond wrapped (e - count_low_ones e x) (count_low_ones e x)
+
+abbrev pub run-test : Bool → ℕ → ℕ → Type 0
+run-test wrapped e x =
+    let y = run-x wrapped e x in
+    y / 2 ^ count_trailing_zeros e y ≡ 2 ^ run-count wrapped e x - 1
+
+pub computed-run : (e x : ℕ) → 0 < x → x < 2 ^ e - 1 →
+    let wrapped = eqb (x % 2) 1 in
+    run-test wrapped e x →
+    Accepted wrapped x e (count_low_ones e x) (count_trailing_zeros e (run-x wrapped e x))
+computed-run zero x nonempty small = absurd omega
+computed-run (suc e) x nonempty small =
+    let y = 2 ^ suc e - 1 - x in
+    let a = population (suc e) x omega in
+    let b = population (suc e) y omega in
+    let p = a.0 nonempty in
+    let q : count_low_ones (suc e) x < suc e = omega (a.1, b.0 omega) in
+    elim (odd_or_even x) [
+        | inl odd ↦ rw odd (λ test.
+            (p, q, omega (count_trailing_zeros_even e y (omega (pow-suc 2 e))),
+             (omega (a.1, b.2), trailing-run (suc e) y _ test)))
+        | inr even ↦ rw even (λ test.
+            (p, q, omega (count_trailing_zeros_even e x even),
+             (a.2, trailing-run (suc e) x _ test)))
+    ]
+
+pub checked : (v e : ℕ) → 0 < v → v < 2 ^ 64 - 1 → period-size v ≡ e →
+    let x = v % 2 ^ e in
+    let wrapped = eqb (x % 2) 1 in
+    let y = run-x wrapped e x in
+    let t = count_trailing_zeros e y in
+    eqb (y / 2 ^ t) (2 ^ run-count wrapped e x - 1) ≡ true →
+    Period e v × Accepted wrapped x e (count_low_ones e x) t
+checked v e nonempty small found =
+    rw (← found) (λ test.
+        let a = nontrivial v nonempty small in
+        (found-period v omega, computed-run (period-size v) _ a.0 a.1 (grind test)))
+
+pub checked-64 : (r : Register) (v : ℕ) →
+    home r < 31 → 0 < v → v < 2 ^ 64 - 1 → period-size v ≡ 64 →
+    let x = v % 2 ^ 64 in
+    let wrapped = eqb (x % 2) 1 in
+    let y = run-x wrapped 64 x in
+    let t = count_trailing_zeros 64 y in
+    let count = count_low_ones 64 x in
+    let rot = rotation wrapped 64 count t in
+    let field = 4096 + rot * 64 + (count - 1) in
+    let w = physical field (home r) in
+    eqb (y / 2 ^ t) (2 ^ run-count wrapped 64 x - 1) ≡ true →
+    Refines (MovAbs r v) (put (w % 32) (selected v true w))
+checked-64 r v ordinary nonempty small found test =
+    let h = checked v 64 nonempty small found test in
+    sound-64 _ r v _ _ ordinary omega h.0 h.1
+
+-- Counting the low element in a 64-bit register does not change its
+-- population. Trailing zeros ignore bits above a nonzero element, even
+-- when the host's complement operation has filled them with ones.
+pub pop-wider : (e w x : ℕ) → e ≤ w → x < 2 ^ e →
+    count_low_ones w x ≡ count_low_ones e x
+unfolding count_low_ones
+pop-wider zero zero x le small = refl
+pop-wider zero (suc w) x le small = omega (pop-wider 0 w (x / 2) omega omega)
+pop-wider (suc e) zero x le small = absurd omega
+pop-wider (suc e) (suc w) x le small =
+    omega (pop-wider e w (x / 2) omega (omega (pow-suc 2 e)))
+
+pub trail-wider : (e w x y : ℕ) → e ≤ w → 0 < x → y % 2 ^ e ≡ x →
+    count_trailing_zeros w y ≡ count_trailing_zeros e x
+trail-wider zero w x y le pos-x low = absurd omega
+trail-wider (suc e) zero x y le pos-x low = absurd omega
+trail-wider (suc e) (suc w) x y le pos-x low =
+    let p = 2 ^ e in
+    let q = y / 2 ^ suc e in
+    let split : y ≡ 2 * (p * q) + x =
+        sym (div-add-mod y (2 ^ suc e)) ∙ rw (low, pow-suc 2 e, mul_comm p 2,
+            mul_assoc 2 p (y / (2 * p))) refl in
+    elim (odd_or_even x) [
+        | inl odd ↦ rw (count_trailing_zeros_odd w y (omega split),
+            count_trailing_zeros_odd e x odd) refl
+        | inr even ↦
+            let a : y / 2 ≡ p * q + x / 2 = omega split in
+            let bound : x / 2 < p = omega (mod-lt y (two-pow-pos (suc e)), pow-suc 2 e) in
+            let lower : y / 2 % p ≡ x / 2 =
+                rw (a, mul-add-mod_self_left p q (x / 2)) (mod-eq_of_lt bound) in
+            rw (count_trailing_zeros_even w y (omega split), count_trailing_zeros_even e x even,
+                trail-wider e w (x / 2) (y / 2) omega omega lower) refl
+    ]
+
+abbrev pub host-width : ℕ
+host-width = 64
+
+abbrev pub host-trail : Bool → ℕ → ℕ
+host-trail wrapped x =
+    count_trailing_zeros host-width (cond wrapped (2 ^ host-width - 1 - x) x)
+
+pub nontrivial-at : (v e : ℕ) → 0 < v → v < 2 ^ 64 - 1 → period-size v ≡ e →
+    (0 < v % 2 ^ e) × (v % 2 ^ e < 2 ^ e - 1)
+nontrivial-at v e nonempty small found = rw (← found) (nontrivial v nonempty small)
+
+pub host-64 : (r : Register) (v : ℕ) →
+    home r < 31 → 0 < v → v < 2 ^ host-width - 1 → period-size v ≡ 64 →
+    let x = v % 2 ^ 64 in
+    let wrapped = eqb (x % 2) 1 in
+    let y = run-x wrapped 64 x in
+    let t = host-trail wrapped x in
+    let count = count_low_ones host-width x in
+    let rot = rotation wrapped 64 count t in
+    let field = 4096 + rot * 64 + (count - 1) in
+    let w = physical field (home r) in
+    eqb (y / 2 ^ t) (2 ^ (cond wrapped (64 - count) count) - 1) ≡ true →
+    Refines (MovAbs r v) (put (w % 32) (selected v true w))
+host-64 r v ordinary nonempty small found =
+    let x = v % 2 ^ 64 in
+    let wrapped = eqb (x % 2) 1 in
+    let a = nontrivial-at v 64 nonempty small found in
+    let lo = a.0 in
+    let hi = a.1 in
+    let trail : host-trail wrapped x ≡ count_trailing_zeros 64 (run-x wrapped 64 x) =
+        trail-wider 64 host-width (run-x wrapped 64 x)
+            (cond wrapped (2 ^ host-width - 1 - x) x) omega grind grind in
+    rw (trail, pop-wider 64 host-width x omega omega)
+        (checked-64 r v ordinary nonempty small found)

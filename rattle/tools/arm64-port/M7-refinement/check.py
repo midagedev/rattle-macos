@@ -238,6 +238,10 @@ imm-{i} = {proof}
     subprocess.run(cmd, check=True)
     # One additional dependency check for several independent broken claims.
     mutations = [
+        ("(cond (repeats 2 v) 2 4)", "(cond (repeats 2 v) 4 2)", "found-period"),
+        ("count_low_ones e x + count_trailing_zeros e x ≤ e",
+         "count_low_ones e x + count_trailing_zeros e x < e", "population"),
+
         ("field = 4096 + rot * 64 + (count - 1) in\n    let w = physical field (home r) in\n    Refines",
          "field = 4096 + rot * 32 + (count - 1) in\n    let w = physical field (home r) in\n    Refines", "sound-64"),
 
