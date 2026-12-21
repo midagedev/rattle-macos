@@ -1,64 +1,4 @@
 -- SPDX-License-Identifier: Apache-2.0
--- The first eight units of this verdict each have exactly one named item.
--- A declaration follows an empty function list. A function is followed
--- by an empty declaration list. All eight name lengths use the short form.
-abbrev pub name-size : List ℕ → ℕ
-name-size item = read_le w8 item 8
-
-abbrev pub payload-size : List ℕ → ℕ
-payload-size item = read_le w32 item (9 + name-size item)
-
-abbrev pub body-of : List ℕ → List ℕ
-body-of item = take (payload-size item) (drop (13 + name-size item) item)
-
-abbrev pub past-item : List ℕ → List ℕ
-past-item item = drop (13 + name-size item + payload-size item) item
-
-abbrev pub skip-function : List ℕ → List ℕ
-skip-function unit =
-    let item = drop 1 unit in
-    let rest = past-item item in
-    cond (eqb (get_or unit 0 256) 1 && ltb (name-size item) 255 && eqb (get_or rest 0 256) 0)
-        (drop 1 rest) []
-
-abbrev pub skip-declaration : List ℕ → List ℕ
-skip-declaration unit =
-    let item = drop 2 unit in
-    cond (same (take 2 unit) [ 0, 1 ] && ltb (name-size item) 255) (past-item item) []
-
-abbrev pub first-unit : List ℕ → List ℕ
-first-unit blob = drop 13 blob
-
-abbrev pub eighth-unit : List ℕ → List ℕ
-eighth-unit blob =
-    let a = skip-function (first-unit blob) in
-    let b = skip-function (skip-function a) in
-    let c = skip-function (skip-function b) in
-    skip-declaration (skip-declaration c)
-
--- An intervening declaration with the callee's ID would make the call
--- ambiguous even when the two selected bodies still match the replay.
-abbrev pub absent-id : ℕ → List ℕ → Bool
-absent-id x [] = true
-absent-id x (y ∷ ys) = cond (eqb x y) false (absent-id x ys)
-
-abbrev pub distinct-ids : List ℕ → Bool
-distinct-ids [] = true
-distinct-ids (x ∷ xs) = absent-id x xs && distinct-ids xs
-
-abbrev pub prefix-ids : List ℕ → List ℕ
-prefix-ids blob =
-    let a = first-unit blob in
-    let b = skip-function a in
-    let c = skip-function b in
-    let d = skip-function c in
-    let e = skip-function d in
-    let f = skip-function e in
-    let g = skip-declaration f in
-    let h = skip-declaration g in
-    [ read_le w64 a 1, read_le w64 b 1, read_le w64 c 1, read_le w64 d 1,
-      read_le w64 e 1, read_le w64 f 2, read_le w64 g 2, read_le w64 h 1 ]
-
 -- Keep the version symbolic across builds, while requiring the same
 -- 16 lower-case hex digits in all three MIR files and their object headers.
 abbrev pub hex-version : List ℕ → Bool
@@ -127,11 +67,16 @@ linked-items blob app =
     eqb (get_or (past-item y) 0 256) 0 &&
     same (take 8 (drop 30 (body-of x))) (take 8 y)
 
+-- Evaluate the two decoded wire records. The independent framing and
+-- replay checks must agree with the upstream decoder on this window.
+abbrev pub decoded-result : Option (WirePrefix × List ℕ) → Option Value
+decoded-result (some ((_, _, _, [ ([ (_, _, x) ], []), _, _, _, _, _, _, ([ (_, _, y) ], []) ]), _)) =
+    evaluate (argument x) (increment y)
+decoded-result _ = none
+
 abbrev pub verdict-result : List ℕ → Option Value
 verdict-result blob =
-    cond (linked-items blob app-file)
-        (evaluate (argument (body-of (drop 1 (first-unit blob))))
-                  (increment (body-of (drop 1 (eighth-unit blob))))) none
+    cond (linked-items blob app-file) (decoded-result (wire-prefix.read (blob ++ leftover))) none
 
 pub entry-matches : (linked-items envelope app-file ≡ true) ×
     (body-of (drop 1 (first-unit envelope)) ≡ caller) ×
@@ -140,7 +85,7 @@ unfolding child_id
 entry-matches = (refl, refl, refl)
 
 pub result-agrees : verdict-result envelope ≡ evaluate (argument caller) (increment callee)
-result-agrees = rw (entry-matches.0) refl
+result-agrees = rw (entry-matches.0, ← wire-checked.1, wire-checked.0) refl
 
 pub verdict-to-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →

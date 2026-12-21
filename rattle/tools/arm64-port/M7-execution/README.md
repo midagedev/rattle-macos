@@ -29,10 +29,19 @@ Tests substitute an adjacent fetch proof at both entry and the guard.
 
 ## From the verdict to the call
 
-[Envelope.antt](Envelope.antt) reads the first eight units of the verdict
-from a contiguous byte prefix. It follows the encoded name and body lengths
-through five function units and two declaration units to the eighth unit.
-It checks the four-byte limits field against the fixture value 128 and
+Python supplies the first 1,024 bytes of the verdict. [Wire.antt](Wire.antt)
+finds the end of the eighth unit in AnTT. It uses Rattle's
+[reference decoder](../../../compiler/encoding/specs/Format.antt) and
+[byte-oriented primitives](../../../compiler/encoding/specs/Primitives.antt)
+to read the header, canonical list counts, names and packed byte strings.
+An independent walk must agree on every ID, name and payload, the
+function and declaration lists and the exact unread suffix. The same
+decoder must accept just the consumed bytes and reject both a missing
+final byte and a long encoding of the short count 15.
+
+[Envelope.antt](Envelope.antt) evaluates the caller and callee bodies
+from the reference decoder's result. It checks the four-byte limits
+field against the fixture value 128 and
 requires eight distinct IDs, including the two intervening declarations.
 It checks that the entry ID names `app::main` and that the call operand
 names the ID of `mylib::next`. Both extracted bodies must equal those
@@ -52,8 +61,12 @@ A negative test changes the entry ID consistently in all three locations.
 The replay records still agree, but the path-derived ID rejects the change.
 
 This recognizer is specific to the fixture's unit ordering, short names
-and one-item verdict units. Python supplies the files, object header lines,
-verdict prefix and executable bytes. It still checks the full verdict,
+and one-item verdict units. [wire.py](wire.py) stages the upstream
+format module and omits the target-dependent UTF-8 decoder from its
+primitives. Names are compared as bytes. The framing check does not run
+the general packed MIR grammar or prove that arbitrary tails preserve
+the result. Python supplies the files, object header lines, fixed verdict
+window and executable bytes. It still checks the full verdict,
 unit and verdict checksums, duplicate IDs beyond the prefix, the rest of
 `global` and all other crates. The proof assumes these inputs belong to the
 same build and that the verifier accepted the verdict.

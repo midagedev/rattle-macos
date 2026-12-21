@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The first eight units of this verdict each have exactly one named item.
+-- A declaration follows an empty function list. A function is followed
+-- by an empty declaration list. All eight name lengths use the short form.
+abbrev pub name-size : List ℕ → ℕ
+name-size item = read_le w8 item 8
+
+abbrev pub payload-size : List ℕ → ℕ
+payload-size item = read_le w32 item (9 + name-size item)
+
+abbrev pub body-of : List ℕ → List ℕ
+body-of item = take (payload-size item) (drop (13 + name-size item) item)
+
+abbrev pub past-item : List ℕ → List ℕ
+past-item item = drop (13 + name-size item + payload-size item) item
+
+abbrev pub skip-function : List ℕ → List ℕ
+skip-function unit =
+    let item = drop 1 unit in
+    let rest = past-item item in
+    cond (eqb (get_or unit 0 256) 1 && ltb (name-size item) 255 && eqb (get_or rest 0 256) 0)
+        (drop 1 rest) []
+
+abbrev pub skip-declaration : List ℕ → List ℕ
+skip-declaration unit =
+    let item = drop 2 unit in
+    cond (same (take 2 unit) [ 0, 1 ] && ltb (name-size item) 255) (past-item item) []
+
+abbrev pub first-unit : List ℕ → List ℕ
+first-unit blob = drop 13 blob
+
+abbrev pub eighth-unit : List ℕ → List ℕ
+eighth-unit blob =
+    let a = skip-function (first-unit blob) in
+    let b = skip-function (skip-function a) in
+    let c = skip-function (skip-function b) in
+    skip-declaration (skip-declaration c)
+
+-- An intervening declaration with the callee's ID would make the call
+-- ambiguous even when the two selected bodies still match the replay.
+abbrev pub absent-id : ℕ → List ℕ → Bool
+absent-id x [] = true
+absent-id x (y ∷ ys) = cond (eqb x y) false (absent-id x ys)
+
+abbrev pub distinct-ids : List ℕ → Bool
+distinct-ids [] = true
+distinct-ids (x ∷ xs) = absent-id x xs && distinct-ids xs
+
+abbrev pub prefix-ids : List ℕ → List ℕ
+prefix-ids blob =
+    let a = first-unit blob in
+    let b = skip-function a in
+    let c = skip-function b in
+    let d = skip-function c in
+    let e = skip-function d in
+    let f = skip-function e in
+    let g = skip-declaration f in
+    let h = skip-declaration g in
+    [ read_le w64 a 1, read_le w64 b 1, read_le w64 c 1, read_le w64 d 1,
+      read_le w64 e 1, read_le w64 f 2, read_le w64 g 2, read_le w64 h 1 ]
+
+-- The byte-oriented framing of Compiling.mir_file, bounded to eight
+-- units. The contents of packed items are checked separately.
+abbrev pub WireItem : Type 0
+WireItem = ℕ × List ℕ × List ℕ
+
+abbrev pub WireUnit : Type 0
+WireUnit = List WireItem × List WireItem
+
+abbrev pub WirePrefix : Type 0
+WirePrefix = ℕ × ℕ × ℕ × List WireUnit
+
+abbrev pub wire-item : Decoder WireItem
+wire-item = do
+    id ← little_endian w64
+    name ← short_byte_string
+    body ← byte_string
+    return (id, name, body)
+
+abbrev pub wire-unit : Decoder WireUnit
+wire-unit = do
+    functions ← list_of wire-item
+    declarations ← list_of wire-item
+    return (functions, declarations)
+
+abbrev pub wire-prefix : Decoder WirePrefix
+wire-prefix = do
+    depth ← little_endian w32
+    main ← little_endian w64
+    count ← compact w32
+    units ← repeat wire-unit 8
+    return (depth, main, count, units)
+
+abbrev pub wire-view : List ℕ → WireItem
+wire-view item = (read_le w64 item 0, take (name-size item) (drop 9 item), body-of item)
+
+abbrev pub wire-function : List ℕ → WireUnit
+wire-function unit = ([ wire-view (drop 1 unit) ], [])
+
+abbrev pub wire-declaration : List ℕ → WireUnit
+wire-declaration unit = ([], [ wire-view (drop 2 unit) ])
+
+abbrev pub expected-wire : List ℕ → WirePrefix
+expected-wire blob =
+    let a = first-unit blob in
+    let b = skip-function a in
+    let c = skip-function b in
+    let d = skip-function c in
+    let e = skip-function d in
+    let f = skip-function e in
+    let g = skip-declaration f in
+    let h = skip-declaration g in
+    (128, read_le w64 blob 4, 15,
+        [ wire-function a, wire-function b, wire-function c, wire-function d,
+          wire-function e, wire-declaration f, wire-declaration g, wire-function h ])
+
+abbrev pub leftover : List ℕ
+leftover = skip-function (eighth-unit window)
+
+abbrev pub envelope : List ℕ
+envelope = take (length window - length leftover) window
+
+pub wire-checked :
+    (wire-prefix.read window ≡ some (expected-wire envelope, leftover))
+    × (window ≡ envelope ++ leftover)
+    × (take 2 leftover ≡ [ 0, 0 ])
+unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string
+wire-checked = (refl, refl, refl)
+
+-- The eighth unit must supply its own final empty declaration list.
+-- Reject a truncated unit and a noncanonical encoding of the count 15.
+pub wire-framing :
+    (wire-prefix.read envelope ≡ some (expected-wire envelope, []))
+    × (wire-prefix.read (take (length envelope - 1) envelope) ≡ none)
+    × (wire-prefix.read (take 12 window ++ [ 255, 15, 0, 0, 0 ] ++ drop 13 window) ≡ none)
+unfolding ◌>>=◌ return fail compact little_endian raw_bytes list_of repeat short_byte_string byte_string
+wire-framing = (refl, refl, refl)

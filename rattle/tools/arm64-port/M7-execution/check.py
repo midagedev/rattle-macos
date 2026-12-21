@@ -13,7 +13,8 @@ here = Path(__file__).resolve().parent
 mir = here.parent/"M7-mir-step"
 steps = here.parent/"M7-steps"
 sys.path[:0] = [str(mir), str(here.parent/"M7-writes")]
-from boundary import Reader, verify
+from boundary import verify
+from wire import stage_wire
 from measure import section
 layout_dir = here.parent / "M7-layout"
 sys.path.insert(0, str(layout_dir))
@@ -33,17 +34,8 @@ text = section(exe.read_bytes())
 layout = subprocess.check_output(["otool", "-l", exe], text=True)
 base = int(re.search(r"sectname __text\s+segname __TEXT\s+addr (0x\w+)", layout)[1], 16)
 verdict = (work/"p.build/prove/p.mir").read_bytes()
-reader = Reader(verdict)
-reader.take(12)
-if reader.count() != 15:
-    raise ValueError("review verdict unit count")
-prefix_items = {}
-unit_offsets = []
-for _ in range(8):
-    unit_offsets.append(reader.pos)
-    reader.unit(prefix_items)
-end = reader.pos
-image = {"caller": caller, "callee": callee, "envelope": verdict[:end]}
+# A fixed input window. AnTT determines the endpoint of the eighth unit.
+image = {"caller": caller, "callee": callee, "window": verdict[:1024]}
 for line in (work/"p.build/prove/objects.tsv").read_text().splitlines():
     if line.startswith(("crate\tapp\t", "crate\tmylib\t", "crate\tglobal\t")):
         _, crate, directory = line.split("\t")
@@ -82,7 +74,11 @@ config["mounts"]["A64Steps"] = "."
 config["mounts"]["DarwinMemory"] = "../M7-memory"
 config["mounts"]["DarwinFrame"] = "../M7-frame-preservation"
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
-imports = """pub mod Entries
+imports = """pub mod Format
+pub mod Primitives
+from MirStep.Format use Format as Decoder, return, fail, ◌>>=◌
+from MirStep.Primitives use compact, little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string
+pub mod Entries
 from MirStep.Entries use pointer-end, fixed-image, final-pointers
 pub mod Loaded
 from MirStep.Loaded use program-word, post-fetch, text-end, """ + ", ".join(f"proved-{i}" for i in range(len(expected))) + """
@@ -101,13 +97,14 @@ from A64Steps use target26
 from A64Branches use holds
 """
 payload = imports + (mir/"Payload.antt").read_text()
-core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Envelope.antt"))
+core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
     src = root/"src"
     src.mkdir()
+    stage_wire(src)
     (src/"Entries.antt").write_text(stream_source(exe.read_bytes()))
     (src/"Loaded.antt").write_text(layout_src)
     shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
@@ -177,19 +174,21 @@ fixture-result = fixture-arg + 1
         ("declaration", "global-file", 113),
         ("foreign-count", "lib-file", -9),
         ("short-checksum", "app-file", -1),
-        ("extra-prefix", "envelope", len(image["envelope"])),
     ]:
         data = image[field]
         if i < 0:
             i += len(data)
-        value = [] if label == "short-checksum" else [0 if i == len(data) else data[i] ^ 1]
+        value = [] if label == "short-checksum" else [data[i] ^ 1]
         change = f"(take {i} {field} ++ [ {', '.join(map(str, value))} ] ++ drop {i+1} {field})"
         args = " ".join(change if key == field else key for key in replay)
         name = "bad-replay-" + label
         mutants[name] = f"pub {name} : replay-ok {args} ≡ true\n{name} = refl"
+    mutants["bad-replay-extra-prefix"] = """pub bad-replay-extra-prefix :
+    replay-ok (envelope ++ [ 0 ]) app-file lib-file global-file app-object lib-object global-object ≡ true
+bad-replay-extra-prefix = refl"""
     # Change the entry ID consistently in the verdict header, first named
     # item and replay unit. Only the path-derived ItemId should reject it.
-    entry = image["envelope"][4] ^ 1
+    entry = image["window"][4] ^ 1
     forged = f"(take 4 envelope ++ [ {entry} ] ++ take 9 (drop 5 envelope) ++ [ {entry} ] ++ drop 15 envelope)"
     app = f"(take 59 app-file ++ [ {entry} ] ++ drop 60 app-file)"
     base = core.split("pub entry-matches :", 1)[0]
@@ -200,6 +199,10 @@ consistent-replay = refl
     mutants["bad-entry-id"] = f"""pub bad-entry-id : linked-items {forged} {app} ≡ true
 unfolding child_id
 bad-entry-id = refl"""
+    add_mutant("wire-checked", "expected-wire envelope, leftover", "expected-wire envelope, drop 1 leftover")
+    add_mutant("wire-checked", "wire-prefix.read window", "wire-prefix.read (drop 1 window)")
+    add_mutant("wire-framing", "length envelope - 1", "length envelope - 0")
+    add_mutant("wire-framing", "[ 255, 15, 0, 0, 0 ]", "[ 15 ]")
     check_mutants(base)
 
     for theorem, before, after in [
@@ -240,18 +243,19 @@ bad-entry-id = refl"""
     check_mutants(machine)
     # Copy the eighth function ID over the first declaration's ID. Both
     # selected bodies and the direct call operand are left intact.
-    duplicate = bytearray(image["envelope"])
-    decl, func = unit_offsets[5] + 2, unit_offsets[7] + 1
+    duplicate = bytearray(image["window"])
+    decl = duplicate.index(b"app::__default_allocator::HEAP") - 9
+    func = duplicate.index(b"mylib::next") - 9
     duplicate[decl:decl+8] = duplicate[func:func+8]
     # Keep the MIR and machine model fixed when corrupting a linked word.
     for name, field, offset, bit, theorem in [
-        ("duplicate callee ID", "envelope", decl, None, "entry-matches"),
-        ("change the verdict limits", "envelope", 0, 1, "entry-matches"),
-        ("change the entry point", "envelope", 4, 1, "entry-matches"),
-        ("change the caller length", "envelope", 32, 1, "entry-matches"),
-        ("change the call target", "envelope", 66, 1, "entry-matches"),
-        ("change an intervening unit count", "envelope", 95, 1, "entry-matches"),
-        ("change the callee ID", "envelope", 907, 1, "entry-matches"),
+        ("duplicate callee ID", "window", decl, None, "entry-matches"),
+        ("change the verdict limits", "window", 0, 1, "entry-matches"),
+        ("change the entry point", "window", 4, 1, "entry-matches"),
+        ("change the caller length", "window", 32, 1, "entry-matches"),
+        ("change the call target", "window", 66, 1, "entry-matches"),
+        ("change an intervening unit count", "window", 95, 1, "entry-matches"),
+        ("change the callee ID", "window", 907, 1, "entry-matches"),
         ("move both parent spill accesses", "parent", 40, None, "footprint"),
         ("wrong call destination", "parent", 32, 1, "agreement"),
         ("wrong argument", "parent", 28, 32, "agreement"),
@@ -264,7 +268,7 @@ bad-entry-id = refl"""
     ]:
         original = image[field]
         altered = bytearray(original)
-        if field == "envelope" and bit is None:
+        if field == "window" and bit is None:
             altered = duplicate
         elif bit is None:
             # Reuse the child's STUR/LDUR pair at -32. The result is unchanged.
@@ -280,7 +284,7 @@ bad-entry-id = refl"""
             raise ValueError(name)
         # Check the targeted theorem before the general guard proofs. A broken
         # PC can make elaborating unrelated symbolic execution paths expensive.
-        prefix = core if field == "envelope" else machine.split("abbrev pub parent-check", 1)[0]
+        prefix = core if field == "window" else machine.split("abbrev pub parent-check", 1)[0]
         (src/"Lib.antt").write_text(payload + inputs.replace(old, new) + prefix)
         bad = subprocess.run(bad_cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=900)
         if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
