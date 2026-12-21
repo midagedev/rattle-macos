@@ -8,6 +8,8 @@ on:
       - 'rattle/tools/arm64-port/M5-quick/**'
       - 'rattle/tools/arm64-port/M6-o3/**'
       - 'rattle/tools/arm64-port/M6-narrow/**'
+      - 'rattle/tools/arm64-port/M7-shifts/**'
+      - 'rattle/compiler/backend/codegen/optimizing/**'
       - 'rattle/compiler/cli/src/arguments.rt'
       - 'rattle/tools/arm64-port/M7-compact/**'
       - 'rattle/tools/release/build-native.sh'
@@ -70,7 +72,10 @@ jobs:
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tools/arm64-port/M6-narrow/check.py
+          export ANTT="$RUNNER_TEMP/clean/tree/rattle/build/cargo-mac/release/antt"
+          export M6_O3_OBJECT="$RUNNER_TEMP/o3-leaves.o"
           python3 -B rattle/tools/arm64-port/M6-o3/check.py
+          python3 -B rattle/tools/arm64-port/M7-shifts/check.py
       - name: Link C and Rust against single- and multi-crate Rattle archives
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
