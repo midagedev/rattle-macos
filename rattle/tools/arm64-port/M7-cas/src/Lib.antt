@@ -42,3 +42,63 @@ pub failure : (m : Bytes) (a expected next : ℕ) →
     let out = cas m a expected next in
     (out.ok ≡ false) × (out.mem ≡ m)
 failure m a expected next miss = rw miss (refl, refl)
+
+-- One iteration of a wrapping increment. X16 returns the observation
+-- used as the next expectation. Recompute the replacement after a miss.
+abbrev pub inc : ℕ → ℕ
+inc x = (x + 1) % (256 ^ 8)
+
+abbrev pub attempt : Bytes → ℕ → ℕ → Result
+attempt m a guess = cas m a guess (inc guess)
+
+abbrev pub retry : Bytes → ℕ → Result → Result
+retry m a previous = attempt m a previous.observed
+
+pub stable_retry : (m newer : Bytes) (a guess : ℕ) →
+    eqb guess (load 8 m a) ≡ false → load 8 newer a ≡ load 8 m a →
+    let miss = attempt m a guess in
+    let out = retry newer a miss in
+    (miss.ok ≡ false) × (miss.mem ≡ m) × (out.ok ≡ true)
+    × (load 8 out.mem a ≡ inc (load 8 m a))
+stable_retry m newer a guess wrong stable =
+    let first = failure m a guess (inc guess) wrong in
+    let second = success newer a (load 8 m a) (inc (load 8 m a)) a (grind stable) omega in
+    (first.0, first.1, second.0, second.1)
+
+pub interference : (m changed : Bytes) (a guess : ℕ) →
+    eqb guess (load 8 m a) ≡ false → eqb (load 8 m a) (load 8 changed a) ≡ false →
+    let first = attempt m a guess in
+    let second = retry changed a first in
+    let third = retry second.mem a second in
+    (first.mem ≡ m) × (second.ok ≡ false) × (second.mem ≡ changed)
+    × (third.ok ≡ true) × (load 8 third.mem a ≡ inc (load 8 changed a))
+interference m changed a guess wrong different =
+    let first = failure m a guess (inc guess) wrong in
+    let again = stable_retry changed changed a (load 8 m a) different refl in
+    (first.1, again.0, again.1, rw again.1 again.2, rw again.1 again.3)
+
+-- Abstract publication. A release publishes a payload; a failed CASAL
+-- acquires the published word. A separate read follows the failed CAS.
+abbrev pub ordered : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+ordered word payload publish miss read =
+    (payload < publish) × (publish < miss)
+    × (word / 4194304 % 2 ≡ 1 → miss < read)
+
+pub acquire_miss : (payload publish miss read : ℕ) →
+    ordered bits payload publish miss read → payload < read
+acquire_miss payload publish miss read (a, b, c) = omega (a, b, c refl)
+
+pub missing_acquire : ordered 0xC8B0FC03 1 2 3 0
+missing_acquire = (omega, omega, λ h. grind)
+
+-- A successful CASAL publishes a prior payload store to an acquire reader.
+abbrev pub published : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+published word payload win consume read =
+    (word / 32768 % 2 ≡ 1 → payload < win) × (win < consume) × (consume < read)
+
+pub release_win : (payload win consume read : ℕ) →
+    published bits payload win consume read → payload < read
+release_win payload win consume read (a, b, c) = omega (a refl, b, c)
+
+pub missing_release : published 0xC8F07C03 3 0 1 2
+missing_release = (λ h. grind, omega, omega)
