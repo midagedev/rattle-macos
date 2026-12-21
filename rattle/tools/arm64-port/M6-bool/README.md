@@ -60,3 +60,14 @@ The small test had 75 direct CSET W6 sites. The original triple remained
 at `rattle_compare` in the runtime. The four X17 dependency mutations
 in [scratch.py](../M7-bool/scratch.py) were rejected. Ordinary baseline
 and dev object files each matched their previous version byte for byte.
+
+The unmodified 17-crate comparison passed with matching output and an
+identical ordinary baseline object. Of 2,641 old triples, 2,640 became
+direct CSET W6 instructions. Only the runtime's `rattle_compare` NE
+sequence remained. The scratch check followed 11,009 reachable sites
+and rejected all four mutations on this object. Both direct call
+tests matched rustc on 24 inputs each. The native linked `__text` size
+went from 739,808 to 718,608 bytes. The two-instruction saving accounts
+for 21,120 bytes before alignment. These builds also differ in immediate
+shift support and adapter checks. The ordinary baseline stayed at
+354,288 bytes. Whole-function native selection remained at 3 of 127.
