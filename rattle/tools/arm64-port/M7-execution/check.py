@@ -77,6 +77,10 @@ config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].ite
 imports = """pub mod Format
 pub mod Utf8
 pub mod Primitives
+pub mod Parser
+pub mod Shape
+pub mod Shapes
+pub mod Sound
 from MirStep.Format use Format as Decoder, return, fail, ◌>>=◌
 from MirStep.Primitives use compact, little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string, text
 pub mod Entries
@@ -98,7 +102,7 @@ from A64Steps use target26
 from A64Branches use holds
 """
 payload = imports + (mir/"Payload.antt").read_text()
-core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Envelope.antt"))
+core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Packed.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
@@ -207,6 +211,19 @@ bad-entry-id = refl"""
     add_mutant("wire-names", "0xed, 0xa0", "0xed, 0x9f")
     add_mutant("wire-names", "0xf4, 0x90", "0xf4, 0x8f")
     add_mutant("wire-names", "2, 0xe2", "3, 0xe2")
+    # Malformed functions must fail shape validation. Syntactically
+    # valid changes to the callee and operator must fail the projection.
+    for field, i, replacement in [("caller", 27, 255), ("callee", 29, 24)]:
+        damaged = f"(take {i} {field} ++ [ {replacement} ] ++ drop {i+1} {field})"
+        add_mutant("packed-checked", "packed-valid "+field, "packed-valid "+damaged)
+    add_mutant("packed-checked", "packed-valid caller", "packed-valid (caller ++ [ 0 ])")
+    for field, op, i, value in [
+        ("caller", "argument", 30, 0), ("caller", "argument", 57, 1),
+        ("callee", "increment", 36, 1), ("callee", "increment", 37, 1),
+        ("callee", "increment", 41, 1), ("callee", "increment", 55, 0),
+    ]:
+        changed = f"(take {i} {field} ++ [ {value} ] ++ drop {i+1} {field})"
+        add_mutant("packed-checked", f"packed-{op} {field}", f"packed-{op} {changed}")
     check_mutants(base)
 
     for theorem, before, after in [

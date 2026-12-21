@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Sound.accepts is the packed-function acceptance check used by stored.
+-- Also require exact consumption of the function and statement list.
+abbrev pub statements-of : List ℕ → Parser.Raw
+statements-of bytes =
+    let head = Shape.fields [ Shapes.generics, Shape.list Shapes.ty,
+                              Shapes.ty, Shape.list Shapes.ty, Shapes.entry ] in
+    Parser.parse Parser.raw (head.rest bytes)
+
+abbrev pub packed-valid : List ℕ → Bool
+packed-valid bytes =
+    let body = statements-of bytes in
+    Sound.accepts Shapes.function bytes &&
+    same (Shapes.function.rest bytes) [] &&
+    same (Shape.after_each Shapes.statement body.count body.bytes) []
+
+-- Only the concrete productions used by this call. Byte tags and fields
+-- follow Internal.Grammar. Parser.run never rejects malformed input, so
+-- apply these projections only after packed-valid.
+abbrev pub packed-u8 : List ℕ → Option ℕ
+packed-u8 bytes =
+    let operand = Parser.byte.run bytes in
+    let ty = Parser.byte.run operand.1 in
+    let int-kind = Parser.byte.run ty.1 in
+    let value = Parser.u64.run int-kind.1 in
+    cond (same [ operand.0, ty.0, int-kind.0 ] [ 1, 6, 0 ] &&
+          eqb (length int-kind.1) 8 && ltb value.0 256) (some value.0) none
+
+-- Call(0, Function(next, []), [Constant(Int(U8), x)]); Return(Copy(0)).
+abbrev pub packed-argument : List ℕ → Option ℕ
+packed-argument bytes =
+    let body = statements-of bytes in
+    let call = Parser.byte.run body.bytes in
+    let dst = Parser.u32.run call.1 in
+    let kind = Parser.byte.run dst.1 in
+    let target = Parser.u64.run kind.1 in
+    let generics = Parser.raw.run target.1 in
+    let args = Parser.raw.run generics.1 in
+    cond (same [ body.count, call.0, dst.0, kind.0, generics.0.count, args.0.count ]
+               [ 2, 4, 0, 0, 0, 1 ] &&
+          eqb target.0 (read_le w64 (eighth-unit envelope) 1) &&
+          same args.1 [ 13, 0, 0 ]) (packed-u8 args.0.bytes) none
+
+-- Assign(1, Binary(Add(Strict), Int(U8), Copy(0), rhs)); Return(Copy(1)).
+abbrev pub packed-increment : List ℕ → Option ℕ
+packed-increment bytes =
+    let body = statements-of bytes in
+    let assign = Parser.byte.run body.bytes in
+    let dst = Parser.u32.run assign.1 in
+    let binary = Parser.byte.run dst.1 in
+    let op = Parser.byte.run binary.1 in
+    let mode = Parser.byte.run op.1 in
+    let ty = Parser.byte.run mode.1 in
+    let int-kind = Parser.byte.run ty.1 in
+    let copy = Parser.byte.run int-kind.1 in
+    let lhs = Parser.u32.run copy.1 in
+    let end = Shapes.operand.rest lhs.1 in
+    cond (same [ body.count, assign.0, dst.0, binary.0, op.0, mode.0,
+                 ty.0, int-kind.0, copy.0, lhs.0 ] [ 2, 0, 1, 2, 0, 0, 6, 0, 0, 0 ] &&
+          same end [ 13, 0, 1 ]) (packed-u8 (take (length lhs.1 - length end) lhs.1)) none
+
+abbrev pub packed-result : List ℕ → List ℕ → Option Value
+packed-result x y =
+    cond (packed-valid x && packed-valid y) (evaluate (packed-argument x) (packed-increment y)) none
+
+pub packed-checked : (packed-valid caller ≡ true) × (packed-valid callee ≡ true) ×
+    (packed-result caller callee ≡ evaluate (argument caller) (increment callee))
+    × (packed-argument caller ≡ some fixture-arg) × (packed-increment callee ≡ some 1)
+unfolding Parser.return Parser.◌>>=◌ Parser.take_bytes Parser.byte Parser.four_bytes Parser.u32 Parser.u64
+    Parser.raw Parser.counted_bytes Shape.end Shape.both Shape.one_of Shape.u32 Shape.u64
+    Shape.has_raw Shape.has_u32 Shape.has_counted Shape.accepts_all Shape.inner Shape.list
+    Shapes.function Shapes.generics Shapes.ty Shapes.int_ty Shapes.entry Shapes.statement Shapes.term
+    Shapes.function_ref Shapes.generic_arg Shapes.operand Shapes.rvalue Shapes.binary_op Shapes.mode Sound.is_sound
+packed-checked = (refl, refl, refl, refl, refl)

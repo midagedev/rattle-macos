@@ -21,3 +21,8 @@ from std.Bool use Bool, cond, ◌&&◌, ◌||◌
     (src/"Primitives.antt").write_text(
         primitives.replace("Rattle.encoding.specs.Format", "MirStep.Format")
                   .replace("Rattle.core.specs.Text.Str", "MirStep.Utf8"))
+    for name in ("Parser", "Shape", "Shapes", "Sound"):
+        module = (tree/"compiler/mir/specs/Internal"/(name+".antt")).read_text()
+        (src/(name+".antt")).write_text(
+            module.replace("Rattle.mir.specs.Internal.", "MirStep.")
+                  .replace("Rattle.encoding.specs.", "MirStep."))

@@ -66,9 +66,32 @@ format and primitive modules with the target-independent UTF-8 recognizer
 from [core](../../../library/core/specs/Text/Str.antt). The decoder checks
 each name as UTF-8. Tests reject stray continuation bytes, overlong
 sequences, surrogates, out-of-range code points and split characters.
-The framing check does not run the general packed MIR grammar or prove
-that arbitrary tails preserve the result. Python supplies the files, object header lines, fixed verdict
-window and executable bytes. It still checks the full verdict,
+
+### Packed MIR functions
+
+[Packed.antt](Packed.antt) uses the upstream
+[Sound.accepts](../../../compiler/mir/specs/Internal/Sound.antt) predicate
+and [function shape](../../../compiler/mir/specs/Internal/Shapes.antt)
+for both functions, including the packed statements. It also requires
+exact consumption of the function and its statement stream. It uses
+[Rattle's parser combinators](../../../compiler/mir/specs/Internal/Parser.antt)
+to read the direct call, constant argument, strict u8 addition and returned
+locals. The call target must match the eighth unit. The resulting argument
+and increment feed the language evaluator in the return theorem. The
+previous exact-layout decoder independently checks the same result.
+
+The four upstream MIR modules are staged in a temporary directory with
+module paths redirected to that project. The general typed
+[Grammar](../../../compiler/mir/specs/Internal/Grammar.antt) needs generated
+MIR types outside this bootstrap setup. The two concrete projections
+therefore spell out its variant tags and field order. This checks the
+observed programs and does not establish agreement for other MIR forms.
+Negative tests change tags, byte lengths, a call target, the operator,
+overflow mode, input local and return locals.
+
+The proof makes no claim that arbitrary tails preserve the result.
+Python supplies the files, object header lines, fixed verdict window
+and executable bytes. It still checks the full verdict,
 unit and verdict checksums, duplicate IDs beyond the prefix, the rest of
 `global` and all other crates. The proof assumes these inputs belong to the
 same build and that the verifier accepted the verdict.
