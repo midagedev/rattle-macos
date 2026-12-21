@@ -6,6 +6,7 @@ typedef unsigned long long U;
 
 // Pairs of direct and chained leaves, W first then X, in main.rt order.
 static U reference(unsigned i, U x, U y) {
+    if (i == 46) return x ^ y;
     if (i >= 36) {
         // 257 * 255, wrapping 32-bit addition, masked shift, signed right shift.
         const U expected[] = {65535, 2, 256, UINT32_MAX, 0xfedcba9876543210ULL};

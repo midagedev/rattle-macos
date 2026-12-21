@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 mod select;
 mod fixture;
+mod lower;
+mod source;
 mod writer;
 use machine::Size;
 use mid::{BinOp, Inst, Operand, Reg};
@@ -54,10 +56,16 @@ fn main() {
     assert!(leaf(args, &[bin(BinOp::Add, s, t, t, b)], a).is_none());
     assert!(leaf(args, &[], t).is_none());
     assert!(leaf([a, a], &[], a).is_none());
-    assert!(leaf(args, &[bin(BinOp::Add, s, Reg { id: 16 }, a, b)], a).is_none());
+    assert!(leaf(args, &[bin(BinOp::Add, s, Reg { id: 64 }, a, b)], a).is_none());
     assert!(leaf(args, &[Inst::Bin { op: BinOp::Add, s, dst: a,
         lhs: Operand::Reg { reg: a }, rhs: Operand::Imm { bits: 3 } }], a).is_none());
 
+    let mut pressure = Vec::new();
+    for id in 0..17u32 {
+        pressure.push(bin(BinOp::Xor, s, Reg { id }, a, b));
+    }
+    assert!(leaf(args, &pressure, a).is_none());
+    assert!(leaf(args, &[Inst::Zext { from: machine::Width::W32, dst: a, src: b }], a).is_none());
     // Same valid zero representation as o3_worker::zeroed_mid_func.
     let mut funcs: Vec<mid::Func> = unsafe { Vec::one_zeroed() };
     let f = funcs.first_mut().unwrap();
@@ -108,6 +116,16 @@ fn main() {
                     println!("{} {} {}", x, y, z);
                 }
             }
+        }
+    }
+    let words = lower::source(f).unwrap();
+    writer::add(&mut leaves, &words);
+    print!("words");
+    for w in words { print!(" {}", w); }
+    println!();
+    for x in inputs {
+        for y in inputs {
+            println!("{} {} {}", x, y, source::combine(x, y));
         }
     }
     writer::finish(leaves);

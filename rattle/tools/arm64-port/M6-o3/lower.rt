@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+use base::ItemId;
+use encoding::{Decoder, Encode};
+use layout::{ItemMap, Layouts};
+use limits::CompilationConfig;
+use mid::Func;
+use mir::{IntTy, PackedFunction, Ty};
+use x64_backend::Signatures;
+
+pub fn source(f: &mut Func) -> Option<Vec<u32>> {
+    let bytes = std::fs::read("source.packed").ok()?;
+    let mut decoder = Decoder::new(&bytes);
+    let key = u64::decode(&mut decoder).ok()?;
+    let packed = PackedFunction::decode(&mut decoder).ok()?;
+    if decoder.len() != 0 { return None; }
+    let function = packed.get();
+    let word = Ty::Int(IntTy::U64);
+    if function.generics.parameter_count != 0 || function.parameters.len() != 2
+        || function.result != word {
+        return None;
+    }
+    for ty in function.parameters.clone() {
+        if ty != word { return None; }
+    }
+    let items = ItemMap::new(CompilationConfig::default());
+    let layouts = Layouts::new(&function.generics, &mut &items).ok()?;
+    if !x64_backend::can_start(&function, &layouts) { return None; }
+    let id = ItemId::root("source").child("combine");
+    if key != id.to_bits() { return None; }
+    let lowered = to_mid::lower(id, &function, &layouts, &Signatures::new()).ok()?;
+    if !lowered.wrapper.bytes().is_empty() || lowered.slots.has_steps() { return None; }
+    // Use the same valid zero representation as o3_worker::zeroed_ids_signatures.
+    let mut signatures: Vec<ids::Signatures> = unsafe { Vec::one_zeroed() };
+    if !o3_load::load(&lowered.graph, f, signatures.first_mut()?) { return None; }
+    crate::select::function(f)
+}

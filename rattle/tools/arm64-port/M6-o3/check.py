@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Run the Mid selector's ARM64 object through both Mach-O linkers."""
+import os
 from pathlib import Path
+import shutil
 import re
 import struct
 import subprocess
@@ -11,18 +13,69 @@ here = Path(__file__).resolve().parent
 build = here.parents[1] / "rattle-mac/build.sh"
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
+sys.path.insert(0, str(here.parent / "M7-mir-step"))
+from boundary import read_crate
+
+
+def manifest(root):
+    # Reuse a bootstrapped table or reproduce just that generated crate
+    # using bootstrap/steps.sh's generate_sources expression in our temp dir.
+    tree = here.parents[2]
+    rows = []
+    for row in (here / "crates").read_text().splitlines():
+        name, file, *deps = row.split()
+        path = (here / file).resolve()
+        if name == "table_listings" and not path.is_file():
+            antt = os.environ.get("ANTT", tree / "build/cargo-mac/release/antt")
+            tables = tree / "compiler/backend/abi/tables"
+            body = subprocess.check_output([antt, "nf", "--whole", "--no-cache",
+                tables / "assembly/src/Print.antt", "text"], cwd=tree)
+            path = root / "listings.rt"
+            path.write_bytes((tables / "listings/line.rt").read_bytes() + body.replace(b'"', b''))
+        rows.append(" ".join([name, str(path), *deps]))
+    output = root / "probe.crates"
+    output.write_text("\n".join(rows) + "\n")
+    return output
+
+
+def source_mir(root, source):
+    out = root / "source.mir"
+    subprocess.run([os.environ["RATTLE_BIN"], "mir", "--threads", "1", "--target",
+                    "aarch64-macos", "--crate-name", "source", "--output", out,
+                    source], check=True)
+    data = out.read_bytes()
+    version, = re.findall(rb"^rattle ([a-f0-9]{16}) mir\n", data)
+    # This fixture has empty versions. The four-byte limits field starts
+    # at byte 46. read_crate checks the three envelope checksums.
+    items = read_crate(data, version, data[46:50])
+    (key, (kind, name, body)), = items.items()
+    if kind != "function" or name != b"source::combine":
+        raise ValueError("unexpected source MIR")
+    (root / "source.packed").write_bytes(key + struct.pack("<I", len(body)) + body)
+
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     host = root / "host"
-    subprocess.run(["bash", build, here / "crates", "-o", host], check=True)
-    lengths = [2, 4] * 18 + [6, 4, 7, 4, 6, 4, 7, 5, 12, 7]
+    subprocess.run(["bash", build, manifest(root), "-o", host], check=True)
+    lengths = [2, 4] * 18 + [6, 4, 7, 4, 6, 4, 7, 5, 12, 7, 4]
     names = [f"leaf{i}" for i in range(len(lengths))]
     declarations = [f"extern U {name}(U, U);" for name in names]
     (root / "leaves.h").write_text("\n".join(declarations) +
         "\nstatic U (*const leaves[])(U,U) = {" + ",".join(names) + "};\n")
     subprocess.run(["clang", "-Wall", "-Werror", "-arch", "arm64", "-I.", "-c",
                     here / "oracle.c", "-o", "oracle.o"], cwd=root, check=True)
+    # Deliberately change only the input to MIR lowering. Keep the host
+    # reference and the C oracle unchanged, and require a failing leaf.
+    original = here / "source.rt"
+    changed = root / "changed.rt"
+    changed.write_text(original.read_text().replace("x ^ y", "x | y"))
+    source_mir(root, changed)
+    subprocess.run([host], cwd=root, stdout=subprocess.DEVNULL, check=True)
+    mutant = root / "mutant"
+    (root / "self-linked").rename(mutant)
+    mutant.chmod(0o755)
+    source_mir(root, original)
     lines = iter(subprocess.check_output([host], cwd=root, text=True).splitlines())
     obj = root / "leaves.o"
     code = section(obj.read_bytes())
@@ -58,5 +111,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for exe in ("native", "self-linked"):
         subprocess.run(["codesign", "--verify", root / exe], check=True)
         subprocess.run([root / exe], input="".join(cases), text=True, check=True)
-        print(f"{exe} passed 46 Mach-O leaves, 4600 baseline comparisons")
-    print("17 Mid refusals passed")
+        print(f"{exe} passed 47 Mach-O leaves, 4700 baseline comparisons")
+    mismatch = subprocess.run([mutant], input="".join(cases), text=True, capture_output=True)
+    if mismatch.returncode != 1 or mismatch.stderr.strip() != (
+            "leaf 46 (1,1) got 1 baseline 0 reference 0"):
+        raise ValueError(f"unexpected source mutation verdict {mismatch}")
+    print("Rejected source XOR to OR mutation and 20 unsupported Mid cases")
+    if path := os.environ.get("M6_O3_OBJECT"):
+        shutil.copyfile(obj, path)

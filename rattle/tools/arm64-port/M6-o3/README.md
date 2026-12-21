@@ -2,20 +2,45 @@
 
 Run on Apple Silicon with Xcode command line tools installed.
 
-    RATTLE_BIN=/path/to/rattle python3 -B check.py
+    ANTT=/path/to/antt RATTLE_BIN=/path/to/rattle python3 -B check.py
+
+The harness reuses the bootstrap table listings if available. Otherwise
+it generates them with AnTT in the temporary build directory. Set
+`M6_O3_OBJECT` to an output file to retain the checked Mach-O object.
+
+## From source to ARM64
+
+Leaf 46 starts in [source.rt](source.rt). The checker calls `rattle mir`
+for arm64 macOS and reads the single named function with the
+[M7 envelope reader](../M7-mir-step/boundary.py). [lower.rt](lower.rt)
+checks the item ID and uses `PackedFunction::decode`, layout calculation,
+the optimizer's [MIR lowering](../../../compiler/backend/codegen/optimizing/lowering/src/function.rt)
+and [graph loader](../../../compiler/backend/codegen/optimizing/passes/src/load.rt).
+It accepts this two-u64 to u64 fixture without a generic wrapper or table
+steps. The selector follows the graph's jumps in execution order. This
+fixture has three blocks, two full-width zero extensions, XOR and a move.
+
+The same source is a module of the baseline host. Changing only the MIR
+input from XOR to OR must cause the self-linked executable to disagree
+with both baseline and C at (1, 1). The original must pass all cases.
+The checker trusts the local compiler, MIR version and limits. It checks
+the envelope structure and checksums and does no semantic MIR validation.
+
+## Supported Mid
 
 [select.rt](select.rt) accepts the optimizer's
 [Mid Func](../../../compiler/backend/codegen/optimizing/ir/mid/src/lib.rt).
 It runs `mid_func::shape::fits` before indexing any runs. It requires a
-single block ending in `Term::Return`, zero stack area, integer classes,
-two parameter registers and one register result. Register IDs
-0 through 15 get distinct homes in X0 through X15 on first definition.
+straight-line chain of up to 64 blocks ending in `Term::Return`, zero
+stack area, integer classes, two parameter registers and one register
+result. Up to 16 distinct assigned virtuals with IDs below 64 receive
+homes in X0 through X15.
 The selector handles register ADD, SUB, MUL, AND, OR, XOR and three variable
 shifts in both widths. W writes zero the high half. Unsupported instructions,
 missing definitions and out-of-range IDs decline the whole leaf.
 
 The harness builds the selector and its reference calculations with baseline.
-[fixture.rt](fixture.rt) constructs functions with the optimizer's
+[fixture.rt](fixture.rt) constructs the other 46 functions with the optimizer's
 [Mid builder](../../../compiler/backend/codegen/optimizing/ir/mid_func/src/build.rt),
 using nonzero offsets into parameter, instruction and return tables. The
 harness reuses one zero-initialized function as in the optimizer worker.
@@ -26,16 +51,16 @@ harness reuses one zero-initialized function as in the optimizer worker.
 exported C name. The compiler's [Mach-O linker](../../../compiler/backend/link/src/lib.rt)
 writes the relocatable object. Its required `Runtime::Start` supplies
 `_main` and tail-branches to the C caller through a `Branch26` relocation.
-The checker verifies the relocation and compares the bytes at all 46
+The checker verifies the relocation and compares the bytes at all 47
 exported leaf symbols with the selector's output.
 
 Clang compiles the C caller. The same two objects go through both the
 system linker and Rattle's own executable writer. The checker verifies
 each code signature and runs both binaries. For each executable the C
-caller runs 46 leaves on 100 input pairs each, checking both
+caller runs 47 leaves on 100 input pairs each, checking both
 the baseline and emitted results against independent unsigned C arithmetic.
 Chained leaves subtract the original second argument at full width after the
-first operation. Seventeen refusal tests cover malformed runs,
+first operation. Twenty refusal tests cover malformed runs,
 unsupported block shapes, register classes and operand errors.
 
 ## Constant folding
@@ -62,8 +87,9 @@ This opt-in experiment leaves the compiler unchanged. The normal
 [O3 pipeline](../../../compiler/backend/codegen/optimizing/pipeline/src/lib.rt)
 runs through x86 selection and allocation. An ARM64 integration needs to
 route optimized Mid into selection before that point and establish the
-platform ABI for general functions. This test bypasses source lowering
-and the full simplification pipeline. It provides no formal proof.
+platform ABI for general functions. The experiment bypasses the full
+simplification pipeline and directly maps two scalar arguments and one
+result onto Darwin registers. It provides no formal proof.
 
 ## Integer conversions
 

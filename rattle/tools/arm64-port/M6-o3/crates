@@ -12,4 +12,19 @@ encoding ../../../compiler/encoding/src/lib.rt core std base limits
 pool ../../../compiler/pool/src/lib.rt core std limits
 object ../../../compiler/backend/object/src/lib.rt core std base encoding limits pool
 link ../../../compiler/backend/link/src/lib.rt core std object base limits pool
-probe main.rt link object pool base o3_eval core std mid machine arm64_encode ids mid_func
+refusal ../../../compiler/backend/codegen/optimizing/ir/refusal/src/lib.rt core std
+stack ../../../compiler/base/stack/src/lib.rt core limits std
+mir ../../../compiler/mir/src/lib.rt core base stack encoding limits std
+layout ../../../compiler/backend/abi/layout/src/lib.rt core base stack limits mir std
+recipes ../../../compiler/backend/abi/tables/recipes/src/lib.rt core layout object base limits mir std
+assembler ../../../compiler/backend/arm64/assembler/src/lib.rt core arm64_encode object limits std
+table_listings ../../../build/compiler/backend/abi/tables/listings/src/lib.rt core std assembler
+tables ../../../compiler/backend/abi/tables/src/lib.rt core table_listings recipes object assembler base limits std
+x64_backend ../../../compiler/backend/codegen/baseline/src/lib.rt core layout recipes object assembler base stack encoding limits mir std
+o3_graph ../../../compiler/backend/codegen/common/graph/src/lib.rt core ids mid object machine base std
+o3_words ../../../compiler/backend/codegen/common/words/src/lib.rt core machine std
+o3_homes ../../../compiler/backend/codegen/optimizing/homes/src/lib.rt core layout mir std
+hooks ../../../compiler/backend/hooks/src/lib.rt core std
+to_mid ../../../compiler/backend/codegen/optimizing/lowering/src/lib.rt core layout tables x64_backend o3_graph o3_words o3_homes ids mid hooks object assembler machine base stack limits mir access std
+o3_load ../../../compiler/backend/codegen/optimizing/passes/src/load.rt core std ids mid mid_func refusal o3_graph hooks
+probe main.rt encoding mir layout limits to_mid x64_backend o3_load link object pool base o3_eval core std mid machine arm64_encode ids mid_func

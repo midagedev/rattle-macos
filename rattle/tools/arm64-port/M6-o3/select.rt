@@ -53,8 +53,8 @@ pub fn leaf(args: [Reg; 2], insts: &[Inst], result: Reg) -> Option<Vec<u32>> {
 }
 
 fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec<u32>> {
-    let mut homes = [16u32; 16];
-    if args[0].id >= 16 || args[1].id >= 16 || args[0].id == args[1].id { return None; }
+    let mut homes = [16u32; 64];
+    if args[0].id >= 64 || args[1].id >= 64 || args[0].id == args[1].id { return None; }
     homes[args[0].id as usize] = 0;
     homes[args[1].id as usize] = 1;
     let mut next = 2;
@@ -67,12 +67,18 @@ fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec
                 home(b, &homes)?;
                 dst
             }
+            Inst::Zext { from: machine::Width::W64, dst, src }
+            | Inst::Move { dst, src: Operand::Reg { reg: src } } => {
+                home(src, &homes)?;
+                dst
+            }
             Inst::Bin { dst, lhs: Operand::Imm { .. }, rhs: Operand::Imm { .. }, .. }
             | Inst::Move { dst, src: Operand::Imm { .. } } => dst,
             _ => return None,
         };
-        if dst.id >= 16 { return None; }
+        if dst.id >= 64 { return None; }
         if home(dst, &homes).is_none() {
+            if next >= 16 { return None; }
             homes[dst.id as usize] = next;
             next += 1;
         }
@@ -86,6 +92,11 @@ fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec
                 constant(&mut words, 17, y);
                 words.push(select(op, s, d, 16, 17)?);
             }
+            Inst::Zext { from: machine::Width::W64, src, .. }
+            | Inst::Move { src: Operand::Reg { reg: src }, .. } => {
+                let n = home(src, &homes)?;
+                if d != n { words.push(data::mov_reg(Size::X, d, n)); }
+            }
             Inst::Move { src: Operand::Imm { bits }, .. } => constant(&mut words, d, bits),
             _ => return None,
         }
@@ -96,7 +107,7 @@ fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec
     Some(words)
 }
 
-// Accept one whole Mid entry block returning a single GP register.
+// Accept a straight-line chain of Mid blocks returning a single GP register.
 // Validate every run before using table offsets, including the parameter
 // run in results and the return run in operands.
 pub fn function(f: &mid::Func) -> Option<Vec<u32>> {
@@ -104,19 +115,35 @@ pub fn function(f: &mid::Func) -> Option<Vec<u32>> {
 }
 
 pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
-    if f.nblocks != 1 || f.area != 0 || f.nregs > 16 || f.params.len != 2
+    if f.nblocks > 64 || f.area != 0 || f.nregs > 64 || f.params.len != 2
         || !mid_func::shape::fits(f) {
         return None;
     }
     for i in 0..f.nregs {
         if f.classes[i] != ids::Class::Int { return None; }
     }
-    let block = f.blocks[ids::ENTRY.id as usize];
-    let mid::Term::Return { values } = block.term else { return None; };
-    if values.len != 1 { return None; }
-    let Operand::Reg { reg } = f.operands[values.first as usize] else { return None; };
-    let p = f.params.first as usize;
-    let first = block.insts.first as usize;
-    let end = first + block.insts.len as usize;
-    lower([f.results[p], f.results[p + 1]], &f.insts[first..end], reg, folds)
+    let mut label = ids::ENTRY;
+    let mut seen = [false; 64];
+    let mut insts = Vec::new();
+    for count in 1..=f.nblocks {
+        let i = label.id as usize;
+        if seen[i] { return None; }
+        seen[i] = true;
+        let block = f.blocks[i];
+        let first = block.insts.first as usize;
+        let len = block.insts.len as usize;
+        if insts.len() + len > f.ninsts { return None; }
+        insts.extend_from_slice(&f.insts[first..first + len]);
+        match block.term {
+            mid::Term::Jump { to } => label = to,
+            mid::Term::Return { values } => {
+                if count != f.nblocks || values.len != 1 { return None; }
+                let Operand::Reg { reg } = f.operands[values.first as usize] else { return None; };
+                let p = f.params.first as usize;
+                return lower([f.results[p], f.results[p + 1]], &insts, reg, folds);
+            }
+            _ => return None,
+        }
+    }
+    None
 }

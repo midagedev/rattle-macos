@@ -55,6 +55,10 @@ pub fn declines(f: &mut Func) {
     assert!(function(f).is_none());
     f.blocks[0].term = Term::Return { values: Run { first: 1, len: 1 } };
     assert!(function(f).is_some());
+    let entry = f.blocks[0];
+    f.blocks[0].term = Term::Jump { to: ids::ENTRY };
+    assert!(function(f).is_none());
+    f.blocks[0] = entry;
     f.nblocks = 2;
     assert!(function(f).is_none());
 }
