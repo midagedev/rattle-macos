@@ -36,7 +36,7 @@ memory | word | Indexed and selected forms | load_store_post load_store_pre load
 memory | word | Literal loads | load_literal | literal
 memory | word | Pair memory | pair | compose
 memory | word | Acquire and release | load_acquire store_release | atomic
-memory | word | Exclusive operations | load_exclusive store_exclusive |
+memory | word | Exclusive operations | load_exclusive store_exclusive | exclusive
 memory | word | Compare and swap | compare_swap | atomic cas
 memory | word | Other atomic operations | atomic |
 imm | helper | Logical bitmasks | ones low rotate bitmask bitmask_value | refinement

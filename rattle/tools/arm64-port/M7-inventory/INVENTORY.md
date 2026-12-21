@@ -43,7 +43,7 @@ Links identify related work only. See [scope and limitations](README.md).
 | memory | word | Literal loads | [`load_literal`](../../../compiler/backend/arm64/encode/src/memory.rt#L148) | [literal](../M7-literal/README.md) |
 | memory | word | Pair memory | [`pair`](../../../compiler/backend/arm64/encode/src/memory.rt#L162) | [compose](../M7-compose/README.md) |
 | memory | word | Acquire and release | [`load_acquire`](../../../compiler/backend/arm64/encode/src/memory.rt#L192), [`store_release`](../../../compiler/backend/arm64/encode/src/memory.rt#L197) | [atomic](../M7-atomic/README.md) |
-| memory | word | Exclusive operations | [`load_exclusive`](../../../compiler/backend/arm64/encode/src/memory.rt#L202), [`store_exclusive`](../../../compiler/backend/arm64/encode/src/memory.rt#L207) | — |
+| memory | word | Exclusive operations | [`load_exclusive`](../../../compiler/backend/arm64/encode/src/memory.rt#L202), [`store_exclusive`](../../../compiler/backend/arm64/encode/src/memory.rt#L207) | [exclusive](../M7-exclusive/README.md) |
 | memory | word | Compare and swap | [`compare_swap`](../../../compiler/backend/arm64/encode/src/memory.rt#L213) | [atomic](../M7-atomic/README.md), [cas](../M7-cas/README.md) |
 | memory | word | Other atomic operations | [`atomic`](../../../compiler/backend/arm64/encode/src/memory.rt#L220) | — |
 | imm | helper | Logical bitmasks | [`ones`](../../../compiler/backend/arm64/encode/src/imm.rt#L15), [`low`](../../../compiler/backend/arm64/encode/src/imm.rt#L20), [`rotate`](../../../compiler/backend/arm64/encode/src/imm.rt#L25), [`bitmask`](../../../compiler/backend/arm64/encode/src/imm.rt#L37), [`bitmask_value`](../../../compiler/backend/arm64/encode/src/imm.rt#L84) | [refinement](../M7-refinement/README.md) |

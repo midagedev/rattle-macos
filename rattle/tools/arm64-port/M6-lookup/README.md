@@ -89,3 +89,34 @@ the fixture only. The compiler independently recognizes these patterns.
 It does not consume the offline candidate file. Python still extracts
 the records and machine words, and there is no general theorem relating
 a C function to its Rattle counterpart.
+
+## Finding field insertion in the original assembler
+
+Run `RATTLE_BIN=/path/to/experimental-rattle python3 -B fields.py /path/to/probe --native`.
+The test compiles the [original C reference](../../../compiler/backend/arm64/assembler/tests/ref/ref.c)
+with Apple Clang at `-O3`. It indexes the [Rattle source](../../../compiler/backend/arm64/assembler/src/machine.rt)
+by body offset and AST fingerprint. It lowers the four unchanged functions
+and their original `reg` helper together in an isolated crate.
+
+The matcher compares how input bits contribute to the result in the
+decoded ARM64 words and typed MIR. Zero and 96 single-bit vectors give
+each function a signature independent of its name. This works for the
+specific constant masks, shifts, insertions and ORs handled here.
+All 128 single-bit changes to the MOVZ/MOVK constants and four parameter
+swaps missed. The decoder rejects unfamiliar instruction layouts.
+
+| C symbol | Rattle body | Clang BFI count | Baseline words | O3 words |
+|---|---|---:|---:|---:|
+| machine_rmif | rmif | 1 | 40 | 27 |
+| machine_cmeq_2d | compare_lanes | 2 | 58 | 55 |
+| machine_sign_bits_2d | sign_lanes | 1 | 41 | 27 |
+| machine_dup_2d | spread_lane | 1 | 41 | 27 |
+
+With compiler source `b27e14fb14a96f4b`, both modes matched the decoded
+reference in 396 calls each. Counts run from the Rattle frame entry
+through the first RET with inlining disabled on those four functions.
+Neither mode used BFI there. These measurements describe isolated leaves.
+They do not establish runtime savings or selection in the full assembler.
+The [BFI arithmetic proof](../M7-insert/) is a starting point. A rewrite
+also needs to preserve every surviving destination bit, account for any
+live intermediate values and prove that masks and shift counts match.
