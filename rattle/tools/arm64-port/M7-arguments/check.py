@@ -53,7 +53,10 @@ def check(root, model, mutations):
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     model = (here/"src/Lib.antt").read_text()
+    model += "\n" + (here/"mixed.antt").read_text()
     mutations = [
+        ("cond (ltb i 8) (floats i)", "cond (ltb i 9) (floats i)", "mixed-handoff"),
+        ("vf gp current) (local (sp - 16) i)", "vf gp current) (local (sp - 16) 0)", "mixed-locals"),
         ("store 8 prev (fp - 96)", "store 8 prev (fp - 88)", "child-return"),
         ("store 8 saved (fp - 24)", "store 8 saved (fp - 16)", "caller-return"),
         ("cond (eqb x y) 0 1", "cond (eqb x y) 1 0", "matches"),

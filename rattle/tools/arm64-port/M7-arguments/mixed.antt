@@ -1,0 +1,67 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A leading bank of eight f64s exhausts the floating point slots. All
+-- further scalar f64 and integer arguments then use the same word stream.
+abbrev pub tail-args : (ℕ → ℕ) → ℕ → ℕ
+tail-args args j = args (8 + j)
+
+abbrev pub fetch-mixed : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Bytes → ℕ → ℕ
+fetch-mixed fp floats ints m i =
+    cond (ltb i 8) (floats i) (receive fp ints m (i - 8))
+
+pub mixed-handoff : (k sp : ℕ) (args floats ints : ℕ → ℕ) (m current : Bytes) →
+    16 ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 →
+    ((i : ℕ) → i < 8 → floats i ≡ args i) →
+    ((i : ℕ) → i < 6 → ints i ≡ args (8 + i)) →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp (tail-args args) m p) →
+    (i : ℕ) → i < 14 + k → args i < 2 ^ 64 →
+    fetch-mixed (sp - 16) floats ints current i ≡ args i
+mixed-handoff k sp args floats ints m current room aligned limit vf gp saved i valid fits =
+    let cases : (i < 8) ⊎ (8 ≤ i) = omega in
+    elim cases [
+      | inl vec ↦ grind (vf i vec)
+      | inr scalar ↦
+        let offset : 8 + (i - 8) ≡ i = omega in
+        let from-tail = handoff k sp (tail-args args) ints m current room aligned limit gp saved
+                         (i - 8) omega (rw offset fits) in
+        grind (from-tail, offset)
+    ]
+
+unfoldable pub save-mixed : ℕ → ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Bytes → Bytes
+save-mixed zero fp vf gp m = m
+save-mixed (suc n) fp vf gp m =
+    let prev = save-mixed n fp vf gp m in
+    store 8 prev (local fp n) (fetch-mixed fp vf gp prev n)
+
+pub mixed-above : (n fp : ℕ) (vf gp : ℕ → ℕ) (m : Bytes) →
+    16 + 8 * n ≤ fp → (p : ℕ) → fp ≤ p → save-mixed n fp vf gp m p ≡ m p
+unfolding save-mixed
+mixed-above zero fp vf gp m room p high = refl
+mixed-above (suc n) fp vf gp m room p high =
+    let prev = save-mixed n fp vf gp m in
+    after 8 prev (local fp n) (fetch-mixed fp vf gp prev n) p omega
+        ∙ mixed-above n fp vf gp m omega p high
+
+pub mixed-locals : (n k sp : ℕ) (args vf gp : ℕ → ℕ) (m current : Bytes) →
+    n ≤ 14 + k → 32 + 8 * n ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 →
+    ((i : ℕ) → i < 8 → vf i ≡ args i) →
+    ((i : ℕ) → i < 6 → gp i ≡ args (8 + i)) →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp (tail-args args) m p) →
+    (i : ℕ) → i < n → args i < 2 ^ 64 →
+    load 8 (save-mixed n (sp - 16) vf gp current) (local (sp - 16) i) ≡ args i
+unfolding save-mixed
+mixed-locals zero k sp args vf gp m current count room align limit vec ints same i never fits = absurd omega
+mixed-locals (suc n) k sp args vf gp m current count room align limit vec ints same i valid fits =
+    let fp = sp - 16 in
+    let prev = save-mixed n fp vf gp current in
+    let value = fetch-mixed fp vf gp prev n in
+    let cases : (i < n) ⊎ (i ≡ n) = omega in
+    elim cases [
+      | inl earlier ↦ load_after 8 8 prev (local fp n) value (local fp i) omega
+          ∙ mixed-locals n k sp args vf gp m current omega omega align limit vec ints same i earlier fits
+      | inr last ↦
+        let actual = mixed-handoff k sp args vf gp m prev omega align limit vec ints
+            (λ p low high. mixed-above n fp vf gp current omega p omega ∙ same p low high)
+            n omega (rw (← last) fits) in
+        let small : value < 256 ^ 8 = rw (actual, ← last) fits in
+        rw last (roundtrip 8 prev (local fp n) value small ∙ actual)
+    ]

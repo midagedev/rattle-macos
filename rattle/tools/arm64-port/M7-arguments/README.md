@@ -89,3 +89,16 @@ This is a projection of the successful execution. It assumes instruction
 fetch and that the checked MOV/LDP/RET sequence has its normal effects.
 It does not model asynchronous unwinding, stack-check failures or the
 alternate return values for different input tuples.
+
+## Mixed scalar banks
+
+The [mixed lemmas](mixed.antt) treat f64 arguments as 64-bit bit patterns.
+After eight leading f64s consume D0 through D7, remaining integer and f64
+arguments share the same word stream: X0 through X5 and then stack slots.
+`mixed-handoff` derives this projection from the word theorem.
+`mixed-locals` permits any finite tail and follows the interleaved reads and
+writes into the callee frame. The proof assumes that the first eight vector
+and six integer inputs are present, that all arguments are one full word,
+and that no conversion changes the bits. It does not address arbitrary
+initial interleavings, f32 values, aggregates, or numerical floating point
+comparisons.
