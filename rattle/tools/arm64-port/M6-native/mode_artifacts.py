@@ -12,7 +12,7 @@ TARGET = ['--target', 'aarch64-macos']
 O3 = ['-O3', '--whole-program']
 
 
-def artifacts(compiler, work, require_direct, require_object):
+def artifacts(compiler, work, require_direct, require_object, require_merged=False):
     work.mkdir()
     (work/'lib.rt').write_text('''#[inline(never)]
 pub fn scale(x: u64) -> u64 { x * 16 }
@@ -76,6 +76,9 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
     help_text = run(compiler, '--help')
     direct = 'experimental build --unproved -O3 --whole-program' in help_text.stdout + help_text.stderr
     objects = 'experimental object -O3 for aarch64-macos' in help_text.stdout + help_text.stderr
+    merged = 'or --whole-program bodies' in help_text.stdout + help_text.stderr
+    if require_merged and not (objects and merged):
+        raise ValueError('compiler lacks merged native O3 object staging')
     if require_object and not objects:
         raise ValueError('compiler lacks native O3 object staging')
     if require_direct and not direct:
@@ -205,7 +208,24 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
         for extra in (['--no-fallback'], ['--profile', 'helper.rtg']):
             step('object', 'helper', 'blocked.rto', '-O3', *extra, 'helper.rtb',
                  reject='native -O3 is unavailable')
-    for flags in ([O3] if objects else [['-O3'], O3]):
+    if merged:
+        log = step('object', 'app', 'merged.rto', *O3, '--notes', 'app.rtb', 'helper.rtb')
+        if 'native-arm64 selected helper::scale' not in log:
+            raise ValueError(('merged helper not selected', log))
+        step('object', 'app', 'auto.rto', *reversed(O3), 'app.rtb', 'helper.rtb', target=False)
+        if (work/'merged.rto').read_bytes() != (work/'auto.rto').read_bytes():
+            raise ValueError('merged object differs with implicit target')
+        step('link', 'app', 'merged.o', 'merged.rto')
+        apple('merged.o')
+        step('link', 'app', 'merged-signed', '--executable', '--native-object', shims[0],
+             '--native-object', shims[1], 'merged.rto')
+        execute('merged-signed')
+        step('object', 'app', 'blocked.rto', *O3, 'app.rtb', 'helper.rtb', 'helper.rtb',
+             reject='two items have the id')
+        for extra in (['--no-fallback'], ['--profile', 'helper.rtg']):
+            step('object', 'app', 'blocked.rto', *O3, *extra, 'app.rtb', 'helper.rtb',
+                 reject='native -O3 is unavailable')
+    for flags in ([] if merged else [O3] if objects else [['-O3'], O3]):
         step('object', 'helper', 'blocked.rto', *flags, 'helper.rtb',
              reject='native -O3 is unavailable')
     step('link', 'app', 'blocked.o', *O3, 'dev-helper.rto', 'dev-app.rto',

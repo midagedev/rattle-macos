@@ -13,6 +13,7 @@ blocked = "native -O3 is unavailable for aarch64-macos"
 def matrix(compiler, experiment, work):
     help_text = subprocess.run([compiler, '--help'], capture_output=True, text=True, check=True)
     objects = 'experimental object -O3 for aarch64-macos' in help_text.stdout + help_text.stderr
+    merged = 'or --whole-program bodies' in help_text.stdout + help_text.stderr
     missing = work / "not-a-crate"
     out = work / "unexpected.o"
     count = 0
@@ -40,7 +41,7 @@ def matrix(compiler, experiment, work):
             for scope in [[], ["--whole-program"]]:
                 for extra in [[], ["--no-fallback"], ["--profile", "missing.profile"]]:
                     reaches_input = experiment and step == "build" and scope and not extra
-                    if experiment and objects and step == "object" and not scope and not extra:
+                    if experiment and objects and step == "object" and (merged or not scope) and not extra:
                         reaches_input = True
                     reject(step, base + scope + extra, str(missing) if reaches_input else blocked)
 
@@ -82,11 +83,12 @@ if __name__ == "__main__":
                         help="require staged native O3 --executable support, implies --artifacts")
     parser.add_argument("--object-o3", action="store_true",
                         help="require staged native per-crate object -O3, implies --artifacts")
+    parser.add_argument("--merged-o3", action="store_true", help="require whole-program O3 object output")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         for compiler, experiment in [(args.native, True), (args.mir, True), (args.guarded, False)]:
             if compiler:
                 matrix(compiler.resolve(strict=True), experiment, Path(tmp))
-        if args.artifacts or args.direct_o3 or args.object_o3:
+        if args.artifacts or args.direct_o3 or args.object_o3 or args.merged_o3:
             from mode_artifacts import artifacts
-            artifacts(args.native.resolve(strict=True), Path(tmp)/"modes", args.direct_o3, args.object_o3)
+            artifacts(args.native.resolve(strict=True), Path(tmp)/"modes", args.direct_o3, args.object_o3, args.merged_o3)

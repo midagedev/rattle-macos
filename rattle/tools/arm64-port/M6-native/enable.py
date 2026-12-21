@@ -89,3 +89,4 @@ runpy.run_path(str(here / "enable-object.py"))["stage"](work)
 patch(root / "compiler/cli/rattle/src/notes.rt", "pub fn of_build(", [
     ("O3 declined {} of {} functions, which aren't optimized",
      "O3 declined {} of {} functions for whole-function selection")])
+runpy.run_path(str(here / "enable-whole.py"))["stage"](work)
