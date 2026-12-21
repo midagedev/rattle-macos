@@ -24,6 +24,21 @@ Both bodies return local 2.
   specializes each theorem to those records. The replacement must also
   match the independently lowered return function byte for byte.
 
+The packed fixture has eight unused trailing variables. The driver
+instantiates the proof again with an empty trailing list and checks
+denotation equality across the trim. It also constructs the observed O3
+order with two variables, assigning the inner operation to local 2,
+reading it into the outer operation at local 3 and returning local 3.
+A separate statement proof connects that order to the packed original.
+The driver reconstructs this shape from the input. It does not read the
+optimizer's internal state or establish that every optimization picks it.
+
+Upstream denotation reserves an abstract frame and conditionally reserves
+tables. Those events and the entry layout checks agree for these concrete
+type lists. This gives no byte count or guarantee that two native builds
+overflow at the same stack depth. The guard below concerns the measured
+adapter alone.
+
 The packed tests reject unrelated cases and require type mismatches for
 altered claims, including an inserted abort and a changed parameter read.
 The proof applies only to the indicated bodies and signatures. It assumes
@@ -44,7 +59,7 @@ result to X6 and emits MOV SP,X29, LDP X29,X30,[SP],#16 and RET.
 The object test extracts these six words at offset 28. Each word is
 mutated independently in the negative pass.
 
-`Native` links the upstream run_function result to the final X6 for
+`Native` links both packed and reordered run_function results to the final X6 for
 arbitrary input registers interpreted modulo the MIR width. It therefore
 requires no assumption about the high half of a u32 argument. The control
 proof uses A64Steps for the branch and RET. DarwinMemory supplies the

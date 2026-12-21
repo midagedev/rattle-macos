@@ -66,6 +66,7 @@ def witnesses(path):
 abbrev pub empty-generics : Generics
 empty-generics = record { parameter_count = 0; terms = [] }
 """
+    compact = ""
     for width in (32, 64):
         raw, identity = source[f"source::return{width}"]
         for rule in ("and", "or"):
@@ -84,11 +85,46 @@ pub {label} : (decls : Declarations) (result : Concrete) (x y : ℕ) →
 {label} decls result x y a b =
     tree-{rule}{width} decls empty-generics {rest} [] result x y a b
 """
+            if len(fn[5]) != 11 or fn[5][3:] != identity[5][2:]:
+                raise ValueError((width, rule, "expected eight shared trailing locals"))
+            short = (*fn[:5], fn[5][:3], *fn[6:])
+            simple = (*identity[:5], identity[5][:2], *identity[6:])
+            a, b, ret = short[7][1:]
+            ordered = (*short[:7], ("Body", (*a[:2], ("Local", 2), a[3]),
+                                    (*b[:2], ("Local", 3), (*b[3][:5], ("Operand", "Copy", ("Local", 2)))),
+                                    (*ret[:2], ("Operand", "Copy", ("Local", 3)))))
+            compact += f"""
+pub compact-{rule}{width} : (decls : Declarations) (result : Concrete) (x y : ℕ) →
+    x < 2 ^ {width} → y < 2 ^ {width} →
+    let args = val u{width} x ∷ val u{width} y ∷ [] in
+    denotation decls {function(short)} [] args result
+    ≡ denotation decls {function(simple)} [] args result
+compact-{rule}{width} decls result x y a b =
+    tree-{rule}{width} decls empty-generics [] [] result x y a b
+
+"""
+            for kind, target, projection in (("trim", short, 0), ("ordered", ordered, 2)):
+                compact += f"""
+pub {kind}-{rule}{width} : (decls : Declarations) (result : Concrete) (x y : ℕ) →
+    x < 2 ^ {width} → y < 2 ^ {width} →
+    let args = val u{width} x ∷ val u{width} y ∷ [] in
+    denotation decls {function(fn)} [] args result
+    ≡ denotation decls {function(target)} [] args result
+{kind}-{rule}{width} decls result x y a b =
+    let prev : Function = {function(fn)} in
+    let args = val u{width} x ∷ val u{width} y ∷ [] in
+    λ i. prologue prev (or_fault (context_of decls prev []) >>= λ c.
+        cond (goes_on c prev args result)
+            (or_fault (check_result c prev result) >>= λ _.
+                ((keep-{rule}{width} c empty-generics {rest} x y a b).0 ∙
+                 sym (keep-{rule}{width} c empty-generics [] x y a b).{projection}) i)
+            (aborting type_overflow))
+"""
     for name in ("other", "changed"):
         for rule in ("and", "or"):
             if rewrite(source[f"source::{name}"][1], rule) is not None:
                 raise ValueError((name, rule, "unrelated function accepted"))
-    return extra
+    return extra + compact
 
 
 def entries(obj, prefix_obj):
@@ -191,6 +227,26 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
                 if old not in item:
                     raise ValueError(old)
                 mutations[name] = item.replace("image-and32", name).replace(old, replacement, 1)
+            for name, start, end, old, replacement in [
+                ("compact-operand", "compact-and32", "trim-and32", "copy 1", "copy 0"),
+                ("compact-type", "compact-and32", "trim-and32",
+                 "variables = ((Ty.int u32)", "variables = ((Ty.int u64)"),
+                ("trim-declaration", "compact-and32", "trim-and32",
+                 "variables = ((Ty.int u32) ∷ (Ty.int u32) ∷ [])",
+                 "variables = ((Ty.int u32) ∷ [])"),
+                ("ordered-temp", "ordered-and32", "compact-or32",
+                 "assign 2 (binary bit_or", "assign 3 (binary bit_or"),
+                ("ordered-return", "ordered-and32", "compact-or32",
+                 "return (copy 3)", "return (copy 2)"),
+            ]:
+                item = extra[extra.index("pub " + start):extra.index("pub " + end)]
+                if old not in item:
+                    raise ValueError(old)
+                if start.startswith("ordered-"):
+                    item = item.split("\n" + start + " decls")[0].replace(start, name)
+                    mutations[name] = item.replace(old, replacement, 1) + f"\n{name} = {start}\n"
+                else:
+                    mutations[name] = item.replace(start, name).replace(old, replacement, 1)
         imports = "from RattleLanguage.Syntax use Statement\n" if extra else ""
         lib.write_text(imports + source + extra + "\n".join(mutations.values()))
         p = subprocess.run(cmd, text=True, capture_output=True, timeout=300)
@@ -200,6 +256,8 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
         if p.returncode != 1 or missing:
             raise ValueError((missing, log[:900]))
         print(f"Rejected {len(mutations)} proof mutations, checked {4 if path else 0} packed rewrites")
+        if path:
+            print("Checked four compact rewrites, four trims and four O3 local reorderings")
         origin = "Mach-O" if obj or prefix_obj else "model"
         print(f"Checked four {origin} stack guards and", "Mach-O" if obj else "model", "tails")
 

@@ -120,6 +120,39 @@ pure-function c f args x params body-ok result =
         (λ locals. run_body c (local_types f) f.body locals >>= finish)
         ∙ rw body-ok (pure-bind (returning x) finish ∙ rw result refl))
 
+-- O3 assigns the temporary before the result in local-number order.
+abbrev pub reordered : IntTy → BinaryOp → BinaryOp → Body
+reordered ty outer inner =
+    assign 2 (binary inner (Ty.int ty) (copy 0) (copy 1)) ⨾
+    assign 3 (binary outer (Ty.int ty) (copy 0) (copy 2)) ⨾
+    return (copy 3) ⨾ skip
+
+pub ret3 : (c : Context) (ts : List Ty) (m : Locals) (x : Value) →
+    run_body c ts (return (copy 3) ⨾ skip) (update m 3 x) ≡ pure (returning x)
+ret3 c ts m x = pure-bind (returning x) (and_then (run_body c ts skip))
+
+pub reordered-returns : (c : Context) (ty : IntTy) (rest : List Ty)
+    (outer inner : BinaryOp) (x y tmp : Value) →
+    has_type c x (Ty.int ty) ≡ true → has_type c tmp (Ty.int ty) ≡ true →
+    binary_mode inner ≡ strict → binary_mode outer ≡ strict →
+    binary_value inner x y ≡ some tmp → binary_value outer x tmp ≡ some x →
+    run_body c (types ty (Ty.int ty ∷ rest)) (reordered ty outer inner) (start x y)
+        ≡ pure (returning x)
+reordered-returns c ty rest outer inner x y tmp typed typed-tmp im om h k =
+    let ts = types ty (Ty.int ty ∷ rest) in
+    let before = start x y in
+    let middle = update before 2 tmp in
+    let after = update middle 3 x in
+    let tail = return (copy 3) ⨾ skip in
+    let next = assign 3 (binary outer (Ty.int ty) (copy 0) (copy 2)) in
+    let first : run_statement c ts (assign 2 (binary inner (Ty.int ty) (copy 0) (copy 1))) before
+            ≡ pure (normally middle) =
+        rw (typed, h, im) (pure-bind tmp (finish_with c ts before 2) ∙ rw typed-tmp refl) in
+    let second : run_statement c ts next middle ≡ pure (normally after) =
+        rw (typed, k, om) (pure-bind x (finish_with c ts middle 3) ∙ rw typed refl) in
+    rw first (pure-bind (normally middle) (and_then (run_body c ts (next ⨾ tail))) ∙
+        rw second (pure-bind (normally after) (and_then (run_body c ts tail)) ∙ ret3 c ts middle x))
+
 abbrev pub Equivalent : IntTy → ℕ → BinaryOp → BinaryOp → Type 0
 Equivalent ty width outer inner =
     (c : Context) (g : Generics) (rest : List Ty) (x y : ℕ) →
@@ -128,8 +161,10 @@ Equivalent ty width outer inner =
     let args = val ty x ∷ val ty y ∷ [] in
     let prev = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
     let next = leaf g ty (t ∷ rest) simple in
+    let ordered = leaf g ty (t ∷ t ∷ []) (reordered ty outer inner) in
     (run_function c prev args ≡ pure (val ty x))
     × (run_function c prev args ≡ run_function c next args)
+    × (run_function c ordered args ≡ pure (val ty x))
 
 pub replace : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp) →
     valid ty width → binary_mode outer ≡ strict → binary_mode inner ≡ strict →
@@ -145,6 +180,7 @@ replace ty width outer inner ok om im calc c g rest x y a b =
     let args = vx ∷ vy ∷ [] in
     let prev = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
     let next = leaf g ty (t ∷ rest) simple in
+    let ordered = leaf g ty (t ∷ t ∷ []) (reordered ty outer inner) in
     let xt = ok.0 c x a in
     let yt = ok.0 c y b in
     let params : have_types c args prev.parameters ≡ true = rw (xt, yt) refl in
@@ -153,7 +189,9 @@ replace ty width outer inner ok om im calc c g rest x y a b =
         xt (ok.0 c step.0 step.1) im om step.2 step.3 in
     let old = pure-function c prev args vx params run xt in
     let new = pure-function c next args vx params (simple-returns c ty rest vx vy xt) xt in
-    (old, old ∙ sym new)
+    let direct = reordered-returns c ty [] outer inner vx vy (val ty step.0)
+        xt (ok.0 c step.0 step.1) im om step.2 step.3 in
+    (old, old ∙ sym new, pure-function c ordered args vx params direct xt)
 
 pub absorb-and : (ty : IntTy) (width : ℕ) → valid ty width →
     Equivalent ty width bit_and bit_or
@@ -192,6 +230,7 @@ SameTree ty width outer inner =
     let args = val ty x ∷ val ty y ∷ [] in
     let prev = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
     let next = leaf g ty (t ∷ rest) simple in
+    let ordered = leaf g ty (t ∷ t ∷ []) (reordered ty outer inner) in
     denotation decls prev generics args result ≡ denotation decls next generics args result
 
 pub full32 : (outer inner : BinaryOp) → Equivalent u32 32 outer inner →
@@ -241,9 +280,11 @@ Native ty width outer inner first jump transfer stack pop ret-word =
        let args = val ty (regs 0 % 2 ^ width) ∷ val ty (regs 1 % 2 ^ width) ∷ [] in
        let t = Ty.int ty in
        let f = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
+       let ordered = leaf g ty (t ∷ t ∷ []) (reordered ty outer inner) in
        let exit = move (move regs first) transfer in
        let out = restore exit (saved m (regs 29) fp lr) in
-       run_function c f args ≡ pure (val ty (out 6)))
+       (run_function c f args ≡ pure (val ty (out 6)))
+       × (run_function c ordered args ≡ pure (val ty (out 6))))
 
 pub connect : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
     (first jump transfer stack pop ret-word : ℕ) →
@@ -259,7 +300,8 @@ connect ty width outer inner first jump transfer stack pop ret-word mir words si
         let y = regs 1 % 2 ^ width in
         let xa : x < 2 ^ width = grind (size) in
         let ya : y < 2 ^ width = grind (size) in
-        rw value (mir c g rest x y xa ya).0)
+        let result = mir c g rest x y xa ya in
+        rw value (result.0, result.2))
 
 
 abbrev pub Complete : IntTy → ℕ → BinaryOp → BinaryOp →
@@ -276,12 +318,14 @@ Complete ty width outer inner entry handler push fp sub compare branch error ins
        let args = val ty (regs 0 % 2 ^ width) ∷ val ty (regs 1 % 2 ^ width) ∷ [] in
        let t = Ty.int ty in
        let f = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
+       let ordered = leaf g ty (t ∷ t ∷ []) (reordered ty outer inner) in
        let exit = move (move (entered regs sp) first) transfer in
        let out = restore exit (saved m (sp - 16) (regs 29) (regs 30)) in
        (out 6 ≡ regs 0 % 2 ^ width) × (out 29 ≡ regs 29) × (out 30 ≡ regs 30)
        × (exit 29 + 16 ≡ sp)
        × (resume (control out (entry + slide + 28 + 20)) ret-word ≡ some (control out (regs 30)))
-       × run_function c f args ≡ pure (val ty (out 6)))
+       × (run_function c f args ≡ pure (val ty (out 6)))
+       × (run_function c ordered args ≡ pure (val ty (out 6))))
 
 pub guarded : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
     (entry handler push fp sub compare branch error install trap
@@ -298,5 +342,6 @@ guarded ty width outer inner entry handler push fp sub compare branch error inst
         let pc = entry + z + 28 in
         let after = entered regs sp in
         let tail = cpu.1 pc after m (regs 29) (regs 30) ready frame link in
+        let values = cpu.2 c g rest after m pc (regs 29) (regs 30) ready frame link in
         (tail.1, tail.3, tail.4, tail.5 ∙ omega (ok.4), tail.6,
-         cpu.2 c g rest after m pc (regs 29) (regs 30) ready frame link))
+         values.0, values.1))
