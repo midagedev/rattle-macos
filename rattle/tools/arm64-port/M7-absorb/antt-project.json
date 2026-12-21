@@ -1,0 +1,17 @@
+{
+  "name": "A64Absorb",
+  "mounts": {
+    "RattleLanguage": "../../../logic/semantics/language",
+    "RattleIntegers": "../../../logic/semantics/integers",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native",
+    "RattleIeee": "../../../logic/semantics/ieee",
+    "RattleDenotation": "../../../logic/semantics/denotation",
+    "RattleTrees": "../../../logic/semantics/trees"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

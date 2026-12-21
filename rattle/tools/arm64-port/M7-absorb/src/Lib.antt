@@ -1,0 +1,217 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleLanguage.Types use Declarations, Concrete
+from Prim.Native.Nat use ℕ, bit_and as band, bit_or as bor, ◌^◌, ◌<◌
+from native.Bits use bit_and-bit_or_self, bit_or-bit_and_self, bit_and-le_left, bit_or-lt-two-pow
+from std.List use List, [], ◌∷◌
+from std.Bool use true, cond
+from native.List use get_elem?
+from std.Option use some
+from std.Path use refl, ◌≡◌, ◌∙◌, sym
+from RattleLanguage.Syntax use
+    IntTy, Ty, Function, Generics, local_types, u32, u64, strict, BinaryOp, bit_and, bit_or, copy, binary, operand,
+    Body, type_overflow, skip, assign, return, ◌⨾◌
+from RattleIntegers.Integer use pos
+from RattleLanguage.Value use int, fits, Value
+from RattleLanguage.Operators use binary_value, binary_mode
+from RattleDenotation.Context use Context, has_type, have_types
+from RattleDenotation.Expressions use Locals, update
+from RattleDenotation.Denotation use denotation, prologue, context_of, goes_on, check_result, aborting, Flow, run_body, run_statement, returning, normally, finish_with, and_then, run_function, or_fault, returned_value
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+
+abbrev pub val : IntTy → ℕ → Value
+val ty x = int ty (pos x)
+
+abbrev pub valid : IntTy → ℕ → Type 0
+valid ty width =
+    ((c : Context) (x : ℕ) → x < 2 ^ width → has_type c (val ty x) (Ty.int ty) ≡ true)
+    × ((x y : ℕ) → x < 2 ^ width → y < 2 ^ width →
+        (binary_value bit_and (val ty x) (val ty y) ≡ some (val ty (band x y)))
+        × (binary_value bit_or (val ty x) (val ty y) ≡ some (val ty (bor x y))))
+
+pub valid32 : valid u32 32
+valid32 =
+    (λ c x h. let ok : fits u32 (pos x) ≡ true = grind in rw ok refl,
+     λ x y a b. (grind (bit_and-le_left x y), grind (bit_or-lt-two-pow 32 x y a b)))
+
+pub valid64 : valid u64 64
+valid64 =
+    (λ c x h. let ok : fits u64 (pos x) ≡ true = grind in rw ok refl,
+     λ x y a b. (grind (bit_and-le_left x y), grind (bit_or-lt-two-pow 64 x y a b)))
+
+abbrev pub body : IntTy → BinaryOp → BinaryOp → Body
+body ty outer inner =
+    assign 3 (binary inner (Ty.int ty) (copy 0) (copy 1)) ⨾
+    assign 2 (binary outer (Ty.int ty) (copy 0) (copy 3)) ⨾
+    return (copy 2) ⨾ skip
+
+abbrev pub simple : Body
+simple = assign 2 (operand (copy 0)) ⨾ return (copy 2) ⨾ skip
+
+abbrev pub start : Value → Value → Locals
+start x y = get_elem? (x ∷ y ∷ [])
+
+abbrev pub types : IntTy → List Ty → List Ty
+types ty rest = Ty.int ty ∷ Ty.int ty ∷ Ty.int ty ∷ rest
+
+pub ret : (c : Context) (ts : List Ty) (m : Locals) (x : Value) →
+    run_body c ts (return (copy 2) ⨾ skip) (update m 2 x) ≡ pure (returning x)
+ret c ts m x = pure-bind (returning x) (and_then (run_body c ts skip))
+
+pub simple-returns : (c : Context) (ty : IntTy) (rest : List Ty) (x y : Value) →
+    has_type c x (Ty.int ty) ≡ true →
+    run_body c (types ty rest) simple (start x y) ≡ pure (returning x)
+simple-returns c ty rest x y typed =
+    let ts = types ty rest in
+    let before = start x y in
+    let after = update before 2 x in
+    let first : run_statement c ts (assign 2 (operand (copy 0))) before ≡ pure (normally after) =
+        pure-bind x (finish_with c ts before 2) ∙ rw typed refl in
+    rw first (pure-bind (normally after) (and_then (run_body c ts (return (copy 2) ⨾ skip)))
+        ∙ ret c ts before x)
+
+pub body-returns : (c : Context) (ty : IntTy) (rest : List Ty)
+    (outer inner : BinaryOp) (x y tmp : Value) →
+    has_type c x (Ty.int ty) ≡ true → has_type c tmp (Ty.int ty) ≡ true →
+    binary_mode inner ≡ strict → binary_mode outer ≡ strict →
+    binary_value inner x y ≡ some tmp → binary_value outer x tmp ≡ some x →
+    run_body c (types ty (Ty.int ty ∷ rest)) (body ty outer inner) (start x y)
+        ≡ pure (returning x)
+body-returns c ty rest outer inner x y tmp typed typed-tmp im om h k =
+    let ts = types ty (Ty.int ty ∷ rest) in
+    let before = start x y in
+    let middle = update before 3 tmp in
+    let after = update middle 2 x in
+    let tail = return (copy 2) ⨾ skip in
+    let next = assign 2 (binary outer (Ty.int ty) (copy 0) (copy 3)) in
+    let first : run_statement c ts (assign 3 (binary inner (Ty.int ty) (copy 0) (copy 1))) before
+            ≡ pure (normally middle) =
+        rw (typed, h, im) (pure-bind tmp (finish_with c ts before 3) ∙ rw typed-tmp refl) in
+    let second : run_statement c ts next middle ≡ pure (normally after) =
+        rw (typed, k, om) (pure-bind x (finish_with c ts middle 2) ∙ rw typed refl) in
+    rw first (pure-bind (normally middle) (and_then (run_body c ts (next ⨾ tail))) ∙
+        rw second (pure-bind (normally after) (and_then (run_body c ts tail)) ∙ ret c ts middle x))
+
+abbrev pub leaf : Generics → IntTy → List Ty → Body → Function
+leaf g ty vars code = record {
+    generics = g; parameters = Ty.int ty ∷ Ty.int ty ∷ [];
+    result = Ty.int ty; variables = vars; body = code }
+
+pub pure-function : (c : Context) (f : Function) (args : List Value) (x : Value) →
+    have_types c args f.parameters ≡ true →
+    run_body c (local_types f) f.body (get_elem? args) ≡ pure (returning x) →
+    has_type c x f.result ≡ true →
+    run_function c f args ≡ pure x
+pure-function c f args x params body-ok result =
+    let finish = λ (flow : Flow). or_fault (returned_value c f.result flow) in
+    rw params (pure-bind (get_elem? args)
+        (λ locals. run_body c (local_types f) f.body locals >>= finish)
+        ∙ rw body-ok (pure-bind (returning x) finish ∙ rw result refl))
+
+abbrev pub Equivalent : IntTy → ℕ → BinaryOp → BinaryOp → Type 0
+Equivalent ty width outer inner =
+    (c : Context) (g : Generics) (rest : List Ty) (x y : ℕ) →
+    x < 2 ^ width → y < 2 ^ width →
+    let t = Ty.int ty in
+    let args = val ty x ∷ val ty y ∷ [] in
+    let prev = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
+    let next = leaf g ty (t ∷ rest) simple in
+    (run_function c prev args ≡ pure (val ty x))
+    × (run_function c prev args ≡ run_function c next args)
+
+pub replace : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp) →
+    valid ty width → binary_mode outer ≡ strict → binary_mode inner ≡ strict →
+    ((x y : ℕ) → x < 2 ^ width → y < 2 ^ width →
+        (z : ℕ) × (z < 2 ^ width)
+        × (binary_value inner (val ty x) (val ty y) ≡ some (val ty z))
+        × (binary_value outer (val ty x) (val ty z) ≡ some (val ty x))) →
+    Equivalent ty width outer inner
+replace ty width outer inner ok om im calc c g rest x y a b =
+    let t = Ty.int ty in
+    let vx = val ty x in
+    let vy = val ty y in
+    let args = vx ∷ vy ∷ [] in
+    let prev = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
+    let next = leaf g ty (t ∷ rest) simple in
+    let xt = ok.0 c x a in
+    let yt = ok.0 c y b in
+    let params : have_types c args prev.parameters ≡ true = rw (xt, yt) refl in
+    let step = calc x y a b in
+    let run = body-returns c ty rest outer inner vx vy (val ty step.0)
+        xt (ok.0 c step.0 step.1) im om step.2 step.3 in
+    let old = pure-function c prev args vx params run xt in
+    let new = pure-function c next args vx params (simple-returns c ty rest vx vy xt) xt in
+    (old, old ∙ sym new)
+
+pub absorb-and : (ty : IntTy) (width : ℕ) → valid ty width →
+    Equivalent ty width bit_and bit_or
+absorb-and ty width ok = replace ty width bit_and bit_or ok refl refl λ x y a b.
+    let fits = bit_or-lt-two-pow width x y a b in
+    (bor x y, fits, (ok.1 x y a b).1,
+     (ok.1 x (bor x y) a fits).0 ∙ rw (bit_and-bit_or_self x y) refl)
+
+pub absorb-or : (ty : IntTy) (width : ℕ) → valid ty width →
+    Equivalent ty width bit_or bit_and
+absorb-or ty width ok = replace ty width bit_or bit_and ok refl refl λ x y a b.
+    let fits : band x y < 2 ^ width = omega (bit_and-le_left x y) in
+    (band x y, fits, (ok.1 x y a b).0,
+     (ok.1 x (band x y) a fits).1 ∙ rw (bit_or-bit_and_self x y) refl)
+
+pub keep-and32 : Equivalent u32 32 bit_and bit_or
+keep-and32 = absorb-and u32 32 valid32
+
+pub keep-or32 : Equivalent u32 32 bit_or bit_and
+keep-or32 = absorb-or u32 32 valid32
+
+pub keep-and64 : Equivalent u64 64 bit_and bit_or
+keep-and64 = absorb-and u64 64 valid64
+
+pub keep-or64 : Equivalent u64 64 bit_or bit_and
+keep-or64 = absorb-or u64 64 valid64
+
+-- Even with an arbitrary trailing type list the extra integer local
+-- always has a layout. Therefore the same function-entry gates apply.
+abbrev pub SameTree : IntTy → ℕ → BinaryOp → BinaryOp → Type 0
+SameTree ty width outer inner =
+    (decls : Declarations) (g : Generics) (rest : List Ty)
+    (generics : List Concrete) (result : Concrete) (x y : ℕ) →
+    x < 2 ^ width → y < 2 ^ width →
+    let t = Ty.int ty in
+    let args = val ty x ∷ val ty y ∷ [] in
+    let prev = leaf g ty (t ∷ t ∷ rest) (body ty outer inner) in
+    let next = leaf g ty (t ∷ rest) simple in
+    denotation decls prev generics args result ≡ denotation decls next generics args result
+
+pub full32 : (outer inner : BinaryOp) → Equivalent u32 32 outer inner →
+    SameTree u32 32 outer inner
+full32 outer inner eq decls g rest generics result x y a b =
+    let t = Ty.int u32 in
+    let args = val u32 x ∷ val u32 y ∷ [] in
+    let prev = leaf g u32 (t ∷ t ∷ rest) (body u32 outer inner) in
+    λ i. prologue prev (or_fault (context_of decls prev generics) >>= λ c.
+        cond (goes_on c prev args result)
+            (or_fault (check_result c prev result) >>= λ _. (eq c g rest x y a b).1 i)
+            (aborting type_overflow))
+
+pub full64 : (outer inner : BinaryOp) → Equivalent u64 64 outer inner →
+    SameTree u64 64 outer inner
+full64 outer inner eq decls g rest generics result x y a b =
+    let t = Ty.int u64 in
+    let args = val u64 x ∷ val u64 y ∷ [] in
+    let prev = leaf g u64 (t ∷ t ∷ rest) (body u64 outer inner) in
+    λ i. prologue prev (or_fault (context_of decls prev generics) >>= λ c.
+        cond (goes_on c prev args result)
+            (or_fault (check_result c prev result) >>= λ _. (eq c g rest x y a b).1 i)
+            (aborting type_overflow))
+
+pub tree-and32 : SameTree u32 32 bit_and bit_or
+tree-and32 = full32 bit_and bit_or keep-and32
+
+pub tree-or32 : SameTree u32 32 bit_or bit_and
+tree-or32 = full32 bit_or bit_and keep-or32
+
+pub tree-and64 : SameTree u64 64 bit_and bit_or
+tree-and64 = full64 bit_and bit_or keep-and64
+
+pub tree-or64 : SameTree u64 64 bit_or bit_and
+tree-or64 = full64 bit_or bit_and keep-or64
