@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Nat use pow-add, div-lt_iff_lt-mul, div-add-mod', mod-lt, div-eq_of_lt-le, add-mul, mul_comm, mul-one
+from native.Bits use two-pow-pos, two-pow-le-two-pow
+from A64Shifts use asr, step, decode, word, masked, fields
+from Rattle.assembler.specs.Machine use signed_shr, Core, execute, unknown_flags
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+from std.Bool use true
+from Rattle.assembler.specs.Instructions use Register, Rcx, Rax, Rdx, Rbx, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, Shift, Shl, Shr, Sar, Instruction
+from A64Refinement use home, Matches
+
+-- The inverse word equals (p-1-a)*q + (q-1-r) when x = a*q + r.
+pub inverted : (x p q : ℕ) → 0 < q → x < p * q →
+    (p * q - 1 - x) / q ≡ p - 1 - x / q
+inverted x p q positive small =
+    let a = x / q in
+    let u = p - 1 - a in
+    let bound : a < p = (div-lt_iff_lt-mul positive).1 small in
+    let split : (u + 1 + a) * q ≡ p * q = ap (λ i. i * q) (let eq : u + 1 + a ≡ p = omega in eq) in
+    let whole : (u + 1) * q + a * q ≡ p * q = rw (← add-mul (u + 1) a q) split in
+    let succ : (u + 1) * q ≡ u * q + q =
+        rw (add-mul u 1 q, mul_comm 1 q, mul-one q) refl in
+    div-eq_of_lt-le q (omega (whole, succ, div-add-mod' x q, mod-lt x positive))
+        (omega (whole, div-add-mod' x q))
+
+pub arithmetic : (x k : ℕ) → x < 2 ^ 64 → k < 64 → asr 64 x k ≡ signed_shr x k
+unfolding signed_shr
+arithmetic x k small valid =
+    let p = 2 ^ (64 - k) in
+    let q = 2 ^ k in
+    let split : p * q ≡ 2 ^ 64 = rw (← pow-add 2 (64 - k) k,
+        ap (λ i. 2 ^ i) (let h : 64 - k + k ≡ 64 = omega in h)) refl in
+    let inv = inverted x p q (two-pow-pos k) omega in
+    let bound : x / q < p = (div-lt_iff_lt-mul (two-pow-pos k)).1 omega in
+    grind (inv, split, bound, two-pow-le-two-pow (64 - k) 64 omega)
+
+abbrev pub Correct : Instruction → Register → ℕ → Type 0
+Correct ins r w = (s : Core) (regs : ℕ → ℕ) → Matches s regs →
+    s.register r < 2 ^ 64 →
+    Matches (execute ins 0 0 s) (step (decode w) regs)
+    × ((execute ins 0 0 s).flags ≡ unknown_flags)
+
+pub left : (r : Register) → home r < 31 →
+    Correct (Shift Shl r) r (word true 8 3 (home r) (home r))
+left r valid s regs agree small =
+    let f = (fields true 8 3 (home r) (home r) omega omega omega omega omega).1 in
+    ((λ j. ap (λ ins. step ins regs (home j)) f ∙ (grind (agree j, agree r, agree Rcx, (masked true (regs 3)).0))), refl)
+
+pub logical : (r : Register) → home r < 31 →
+    Correct (Shift Shr r) r (word true 9 3 (home r) (home r))
+logical r valid s regs agree small =
+    let f = (fields true 9 3 (home r) (home r) omega omega omega omega omega).1 in
+    ((λ j. ap (λ ins. step ins regs (home j)) f ∙ (grind (agree j, agree r, agree Rcx, (masked true (regs 3)).0))), refl)
+
+pub signed : (r : Register) → home r < 31 →
+    Correct (Shift Sar r) r (word true 10 3 (home r) (home r))
+signed r valid s regs agree small =
+    let f = (fields true 10 3 (home r) (home r) omega omega omega omega omega).1 in
+    let ar = arithmetic (s.register r) (s.register Rcx % 64) small omega in
+    ((λ j. ap (λ ins. step ins regs (home j)) f ∙ (grind (agree j, agree r, agree Rcx, (masked true (regs 3)).0, ar))), refl)
