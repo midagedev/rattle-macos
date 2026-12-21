@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{Size, branch, imm};
+
+fn main() -> u8 {
+    for field in 0u32..524288 {
+        let count = if field < 262144 { field as i64 } else { field as i64 - 524288 };
+        let distance = count * 4;
+        if imm::branch19(distance) != Some(field) { return 1; }
+        for rt in 0u32..32 {
+            let w = 0x34000000 + 32*field + rt;
+            if branch::compare_branch(Size::W, false, rt, field) != w
+                || branch::compare_branch(Size::W, true, rt, field) != w + 0x01000000
+                || branch::compare_branch(Size::X, false, rt, field) != w + 0x80000000
+                || branch::compare_branch(Size::X, true, rt, field) != w + 0x81000000 { return 2; }
+        }
+    }
+    for field in 0u32..16384 {
+        let count = if field < 8192 { field as i64 } else { field as i64 - 16384 };
+        let distance = count * 4;
+        if imm::branch14(distance) != Some(field) { return 3; }
+        for rt in 0u32..32 {
+            for bit in 0u32..64 {
+                let w = 0x36000000 + (bit/32)*0x80000000 + (bit%32)*524288 + 32*field + rt;
+                if branch::test_branch(false, rt, bit, field) != w
+                    || branch::test_branch(true, rt, bit, field) != w + 0x01000000 { return 4; }
+            }
+        }
+    }
+    for d in [-1048580i64, -2, 2, 1048576] {
+        if imm::branch19(d).is_some() { return 5; }
+    }
+    for d in [-32772i64, -2, 2, 32768] {
+        if imm::branch14(d).is_some() { return 6; }
+    }
+    0
+}

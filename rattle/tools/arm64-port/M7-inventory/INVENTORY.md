@@ -8,7 +8,7 @@ Links identify related work only. See [scope and limitations](README.md).
 | --- | --- | --- | --- | --- |
 | branch | word | Direct B and BL | [`branch`](../../../compiler/backend/arm64/encode/src/branch.rt#L45) | [steps](../M7-steps/README.md), [addends](../M7-addends/README.md) |
 | branch | word | Conditional B | [`branch_cond`](../../../compiler/backend/arm64/encode/src/branch.rt#L50) | [mir-edge](../M7-mir-edge/README.md) |
-| branch | word | Register and bit tests | [`compare_branch`](../../../compiler/backend/arm64/encode/src/branch.rt#L55), [`test_branch`](../../../compiler/backend/arm64/encode/src/branch.rt#L61) | — |
+| branch | word | Register and bit tests | [`compare_branch`](../../../compiler/backend/arm64/encode/src/branch.rt#L55), [`test_branch`](../../../compiler/backend/arm64/encode/src/branch.rt#L61) | [test-branch](../M7-test-branch/README.md) |
 | branch | word | Indirect transfer | [`branch_reg`](../../../compiler/backend/arm64/encode/src/branch.rt#L67), [`ret`](../../../compiler/backend/arm64/encode/src/branch.rt#L76) | [long-call](../M7-long-call/README.md) |
 | branch | word | Exceptions | [`exception`](../../../compiler/backend/arm64/encode/src/branch.rt#L80) | [compose](../M7-compose/README.md) |
 | branch | word | Undefined instruction | [`udf`](../../../compiler/backend/arm64/encode/src/branch.rt#L91) | — |
@@ -32,7 +32,7 @@ Links identify related work only. See [scope and limitations](README.md).
 | float | word | Binary scalar arithmetic | [`float_two`](../../../compiler/backend/arm64/encode/src/float.rt#L63) | [fp-arith](../M7-fp-arith/README.md) |
 | float | word | Other scalar operations | [`float_one`](../../../compiler/backend/arm64/encode/src/float.rt#L78), [`float_compare`](../../../compiler/backend/arm64/encode/src/float.rt#L98), [`float_select`](../../../compiler/backend/arm64/encode/src/float.rt#L105), [`float_three`](../../../compiler/backend/arm64/encode/src/float.rt#L109), [`float_imm`](../../../compiler/backend/arm64/encode/src/float.rt#L120) | — |
 | float | word | Conversion and bit transfer | [`convert`](../../../compiler/backend/arm64/encode/src/float.rt#L126) | [fp](../M7-fp/README.md) |
-| float | word | Byte operations | [`count_bytes`](../../../compiler/backend/arm64/encode/src/float.rt#L149), [`add_bytes`](../../../compiler/backend/arm64/encode/src/float.rt#L154) | — |
+| float | word | Byte operations | [`count_bytes`](../../../compiler/backend/arm64/encode/src/float.rt#L149), [`add_bytes`](../../../compiler/backend/arm64/encode/src/float.rt#L154) | [count](../M7-count/README.md) |
 | float | word | Vector XOR | [`vector_eor`](../../../compiler/backend/arm64/encode/src/float.rt#L163) | [simd](../M7-simd/README.md) |
 | float | word | Other vector logic | [`vector_orr`](../../../compiler/backend/arm64/encode/src/float.rt#L159), [`vector_zero`](../../../compiler/backend/arm64/encode/src/float.rt#L168) | — |
 | float | word | Lane transfers | [`move_high`](../../../compiler/backend/arm64/encode/src/float.rt#L143), [`insert_d`](../../../compiler/backend/arm64/encode/src/float.rt#L173), [`extract_d`](../../../compiler/backend/arm64/encode/src/float.rt#L178) | — |

@@ -1,7 +1,7 @@
 # module | kind | family | functions | related M7 directories
 branch | word | Direct B and BL | branch | steps addends
 branch | word | Conditional B | branch_cond | mir-edge
-branch | word | Register and bit tests | compare_branch test_branch |
+branch | word | Register and bit tests | compare_branch test_branch | test-branch
 branch | word | Indirect transfer | branch_reg ret | long-call
 branch | word | Exceptions | exception | compose
 branch | word | Undefined instruction | udf |
@@ -25,7 +25,7 @@ data | word | Register comparison | cmp_reg | flags
 float | word | Binary scalar arithmetic | float_two | fp-arith
 float | word | Other scalar operations | float_one float_compare float_select float_three float_imm |
 float | word | Conversion and bit transfer | convert | fp
-float | word | Byte operations | count_bytes add_bytes |
+float | word | Byte operations | count_bytes add_bytes | count
 float | word | Vector XOR | vector_eor | simd
 float | word | Other vector logic | vector_orr vector_zero |
 float | word | Lane transfers | move_high insert_d extract_d |
