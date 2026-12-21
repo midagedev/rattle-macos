@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 30
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 34
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 21
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 27
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -143,12 +143,31 @@ width and order against the schedule, checks access bounds and compares
 the entire final memory against a snapshot copy. The 6,293 cases cover
 lengths 0 through 272 plus 511, 512, 513 and 1025 with multiple shifts.
 
-The formal proof covers the projected operations. The connection from
-the instruction stream to this schedule uses exact word checks, selected
-field and branch proofs, and the finite trace tests. Complete instruction
-decoding and control flow for arbitrary lengths remain trusted. The proof
-assumes accessible ranges, ordinary scalar and SIMD lane semantics, no
-concurrent interference and the supplied worker layouts.
+### From instruction words to the schedule
+
+Object mode also invokes the AnTT decoder `read_block` on all 161
+instruction words, independently of the Python interpreter. The checked
+block shapes specify the compare operands, conditions, PC-relative
+targets, register routing, signed memory offsets, strides and returns.
+The decoder is restricted to the encodings used by this helper.
+
+The `Drains` relation describes the compare, exit, transfer and back edge
+of each decoded loop. `drain_bulk` and `drain_loop` prove by induction
+that the indicated number of iterations takes the remaining count to
+the next remainder. `pipeline` composes these transitions, including the
+bypass below 32 bytes. In the generated `trace_false` and `trace_true`
+theorems the concrete loop operands are AnTT decodings of the measured
+words, in forward and backward order respectively. `decoded_run` uses
+the traces to construct a run for every length. `decoded_copy` applies
+`runs_safe` to this run. `forward_address` and `backward_address` bound
+the corresponding lane addresses for either buffer.
+
+The semantics are at basic-block granularity. Conditions at the entry,
+direction split and short path are checked against fixed decoded shapes.
+Their evaluation in `Runs`, the transfer effects of the loop constructors
+and instruction fetch still rely on the stated ARM64 interpretation.
+The proof assumes accessible ranges, ordinary scalar and SIMD lane
+semantics, no concurrent interference and the supplied worker layouts.
 
 ## Remaining assumptions
 

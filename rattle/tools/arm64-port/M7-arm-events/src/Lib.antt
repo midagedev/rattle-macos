@@ -999,3 +999,238 @@ pub edge_branches :
     × (bt 96 0x54000123 ≡ 132) × (bt 136 0x54000123 ≡ 172)
     × (offset 0xF100085F ≡ 2) × (0x54000123 % 32 ≡ 3)
 edge_branches = (refl, refl, refl, refl, refl, refl)
+
+-- Decoder for the checked copy helper only. Scalar and pair byte
+-- offsets are biased by 1024 to include negative displacements.
+pub data CopyOp : Type 0 where
+    invalid_copy : CopyOp
+    ret_copy : CopyOp
+    nop_copy : CopyOp
+    branch_if : ℕ → ℕ → CopyOp
+    branch_to : ℕ → CopyOp
+    compare_imm : ℕ → ℕ → CopyOp
+    change : Bool → ℕ → ℕ → ℕ → CopyOp
+    move_x : ℕ → ℕ → CopyOp
+    flagged : Bool → ℕ → ℕ → ℕ → CopyOp
+    scalar_op : Bool → ℕ → ℕ → ℕ → ℕ → CopyOp
+    pair_op : Bool → ℕ → ℕ → ℕ → ℕ → CopyOp
+
+abbrev pub signed_bias : ℕ → ℕ → ℕ → ℕ
+signed_bias bits scale field =
+    cond (leb (bits / 2) field) (1024 - scale * (bits - field)) (1024 + scale * field)
+
+abbrev pub branch_pc : ℕ → ℕ → ℕ → ℕ
+branch_pc pc modulus field =
+    cond (leb (modulus / 2) field)
+        ((pc + 2 ^ 64 - 4 * (modulus - field)) % (2 ^ 64))
+        (pc + 4 * field)
+
+abbrev pub memory_op : ℕ → CopyOp
+memory_op word =
+    let read = eqb (word / 4194304 % 2) 1 in
+    let size = width word in
+    let rn = base word in
+    let rt = word % 32 in
+    let kind = word / 8388608 in
+    cond (eqb kind 0x15A)
+        (pair_op read rn rt (word / 1024 % 32) (signed_bias 128 16 (word / 32768 % 128)))
+    (cond (eqb (kind % 128) 0x72)
+        (scalar_op read size rn rt (1024 + size * offset word))
+    (cond (eqb (kind % 128) 0x70)
+        (cond (eqb (word / 1024 % 4) 0)
+           (scalar_op read size rn rt (signed_bias 512 1 (word / 4096 % 512))) invalid_copy)
+        invalid_copy))
+
+abbrev pub arithmetic_op : ℕ → CopyOp
+arithmetic_op word =
+    let rn = base word in
+    let rd = word % 32 in
+    let rm = word / 65536 % 32 in
+    let reg = word / 2097152 in
+    let immop = word / 4194304 in
+    cond (eqb immop 0x244) (change false rn rd (offset word))
+    (cond (eqb immop 0x344) (change true rn rd (offset word))
+    (cond (eqb immop 0x3C4) (cond (eqb rd 31) (compare_imm rn (offset word)) invalid_copy)
+    (cond (eqb (word / 1024 % 64) 0)
+        (cond (eqb reg 0x558) (flagged false rn rm rd)
+        (cond (eqb reg 0x758) (flagged true rn rm rd)
+        (cond (eqb reg 0x550) (cond (eqb rn 31) (move_x rm rd) invalid_copy) invalid_copy)))
+        invalid_copy)))
+
+abbrev pub copy_op : ℕ → ℕ → CopyOp
+copy_op pc word =
+    cond (eqb word 0xD65F03C0) ret_copy
+    (cond (eqb word 0xD503201F) nop_copy
+    (cond (eqb (word / 67108864) 5)
+        (branch_to (branch_pc pc 67108864 (word % 67108864)))
+    (cond (eqb (word / 16777216) 0x54)
+        (cond (eqb (word / 16 % 2) 0)
+            (branch_if (word % 16) (branch_pc pc 524288 (word / 32 % 524288))) invalid_copy)
+    (cond (cond (eqb (word / 134217728 % 2) 1) (eqb (word / 33554432 % 2) 0) false) (memory_op word) (arithmetic_op word)))))
+
+abbrev pub read_block : ℕ → List ℕ → List CopyOp
+read_block pc [] = []
+read_block pc (word ∷ rest) = copy_op pc word ∷ read_block (pc + 4) rest
+
+abbrev pub edge_block : ℕ → ℕ → List CopyOp
+edge_block pc size = [
+    compare_imm 2 size, branch_if 3 (pc + 40), nop_copy,
+    scalar_op true size 1 6 1024, flagged false 1 2 1, scalar_op true size 1 3 (1024 - size),
+    scalar_op false size 0 6 1024, flagged false 0 2 0, scalar_op false size 0 3 (1024 - size),
+    ret_copy ]
+
+abbrev pub lane_disp : Bool → ℕ → ℕ → ℕ
+lane_disp backward size pos = cond backward (1024 - (pos + size)) (1024 + pos)
+
+abbrev pub access_op : Bool → Bool → ℕ → ℕ → CopyOp
+access_op backward read size pos =
+    let disp = lane_disp backward size pos in
+    let reg = cond read 1 0 in
+    cond (eqb size 32) (pair_op read reg 30 31 disp) (scalar_op read size reg 6 disp)
+
+abbrev pub loop_block : Bool → ℕ → ℕ → List CopyOp
+loop_block backward pc size = [
+    compare_imm 2 size, branch_if 3 (pc + 36), nop_copy,
+    access_op backward true size 0, access_op backward false size 0,
+    change backward 0 0 size, change backward 1 1 size, change true 2 2 size, branch_to pc ]
+
+abbrev pub bulk_block : Bool → ℕ → List CopyOp
+bulk_block backward pc = [
+    compare_imm 2 128, branch_if 3 (pc + 60), nop_copy,
+    access_op backward true 32 0, access_op backward false 32 0,
+    access_op backward true 32 32, access_op backward false 32 32,
+    access_op backward true 32 64, access_op backward false 32 64,
+    access_op backward true 32 96, access_op backward false 32 96,
+    change backward 0 0 128, change backward 1 1 128, change true 2 2 128, branch_to pc ]
+
+-- A loop trace has a continuation (the remaining smaller loops).
+-- Each constructor checks the decoded compare, conditional exit,
+-- paired transfers, pointer updates, remaining count and back edge.
+pub data Drains : List CopyOp → ℕ → ℕ → List ℕ → List ℕ → Type 0 where
+    loop_exit : {b : Bool} {pc w n : ℕ} {tail : List ℕ} →
+        n < w → Drains (loop_block b pc w) n n tail tail
+    loop_step : {b : Bool} {pc w n r : ℕ} {xs tail : List ℕ} →
+        w ≤ n → Drains (loop_block b pc w) (n - w) r xs tail →
+        Drains (loop_block b pc w) n r (w ∷ xs) tail
+    bulk_exit : {b : Bool} {pc n : ℕ} {tail : List ℕ} →
+        n < 128 → Drains (bulk_block b pc) n n tail tail
+    bulk_step : {b : Bool} {pc n r : ℕ} {xs tail : List ℕ} →
+        128 ≤ n → Drains (bulk_block b pc) (n - 128) r xs tail →
+        Drains (bulk_block b pc) n r (32 ∷ 32 ∷ 32 ∷ 32 ∷ xs) tail
+
+pub drain_loop : (count w pc n r : ℕ) (b : Bool) (tail : List ℕ) →
+    n ≡ w * count + r → r < w →
+    Drains (loop_block b pc w) n r (repeat_chunk count w tail) tail
+unfolding repeat_chunk
+drain_loop zero w pc n r b tail total small =
+    let same : n ≡ r = omega (mul-zero w) in rw same (loop_exit small)
+drain_loop (suc k) w pc n r b tail total small =
+    let product = mul-suc w k in
+    loop_step (omega (product))
+        (drain_loop k w pc (n - w) r b tail (omega (product)) small)
+
+pub drain_bulk : (count pc n r : ℕ) (b : Bool) (tail : List ℕ) →
+    n ≡ 128 * count + r → r < 128 →
+    Drains (bulk_block b pc) n r (repeat_chunk (4 * count) 32 tail) tail
+unfolding repeat_chunk
+drain_bulk zero pc n r b tail total small =
+    let same : n ≡ r = omega in rw same (bulk_exit small)
+drain_bulk (suc k) pc n r b tail total small =
+    let four : 4 * suc k ≡ suc (suc (suc (suc (4 * k)))) = omega in
+    rw four (bulk_step omega (drain_bulk k pc (n - 128) r b tail omega small))
+
+-- The initial CMP against 32 may bypass both larger loops when n<32.
+-- In that case their traces are empty and n % 32 is the original n.
+abbrev pub Pipeline : List CopyOp → List CopyOp → List CopyOp → List CopyOp → List CopyOp → ℕ → Type 0
+Pipeline big pairs eights fours ones n =
+    let one = repeat_chunk (n % 4) 1 [] in
+    let four = repeat_chunk (n % 8 / 4) 4 one in
+    let eight = repeat_chunk (n % 32 / 8) 8 four in
+    let pair = repeat_chunk (n % 128 / 32) 32 eight in
+    Drains big n (n % 128) (schedule n) pair
+    × Drains pairs (n % 128) (n % 32) pair eight
+    × Drains eights (n % 32) (n % 8) eight four
+    × Drains fours (n % 8) (n % 4) four one
+    × Drains ones (n % 4) 0 one []
+    × (n < 32 → (n % 32 ≡ n) × (schedule n ≡ eight))
+
+pub pipeline : (b : Bool) (pc n : ℕ) →
+    Pipeline (bulk_block b pc) (loop_block b (pc + 60) 32)
+        (loop_block b (pc + 96) 8) (loop_block b (pc + 132) 4)
+        (loop_block b (pc + 168) 1) n
+unfolding repeat_chunk
+pipeline b pc n =
+    let one = repeat_chunk (n % 4) 1 [] in
+    let four = repeat_chunk (n % 8 / 4) 4 one in
+    let eight = repeat_chunk (n % 32 / 8) 8 four in
+    let pair = repeat_chunk (n % 128 / 32) 32 eight in
+    let skip : n < 32 → (n % 32 ≡ n) × (schedule n ≡ eight) = λ small.
+        let z : 4 * (n / 128) ≡ 0 = omega in
+        let y : n % 128 / 32 ≡ 0 = omega in
+        (omega, rw (z, y) refl) in
+    (drain_bulk (n / 128) pc n (n % 128) b pair omega omega,
+     drain_loop (n % 128 / 32) 32 (pc + 60) (n % 128) (n % 32) b eight omega omega,
+     drain_loop (n % 32 / 8) 8 (pc + 96) (n % 32) (n % 8) b four omega omega,
+     drain_loop (n % 8 / 4) 4 (pc + 132) (n % 8) (n % 4) b one omega omega,
+     drain_loop (n % 4) 1 (pc + 168) (n % 4) 0 b [] omega omega, skip)
+
+pub record Loops : Type 0 where
+    pub bulk : List CopyOp
+    pub pairs : List CopyOp
+    pub words : List CopyOp
+    pub halves : List CopyOp
+    pub bytes : List CopyOp
+
+abbrev pub Done : Loops → ℕ → Type 0
+Done blocks n = Pipeline blocks.bulk blocks.pairs blocks.words blocks.halves blocks.bytes n
+
+-- Semantics at basic-block granularity. A loop route is possible only
+-- with a derivation of the transfer schedule from those decoded blocks.
+pub data Runs (front back : Loops) (m : Bytes) (s d n : ℕ) : Bytes → Type 0 where
+    short_run : n < 17 → Runs front back m s d n (edges m s d n (edge_width n))
+    forward_run : 17 ≤ n → forward_guard s d n ≡ true → Done front n →
+        Runs front back m s d n (ascend (schedule n) m s d 0)
+    reverse_run : 17 ≤ n → forward_guard s d n ≡ false → Done back n →
+        Runs front back m s d n (descend (schedule n) m s d)
+
+pub run_exists : (front back : Loops) (m : Bytes) (s d n : ℕ) →
+    Done front n → Done back n → Runs front back m s d n (memmove m s d n)
+run_exists front back m s d n go rev =
+    elim (split_bool (leb 17 n)) [
+        | inl large ↦ elim (split_bool (forward_guard s d n)) [
+            | inl frontward ↦ rw (large, frontward) (forward_run (grind) frontward go)
+            | inr rearward ↦ rw (large, rearward) (reverse_run (grind) rearward rev)
+        ]
+        | inr small ↦ rw small (short_run (grind))
+    ]
+
+pub runs_safe : (front back : Loops) (m : Bytes) (s d n : ℕ) (out : Bytes) →
+    s + n < 2 ^ 64 → d + n < 2 ^ 64 → Runs front back m s d n out → Moved m out s d n
+runs_safe front back m s d n _ src dst (short_run small) =
+    let h = edge_limits n small in edges_ok m s d n (edge_width n) h.0 h.1
+runs_safe front back m s d n _ src dst (forward_run large forward trace) =
+    let initial : Moved m m s d 0 = (λ i impossible. grind, λ i h. refl, λ i h. refl) in
+    ascending (schedule n) m m s d 0 n (omega (coverage n)) (safe_front s d n src dst forward) initial
+runs_safe front back m s d n _ src dst (reverse_run large backward trace) =
+    let final : Suffix m m s d (span (schedule n)) n =
+        (λ i lo hi. grind (coverage n), λ i h. refl, λ i h. refl) in
+    descending (schedule n) m m s d n (omega (coverage n)) (safe_back s d n src dst backward).0 final
+
+-- The same address equation serves X0 (destination) and X1 (source).
+-- pos is the offset within a bulk iteration, or zero for a single pair.
+abbrev pub lane_address : ℕ → Bool → ℕ → ℕ → ℕ
+lane_address pointer backward size pos = pointer + lane_disp backward size pos - 1024
+
+pub forward_address : (a n consumed pos size : ℕ) →
+    a + n < 2 ^ 64 → consumed + pos + size ≤ n →
+    let at_byte = lane_address (a + consumed) false size pos in
+    (at_byte ≡ a + (consumed + pos)) × (a ≤ at_byte)
+    × (at_byte + size ≤ a + n) × (at_byte + size < 2 ^ 64)
+forward_address a n consumed pos size fits within = (omega, omega, omega, omega)
+
+pub backward_address : (a n remaining pos size : ℕ) →
+    a + n < 2 ^ 64 → remaining ≤ n → pos + size ≤ remaining → pos + size ≤ 128 →
+    let at_byte = lane_address (a + remaining) true size pos in
+    (at_byte ≡ a + (remaining - (pos + size))) × (a ≤ at_byte)
+    × (at_byte + size ≤ a + n) × (at_byte + size < 2 ^ 64)
+backward_address a n remaining pos size fits room within scale = (omega, omega, omega, omega)

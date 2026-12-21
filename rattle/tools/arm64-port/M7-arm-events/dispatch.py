@@ -191,5 +191,47 @@ def dispatch(raw, start, thunk, body):
     if checked != set(range(0, 644, 4)):
         raise ValueError("missing copy instructions")
     _, words = body("rattle_copy", 0, 161)
+    # Independently decode the same words in AnTT. The grammar of these
+    # blocks carries widths, pointer updates, register routing and targets.
+    at = 0
+    decoded_blocks = {}
+
+    def decoded(name, count, expected):
+        nonlocal at
+        encoded = ", ".join(map(str, words[at//4:at//4+count]))
+        decoded_blocks[name] = f"read_block {at} [ {encoded} ]"
+        emit("op_" + name, f"{decoded_blocks[name]} ≡ {expected}")
+        at += 4 * count
+
+    decoded("entry", 3, "[ compare_imm 2 17, branch_if 2 176, nop_copy ]")
+    for width in (8, 4, 2, 1):
+        decoded(f"edge_{width}", 10, f"edge_block {at} {width}")
+    decoded("zero", 1, "[ ret_copy ]")
+    decoded("guard", 5, "[ move_x 0 6, flagged true 6 1 6, flagged true 6 2 31, branch_if 3 416, nop_copy ]")
+    for backward, target in (("false", 304), ("true", 532)):
+        if backward == "true":
+            decoded("ends", 2, "[ flagged false 0 2 0, flagged false 1 2 1 ]")
+        decoded(f"test_{backward}", 3, f"[ compare_imm 2 32, branch_if 3 {target}, nop_copy ]")
+        decoded(f"bulk_{backward}", 15, f"bulk_block {backward} {at}")
+        for width in (32, 8, 4, 1):
+            decoded(f"loop_{backward}_{width}", 9, f"loop_block {backward} {at} {width}")
+        decoded(f"ret_{backward}", 1, "[ ret_copy ]")
+        field_names = ("bulk", "pairs", "words", "halves", "bytes")
+        block_names = [f"bulk_{backward}"] + [f"loop_{backward}_{w}" for w in (32, 8, 4, 1)]
+        fields = "; ".join(f"{k} = {decoded_blocks[v]}" for k, v in zip(field_names, block_names))
+        loops = "forward_code" if backward == "false" else "reverse_code"
+        output.append(f"\nabbrev pub {loops} : Loops\n{loops} = record {{ {fields} }}\n")
+        emit("trace_" + backward, f"(n : ℕ) → Done {loops} n",
+             f"pipeline {backward} {target-96}")
+
+    emit("decoded_run", """(m : Bytes) (s d n : ℕ) →
+        Runs forward_code reverse_code m s d n (memmove m s d n)""",
+         "λ m s d n. run_exists forward_code reverse_code m s d n (trace_false n) (trace_true n)")
+    emit("decoded_copy", """(m : Bytes) (s d n : ℕ) → s + n < 2 ^ 64 → d + n < 2 ^ 64 →
+        Moved m (memmove m s d n) s d n""",
+         """λ m s d n src dst. runs_safe forward_code reverse_code m s d n
+        (memmove m s d n) src dst (decoded_run m s d n)""")
+    if at != 4 * len(words):
+        raise ValueError("incomplete decoder coverage")
     check_copy(words)
     return "".join(output)

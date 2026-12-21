@@ -247,6 +247,10 @@ def main():
             ("chunk m (chunk m m s d 0 w)", "chunk (chunk m m s d 0 w) (chunk m m s d 0 w)", "edges_ok"),
             ("back_offset 0xAD3C7C1E ≡ 128", "back_offset 0xAD3C7C1E ≡ 96", "reverse_pairs"),
             ("bt 188 0x54000723 ≡ 416", "bt 188 0x54000723 ≡ 420", "reverse_branches"),
+            ("remaining - (pos + size)", "remaining - pos", "backward_address"),
+            ("128 * count + r", "127 * count + r", "drain_bulk"),
+            ("(n - w) r b tail", "(n - w - 1) r b tail", "drain_loop"),
+            ("(pc + 96) 8", "(pc + 92) 8", "pipeline"),
             ("cond (eqb word atomic) true", "cond (eqb word atomic) false", "add_pair"),
         ]
         if args.obj:
@@ -265,6 +269,12 @@ def main():
                 (str(0xD2800223), str(0xD2800203), "preludes"),
             ])
             for name, old, new in [
+                ("op_entry", str(0x54000562), str(0x54000563)),
+                ("op_guard", str(0xEB0100C6), str(0xEB0000C6)),
+                ("op_edge_4", str(0xB81FC003), str(0xB81FE003)),
+                ("op_bulk_false", str(0xAD427C3E), str(0xAD417C3E)),
+                ("op_loop_true_8", str(0xD1002021), str(0x91002021)),
+                ("op_loop_false_1", str(0x17FFFFF8), str(0x17FFFFF7)),
                 ("copy_reverse", str(0xAD3F7C1E), str(0xAD3E7C1E)),
                 ("copy_bulk", str(0xD1020042), str(0xD1010042)),
                 ("copy_edges", str(0x785FE023), str(0x785FF023)),
