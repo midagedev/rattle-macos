@@ -41,3 +41,24 @@ loaded libSystem and its reexports. It trusts Darwin's dynamic loader.
 It cannot establish ABI compatibility, deployment on older systems,
 or whether a user intended a different function with the same name.
 Cross-host builds retain their existing behavior without the option.
+
+## Transitive callbacks
+
+Run these from this directory with the experimental compiler.
+
+```sh
+python3 -B transitive.py "$RATTLE_BIN"
+python3 -B transitive.py "$RATTLE_BIN" --library-crates
+python3 -B standard.py "$RATTLE_BIN"
+```
+
+The first two runs vary whether the helper is a library crate. Two wrappers
+can share the same external C symbol. The live wrapper must retain the
+symbol even when the other wrapper is removed. Omitting the C definition
+must still fail before the linker writes a file.
+
+The third run builds all seven standard library crates. The app passes
+21 and 7 from a vector through a helper and C back into Rattle, checking
+42 and 14. The unused import has no definition. Apple links the baseline
+with dead stripping. Rattle links whole-program O3 with import checks.
+Both signed programs must exit with 42 and produce no output.
