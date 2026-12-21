@@ -100,6 +100,16 @@ def check(compiler, work, check_imports=False):
         if (work/'whole').read_bytes() != (work/'whole-checked').read_bytes():
             raise ValueError('import checking changed direct O3 output')
         execute('whole-checked', 42)
+        # The same build without --executable must leave an Apple-linkable
+        # object. Imports are resolved by cc, not during MIR optimization.
+        trace = step('build', 'app', 'whole.o', '--unproved', '-O3', '--whole-program', *source)
+        if 'native-arm64 selected ledger::fee' not in trace:
+            raise ValueError(('missing native fee in hosted object', trace))
+        symbols = run('nm', '-g', 'whole.o').stdout
+        if ' U _price_batch' not in symbols or not EXPORTS <= set(re.findall(r' T (\S+)$', symbols, re.M)):
+            raise ValueError(('wrong hosted object boundary', symbols))
+        run('cc', '-arch', 'arm64', 'whole.o', 'shim.o', 'threads.o', 'client.o', '-o', 'whole-apple')
+        execute('whole-apple', 42)
         missing = 'unresolved Mach-O import _price_batch'
         objects = ['o3-ledger.rto', 'o3-app.rto']
         for action, out, flags, inputs, expected in [
@@ -122,7 +132,7 @@ def check(compiler, work, check_imports=False):
     step('object', 'app', 'plain.rto', '-O3', 'plain.rtb', 'ledger.rtb')
     linked('o3-exports', ['o3-ledger.rto', 'plain.rto'])
     print('Four C-only roots, indirect callback, ninth argument and division fallback passed')
-    print(11 if check_imports else 10, 'signed executions including two detected C callback mismatches')
+    print(12 if check_imports else 10, 'signed executions including two detected C callback mismatches')
 
 
 if __name__ == '__main__':

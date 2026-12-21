@@ -126,7 +126,7 @@ patch(backend / "build/objects/src/optimize.rt", "let rewrite = rewrite.ok_or", 
 runpy.run_path(str(here / "enable-imports.py"))["stage"](work)
 runpy.run_path(str(here / "enable-stride.py"))["stage"](work)
 
-# Reuse the merged object path for unproved native executable builds
+# Reuse the merged object path for unproved native Mach-O builds
 # with C crossings. Keep all version, item and foreign-ID checks.
 cli = root / "compiler/cli"
 app = cli / "rattle/src"
@@ -138,7 +138,7 @@ patch(app/"build/whole.rt", "pub fn write_executable(", [
     ("for it in bodies {", "for it in &bodies {"),
     ("hints: bodies,", "hints: &bodies,"),
     ("Bodies::undefined(bodies, main)", "Bodies::undefined(&bodies, main)"),
-    ("    let program = Program {", """    if arguments.target == BuildTarget::Arm64Macos && arguments.writes_executable {
+    ("    let program = Program {", """    if arguments.target == BuildTarget::Arm64Macos {
         let roots = driver::mac_roots(&mut bodies, main);
         if roots.len() > 1 {
             let merged = Bodies::program(bodies, roots).map_err(
