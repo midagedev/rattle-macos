@@ -139,20 +139,8 @@ patch(app/"build/whole.rt", "pub fn write_executable(", [
     ("hints: bodies,", "hints: &bodies,"),
     ("Bodies::undefined(bodies, main)", "Bodies::undefined(&bodies, main)"),
     ("    let program = Program {", """    if arguments.target == BuildTarget::Arm64Macos && arguments.writes_executable {
-        let mut roots = vec![main];
-        for it in &bodies {
-            driver::add_crossings(it.functions(), it.declarations(), &mut roots);
-        }
-        if !foreign.is_empty() || roots.len() > 1 {
-            // Source builds have naming summaries only. Restore references
-            // before pruning to main and the exported C entry points.
-            for it in &mut bodies {
-                it.refresh_mac_summaries();
-            }
-        }
-        // Preserve exported roots even if C is their only caller. A library
-        // declaring unused foreign symbols does not require hosted linking.
-        if roots.len() > 1 || (!foreign.is_empty() && Bodies::mac_calls_foreign(&bodies, main)) {
+        let roots = driver::mac_roots(&mut bodies, main);
+        if roots.len() > 1 {
             let merged = Bodies::program(bodies, roots).map_err(
                 |name| format!("error: two items have the id of `{}`", name.as_str()),
             )?;
@@ -170,8 +158,7 @@ runpy.run_path(str(here / "enable-powers.py"))["stage"](work)
 # Match the caller's naming-hint policy without dropping linked or foreign items.
 bodies_src = backend / "bodies/src/bodies.rt"
 patch(bodies_src, "impl Bodies {", [
-    ("    fn summarized(&self) -> Bodies {", """    pub fn mac_calls_foreign(crates: &[Bodies], main: ItemId) -> bool {
-        let mut roots = vec![main];
+    ("    fn summarized(&self) -> Bodies {", """    pub fn mac_reached(crates: &[Bodies], mut roots: Vec<ItemId>) -> HashSet<ItemId> {
         for it in crates {
             for declared in &it.declarations {
                 if let Declaration::Static(_) = declared.declaration.get() {
@@ -179,15 +166,11 @@ patch(bodies_src, "impl Bodies {", [
                 }
             }
         }
-        let reached = reached_in(crates, roots, Visible::All);
-        for it in crates {
-            for name in &it.foreign {
-                if reached.contains(&object::foreign_id(name.as_str())) {
-                    return true;
-                }
-            }
-        }
-        false
+        reached_in(crates, roots, Visible::All)
+    }
+
+    pub fn remove_mac_metadata(&mut self, unused: &HashSet<ItemId>) {
+        self.declarations.retain(|it| !unused.contains(&it.id));
     }
 
     pub fn refresh_mac_summaries(&mut self) {
@@ -199,3 +182,58 @@ patch(bodies_src, "impl Bodies {", [
     }
 
     fn summarized(&self) -> Bodies {""")])
+
+driver = root / "compiler/driver/src"
+patch(driver/"lib.rt", "pub use bodies::{", [("add_crossings};", "add_crossings, mac_roots};")])
+with (driver/"bodies.rt").open("a") as stream:
+    stream.write("""
+
+// Crossing metadata includes imports as well as exports. Retaining
+// every import as an entry point would pull unused Darwin symbols in.
+pub fn mac_roots(crates: &mut Vec<Bodies>, main: ItemId) -> Vec<ItemId> {
+    let mut roots = vec![main];
+    let mut crossings = Vec::new();
+    for it in crates.as_slice() {
+        for item in it.declarations() {
+            if let mir::Declaration::Static(data) = item.declaration.get()
+                && let mir::Constant::Aggregate(_, _, fields) = &data.initial
+                && let Some(bytes) = fields.as_bytes()
+                && Crossing::is_in(item.id, bytes)
+                && let Some(crossing) = Crossing::from_bytes(bytes)
+            {
+                if matches!(crossing.role(), foreign::Role::Entry) && crossing.symbol().is_some() {
+                    roots.push(crossing.function());
+                }
+                crossings.push(crossing);
+            }
+        }
+    }
+    if crossings.is_empty() { return roots; }
+    for it in crates.as_mut_slice() {
+        it.refresh_mac_summaries();
+    }
+    let reached = Bodies::mac_reached(crates.as_slice(), roots.clone());
+    let mut unused = HashSet::new();
+    let mut extra = Vec::new();
+    for crossing in crossings {
+        let id = crossing.function();
+        let constant = Crossing::constant_of(id);
+        if reached.contains(&id) {
+            roots.push(id);
+            roots.push(constant);
+        } else if matches!(crossing.role(), foreign::Role::ThreadEnd) {
+            extra.push(id);
+            extra.push(constant);
+        } else {
+            unused.insert(constant);
+        }
+    }
+    if roots.len() > 1 {
+        roots.append(&mut extra);
+        for it in crates.as_mut_slice() {
+            it.remove_mac_metadata(&unused);
+        }
+    }
+    roots
+}
+""")
