@@ -1,0 +1,351 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64Atomic use publish, observe, bits
+from FetchAdd use atomic
+from RmwSync use View, Write, chain, upper
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌, ◌+◌, ◌/◌
+from std.Bool use Bool, true, false, cond
+from native.Bool use leb, eqb
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl
+from std.List use List, [], ◌∷◌
+
+-- Candidate executions have explicit, single-location events. A location
+-- includes the width. Different location IDs denote nonoverlapping objects.
+pub record Graph : Type 0 where
+    pub size : ℕ
+    pub thread : ℕ → ℕ
+    pub slot : ℕ → ℕ
+    pub location : ℕ → ℕ
+    pub writing : ℕ → Bool
+    pub opcode : ℕ → ℕ
+    pub source : ℕ → ℕ
+    pub version : ℕ → ℕ
+
+abbrev pub W : Graph → ℕ → Type 0
+W g e = (e < g.size) × (g.writing e ≡ true)
+
+abbrev pub R : Graph → ℕ → Type 0
+R g e = (e < g.size) × (g.writing e ≡ false)
+
+abbrev pub Po : Graph → ℕ → ℕ → Type 0
+Po g x y = (x < g.size) × (y < g.size) × (g.thread x ≡ g.thread y) × (g.slot x < g.slot y)
+
+abbrev pub Ext : Graph → ℕ → ℕ → Type 0
+Ext g x y = ¬ (g.thread x ≡ g.thread y)
+
+abbrev pub Rf : Graph → ℕ → ℕ → Type 0
+Rf g w r = W g w × R g r × (g.source r ≡ w) × (g.location w ≡ g.location r)
+
+abbrev pub Co : Graph → ℕ → ℕ → Type 0
+Co g a b = W g a × W g b × (g.location a ≡ g.location b) × (g.version a < g.version b)
+
+abbrev pub Fr : Graph → ℕ → ℕ → Type 0
+Fr g r w = Rf g (g.source r) r × Co g (g.source r) w
+
+abbrev pub OrderedRmw : ℕ → Type 0
+OrderedRmw op = (op ≡ atomic) ⊎ (op ≡ bits)
+
+abbrev pub Pair : Graph → ℕ → ℕ → Type 0
+Pair g r w = R g r × W g w × (g.thread r ≡ g.thread w) × (g.slot r ≡ g.slot w)
+    × (g.location r ≡ g.location w) × (g.opcode r ≡ g.opcode w) × OrderedRmw (g.opcode r)
+
+abbrev pub A : Graph → ℕ → Type 0
+A g r = R g r × ((g.opcode r ≡ observe) ⊎ OrderedRmw (g.opcode r))
+
+abbrev pub L : Graph → ℕ → Type 0
+L g w = W g w × ((g.opcode w ≡ publish) ⊎ OrderedRmw (g.opcode w))
+
+-- Positive projection of explicitly observed-by, atomic-ordered-before,
+-- and two barrier-ordered-before clauses. No general program-order edge.
+pub data Ob (g : Graph) : ℕ → ℕ → Type 0 where
+    rfe : {w r : ℕ} → Rf g w r → Ext g w r → Ob g w r
+    fre : {r w : ℕ} → Fr g r w → Ext g r w → Ob g r w
+    coherence : {x y : ℕ} → Co g x y → Ext g x y → Ob g x y
+    aob : {r w : ℕ} → Pair g r w → Ob g r w
+    prior : {x w : ℕ} → Po g x w → L g w → Ob g x w
+    later : {r y : ℕ} → A g r → Po g r y → Ob g r y
+    path : {x y z : ℕ} → Ob g x y → Ob g y z → Ob g x z
+
+abbrev pub External : Graph → Type 0
+External g = (e : ℕ) → Ob g e e → ⊥
+
+-- An earlier read of the payload has a derived external from-read edge
+-- to its publisher. That edge would close a forbidden cycle.
+pub fresh : (g : Graph) (w r : ℕ) → External g → Ob g w r →
+    W g w → Rf g (g.source r) r → g.location w ≡ g.location r →
+    Ext g r w → g.version w ≤ g.version (g.source r)
+fresh g w r no_cycle edge write seen same external =
+    let stale : g.version (g.source r) < g.version w → ⊥ = λ older.
+        let co : Co g (g.source r) w = (seen.0, write, grind (seen.3), older) in
+        no_cycle w (path edge (fre (seen, co) external)) in
+    omega (stale)
+
+-- A source list, not an order hypothesis. Every link specifies the
+-- read and write sides of the same successful RMW and its exact source.
+pub record Link : Type 0 where
+    pub read : ℕ
+    pub write : ℕ
+
+abbrev pub Via : Graph → ℕ → List Link → ℕ → Type 0
+Via g w [] r = Rf g w r × Ext g w r
+Via g w (hop ∷ tail) r =
+    Rf g w hop.read × Ext g w hop.read × Pair g hop.read hop.write
+    × Via g hop.write tail r
+
+pub relay : (g : Graph) (w : ℕ) (links : List Link) (r : ℕ) →
+    Via g w links r → Ob g w r
+relay g w [] r (source, outside) = rfe source outside
+relay g w (hop ∷ tail) r (source, outside, both, more) =
+    path (path (rfe source outside) (aob both)) (relay g hop.write tail r more)
+
+-- L is a release write (STLR or the write of an AcqRel RMW).
+-- A can be the read of a failed CASALB; it needs no paired write.
+abbrev pub Communicates : Graph → ℕ → ℕ → List Link → ℕ → ℕ → Type 0
+Communicates g payload outgoing links incoming sample =
+    Po g payload outgoing × L g outgoing × Via g outgoing links incoming
+    × A g incoming × Po g incoming sample
+
+pub ordered : (g : Graph) (p w : ℕ) (links : List Link) (r q : ℕ) →
+    Communicates g p w links r q → Ob g p q
+ordered g p w links r q (first, releases, sources, acquires, last) =
+    path (prior first releases) (path (relay g w links r sources) (later acquires last))
+
+abbrev pub Payload : Graph → ℕ → ℕ → Type 0
+Payload g p q = W g p × Rf g (g.source q) q × (g.location p ≡ g.location q) × Ext g q p
+
+pub visible : (g : Graph) (p w : ℕ) (links : List Link) (r q : ℕ) →
+    External g → Communicates g p w links r q → Payload g p q →
+    g.version p ≤ g.version (g.source q)
+visible g p w links r q ok transfer (write, read, same, outside) =
+    fresh g p q ok (ordered g p w links r q transfer) write read same outside
+
+-- In the single-writer payload case, freshness implies source identity,
+-- not only matching bytes. Version zero can represent initialization.
+pub unique : (g : Graph) (p w : ℕ) (links : List Link) (r q : ℕ) →
+    External g → Communicates g p w links r q → Payload g p q →
+    ((x : ℕ) → W g x → g.location x ≡ g.location q → g.version p ≤ g.version x → x ≡ p) →
+    g.source q ≡ p
+unique g p w links r q ok transfer payload final =
+    final (g.source q) payload.1.0 payload.1.3 (visible g p w links r q ok transfer payload)
+
+-- Concrete endpoints recognized by the existing atomic proofs.
+pub stlr_ldar : (g : Graph) (p w r q : ℕ) → Po g p w → Rf g w r → Ext g w r →
+    g.opcode w ≡ publish → g.opcode r ≡ observe → Po g r q → Communicates g p w [] r q
+stlr_ldar g p w r q first source outside st ld last =
+    (first, (source.0, inl st), (source, outside), (source.1, inl ld), last)
+
+pub cas_to_cas : (g : Graph) (p w r q : ℕ) → Po g p w → Rf g w r → Ext g w r →
+    g.opcode w ≡ bits → g.opcode r ≡ bits → Po g r q → Communicates g p w [] r q
+cas_to_cas g p w r q first source outside st ld last =
+    (first, (source.0, inr (inr st)), (source, outside), (source.1, inr (inr ld)), last)
+
+-- Two distinct synchronization locations, as in M7-rmw-sync/probe.c.
+-- Counter read r imports a prior LDADDAL; z is a later STLR or CASALB.
+pub forward : (g : Graph) (p w r z a q : ℕ) →
+    Po g p w → Rf g w r → Ext g w r → g.opcode w ≡ atomic → g.opcode r ≡ atomic →
+    Po g r z → Rf g z a → Ext g z a → A g a → Po g a q → Ob g p q
+forward g p w r z a q first counter ext1 out incoming middle received ext2 take last =
+    let lead = ordered g p w [] r z
+        (first, (counter.0, inr (inl out)), (counter, ext1), (counter.1, inr (inl incoming)), middle) in
+    path lead (path (rfe received ext2) (later take last))
+
+-- A view bound is either initial or grounded in an actual payload write
+-- along a derived ordered-before path. No view-transfer rule is assumed.
+abbrev pub Origin : Graph → ℕ → ℕ → View → Type 0
+Origin g q p v = (v (g.location q) ≡ 0) ⊎
+    (Payload g p q × Ob g p q × (v (g.location q) ≤ g.version p))
+
+pub origin_bound : (g : Graph) (q p : ℕ) (v : View) → External g → Origin g q p v →
+    v (g.location q) ≤ g.version (g.source q)
+origin_bound g q p v ok (inl none) = omega
+origin_bound g q p v ok (inr ((write, read, loc, outside), edge, lower)) =
+    omega (fresh g p q ok edge write read loc outside, lower)
+
+pub view_bound : (g : Graph) (q p n : ℕ) (events : ℕ → ℕ)
+    (seed : Write) (views : ℕ → View) → External g → Origin g q p seed.stamp →
+    ((i : ℕ) → i < n → Origin g q (events i) (views i)) →
+    (chain n seed views).stamp (g.location q) ≤ g.version (g.source q)
+view_bound g q p n events seed views ok first each =
+    upper n seed views (g.location q) (g.version (g.source q))
+        (origin_bound g q p seed.stamp ok first)
+        (λ i h. origin_bound g q (events i) (views i) ok (each i h))
+
+-- In the external-source case, an RMW cannot read a modification later
+-- than its own write. Otherwise rfe; aob; coe is a cycle.
+pub not_later : (g : Graph) (s r w : ℕ) → External g → Rf g s r → Ext g s r →
+    Pair g r w → g.version s ≤ g.version w
+not_later g s r w ok source outside pair =
+    let backwards : g.version w < g.version s → ⊥ = λ bad.
+        let reverse : Co g w s = (pair.1, source.0, grind (pair.4, source.3), bad) in
+        let remote : Ext g w s = grind (outside, pair.2) in
+        ok s (path (rfe source outside) (path (aob pair) (coherence reverse remote))) in
+    omega (backwards)
+
+-- The CAT exception refers to the existence of an internal intermediate
+-- write, not necessarily the same write that witnesses fr;co.
+abbrev pub NoInternal : Graph → ℕ → ℕ → Type 0
+NoInternal g r w = (y : ℕ) → Fr g r y → Co g y w → Ext g r y
+
+abbrev pub Atomicity : Graph → Type 0
+Atomicity g = (r w x : ℕ) → Pair g r w → Fr g r x → Co g x w → NoInternal g r w → ⊥
+
+-- Distinct reads-from sources with identical payload bytes remain distinct
+-- events. This proof relies only on coherence identity and graph order.
+pub total_source : (g : Graph) (s r w : ℕ) → External g → Rf g s r → Ext g s r →
+    Pair g r w →
+    ((x y : ℕ) → W g x → W g y → g.location x ≡ g.location y →
+        g.version x ≡ g.version y → x ≡ y) →
+    g.version s < g.version w
+total_source g s r w ok source outside pair injective =
+    let same : g.location s ≡ g.location w = grind (source.3, pair.4) in
+    let distinct : ¬ (s ≡ w) = grind (outside, pair.2) in
+    let impossible : ¬ (g.version s ≡ g.version w) =
+        λ equal. distinct (injective s w source.0 pair.1 same equal) in
+    omega (not_later g s r w ok source outside pair, impossible)
+
+pub adjacent : (g : Graph) (r w : ℕ) → External g → Atomicity g →
+    Rf g (g.source r) r → Ext g (g.source r) r → Pair g r w →
+    ((x y : ℕ) → W g x → W g y → g.location x ≡ g.location y →
+        g.version x ≡ g.version y → x ≡ y) →
+    ((k : ℕ) → g.version (g.source r) < k → k < g.version w →
+        (x : ℕ) × W g x × (g.location x ≡ g.location w) × (g.version x ≡ k) × Ext g r x) →
+    g.version w ≡ g.version (g.source r) + 1
+adjacent g r w ok atom source outside pair injective dense =
+    let small = total_source g (g.source r) r w ok source outside pair injective in
+    let apart : NoInternal g r w = λ y fr co.
+        let at = dense (g.version y) fr.1.3 co.3 in
+        let equal = injective at.0 y at.1 co.0 (grind (co.2, at.2)) at.3 in
+        grind (at.4, equal) in
+    let gap : g.version (g.source r) + 1 < g.version w → ⊥ = λ large.
+        let hole = dense (g.version (g.source r) + 1) omega large in
+        let early : Co g (g.source r) hole.0 =
+            (source.0, hole.1, grind (hole.2, source.3, pair.4), omega (hole.3)) in
+        let late : Co g hole.0 w = (hole.1, pair.1, hole.2, omega (hole.3, large)) in
+        atom r w hole.0 pair (source, early) late apart in
+    omega (small, gap)
+
+-- Non-vacuity: an increasing event numbering suffices for the ob projection.
+-- The local bob and aob clauses need only a check of instruction indices
+-- and phase order here.
+abbrev pub Increasing : Graph → Type 0
+Increasing g =
+    ((x y : ℕ) → Rf g x y → x < y)
+    × ((x y : ℕ) → Fr g x y → x < y)
+    × ((x y : ℕ) → Co g x y → x < y)
+    × ((x y : ℕ) → Pair g x y → x < y)
+    × ((x y : ℕ) → Po g x y → x < y)
+
+pub increases : (g : Graph) → Increasing g → {x y : ℕ} → Ob g x y → x < y
+increases g inc (rfe rf outside) = inc.0 _ _ rf
+increases g inc (fre fr outside) = inc.1 _ _ fr
+increases g inc (coherence co outside) = inc.2 _ _ co
+increases g inc (aob pair) = inc.3 _ _ pair
+increases g inc (prior po l) = inc.4 _ _ po
+increases g inc (later a po) = inc.4 _ _ po
+increases g inc (path first last) = omega (increases g inc first, increases g inc last)
+
+-- Events: payload initialization, payload store, STLR, LDAR, payload load.
+abbrev pub messages : ℕ → ℕ → ℕ → Graph
+messages st ld selected = record {
+    size = 5; thread = λ e. (e + 1) / 2; slot = λ e. e;
+    location = λ e. cond (eqb e 2) 1 (cond (eqb e 3) 1 0);
+    writing = λ e. leb e 2;
+    opcode = λ e. cond (eqb e 2) st (cond (eqb e 3) ld 0);
+    source = λ e. cond (eqb e 3) 2 selected;
+    version = λ e. e
+}
+
+abbrev pub mp : ℕ → Graph
+mp = messages publish observe
+
+pub valid_mp : Increasing (mp 1)
+valid_mp =
+    (λ x y ((h, a), (k, b), reads, loc). grind,
+     λ x y ((s, (k, b), reads, first), (w, (j, c), last, newer)). grind,
+     λ x y (a, b, loc, h). h,
+     λ x y ((h, a), (k, b), t, slot, loc, opcode, op). grind,
+     λ x y (a, b, t, order). order)
+
+pub admitted_mp : External (mp 1)
+admitted_mp e cycle = omega (increases (mp 1) valid_mp cycle)
+
+pub forbidden_mp : External (mp 0) → ⊥
+forbidden_mp ok =
+    let edge = stlr_ldar (mp 0) 1 2 3 4 (omega, omega, refl, omega)
+        ((omega, refl), (omega, refl), refl, refl) (λ h. omega)
+        refl refl (omega, omega, refl, omega) in
+    let state : Payload (mp 0) 1 4 = ((omega, refl),
+        ((omega, refl), (omega, refl), refl, refl), refl, λ h. omega) in
+    omega (visible (mp 0) 1 2 [] 3 4 ok edge state)
+
+-- A payload version is grounded only by event facts: the local store,
+-- the publishing instruction, the chain of selected sources and local read.
+pub record Route : Type 0 where
+    pub payload : ℕ
+    pub outgoing : ℕ
+    pub links : List Link
+    pub incoming : ℕ
+
+abbrev pub Ground : Graph → ℕ → Route → View → Type 0
+Ground g q route v = (v (g.location q) ≡ 0) ⊎
+    (Payload g route.payload q ×
+     Communicates g route.payload route.outgoing route.links route.incoming q ×
+     (v (g.location q) ≤ g.version route.payload))
+
+pub ground_path : (g : Graph) (q : ℕ) (route : Route) (v : View) →
+    Ground g q route v → Origin g q route.payload v
+ground_path g q route v (inl empty) = inl empty
+ground_path g q route v (inr (payload, facts, bound)) =
+    inr (payload, ordered g route.payload route.outgoing route.links route.incoming q facts, bound)
+
+pub transferred : (g : Graph) (q n : ℕ) (initial : Route) (routes : ℕ → Route)
+    (seed : Write) (views : ℕ → View) → External g → Ground g q initial seed.stamp →
+    ((i : ℕ) → i < n → Ground g q (routes i) (views i)) →
+    (chain n seed views).stamp (g.location q) ≤ g.version (g.source q)
+transferred g q n initial routes seed views ok first each =
+    view_bound g q initial.payload n (λ i. (routes i).payload) seed views ok
+        (ground_path g q initial seed.stamp first)
+        (λ i h. ground_path g q (routes i) (views i) (each i h))
+
+-- A second topological numbering allows the payload store to follow the
+-- flag publication when the latter is a plain STR. Retain LDAR.
+abbrev pub weak : Graph
+weak = messages 0xF9000006 observe 0
+
+abbrev pub rank : ℕ → ℕ
+rank x = cond (eqb x 1) 5 x
+
+pub weak_order : {x y : ℕ} → Ob weak x y → rank x < rank y
+weak_order (rfe ((s, a), (t, b), source, same) different) = grind
+weak_order (fre ((s, (t, b), source, loc), (w, (j, c), same, newer)) different) = grind
+weak_order (coherence ((h, a), (k, b), loc, less) different) = grind
+weak_order (aob ((h, a), (k, b), t, slot, loc, opcode, op)) = grind
+weak_order (prior (h, k, t, order) (w, inl st)) = grind
+weak_order (prior (h, k, t, order) (w, inr (inl rmw))) = grind
+weak_order (prior (h, k, t, order) (w, inr (inr rmw))) = grind
+weak_order (later ((h, a), op) (v, k, t, order)) = grind
+weak_order (path first last) = omega (weak_order first, weak_order last)
+
+pub admits_stale : External weak
+admits_stale e cycle = omega (weak_order cycle)
+
+-- Plain LDR after STLR permits the payload read to precede the flag read.
+abbrev pub weak_read : Graph
+weak_read = messages publish 0xF9400006 0
+
+abbrev pub early : ℕ → ℕ
+early x = cond (eqb x 4) 1 (x + x)
+
+pub weak_read_order : {x y : ℕ} → Ob weak_read x y → early x < early y
+weak_read_order (rfe ((s, a), (t, b), source, same) different) = grind
+weak_read_order (fre ((s, (t, b), source, loc), (w, (j, c), same, newer)) different) = grind
+weak_read_order (coherence ((h, a), (k, b), loc, less) different) = grind
+weak_read_order (aob ((h, a), (k, b), t, slot, loc, opcode, op)) = grind
+weak_read_order (prior (h, k, t, order) ((v, a), op)) = grind
+weak_read_order (later (r, inl ld) (h, k, t, order)) = grind
+weak_read_order (later (r, inr (inl rmw)) (h, k, t, order)) = grind
+weak_read_order (later (r, inr (inr rmw)) (h, k, t, order)) = grind
+weak_read_order (path first last) = omega (weak_read_order first, weak_read_order last)
+
+pub admits_early : External weak_read
+admits_early e cycle = omega (weak_read_order cycle)
