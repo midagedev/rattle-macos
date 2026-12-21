@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, leb, eqb, of_all_below
+from std.Bool use Bool, true, false, cond, not, ◌&&◌
+from std.Path use refl, ◌≡◌
+from LogicalImmediate use encode, legal, Fields
+
+-- Decoder model. Take the highest power of two in N:NOT(imms).
+-- Values 0 and 1 do not select a supported element size.
+abbrev pub power : ℕ → ℕ
+power c = cond (ltb c 4) 2 (cond (ltb c 8) 4 (cond (ltb c 16) 8
+    (cond (ltb c 32) 16 (cond (ltb c 64) 32 64))))
+
+abbrev pub decodes : ℕ → ℕ → ℕ → Bool
+decodes sf n s =
+    let c = 64 * n + (63 - s) in
+    let e = power c in
+    leb n sf && leb 2 c && not (eqb (s % e) (e - 1))
+
+abbrev pub same : Bool → Bool → Bool
+same a b = cond a b (not b)
+
+pub agree : (a b : Bool) → same a b ≡ true → a ≡ b
+agree a b ok = grind_qf
+
+abbrev pub rep : ℕ → ℕ → ℕ → ℕ
+rep sf n s = sf * 2147483648 + n * 4194304 + s * 1024
+
+abbrev pub row : ℕ → Bool
+row i =
+    let sf = i / 128 in
+    let n = i / 64 % 2 in
+    let s = i % 64 in
+    same (decodes sf n s) (legal (rep sf n s))
+
+pub table : (sf n s : ℕ) → sf ≤ 1 → n ≤ 1 → s < 64 →
+    decodes sf n s ≡ legal (rep sf n s)
+table sf n s wide bit bound =
+    let k = sf * 128 + n * 64 + s in
+    let a : k / 128 ≡ sf = omega in
+    let b : k / 64 % 2 ≡ n = omega in
+    let c : k % 64 ≡ s = omega in
+    let ok = of_all_below 256 row refl k omega in
+    agree _ _ (grind (a, b, c, ok))
+
+-- Rotate, opcode and operands may vary without affecting legality.
+pub legality : (w : ℕ) → w < 4294967296 →
+    decodes (w / 2147483648) (w / 1024 % 8192 / 4096) (w / 1024 % 8192 % 64) ≡ legal w
+legality w bound =
+    let sf = w / 2147483648 in
+    let n = w / 1024 % 8192 / 4096 in
+    let s = w / 1024 % 8192 % 64 in
+    let t = rep sf n s in
+    let a : t / 2147483648 ≡ w / 2147483648 = omega in
+    let b : t / 4194304 % 2 ≡ w / 4194304 % 2 = omega in
+    let c : t / 1024 % 64 ≡ w / 1024 % 64 = omega in
+    let ok = table sf n s omega omega omega in
+    grind (ok, a, b, c)
+
+-- This branch of the adapter admits scratch X16/X17 as well as X0..X15.
+abbrev pub guard : ℕ → Bool
+guard w =
+    let field = w / 1024 % 8192 in
+    ltb (w % 32) 18 && ltb (w / 32 % 32) 18 &&
+    eqb (w / 8388608 % 64) 36 && ltb (w / 536870912 % 4) 3 &&
+    decodes (w / 2147483648) (field / 4096) (field % 64)
+
+pub accepts : (w : ℕ) → w < 4294967296 → w % 32 < 18 → w / 32 % 32 < 18 →
+    w / 8388608 % 64 ≡ 36 → w / 536870912 % 4 ≤ 2 → legal w ≡ true → guard w ≡ true
+accepts w bound rd rn tag op valid = grind_qf (legality w bound)
+
+pub rejects : (w : ℕ) → w < 4294967296 →
+    (18 ≤ w % 32 → guard w ≡ false) × (18 ≤ w / 32 % 32 → guard w ≡ false) ×
+    (w / 536870912 % 4 ≡ 3 → guard w ≡ false) × (legal w ≡ false → guard w ≡ false)
+rejects w bound =
+    (λ rd. grind_qf, λ rn. grind_qf, λ op. grind_qf, λ invalid. grind_qf (legality w bound))
+
+pub direct-admitted : (wide op rn rd mask w : ℕ) →
+    Fields wide op rn rd mask w → guard w ≡ true
+direct-admitted wide op rn rd mask w fields =
+    let sf = fields.0 in
+    let top = fields.4 in
+    let code = fields.1 in
+    let opcode = fields.5 in
+    let a = fields.2 in
+    let b = fields.3 in
+    let src = fields.7 in
+    let dst = fields.8 in
+    accepts w omega omega omega fields.6 omega fields.9
+
+-- All four opcodes and all 32x32 operand pairs of the executable sweep.
+pub sweep : (sf op field rn rd : ℕ) → sf ≤ 1 → op < 4 → field < 8192 →
+    rn < 32 → rd < 32 →
+    let w = encode sf op field rn rd in
+    guard w ≡ (ltb rd 18 && ltb rn 18 && ltb op 3 && legal w)
+sweep sf op field rn rd wide kind bound src dst =
+    let w = encode sf op field rn rd in
+    let a : w % 32 ≡ rd = omega in
+    let b : w / 32 % 32 ≡ rn = omega in
+    let c : w / 8388608 % 64 ≡ 36 = omega in
+    let d : w / 536870912 % 4 ≡ op = omega in
+    let ok = legality w omega in
+    grind (ok, a, b, c, d)

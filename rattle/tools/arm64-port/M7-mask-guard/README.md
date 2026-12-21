@@ -32,3 +32,25 @@ This is an exhaustive executable comparison for the logical immediate
 encoding family. The instruction words are inputs to a predicate and are
 never executed. The test does not establish correctness of the enclosing
 function, ABI or compiler, and is independent of any AnTT proof.
+
+## General AnTT admission proof
+
+Run `ANTT=/absolute/path/to/antt python3 -B M7-mask-guard/proof.py` from
+the same directory. This checks 13 declarations and requires rejection
+of seven false claims. No Rattle compiler build is needed.
+
+* `decodes` models the decoder's success condition using the highest
+  power of two in N concatenated with the six complemented imms bits.
+  `table` proves agreement for all 256 combinations of sf, N and imms.
+  `legality` lifts that result to every 32-bit word by field extraction.
+  Rotation has no effect on whether the mask exists.
+* `sweep` uses [LogicalImmediate.encode](../M7-logic-imm/src/Lib.antt)
+  to prove the exact Boolean result for every combination in the native
+  sweep. Both registers must be below 18, opcode below 3, and the
+  [LogicalImmediate.legal](../M7-logic-imm/src/Lib.antt) predicate true.
+  `direct-admitted` accepts every `Fields` witness used by the existing
+  direct instruction theorem, whose register bounds are stricter.
+* The proof models the logical immediate arm of the adapter. Matching
+  the Rattle implementation and the complete decoded mask value to the
+  model still relies on the native sweep above. The AnTT check uses the
+  project's native numeric extensions.
