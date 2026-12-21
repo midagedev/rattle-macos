@@ -7,20 +7,22 @@ Tools, Homebrew Bash and a native compiler matching the checkout.
 export RATTLE_BIN=/absolute/path/to/rattle
 python3 -B tests/rattle-mac/development/check.py
 python3 -B tests/rattle-mac/development/proof.py
+RATTLE_PREVIOUS_BIN=/absolute/path/to/older/rattle python3 -B tests/rattle-mac/development/compiler.py
 ```
 
-Both tests reuse the two small [M4.3 source files](../../../tools/arm64-port/M4.3/crates)
-in a private working directory. Neither builds the standard library. They
-run at low priority with one compiler thread. A first proof run may need to
+All three tests reuse the two small [M4.3 source files](../../../tools/arm64-port/M4.3/crates)
+in a private working directory. They run at low priority without the standard library.
+A first proof run may need to
 check the logic. Use the normal `RATTLE_PROVE_CACHE` to reuse checked logic.
 If the compiler was built from a separate matching source tree, set
 `RATTLE_PROVE_SOURCE` to that tree's inner `rattle/` directory for proof.py.
 
 ## Edit loop
 
-`check.py` runs eight rounds with the compiler's stdin-driven `--incremental`
-mode and seven with filesystem-driven `--watch`. Each round also starts a
+`check.py` runs nine rounds with the compiler's stdin-driven `--incremental`
+mode and eight with filesystem-driven `--watch`. Each round also starts a
 fresh baseline build of the same inputs. Edits use atomic file replacement.
+A contract-only edit weakens the postcondition and preserves 42.
 A same-length change in a library body changes the answer from 42 to 41.
 An unresolved name must fail in the library. Repairing it restores 42.
 Changing only the caller gives 40. Renaming the public function must then
@@ -36,11 +38,27 @@ own process group on success, timeout, interruption or failure.
 
 ## Proof changes
 
-`proof.py` runs the proof driver four times using the same output directory.
-A correct proof passes, a false postcondition requires a counterexample,
-an undefined proof term must be diagnosed, and the original must pass
-again. Each refusal must occur at the theorem step and leave no success
-marker. Each invocation has a ten-minute deadline.
+`proof.py` runs the proof driver six times in the same output directory.
+After the initial success it strengthens the library precondition from
+`n < 42` to `n < 41` without changing the caller. The library must still
+pass, but the caller must fail its theorem. Changing the argument to 40
+repairs that proof. A false postcondition and an undefined proof term
+must each fail at the library theorem with the expected diagnostic.
+Finally both original crates must pass again. Rejections must leave no
+success marker for the rejected crate. Each invocation has a ten-minute deadline.
+
+## Compiler changes
+
+`compiler.py` needs two different native compiler binaries that both support
+this checkout's build commands. It replaces the executable at a fixed path,
+keeping the same project, output path and private `RATTLE_STORE` root.
+It checks that the compiler-specific store names follow the first twelve
+hex digits of each binary's SHA-256. It links and runs after a clean build,
+an upgrade, a dependency edit, a rollback with that edit still in place,
+and restoration of the newer compiler and original source. Expected exit
+codes are 42, 42, 41, 41 and 42. It checks build cache selection and program
+behavior. Package installation and an in-process compiler upgrade are outside
+this test.
 
 These are separate workflows. The compiler's incremental modes are for
 `build --unproved`; they do not produce proof verdicts, watch proof files,

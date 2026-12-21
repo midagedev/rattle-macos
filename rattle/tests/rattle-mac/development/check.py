@@ -53,7 +53,8 @@ def session(mode):
         p = sp.Popen([*cmd, "--output", "live.o", mode], stdin=sp.PIPE, stdout=sp.PIPE,
                      stderr=log, bufsize=0, start_new_session=True)
         try:
-            cases = [(None, None, 42), ("lib.rt", LIB.replace("n + 1", "n + 0"), 41),
+            cases = [(None, None, 42), ("lib.rt", LIB.replace("result ≤ 42", "result ≤ 43"), 42),
+                     ("lib.rt", LIB.replace("n + 1", "n + 0"), 41),
                      ("lib.rt", LIB.replace("n + 1", "n + missing"), None),
                      ("lib.rt", LIB, 42), ("app.rt", APP.replace("41", "39"), 40),
                      ("lib.rt", LIB.replace("fn next", "fn step"), None),
