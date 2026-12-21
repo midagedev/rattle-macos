@@ -138,7 +138,11 @@ patch(app/"build/whole.rt", "pub fn write_executable(", [
     ("for it in bodies {", "for it in &bodies {"),
     ("hints: bodies,", "hints: &bodies,"),
     ("Bodies::undefined(bodies, main)", "Bodies::undefined(&bodies, main)"),
-    ("    let program = Program {", """    if arguments.target == BuildTarget::Arm64Macos && arguments.writes_executable {
+    ("    let program = Program {", """    // A full library can declare unused Darwin crossings. Its whole-program
+    // inputs need not have the interfaces required by the hosted object path.
+    if arguments.target == BuildTarget::Arm64Macos && arguments.writes_executable
+        && arguments.library_crates.is_empty()
+    {
         let mut roots = vec![main];
         for it in &bodies {
             driver::add_crossings(it.functions(), it.declarations(), &mut roots);
