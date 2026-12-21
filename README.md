@@ -75,16 +75,19 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   baseline before enabling it by default.
   - [x] Test [660 wrapping products](rattle/tools/arm64-port/M6-boundary/README.md) and
     [prove the arithmetic](rattle/tools/arm64-port/M6-proof/README.md) of the opt-in optimization.
-  - [x] Reject direct native `-O3` builds for `aarch64-macos` in either flag order before writing an executable.
+  - [x] Reject unsupported native `-O3` output for `build`, `object` and `verdict`
+    on macOS in [both flag orders and fallback modes](rattle/tools/arm64-port/M5-quick/target.sh).
   - [ ] Implement [native ARM64 O3](rattle/tools/arm64-port/M6/OPTIMIZING.md) through
-    Mach-O linking. Check the target and fallback path for every supported build mode.
+    Mach-O linking. The [experimental selector](rattle/tools/arm64-port/M6-o3/)
+    runs integer leaves from O3 Mid on Apple Silicon. The full compiler pipeline
+    and fallback checks remain open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   checks one example. All eight areas have partial results. See the
   [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics.
-    [Instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
+    [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
     preserves values, observable effects and traps when lowered to ARM64.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,

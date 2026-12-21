@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/arm64-quick.yml'
       - 'rattle/tools/arm64-port/M5-quick/**'
+      - 'rattle/tools/arm64-port/M6-o3/**'
+      - 'rattle/tools/arm64-port/M6-narrow/**'
+      - 'rattle/compiler/cli/src/arguments.rt'
       - 'rattle/tools/arm64-port/M7-compact/**'
       - 'rattle/tools/release/build-native.sh'
       - 'rattle/tools/release/install.sh'
@@ -61,6 +64,11 @@ jobs:
           rattle/tools/arm64-port/M5-quick/regression.sh "$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
       - name: Check the macOS target and reject unsupported native O3
         run: rattle/tools/arm64-port/M5-quick/target.sh "$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+      - name: Check integer narrowing and experimental O3 Mid leaves
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          python3 -B rattle/tools/arm64-port/M6-narrow/check.py
+          python3 -B rattle/tools/arm64-port/M6-o3/check.py
       - name: Install Quick and compare a Rattle program calling C
         run: |
           prefix="$RUNNER_TEMP/quick-install"

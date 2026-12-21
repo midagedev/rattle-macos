@@ -71,11 +71,13 @@ done
 
 ## First safe increments
 
-1. Keep the guard. Add negative tests for both flag orders, whole-program
-   mode and forced refusal with `--no-fallback`. Check nonzero status,
-   target-specific diagnostics and no new output. Test Linux separately.
-   Audit `object -O3`, incremental builds and verdict builds independently
-   before claiming that all entry points enforce the same restriction.
+1. Keep the early check in `compiler/cli/src/arguments.rt` until each
+   writer supports ARM64. [target.sh](../M5-quick/target.sh) exercises
+   build, object and executable verdict with both flag orders, both scopes
+   and both fallback policies. It checks incremental and watch separately.
+   The MIR-only verdict and baseline object probes must reach input
+   validation. The script also compiles a real baseline Mach-O object.
+   These checks use an ARM64 compiler. Linux O3 needs a Linux compiler.
 2. Add an experimental **unproved** ARM64 path after MIR optimization.
    Start with a single core-only program. Carry an explicit output target
    through retries. Reuse the native baseline generator for every function
