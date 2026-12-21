@@ -1,4 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
-pub fn combine(x: u64, y: u64) -> u64 {
-    x ^ y
-}
+pub fn combine(x: u64, y: u64) -> u64 { x ^ y }
+pub fn and64(x: u64, y: u64) -> u64 { x & y }
+pub fn or64(x: u64, y: u64) -> u64 { x | y }
+pub fn add64(x: u64, y: u64) -> u64 { x + y }
+pub fn sub64(x: u64, y: u64) -> u64 { x - y }
+pub fn mul64(x: u64, y: u64) -> u64 { x * y }
+pub fn chain64(x: u64, y: u64) -> u64 { (x - y) * y + x }
+pub fn shl64(x: u64, y: u64) -> u64 { x << y }
+pub fn shr64(x: u64, y: u64) -> u64 { x >> y }
+
+pub fn xor32(x: u32, y: u32) -> u32 { x ^ y }
+pub fn and32(x: u32, y: u32) -> u32 { x & y }
+pub fn or32(x: u32, y: u32) -> u32 { x | y }
+pub fn add32(x: u32, y: u32) -> u32 { x + y }
+pub fn sub32(x: u32, y: u32) -> u32 { x - y }
+pub fn mul32(x: u32, y: u32) -> u32 { x * y }
+pub fn chain32(x: u32, y: u32) -> u32 { (x - y) * y + x }
+pub fn shl32(x: u32, y: u32) -> u32 { x << y }
+pub fn shr32(x: u32, y: u32) -> u32 { x >> y }
+
+// Outside this experiment's ABI or control flow.
+pub fn unary(x: u64) -> u64 { x }
+pub fn mixed(x: u32, y: u64) -> u64 { y ^ (x as u64) }
+pub fn branch(x: u64, y: u64) -> u64 { if x < y { x } else { y } }
+pub fn divide(x: u32, y: u32) -> u32 { x / y }

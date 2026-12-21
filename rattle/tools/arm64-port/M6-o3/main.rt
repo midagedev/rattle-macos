@@ -65,7 +65,9 @@ fn main() {
         pressure.push(bin(BinOp::Xor, s, Reg { id }, a, b));
     }
     assert!(leaf(args, &pressure, a).is_none());
-    assert!(leaf(args, &[Inst::Zext { from: machine::Width::W32, dst: a, src: b }], a).is_none());
+    assert!(leaf(args, &[Inst::Zext { from: machine::Width::W16, dst: a, src: b }], a).is_none());
+    assert!(leaf(args, &[Inst::AssumeIs { bits: 0, dst: a, src: b }], a).is_none());
+    assert!(leaf(args, &[Inst::AssumeFits { w: machine::Width::W16, dst: a, src: b }], a).is_none());
     // Same valid zero representation as o3_worker::zeroed_mid_func.
     let mut funcs: Vec<mid::Func> = unsafe { Vec::one_zeroed() };
     let f = funcs.first_mut().unwrap();
@@ -118,15 +120,78 @@ fn main() {
             }
         }
     }
-    let words = lower::source(f).unwrap();
-    writer::add(&mut leaves, &words);
-    print!("words");
-    for w in words { print!(" {}", w); }
-    println!();
-    for x in inputs {
-        for y in inputs {
-            println!("{} {} {}", x, y, source::combine(x, y));
+    // Same valid zero representation as o3_worker::zeroed_ids_signatures.
+    let mut slots: Vec<ids::Signatures> = unsafe { Vec::one_zeroed() };
+    let signatures = slots.first_mut().unwrap();
+    for name in ["unary", "mixed", "branch", "divide"] {
+        assert!(lower::source(f, signatures, name, name == "divide").is_none());
+    }
+    let names = [
+        "combine", "and64", "or64", "add64", "sub64", "mul64", "chain64", "shl64", "shr64",
+        "xor32", "and32", "or32", "add32", "sub32", "mul32", "chain32", "shl32", "shr32",
+    ];
+    for i in 0..names.len() {
+        let name = names[i];
+        let narrow = i >= 9;
+        let words = lower::source(f, signatures, name, narrow).expect(name);
+        writer::add(&mut leaves, &words);
+        print!("words");
+        for w in words { print!(" {}", w); }
+        println!();
+        for x in inputs {
+            for y in inputs {
+                let (a, b) = arguments(i % 9, narrow, x, y);
+                println!("{} {} {}", a, b, reference(i, a, b));
+            }
         }
     }
     writer::finish(leaves);
+}
+
+// Source arithmetic is exact. Keep every intermediate representable.
+fn arguments(op: usize, narrow: bool, x: u64, y: u64) -> (u64, u64) {
+    let mask = if narrow { 0xffffffffu64 } else { u64::MAX };
+    let small = if narrow { 0xffffu64 } else { 0xffffffff };
+    let a = x & small;
+    let b = y & small;
+    match op {
+        0..=2 => (x & mask, y & mask),
+        4 | 6 => if a >= b { (a, b) } else { (b, a) },
+        7 => (a, y % if narrow { 17 } else { 33 }),
+        8 => (x & mask, y % if narrow { 32 } else { 64 }),
+        _ => (a, b),
+    }
+}
+
+#[inline(never)]
+fn reference(i: usize, x: u64, y: u64) -> u64 {
+    if i >= 9 {
+        let a = x as u32;
+        let b = y as u32;
+        let z = match i {
+            9 => source::xor32(a, b),
+            10 => source::and32(a, b),
+            11 => source::or32(a, b),
+            12 => source::add32(a, b),
+            13 => source::sub32(a, b),
+            14 => source::mul32(a, b),
+            15 => source::chain32(a, b),
+            16 => source::shl32(a, b),
+            17 => source::shr32(a, b),
+            _ => panic!(),
+        };
+        return z as u64;
+    }
+    match i {
+        0 => source::combine(x, y),
+        1 => source::and64(x, y),
+        2 => source::or64(x, y),
+        3 => source::add64(x, y),
+        4 => source::sub64(x, y),
+        5 => source::mul64(x, y),
+        6 => source::chain64(x, y),
+        7 => source::shl64(x, y),
+        8 => source::shr64(x, y),
+        _ => panic!(),
+    }
 }

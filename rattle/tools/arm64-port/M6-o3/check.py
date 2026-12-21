@@ -30,7 +30,8 @@ def manifest(root):
             tables = tree / "compiler/backend/abi/tables"
             body = subprocess.check_output([antt, "nf", "--whole", "--no-cache",
                 tables / "assembly/src/Print.antt", "text"], cwd=tree)
-            path = root / "listings.rt"
+            path = root / "listings" / "lib.rt"
+            path.parent.mkdir()
             path.write_bytes((tables / "listings/line.rt").read_bytes() + body.replace(b'"', b''))
         rows.append(" ".join([name, str(path), *deps]))
     output = root / "probe.crates"
@@ -48,28 +49,41 @@ def source_mir(root, source):
     # This fixture has empty versions. The four-byte limits field starts
     # at byte 46. read_crate checks the three envelope checksums.
     items = read_crate(data, version, data[46:50])
-    (key, (kind, name, body)), = items.items()
-    if kind != "function" or name != b"source::combine":
-        raise ValueError("unexpected source MIR")
-    (root / "source.packed").write_bytes(key + struct.pack("<I", len(body)) + body)
+    expected = set(re.findall(rb"pub fn (\w+)\(", source.read_bytes()))
+    for key, (kind, name, body) in items.items():
+        leaf = name.removeprefix(b"source::")
+        if kind != "function" or not name.startswith(b"source::") or leaf not in expected:
+            raise ValueError(f"unexpected source MIR {name!r}")
+        expected.remove(leaf)
+        path = root / (leaf.decode("ascii") + ".packed")
+        path.write_bytes(key + struct.pack("<I", len(body)) + body)
+    if expected:
+        raise ValueError(f"missing source MIR {expected}")
 
 
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     host = root / "host"
     subprocess.run(["bash", build, manifest(root), "-o", host], check=True)
-    lengths = [2, 4] * 18 + [6, 4, 7, 4, 6, 4, 7, 5, 12, 7, 4]
+    lengths = [2, 4] * 18 + [6, 4, 7, 4, 6, 4, 7, 5, 12, 7]
+    lengths += [4, 4, 4, 7, 4, 4, 11, 4, 4]  # source u64
+    lengths += [6, 6, 6, 7, 7, 7, 13, 6, 6]  # source u32
     names = [f"leaf{i}" for i in range(len(lengths))]
-    declarations = [f"extern U {name}(U, U);" for name in names]
+    declarations = [f"extern U {name}(U, U);" for name in names[:55]]
+    calls = names[:55]
+    for name in names[55:]:
+        declarations.append(f"extern uint32_t {name}(uint32_t, uint32_t);")
+        declarations.append(f"static U call_{name}(U x, U y) {{ return {name}(x, y); }}")
+        calls.append(f"call_{name}")
     (root / "leaves.h").write_text("\n".join(declarations) +
-        "\nstatic U (*const leaves[])(U,U) = {" + ",".join(names) + "};\n")
+        "\nstatic U (*const leaves[])(U,U) = {" + ",".join(calls) + "};\n")
     subprocess.run(["clang", "-Wall", "-Werror", "-arch", "arm64", "-I.", "-c",
                     here / "oracle.c", "-o", "oracle.o"], cwd=root, check=True)
     # Deliberately change only the input to MIR lowering. Keep the host
     # reference and the C oracle unchanged, and require a failing leaf.
     original = here / "source.rt"
     changed = root / "changed.rt"
-    changed.write_text(original.read_text().replace("x ^ y", "x | y"))
+    changed.write_text(original.read_text().replace("x ^ y", "x | y", 1))
     source_mir(root, changed)
     subprocess.run([host], cwd=root, stdout=subprocess.DEVNULL, check=True)
     mutant = root / "mutant"
@@ -97,7 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
         at = offsets[names[i]]
         if tag != "words" or code[at:at + len(expected)] != expected:
             raise ValueError(f"unexpected leaf {i}")
-        if i >= 36 and i % 2:
+        if 36 <= i < 46 and i % 2:
             op = ["Mul64", "Add32", "Shl64", "Sar32", "Xor64"][(i - 36) // 2]
             print(f"{op} before {lengths[i - 1]} words, folded {length} words")
         for _ in range(100):
@@ -111,11 +125,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for exe in ("native", "self-linked"):
         subprocess.run(["codesign", "--verify", root / exe], check=True)
         subprocess.run([root / exe], input="".join(cases), text=True, check=True)
-        print(f"{exe} passed 47 Mach-O leaves, 4700 baseline comparisons")
+        print(f"{exe} passed 64 Mach-O leaves, 6400 baseline comparisons")
     mismatch = subprocess.run([mutant], input="".join(cases), text=True, capture_output=True)
     if mismatch.returncode != 1 or mismatch.stderr.strip() != (
             "leaf 46 (1,1) got 1 baseline 0 reference 0"):
         raise ValueError(f"unexpected source mutation verdict {mismatch}")
-    print("Rejected source XOR to OR mutation and 20 unsupported Mid cases")
+    print("Rejected source XOR to OR mutation and 22 Mid plus 4 source cases")
     if path := os.environ.get("M6_O3_OBJECT"):
         shutil.copyfile(obj, path)

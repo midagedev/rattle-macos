@@ -10,18 +10,28 @@ it generates them with AnTT in the temporary build directory. Set
 
 ## From source to ARM64
 
-Leaf 46 starts in [source.rt](source.rt). The checker calls `rattle mir`
-for arm64 macOS and reads the single named function with the
+Leaves 46 through 63 start in [source.rt](source.rt). The checker calls `rattle mir`
+for arm64 macOS and reads each named function with the
 [M7 envelope reader](../M7-mir-step/boundary.py). [lower.rt](lower.rt)
 checks the item ID and uses `PackedFunction::decode`, layout calculation,
 the optimizer's [MIR lowering](../../../compiler/backend/codegen/optimizing/lowering/src/function.rt)
 and [graph loader](../../../compiler/backend/codegen/optimizing/passes/src/load.rt).
-It accepts this two-u64 to u64 fixture without a generic wrapper or table
-steps. The selector follows the graph's jumps in execution order. This
-fixture has three blocks, two full-width zero extensions, XOR and a move.
+The selector follows the graph's jumps in execution order. It accepts
+functions without wrappers or table steps, with two arguments and one
+result of the same unsigned type. Leaves 46–54 use u64 and 55–63 use u32.
+Both groups cover XOR, AND, OR, addition, subtraction, multiplication,
+`(x - y) * y + x` and both logical shifts. The C caller uses typed u32
+prototypes for the narrower group. Four additional source functions test
+refusal of a unary signature, mixed widths, a conditional and division.
+
+Exact arithmetic uses bounded inputs. The C caller checks that each
+intermediate fits and each shift count is in range before calling a leaf.
+Mid's `AssumeFits` and `AssumeIs` are moves on that domain. The selector
+makes no guarantee for out-of-domain inputs. Unsigned 64-bit comparisons
+use CMP and CSET. Word-sized argument zero extensions use a W move.
 
 The same source is a module of the baseline host. Changing only the MIR
-input from XOR to OR must cause the self-linked executable to disagree
+input of leaf 46 from XOR to OR must cause the self-linked executable to disagree
 with both baseline and C at (1, 1). The original must pass all cases.
 The checker trusts the local compiler, MIR version and limits. It checks
 the envelope structure and checksums and does no semantic MIR validation.
@@ -51,16 +61,16 @@ harness reuses one zero-initialized function as in the optimizer worker.
 exported C name. The compiler's [Mach-O linker](../../../compiler/backend/link/src/lib.rt)
 writes the relocatable object. Its required `Runtime::Start` supplies
 `_main` and tail-branches to the C caller through a `Branch26` relocation.
-The checker verifies the relocation and compares the bytes at all 47
+The checker verifies the relocation and compares the bytes at all 64
 exported leaf symbols with the selector's output.
 
 Clang compiles the C caller. The same two objects go through both the
 system linker and Rattle's own executable writer. The checker verifies
 each code signature and runs both binaries. For each executable the C
-caller runs 47 leaves on 100 input pairs each, checking both
+caller runs 64 leaves on 100 input pairs each, checking both
 the baseline and emitted results against independent unsigned C arithmetic.
 Chained leaves subtract the original second argument at full width after the
-first operation. Twenty refusal tests cover malformed runs,
+first operation. Twenty-two Mid refusal tests cover malformed runs,
 unsupported block shapes, register classes and operand errors.
 
 ## Constant folding

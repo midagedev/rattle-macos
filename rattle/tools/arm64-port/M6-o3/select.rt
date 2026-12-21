@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use arm64_encode::{Shift, Size};
 use arm64_encode::data::{self, Arith, Logic, TwoSource, Wide};
-use mid::{BinOp, Inst, Operand, Reg};
+use mid::{BinOp, Cond, Inst, Operand, Reg, Test};
 
 // A straight-line leaf may use X0..X15. Virtuals have distinct homes.
 fn home(reg: Reg, homes: &[u32]) -> Option<u32> {
@@ -67,7 +67,15 @@ fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec
                 home(b, &homes)?;
                 dst
             }
-            Inst::Zext { from: machine::Width::W64, dst, src }
+            Inst::Set { dst, test: Test::Int { cond: Cond::Uge, w: machine::Width::W64,
+                lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b } } } => {
+                home(a, &homes)?;
+                home(b, &homes)?;
+                dst
+            }
+            Inst::AssumeIs { dst, src, bits: 1 }
+            | Inst::AssumeFits { dst, src, w: machine::Width::W32 }
+            | Inst::Zext { from: machine::Width::W64 | machine::Width::W32, dst, src }
             | Inst::Move { dst, src: Operand::Reg { reg: src } } => {
                 home(src, &homes)?;
                 dst
@@ -92,7 +100,18 @@ fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec
                 constant(&mut words, 17, y);
                 words.push(select(op, s, d, 16, 17)?);
             }
-            Inst::Zext { from: machine::Width::W64, src, .. }
+            Inst::Set { test: Test::Int { cond: Cond::Uge, w: machine::Width::W64,
+                lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b } }, .. } => {
+                words.push(data::cmp_reg(Size::X, home(a, &homes)?, home(b, &homes)?));
+                words.push(data::cset(Size::X, d, arm64_encode::Cond::Hs));
+            }
+            Inst::Zext { from: machine::Width::W32, src, .. } =>
+                words.push(data::mov_reg(Size::W, d, home(src, &homes)?)),
+            // Mid defines these assumptions as moves on inputs that satisfy
+            // their preconditions. No behavior is promised outside that domain.
+            Inst::AssumeFits { w: machine::Width::W32, src, .. }
+            | Inst::AssumeIs { bits: 1, src, .. }
+            | Inst::Zext { from: machine::Width::W64, src, .. }
             | Inst::Move { src: Operand::Reg { reg: src }, .. } => {
                 let n = home(src, &homes)?;
                 if d != n { words.push(data::mov_reg(Size::X, d, n)); }

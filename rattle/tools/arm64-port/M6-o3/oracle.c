@@ -6,7 +6,20 @@ typedef unsigned long long U;
 
 // Pairs of direct and chained leaves, W first then X, in main.rt order.
 static U reference(unsigned i, U x, U y) {
-    if (i == 46) return x ^ y;
+    if (i >= 46) {
+        // Exact source operations are tested only on representable inputs.
+        switch ((i - 46) % 9) {
+        case 0: return x ^ y;
+        case 1: return x & y;
+        case 2: return x | y;
+        case 3: return x + y;
+        case 4: return x - y;
+        case 5: return x * y;
+        case 6: return (x - y) * y + x;
+        case 7: return x << y;
+        default: return x >> y;
+        }
+    }
     if (i >= 36) {
         // 257 * 255, wrapping 32-bit addition, masked shift, signed right shift.
         const U expected[] = {65535, 2, 256, UINT32_MAX, 0xfedcba9876543210ULL};
@@ -38,6 +51,17 @@ int run_checks(void) {
     U x, y, baseline;
     for (unsigned n = 0; n < 100 * sizeof(leaves) / sizeof(leaves[0]); ++n) {
         if (scanf("%u%llu%llu%llu", &i, &x, &y, &baseline) != 4 || i != n / 100u) return 2;
+        if (i >= 46) {
+            unsigned op = (i - 46) % 9;
+            unsigned width = i >= 55 ? 32 : 64;
+            U max = i >= 55 ? UINT32_MAX : UINT64_MAX;
+            if (x > max || y > max || (op >= 7 && y >= width)) return 2;
+            if ((op == 4 || op == 6) && x < y) return 2;
+            if (op == 3 && x > max - y) return 2;
+            if (op == 5 && y && x > max / y) return 2;
+            if (op == 6 && y && x - y > (max - x) / y) return 2;
+            if (op == 7 && x > (max >> y)) return 2;
+        }
         U got = leaves[i](x, y);
         U expected = reference(i, x, y);
         if (got != expected || baseline != expected) {
