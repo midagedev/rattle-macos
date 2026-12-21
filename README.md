@@ -88,14 +88,14 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     A [separate calling convention test](rattle/tools/arm64-port/M6-abi/)
     ran 420 calls to [selected functions](rattle/tools/arm64-port/M6-o3/)
     and 60 baseline fallback calls. The [experimental compiler](rattle/tools/arm64-port/M6-native/)
-    selected 29 functions in a test with 48 loop iterations and 187 Rust
+    selected 30 functions in a test with 48 loop iterations and 197 Rust
     comparisons. Broader coverage and build-mode checks remain open.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
   fetches instructions through the Mach-O segment mapping and covers
-  the return value and both stack traps as the stack and program move
-  independently in memory. All eight areas have partial results.
+  the return value, both stack traps and the bounds of stack writes
+  as the stack and program move independently in memory. All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics.
@@ -104,8 +104,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     preserves values, observable effects and traps when lowered to ARM64.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
+    [Two linked calls](rattle/tools/arm64-port/M7-arguments/) exercise integer
+    and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.
     Relate atomic operations and thread synchronization to the ARM64 memory model.
+    [Atomic increments](rattle/tools/arm64-port/M7-fetch-add/) and
+    [acquire/release visibility](rattle/tools/arm64-port/M7-rmw-sync/) cover selected operations.
   - [ ] **M7.5 — Linking.** Prove that [relocations](rattle/tools/arm64-port/M7-relocations/README.md)
     and Mach-O layout preserve code and resolve targets correctly at the loaded address.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
