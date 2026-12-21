@@ -100,3 +100,31 @@ It uses an absent input to distinguish early flag rejection from accepted
 input routes, and a real source to check forced selection. Every failed
 route must leave no object. The source-level comparisons above exercise
 the actual successful native and baseline builds.
+
+## Calls and callbacks
+
+```sh
+python3 -B "$port/M6-native/calls.py" "$RATTLE_BIN" --atomic --mixed-threads
+```
+
+The calls program uses the same function pointer caller with a selected
+leaf and a fallback callee, a nine-argument call, live values across calls
+and a recursive sum. Its exit status must be 42 with empty output. A
+mutation replaces BLR X6 in `apply` with a zero result. Both direct calls
+must still work and the first indirect call must fail with status 4.
+Use `--mir "$MIR_BIN"` and `--guarded "$CONTROL_BIN"` to exercise the
+MIR-only and Quick development routes on the same source.
+
+`--atomic` runs the original thread and atomics program. `--mixed-threads`
+makes both sides of its first join increment their loop index through a
+selected function. The atomic counter itself stays on baseline. Each
+program must pass three runs per mode. The baseline runtime calls
+pthread_create directly. The O3 runtime delegates this to Darwin C.
+A second O3 link with an instrumented temporary copy of `threads.c`
+must record two pthread entries into Rattle, one per join.
+
+The native compiler must also run the calls program in default dev mode.
+On an archive built without `--quick-arm64`, add `--no-quick` to require
+identical dev objects with default fuel, zero fuel and explicit fuel 1024.
+Before the [dev configuration fix](../M5-quick/baseline.py), this route
+reported a malformed `app::main` on source ID `b243e73d7a6fb981`.
