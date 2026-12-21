@@ -93,7 +93,7 @@ if atomic:
             raise SystemExit(f"missing Quick {opcode} in {name}")
 
     if args.prove_atomics:
-        for suite in ("M7-fetch-add", "M7-rmw-sync"):
+        for suite in ("M7-fetch-add", "M7-rmw-sync", "M7-arm-events"):
             subprocess.run([sys.executable, "-B", root / "tools/arm64-port" / suite / "check.py",
                             work / "quick.o"], check=True)
 
