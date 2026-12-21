@@ -14,7 +14,7 @@ def require(path, snippet):
         raise SystemExit(f"Review M7-offset arithmetic against {path}: {snippet}")
 
 
-require(m6 / "enable.py", "if width == 4 && self.native.offset32(rd, base, from.offset as i32)")
+require(m6 / "enable.py", "if width == 4 && self.native.offset32(rd, base, from.offset.cast_signed())")
 require(m6 / "offset.rt", """
     if rd == SP || rn == SP { return false; }
     let Some(field) = imm::arith(offset.unsigned_abs() as u64) else { return false; };
