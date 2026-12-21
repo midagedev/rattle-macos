@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+use syntax::AnyNode;
+
+fn dump(node: AnyNode<'_>, out: &mut String) {
+    let span = node.span();
+    let children = node.children();
+    out.push_str(&format!("{} {} {} {} {}\n", node.form() as u32, node.token() as u32,
+                          span.start(), span.len(), children.len()));
+    for i in 0..children.len() {
+        dump(children.element(i), out);
+    }
+}
+
+fn visit(node: AnyNode<'_>, out: &mut String) {
+    if let Some(text) = node.function_body() {
+        let body = syntax::parse_body(text.as_str()).ok().unwrap();
+        out.push_str(&format!("body {}\n", text.span().start()));
+        dump(body.root(), out);
+    }
+    let children = node.children();
+    for i in 0..children.len() {
+        visit(children.element(i), out);
+    }
+}
+
+fn main() {
+    for path in std::env::args().skip(1) {
+        let text = std::fs::read_to_string(path.as_str()).unwrap();
+        let file = syntax::parse_file(&text);
+        assert!(file.errors().is_empty());
+        let mut out = String::new();
+        visit(file.root(), &mut out);
+        println!("file\n{}", out);
+    }
+}
