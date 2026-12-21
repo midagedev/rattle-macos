@@ -34,4 +34,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["clang", "-Wall", "-Werror", "-arch", "arm64", "-I.", here / "oracle.c",
                     "words.s", "-o", "native"], cwd=root, check=True)
     subprocess.run([root / "native"], input="".join(cases), text=True, check=True)
-    print("O3 Mid to ARM64 passed 36 Mach-O leaves, 3600 baseline comparisons, 7 refusals")
+    print("O3 Mid to ARM64 passed 36 Mach-O leaves, 3600 baseline comparisons, 17 refusals")

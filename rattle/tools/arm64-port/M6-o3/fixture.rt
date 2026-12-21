@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: Apache-2.0
+use ids::{Class, Run};
+use machine::Size;
+use mid::{BinOp, Func, Inst, Operand, Term};
+use mid_func::build;
+use crate::{bin, select::function};
+
+// Build through the optimizer's Mid builder. Exercise nonzero offsets
+// in all three runs so accidental reads of row zero are visible.
+pub fn make(f: &mut Func, op: BinOp, s: Size, chain: bool) {
+    build::clear(f);
+    let b = build::fresh(f, Class::Int);
+    let t = build::fresh(f, Class::Int);
+    let a = build::fresh(f, Class::Int);
+    build::push_result(f, t);
+    build::push_result(f, a);
+    build::push_result(f, b);
+    f.params = Run { first: 1, len: 2 };
+    build::push(f, Inst::Nop);
+    let entry = build::label(f);
+    build::start(f, entry);
+    build::push(f, bin(op, s, if chain { t } else { a }, a, b));
+    if chain {
+        build::push(f, bin(BinOp::Sub, Size::S64, b, t, b));
+    }
+    build::push_operand(f, Operand::Imm { bits: 0 });
+    build::push_operand(f, Operand::Reg { reg: if chain { b } else { a } });
+    build::end(f, entry, Term::Return { values: Run { first: 1, len: 1 } });
+}
+
+pub fn declines(f: &mut Func) {
+    make(f, BinOp::Add, Size::S64, false);
+    f.full = true;
+    assert!(function(f).is_none());
+    f.full = false;
+    f.area = 16;
+    assert!(function(f).is_none());
+    f.area = 0;
+    f.classes[0] = Class::Float;
+    assert!(function(f).is_none());
+    f.classes[0] = Class::Int;
+    f.params.first = u32::MAX;
+    assert!(function(f).is_none());
+    f.params.first = 1;
+    f.blocks[0].insts.len = u32::MAX;
+    assert!(function(f).is_none());
+    f.blocks[0].insts.len = 1;
+    f.blocks[0].term = Term::Stuck;
+    assert!(function(f).is_none());
+    f.blocks[0].term = Term::Return { values: Run { first: 2, len: 1 } };
+    assert!(function(f).is_none());
+    f.blocks[0].term = Term::Return { values: Run { first: 0, len: 1 } };
+    assert!(function(f).is_none());
+    f.blocks[0].term = Term::Return { values: Run { first: 0, len: 2 } };
+    assert!(function(f).is_none());
+    f.blocks[0].term = Term::Return { values: Run { first: 1, len: 1 } };
+    assert!(function(f).is_some());
+    f.nblocks = 2;
+    assert!(function(f).is_none());
+}
