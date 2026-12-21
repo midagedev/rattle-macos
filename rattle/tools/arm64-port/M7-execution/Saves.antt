@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A pair save must fit entirely in [floor, ceiling). A refusal reports
+-- the attempted instruction and its pre-state, without executing the STP.
+abbrev pub pair-ready : ℕ → ℕ → ℕ → Cpu → Bool
+pair-ready z floor ceiling t =
+    eqb (program-word z t.pc) 0xA9BF7BFD &&
+    (leb (floor + 16) t.sp && leb t.sp ceiling)
+
+pub pair-interval : (z floor ceiling : ℕ) → (t : Cpu) →
+    program-word z t.pc ≡ 0xA9BF7BFD → 16 ≤ t.sp → t.sp ≤ ceiling →
+    pair-ready z floor ceiling t ≡ leb (floor + 16) t.sp
+pair-interval z floor ceiling t word room high =
+    let op : eqb (program-word z t.pc) 0xA9BF7BFD ≡ true = grind only (word) in
+    let ok : leb t.sp ceiling ≡ true = grind only (high) in
+    rw (op, ok) (split-guard (leb (floor + 16) t.sp)
+        (λ h. (true && (h && true)) ≡ h) (λ _. refl) (λ _. refl))
+
+pub pair-bytes : (floor sp i : ℕ) → 16 ≤ sp → i < 16 →
+    (leb (floor + 16) sp ≡ true → floor ≤ sp - 16 + i) ×
+    (leb (floor + 16) sp ≡ false → sp - 16 < floor) ×
+    (sp - 16 + i < sp)
+pair-bytes floor sp i room index = (λ h. grind, λ h. grind, omega)
+
+-- Stop at the first failed preflight. Step nine is reached only after
+-- the caller guard succeeds. n counts steps after the literal instruction.
+abbrev pub guarded : ℕ → ℕ → ℕ → ℕ → Cpu → ℕ → ℕ → Cpu
+guarded z s k floor t x n =
+    let q = through z k t x 1 in
+    cond (pair-ready z floor s t)
+        (cond (ltb (s - k) 96) (through z k t x 0)
+            (cond (pair-ready z floor s q) (through z k t x n) q))
+        t
+
+pub caller-ready : (z s f l a b floor : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s →
+    pair-ready z floor s (entry-at z s f l a b g m) ≡ leb (floor + 16) s
+caller-ready z s f l a b floor g m space room =
+    pair-interval z floor s (entry-at z s f l a b g m) (proved-17 z space) omega omega
+
+pub child-ready : (z s k f l a b x floor : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k + 96 ≤ s → x < 42 →
+    pair-ready z floor s (through z k (entry-at z s f l a b g m) x 1) ≡ leb (floor + 112) s
+child-ready z s k f l a b x floor g m space slide room low fits allowed =
+    let u = s - 16 - 80 in
+    let q = leaf-entry z u (s - 16) (0x100004094 + z) x u true (outer s f l m) in
+    let size : leb (floor + 16) u ≡ leb (floor + 112) s = grind in
+    ap (pair-ready z floor s) (before-save z s k f l a b x g m space slide room low fits allowed) ∙
+    pair-interval z floor s q (proved-0 z space) omega omega ∙ size
+
+pub guarded-path : (z s k f l a b x floor n : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k ≤ s → x < 42 →
+    let t = entry-at z s f l a b g m in
+    let u = s - 16 - 80 in
+    let q = leaf-entry z u (s - 16) (0x100004094 + z) x u true (outer s f l m) in
+    guarded z s k floor t x n ≡
+    cond (leb (floor + 16) s)
+        (cond (ltb (s - k) 96) (through z k t x 0)
+            (cond (leb (floor + 112) s) (through z k t x n) q))
+        t
+guarded-path z s k f l a b x floor n g m space slide room low top allowed =
+    let t = entry-at z s f l a b g m in
+    let u = s - 16 - 80 in
+    let q = leaf-entry z u (s - 16) (0x100004094 + z) x u true (outer s f l m) in
+    let h = through z k t x 1 in
+    let route = λ (short save : Bool) (p : Cpu).
+        cond (leb (floor + 16) s)
+            (cond short (through z k t x 0) (cond save (through z k t x n) p)) t in
+    ap (λ ok. cond ok (cond (ltb (s - k) 96) (through z k t x 0)
+        (cond (pair-ready z floor s h) (through z k t x n) h)) t)
+        (caller-ready z s f l a b floor g m space room) ∙
+    split-guard (ltb (s - k) 96)
+        (λ short. route short (pair-ready z floor s h) h ≡ route short (leb (floor + 112) s) q)
+        (λ _. refl)
+        (λ fits.
+            let guard : k + 96 ≤ s = grind only (fits, top) in
+            ap (λ ready. route false ready h)
+                (child-ready z s k f l a b x floor g m space slide room low guard allowed) ∙
+            ap (route false (leb (floor + 112) s))
+                (before-save z s k f l a b x g m space slide room low guard allowed))
+
+pub protected : (z s k f l a b x floor n : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k ≤ s → x < 42 → floor + 16 ≤ k →
+    let t = entry-at z s f l a b g m in
+    guarded z s k floor t x n ≡ through z k t x (cond (ltb (s - k) 96) 0 n)
+protected z s k f l a b x floor n g m space slide room low top allowed reserve =
+    let t = entry-at z s f l a b g m in
+    let u = s - 16 - 80 in
+    let q = leaf-entry z u (s - 16) (0x100004094 + z) x u true (outer s f l m) in
+    let first : leb (floor + 16) s ≡ true = grind only (reserve, top) in
+    guarded-path z s k f l a b x floor n g m space slide room low top allowed ∙
+    split-guard (ltb (s - k) 96)
+        (λ short. cond (leb (floor + 16) s)
+            (cond short (through z k t x 0) (cond (leb (floor + 112) s) (through z k t x n) q)) t
+            ≡ through z k t x (cond short 0 n))
+        (λ _. rw (first) refl)
+        (λ fits.
+            let second : leb (floor + 112) s ≡ true = grind only (fits, reserve, top) in
+            rw (first, second) refl)
+
+pub denied-first : (z s k f l a b x floor n : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < floor + 16 →
+    let t = entry-at z s f l a b g m in
+    guarded z s k floor t x n ≡ t
+denied-first z s k f l a b x floor n g m space room short =
+    let t = entry-at z s f l a b g m in
+    let h = through z k t x 1 in
+    let no : leb (floor + 16) s ≡ false = grind only (short) in
+    ap (λ ok. cond ok (cond (ltb (s - k) 96) (through z k t x 0)
+        (cond (pair-ready z floor s h) (through z k t x n) h)) t)
+        (caller-ready z s f l a b floor g m space room ∙ no)
+
+pub denied-second : (z s k f l a b x floor n : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k + 96 ≤ s → x < 42 → floor + 16 ≤ s → s < floor + 112 →
+    let u = s - 16 - 80 in
+    guarded z s k floor (entry-at z s f l a b g m) x n ≡
+    cpu (0x100004010 + z) u (s - 16) (0x100004094 + z) x u true (outer s f l m)
+denied-second z s k f l a b x floor n g m space slide room low fits allowed first short =
+    let saved : leb (floor + 16) s ≡ true = grind only (first) in
+    let pass : ltb (s - k) 96 ≡ false = grind only (fits) in
+    let deny : leb (floor + 112) s ≡ false = grind only (short) in
+    guarded-path z s k f l a b x floor n g m space slide room low omega allowed ∙
+    rw (saved, pass, deny) refl
+
+-- Every byte in the three non-pair stack slots on the return path.
+pub spill-bytes : (s k floor i : ℕ) → k + 208 ≤ s → floor ≤ k → i < 8 →
+    let fp = s - 16 in let child-fp = fp - 80 - 16 in
+    (floor ≤ slot fp 24 + i) × (slot fp 24 + i < s) ×
+    (floor ≤ slot child-fp 24 + i) × (slot child-fp 24 + i < s) ×
+    (floor ≤ slot child-fp 32 + i) × (slot child-fp 32 + i < s)
+spill-bytes s k floor i fits mapped index = (omega, omega, omega, omega, omega, omega)
+
+pub guarded-indirect : (z s k f l a b x floor : ℕ) → (g : Bool) → (raw : Store) →
+    pointer-end + z ≤ 2 ^ 64 → z % 8 ≡ 0 → s % 16 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k ≤ s → x < 42 → floor + 16 ≤ k →
+    let t = indirect (fixed-image raw z) 0x100028010 z s f l a b g in
+    let first = ltb (s - k) 96 in let second = ltb (s - k) 208 in
+    let n = cond second 8 23 in
+    (guarded z s k floor t x n ≡ through z k t x (cond first 0 n)) ×
+    Outcome z s k f l a x t first second
+guarded-indirect z s k f l a b x floor g raw space slide aligned room low top allowed reserve =
+    let m = initial-words (fixed-image raw z) in
+    let first = ltb (s - k) 96 in let second = ltb (s - k) 208 in
+    let n = cond second 8 23 in
+    subst⁻¹ (λ (pc : ℕ).
+        let t = cpu pc s f l a b g m in
+        (guarded z s k floor t x n ≡ through z k t x (cond first 0 n)) ×
+        Outcome z s k f l a x t first second)
+        (final-pointers raw z space).1
+        (protected z s k f l a b x floor n g m omega omega room low top allowed reserve,
+         range-outcome z s k f l a b x g m omega omega aligned room low top allowed)

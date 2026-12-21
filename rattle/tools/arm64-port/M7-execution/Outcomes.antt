@@ -24,13 +24,12 @@ stop-first z s k f l a b x g m space room low top short =
     ap (λ h. issue k q (cond h (variant-word z q.pc x) (program-word z q.pc))) miss ∙
     outer-trap z s k f l a b g m space room low top short
 
-pub stop-second : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+pub before-save : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
-    k + 96 ≤ s → s < k + 208 → x < 42 →
-    let u = s - 16 - 80 - 16 in
-    through z k (entry-at z s f l a b g m) x 8 ≡
-    cpu 1 u u (0x100004094 + z) x (u - 96) false (inner z s f l m)
-stop-second z s k f l a b x g m space slide room low fits short allowed =
+    k + 96 ≤ s → x < 42 →
+    through z k (entry-at z s f l a b g m) x 1 ≡
+    leaf-entry z (s - 16 - 80) (s - 16) (0x100004094 + z) x (s - 16 - 80) true (outer s f l m)
+before-save z s k f l a b x g m space slide room low fits allowed =
     let entry = reach-literal z s k f l a b g m space room low fits in
     let hit : eqb (0x10000408C + z) (0x10000408C + z) ≡ true = grind in
     let word : seventh z (at-literal z s f l a m) x ≡ 0xD2800000 + 32 * x =
@@ -41,17 +40,28 @@ stop-second z s k f l a b x g m space slide room low fits short allowed =
     let next : 0x10000408C + z + 4 ≡ 0x100004090 + z = omega in
     let jump : target26 (0x100004090 + z) 0x97FFFFE0 ≡ 0x100004010 + z = omega in
     let ret : 0x100004090 + z + 4 ≡ 0x100004094 + z = omega in
-    ap (λ q. run-at z k (issue k q (seventh z q x)) (take 8 child)) entry ∙
-    ap (λ w. run-at z k (issue k (at-literal z s f l a m) w) (take 8 child)) word ∙
-    ap (λ t. run-at z k t (take 8 child))
+    ap (λ q. run-at z k (issue k q (seventh z q x)) (take 1 child)) entry ∙
+    ap (λ w. run-at z k (issue k (at-literal z s f l a m) w) (take 1 child)) word ∙
+    ap (λ t. run-at z k t (take 1 child))
         (mov-arg-step k x (at-literal z s f l a m) omega ∙ ap call next) ∙
-    ap (λ t. run-at z k t (take 7 child))
+    ap (λ t. run-at z k t (take 0 child))
         (checked-trace z k (call (0x100004090 + z)) [ 0x100004090 ]
              (proved-25 z space, refl) (refl, refl) ∙
          (let step : cpu (target26 (0x100004090 + z) 0x97FFFFE0) u (s - 16)
              (0x100004090 + z + 4) x u true (outer s f l m) ≡
              leaf-entry z u (s - 16) (0x100004094 + z) x u true (outer s f l m) =
-             rw (jump, ret) refl in step)) ∙
+             rw (jump, ret) refl in step))
+
+pub stop-second : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 → 208 ≤ s → s < 2 ^ 63 →
+    k + 96 ≤ s → s < k + 208 → x < 42 →
+    let u = s - 16 - 80 - 16 in
+    through z k (entry-at z s f l a b g m) x 8 ≡
+    cpu 1 u u (0x100004094 + z) x (u - 96) false (inner z s f l m)
+stop-second z s k f l a b x g m space slide room low fits short allowed =
+    let u = s - 16 - 80 in
+    ap (λ q. run-at z k q (take 7 child))
+        (before-save z s k f l a b x g m space slide room low fits allowed) ∙
     leaf-trap z u k (s - 16) (0x100004094 + z) x u true (outer s f l m) space omega omega omega omega
 
 pub stop-return : (z s k f l a b x : ℕ) → (g : Bool) → (m : Store) →

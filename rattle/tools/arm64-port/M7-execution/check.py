@@ -104,7 +104,7 @@ from A64Branches use holds
 payload = imports + (mir/"Payload.antt").read_text()
 core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Wire.antt", "Packed.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text(), (here/"Range.antt").read_text(),
-                     (here/"Outcomes.antt").read_text()))
+                     (here/"Outcomes.antt").read_text(), (here/"Saves.antt").read_text()))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -228,6 +228,17 @@ bad-entry-id = refl"""
     check_mutants(base)
 
     for theorem, before, after in [
+        ("pair-bytes", "i < 16", "i ≤ 16"),
+        ("caller-ready", "floor + 16", "floor + 15"),
+        ("child-ready", "floor + 112", "floor + 111"),
+        ("child-ready", "g m) x 1", "g m) x 2"),
+        ("denied-first", "s < floor + 16", "s ≤ floor + 16"),
+        ("denied-second", "s < floor + 112", "s ≤ floor + 112"),
+        ("denied-second", "0x100004010 + z", "0x100004014 + z"),
+        ("denied-second", "(outer s f l m)", "m"),
+        ("protected", "floor + 16 ≤ k", "floor + 15 ≤ k"),
+        ("spill-bytes", "child-fp 32", "child-fp 128"),
+        ("guarded-indirect", "0x100028010", "0x100028000"),
         ("stop-first", "g m) x 0", "g m) x 1"),
         ("stop-first", "l a (s - 16", "l x (s - 16"),
         ("stop-second", "0x100004094 + z", "0x100004090 + z"),

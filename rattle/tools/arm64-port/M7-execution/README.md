@@ -170,8 +170,8 @@ All three paths give the entire modeled state (PC, SP, FP, LR, X0, X6,
 GE and the word map), pointwise little-endian stack bytes and every
 aligned eight-byte load. The trap paths establish the source evaluation
 independently of the trap state. Only the return path equates that value
-to X6. The word map assumes the prologue saves can be written even
-before the guard. A guard-page fault is outside this model.
+to X6. The basic word map accepts every write. The guarded version below
+makes the writable stack interval explicit.
 
 The variants are symbolic. The proof does not regenerate checksums,
 certify new verdicts, re-sign files or prove a compiler emits exactly
@@ -193,6 +193,35 @@ the same return, trap and byte-level stack theorems for each argument.
 The negative checks include an adjacent fetch, a different MOVZ value
 and a different MIR argument. The source contract permits 0 through 41.
 Each run covers one build with this layout. Examples below use 41.
+
+### Writable stack and early faults
+
+[Saves.antt](Saves.antt) separates the logical stack limit `k` from
+the bottom `floor` of a contiguous writable interval `[floor, s)`.
+Both prologues save FP and LR **before** testing their logical limit.
+The guarded trace checks the actual fetched STP opcode and requires
+all 16 bytes of the pair to fit. The second check uses the state after
+eight instructions, including the caller's branch and link.
+
+| Condition in execution order | Result |
+| --- | --- |
+| Fewer than 16 writable bytes | Stop before the caller STP, with the entry state |
+| Caller save fits, logical gap below 96 | Caller BRK |
+| Caller guard passes, fewer than 112 writable bytes | Stop at the child STP with only the caller pair saved |
+| Both saves fit, logical gap below 208 | Child BRK |
+| Logical gap at least 208 and `floor ≤ k` | All three spill slots fit, and the call returns |
+
+`guarded-indirect` proves that **16 bytes of writable reserve below k**
+suffice for both saves, even when the gap above k is zero. The guarded
+execution then agrees with all three outcomes of the rebased trace.
+`pair-bytes` and `spill-bytes` check the byte bounds of the saves and
+the three non-pair slots. When the reserve is smaller, `denied-first`
+and `denied-second` describe the pre-instruction states at a refusal.
+
+This is a permission check in the model. It reports where the first
+disallowed save would start. It makes no claim about partial hardware
+writes, exception delivery, guard-page mapping, or the actual reserve
+provided by the Darwin runtime.
 
 ## Execution
 
