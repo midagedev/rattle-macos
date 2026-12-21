@@ -213,26 +213,34 @@ pub fn mac_roots(crates: &mut Vec<Bodies>, main: ItemId) -> Vec<ItemId> {
         it.refresh_mac_summaries();
     }
     let reached = Bodies::mac_reached(crates.as_slice(), roots.clone());
+    // Thread cleanup belongs to a hosted image. Include its dependencies
+    // before discarding metadata for otherwise unreachable imports.
+    let mut hosted = roots.len() > 1;
+    for crossing in &crossings {
+        if reached.contains(&crossing.function()) {
+            hosted = true;
+        }
+    }
+    if !hosted { return roots; }
+    for crossing in &crossings {
+        if matches!(crossing.role(), foreign::Role::ThreadEnd) {
+            roots.push(crossing.function());
+        }
+    }
+    let live = Bodies::mac_reached(crates.as_slice(), roots.clone());
     let mut unused = HashSet::new();
-    let mut extra = Vec::new();
     for crossing in crossings {
         let id = crossing.function();
         let constant = Crossing::constant_of(id);
-        if reached.contains(&id) {
+        if live.contains(&id) {
             roots.push(id);
             roots.push(constant);
-        } else if matches!(crossing.role(), foreign::Role::ThreadEnd) {
-            extra.push(id);
-            extra.push(constant);
         } else {
             unused.insert(constant);
         }
     }
-    if roots.len() > 1 {
-        roots.append(&mut extra);
-        for it in crates.as_mut_slice() {
-            it.remove_mac_metadata(&unused);
-        }
+    for it in crates.as_mut_slice() {
+        it.remove_mac_metadata(&unused);
     }
     roots
 }
