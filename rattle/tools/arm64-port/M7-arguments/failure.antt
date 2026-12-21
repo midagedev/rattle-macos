@@ -1,28 +1,28 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- A short circuit consumes the first nonzero reloaded predicate.
-pub integer-fail : (i fp : ℕ) (m : Bytes) → i < 8 → 160 ≤ fp →
-    load 8 m (local fp i) ≡ 0 → different 0 (suc i) ≡ 1 →
+pub integer-fail : (i fp value : ℕ) (m : Bytes) → i < 8 → 160 ≤ fp →
+    load 8 m (local fp i) ≡ value → different value (suc i) ≡ 1 →
     load 8 (comparisons (suc i) fp m) (scratch fp i) ≡ 1
 unfolding comparisons
-integer-fail i fp m bound room changed failure =
+integer-fail i fp value m bound room changed failure =
     let prev = comparisons i fp m in
     let x = load 8 prev (local fp i) in
-    let zeroed = read_same 8 m prev (local fp i)
+    let loaded = read_same 8 m prev (local fp i)
         (λ p low high. protected i fp m room omega p omega) ∙ changed in
-    let one : different x (suc i) ≡ 1 = rw zeroed failure in
+    let one : different x (suc i) ≡ 1 = rw loaded failure in
     roundtrip 8 prev (scratch fp i) (different x (suc i)) (omega one) ∙ one
 
-pub mixed-fail : (i fp : ℕ) (ys : ℕ → ℕ) (m : Bytes) → i < 15 → 272 ≤ fp →
-    load 8 m (local fp (index-of i)) ≡ 0 → compare-at i 0 (ys i) ≡ 1 →
+pub mixed-fail : (i fp value : ℕ) (ys : ℕ → ℕ) (m : Bytes) → i < 15 → 272 ≤ fp →
+    load 8 m (local fp (index-of i)) ≡ value → compare-at i value (ys i) ≡ 1 →
     load 8 (body (suc i) fp ys m) (spill-test fp i) ≡ 1
 unfolding body
-mixed-fail i fp ys m bound room changed failure =
+mixed-fail i fp value ys m bound room changed failure =
     let prev = body i fp ys m in
     let x = load 8 prev (local fp (index-of i)) in
     let idx : index-of i < 16 = grind in
-    let zeroed = read_same 8 m prev (local fp (index-of i))
+    let loaded = read_same 8 m prev (local fp (index-of i))
         (λ p low high. untouched i fp ys m room omega p omega) ∙ changed in
-    let one : compare-at i x (ys i) ≡ 1 = rw zeroed failure in
+    let one : compare-at i x (ys i) ≡ 1 = rw loaded failure in
     roundtrip 8 prev (spill-test fp i) (compare-at i x (ys i)) (omega one) ∙ one
 
 -- The child failure path returns a literal without a final result spill.
@@ -75,3 +75,43 @@ mixed-prefix (suc n) fp args ys m count room ok earlier =
     let pass = equal-data n value args ys got ok.1 in
     (mixed-prefix n fp args ys m omega room ok.0 (λ j less. earlier j omega),
      roundtrip 8 prev (spill-test fp n) (compare-at n value (ys n)) (omega pass) ∙ pass)
+
+-- Both banks can be described by a single logical argument stream.
+abbrev pub word-entry : ℕ → ℕ → ℕ → (ℕ → ℕ) → Bytes → Bytes
+word-entry sp parent link args m =
+    save 9 (sp - 16) args (enter sp parent link (pack 3 sp args m))
+
+pub word-values : (sp parent link : ℕ) (args : ℕ → ℕ) (m : Bytes) →
+    240 ≤ sp → sp % 16 ≡ 0 → outgoing sp 3 ≤ 2 ^ 64 →
+    (i : ℕ) → i < 9 → args i < 2 ^ 64 →
+    load 8 (word-entry sp parent link args m) (local (sp - 16) i) ≡ args i
+word-values sp parent link args m room align limit =
+    let stack = pack 3 sp args m in
+    spills 9 3 sp args args m (enter sp parent link stack) omega omega align limit
+        (λ i valid. refl) (λ p low high. intact sp parent link stack omega p low)
+
+abbrev pub edit : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+edit args position value i = cond (eqb i position) value (args i)
+
+abbrev pub Copies : ℕ → ℕ → (ℕ → ℕ) → Bytes → Type 0
+Copies count fp args m = (i : ℕ) → i < count → args i < 2 ^ 64 →
+    load 8 m (local fp i) ≡ args i
+
+-- Neither the original value at position nor any other argument is fixed.
+pub changed-slot : (count fp : ℕ) (args : ℕ → ℕ) (position value : ℕ) (m : Bytes) →
+    position < count → value < 2 ^ 64 → Copies count fp (edit args position value) m →
+    (load 8 m (local fp position) ≡ value)
+    × ((j : ℕ) → j < count → (j < position) ⊎ (position < j) → args j < 2 ^ 64 →
+        load 8 m (local fp j) ≡ args j)
+changed-slot count fp args position value m in-range fits copies =
+    let new : edit args position value position ≡ value = grind in
+    (copies position in-range (rw new fits) ∙ new,
+     λ j valid other small.
+       let same : edit args position value j ≡ args j = elim other [
+         | inl left ↦ grind
+         | inr right ↦ grind
+       ] in
+       copies j valid (rw same small) ∙ same)
+
+abbrev pub movz : ℕ → ℕ
+movz w = literal w * 2 ^ (16 * (w / 2097152 % 4))

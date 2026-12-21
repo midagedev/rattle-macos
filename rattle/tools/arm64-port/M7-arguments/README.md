@@ -203,11 +203,20 @@ the RET word. The extractor recognizes the expected CMP, B.EQ, NOP and
 MOV/SP/LDP/RET patterns. The error cases exercise finite values, not
 floating traps or arbitrary data-dependent branches.
 
-For each of those first-mismatch cases, `early-i` starts at the end of
-the callee prologue. It assumes the earlier local inputs match and the
-current input is zero. The prefix proof establishes that execution reaches
-this comparison. Its one-valued predicate survives a real byte store and
-reload. The error return preserves both saved frame records and the
-caller's final result slot contains the actual error code. Later input
-slots are unconstrained. Native object variants test the connection from
-each changed caller literal to that initial local state.
+For each first mismatch, `patched-i` checks the original MOVZ value,
+the retained opcode and lane, the destination register and the decoded
+replacement. `from-caller-i` starts with the logical argument stream
+edited at that position. It uses the caller stack packing, entry frame
+and register spills to derive the local values required by `early-i`.
+The earlier comparisons pass, the failing predicate survives a store and
+reload, both saved frame records survive the error path and the caller's
+result slot contains the error code.
+
+`changed-slot` works for any logical stream and in-range position.
+`replacement-i` allows any 64-bit replacement that produces a mismatch
+under the comparison model, with the other fixture arguments unchanged.
+Only the zero replacements are exercised natively. Instruction extraction
+and the correspondence between the edited stream and the physical caller
+registers remain trusted. The byte model assumes valid stack and code
+addresses. It preserves frame bytes without proving address validity or
+IEEE behavior for arbitrary floating-point bit patterns.

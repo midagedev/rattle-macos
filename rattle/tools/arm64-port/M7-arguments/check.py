@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory() as tmp:
     model += "\n" + (here/"guards.antt").read_text()
     model += "\n" + (here/"failure.antt").read_text()
     mutations = [
+        ("cond (eqb i position) value (args i)", "cond (eqb i position) value (args position)", "changed-slot"),
         ("(load 8 out (parent - 24) ≡ code)", "(load 8 out (parent - 32) ≡ code + 1)", "error-exit"),
         ("cond (ge low limit) 0 3", "cond (ge low limit) 3 0", "classify"),
         ("store 8 prev (fp - 152)", "store 8 prev (fp - 144)", "result-word"),
@@ -115,6 +116,9 @@ with tempfile.TemporaryDirectory() as tmp:
             mutations += bad
         failure.exercise(root, obj, object_words, args.mixed, base/"compiler/backend/runtime/darwin")
         extra, bad = failure.evidence(object_words, args.mixed)
+        bridge, errors = failure.from_caller(object_words, args.mixed)
+        extra += bridge
+        bad += errors
         model += extra
         mutations += bad
         print("Checked", source, "baseline object, executable and exit status 42")

@@ -70,7 +70,7 @@ pub {label} : ({condition} ≡ 1)
         if mixed:
             ran = f"body {i+1} fp expected m"
             slot = f"spill-test fp {i}"
-            unit = f"mixed-fail {i} fp expected m"
+            unit = f"mixed-fail {i} fp value expected m"
             protect = f"untouched {i+1} fp expected m"
             depth = 336
             arg = 15 if i == 14 else i
@@ -80,7 +80,7 @@ pub {label} : ({condition} ≡ 1)
         else:
             ran = f"comparisons {i+1} fp m"
             slot = f"scratch fp {i}"
-            unit = f"integer-fail {i} fp m"
+            unit = f"integer-fail {i} fp value m"
             protect = f"protected {i+1} fp m"
             depth = 224
             arg = i
@@ -88,17 +88,86 @@ pub {label} : ({condition} ≡ 1)
             before = "load 8 m (local fp j) ≡ suc j"
             prefix_proof = f"integer-prefix {i} fp m omega omega earlier"
         claims += f"""
-pub early-{i} : (fp parent : ℕ) (m : Bytes) → {depth} ≤ fp → fp + 48 ≤ parent →
+pub early-{i} : (fp parent value : ℕ) (m : Bytes) → {depth} ≤ fp → fp + 48 ≤ parent →
     ((j : ℕ) → j < {i} → {before}) →
-    load 8 m (local fp {arg}) ≡ literal {changed} →
+    load 8 m (local fp {arg}) ≡ value → {condition.replace(f"(literal {changed})", "value")} ≡ 1 →
     {prefix} ×
     (load 8 ({ran}) ({slot}) ≡ 1)
     × Returns fp parent {code} m ({ran})
-early-{i} fp parent m room space earlier zeroed =
-    ({prefix_proof}, {unit} omega omega zeroed {label}.0,
+early-{i} fp parent value m room space earlier loaded mismatch =
+    ({prefix_proof}, {unit} omega omega loaded mismatch,
      error-exit fp parent (literal {b[pc]}) m ({ran}) space omega
         (λ p high. {protect} omega omega p omega))
 """
         if i == 0:
             bad.append((f"({end} ≡ {pc})", f"({end} ≡ {pc+1})", label))
+    return claims, bad
+
+
+def from_caller(words, mixed):
+    main, _, a, _ = words
+    if mixed:
+        count, tail, depth, pc = 16, 2, 352, main+38*4
+        args, entry, theorem = "inputs", "mixed-entry", "entry-values"
+        claims = """
+pub inputs-fit : (i : ℕ) → inputs i < 2 ^ 64
+inputs-fit i = grind
+"""
+    else:
+        count, tail, depth, pc = 9, 3, 240, main+24*4
+        args, entry, theorem = "parameters", "word-entry", "word-values"
+        claims = ""
+    bad = []
+    for i, _, mov, code, _, _ in routes(words, mixed):
+        changed = a[mov] & ~0x1FFFE0
+        arg = 15 if mixed and i == 14 else i
+        if mixed:
+            prefix = f"Passed {i} fp expected m"
+            tests = f"body {i+1} fp expected m"
+            pred = f"spill-test fp {i}"
+            earlier = "keep.1 (index-of j) grind grind (inputs-fit (index-of j))"
+            dst = 6 if arg < 8 or arg >= 14 else arg-8
+        else:
+            prefix = f"Taken {i} fp m"
+            tests = f"comparisons {i+1} fp m"
+            pred = f"scratch fp {i}"
+            earlier = "keep.1 j omega (inl small) (omega (literals j omega)) ∙ literals j omega"
+            dst = min(arg, 6)
+        mismatch = (f"compare-at {i} value (expected {i})" if mixed
+                    else f"different value {i+1}")
+        claims += f"""
+pub patched-{i} : (movz {a[mov]} ≡ {args} {arg})
+    × ({changed} / 2 ^ 21 ≡ {a[mov]} / 2 ^ 21)
+    × ({changed} % 32 ≡ {dst}) × (movz {changed} ≡ 0)
+patched-{i} = (refl, refl, refl, refl)
+
+pub replacement-{i} : (sp base value : ℕ) (initial : Bytes) →
+    value < 2 ^ 64 → {mismatch} ≡ 1 →
+    {depth} ≤ sp → sp % 16 ≡ 0 → outgoing sp {tail} ≤ 2 ^ 64 →
+    let parent = sp + immediate {a[7]} + immediate {a[2]} in
+    let fp = sp - 16 in
+    let m = {entry} sp parent (base + {pc}) (edit {args} {arg} value) initial in
+    {prefix} × (load 8 ({tests}) ({pred}) ≡ 1)
+    × Returns fp parent {code} m ({tests})
+replacement-{i} sp base value initial fits mismatch room align limit =
+    let parent = sp + immediate {a[7]} + immediate {a[2]} in
+    let fp = sp - 16 in
+    let args = edit {args} {arg} value in
+    let m = {entry} sp parent (base + {pc}) args initial in
+    let copies = {theorem} sp parent (base + {pc}) args initial room align limit in
+    let keep = changed-slot {count} fp {args} {arg} value m omega fits copies in
+    early-{i} fp parent value m omega omega (λ j small. {earlier}) keep.0 mismatch
+
+pub from-caller-{i} : (sp base : ℕ) (initial : Bytes) →
+    {depth} ≤ sp → sp % 16 ≡ 0 → outgoing sp {tail} ≤ 2 ^ 64 →
+    let parent = sp + immediate {a[7]} + immediate {a[2]} in
+    let fp = sp - 16 in
+    let m = {entry} sp parent (base + {pc}) (edit {args} {arg} (movz {changed})) initial in
+    {prefix} × (load 8 ({tests}) ({pred}) ≡ 1)
+    × Returns fp parent {code} m ({tests})
+from-caller-{i} sp base initial room align limit =
+    replacement-{i} sp base (movz {changed}) initial omega failure-{i}.0 room align limit
+"""
+        if i == 0:
+            bad.append((f"movz {a[mov]} ≡ {args} 0", f"movz {a[mov]} ≡ {args} 1", "patched-0"))
     return claims, bad
