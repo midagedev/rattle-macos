@@ -62,3 +62,23 @@ pub fn declines(f: &mut Func) {
     f.nblocks = 2;
     assert!(function(f).is_none());
 }
+
+// Challenge path-local register allocation on the actual minimum graph.
+// The true arm and false arm each assign the same fresh result at the join.
+pub fn branch_checks(f: &mut Func) {
+    let split = f.blocks[2];
+    let Term::Branch { test, yes, no } = split.term else { panic!(); };
+    let taken = f.blocks[yes.id as usize];
+    f.blocks[yes.id as usize].insts.len = 0;
+    assert!(function(f).is_none());
+    f.blocks[yes.id as usize] = taken;
+    f.blocks[yes.id as usize].term = Term::Jump { to: yes };
+    assert!(function(f).is_none());
+    f.blocks[yes.id as usize] = taken;
+    let mid::Test::Int { cond, w, lhs, .. } = test else { panic!(); };
+    let wrong = mid::Test::Int { cond, w, lhs, rhs: Operand::Imm { bits: 1 } };
+    f.blocks[2].term = Term::Branch { test: wrong, yes, no };
+    assert!(function(f).is_none());
+    f.blocks[2] = split;
+    assert!(function(f).is_some());
+}

@@ -68,10 +68,14 @@ with tempfile.TemporaryDirectory() as tmp:
     lengths = [2, 4] * 18 + [6, 4, 7, 4, 6, 4, 7, 5, 12, 7]
     lengths += [4, 4, 4, 7, 4, 4, 11, 4, 4]  # source u64
     lengths += [6, 6, 6, 7, 7, 7, 13, 6, 6]  # source u32
+    lengths += [11, 13, 13, 17]  # minimum, gap64, maximum, gap32
     names = [f"leaf{i}" for i in range(len(lengths))]
-    declarations = [f"extern U {name}(U, U);" for name in names[:55]]
-    calls = names[:55]
-    for name in names[55:]:
+    declarations, calls = [], []
+    for i, name in enumerate(names):
+        if i < 55 or i in (64, 65):
+            declarations.append(f"extern U {name}(U, U);")
+            calls.append(name)
+            continue
         declarations.append(f"extern uint32_t {name}(uint32_t, uint32_t);")
         declarations.append(f"static U call_{name}(U x, U y) {{ return {name}(x, y); }}")
         calls.append(f"call_{name}")
@@ -111,6 +115,13 @@ with tempfile.TemporaryDirectory() as tmp:
         at = offsets[names[i]]
         if tag != "words" or code[at:at + len(expected)] != expected:
             raise ValueError(f"unexpected leaf {i}")
+        if i >= 64:
+            # The low-byte predicate skips one complete arm to another.
+            ins = struct.unpack(f"<{length}I", expected)
+            site, = [j for j, w in enumerate(ins) if w & 0xff00001f == 0x35000010]
+            target = site + ((ins[site] >> 5) & 0x7ffff)
+            if not (site + 1 < target < length and ins[target - 1] == ins[-1] == 0xd65f03c0):
+                raise ValueError(f"invalid forward CBNZ target for leaf {i}")
         if 36 <= i < 46 and i % 2:
             op = ["Mul64", "Add32", "Shl64", "Sar32", "Xor64"][(i - 36) // 2]
             print(f"{op} before {lengths[i - 1]} words, folded {length} words")
@@ -125,11 +136,11 @@ with tempfile.TemporaryDirectory() as tmp:
     for exe in ("native", "self-linked"):
         subprocess.run(["codesign", "--verify", root / exe], check=True)
         subprocess.run([root / exe], input="".join(cases), text=True, check=True)
-        print(f"{exe} passed 64 Mach-O leaves, 6400 baseline comparisons")
+        print(f"{exe} passed 68 Mach-O leaves, 6800 baseline comparisons")
     mismatch = subprocess.run([mutant], input="".join(cases), text=True, capture_output=True)
     if mismatch.returncode != 1 or mismatch.stderr.strip() != (
             "leaf 46 (1,1) got 1 baseline 0 reference 0"):
         raise ValueError(f"unexpected source mutation verdict {mismatch}")
-    print("Rejected source XOR to OR mutation and 22 Mid plus 4 source cases")
+    print("Rejected source XOR to OR mutation and 25 Mid plus 4 source cases")
     if path := os.environ.get("M6_O3_OBJECT"):
         shutil.copyfile(obj, path)

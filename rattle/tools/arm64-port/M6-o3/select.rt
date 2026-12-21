@@ -49,35 +49,45 @@ fn select(op: BinOp, s: machine::Size, d: u32, n: u32, m: u32) -> Option<u32> {
 // Two GP parameters, one GP result. Assign temporaries on first definition.
 // Return no words on refusal, including a read before definition.
 pub fn leaf(args: [Reg; 2], insts: &[Inst], result: Reg) -> Option<Vec<u32>> {
-    lower(args, insts, result, true)
+    let mut words = Vec::new();
+    let mut homes = arguments(args)?;
+    emit(&mut words, &mut homes, insts, true)?;
+    finish(&mut words, &homes, result)?;
+    Some(words)
 }
 
-fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec<u32>> {
+fn arguments(args: [Reg; 2]) -> Option<[u32; 64]> {
     let mut homes = [16u32; 64];
     if args[0].id >= 64 || args[1].id >= 64 || args[0].id == args[1].id { return None; }
     homes[args[0].id as usize] = 0;
     homes[args[1].id as usize] = 1;
-    let mut next = 2;
-    let mut words = Vec::new();
+    Some(homes)
+}
+
+fn emit(words: &mut Vec<u32>, homes: &mut [u32; 64], insts: &[Inst], folds: bool) -> Option<()> {
+    let mut next = 0u32;
+    for i in 0..64 {
+        if homes[i] < 16 { next += 1; }
+    }
     for inst in insts {
         let row = if folds { fold(*inst) } else { *inst };
         let dst = match row {
             Inst::Bin { dst, lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b }, .. } => {
-                home(a, &homes)?;
-                home(b, &homes)?;
+                home(a, homes)?;
+                home(b, homes)?;
                 dst
             }
-            Inst::Set { dst, test: Test::Int { cond: Cond::Uge, w: machine::Width::W64,
+            Inst::Set { dst, test: Test::Int { cond: _, w: _,
                 lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b } } } => {
-                home(a, &homes)?;
-                home(b, &homes)?;
+                home(a, homes)?;
+                home(b, homes)?;
                 dst
             }
             Inst::AssumeIs { dst, src, bits: 1 }
             | Inst::AssumeFits { dst, src, w: machine::Width::W32 }
             | Inst::Zext { from: machine::Width::W64 | machine::Width::W32, dst, src }
             | Inst::Move { dst, src: Operand::Reg { reg: src } } => {
-                home(src, &homes)?;
+                home(src, homes)?;
                 dst
             }
             Inst::Bin { dst, lhs: Operand::Imm { .. }, rhs: Operand::Imm { .. }, .. }
@@ -85,84 +95,127 @@ fn lower(args: [Reg; 2], insts: &[Inst], result: Reg, folds: bool) -> Option<Vec
             _ => return None,
         };
         if dst.id >= 64 { return None; }
-        if home(dst, &homes).is_none() {
+        if home(dst, homes).is_none() {
             if next >= 16 { return None; }
             homes[dst.id as usize] = next;
             next += 1;
         }
-        let d = home(dst, &homes)?;
+        let d = home(dst, homes)?;
         match row {
             Inst::Bin { op, s, lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b }, .. } =>
-                words.push(select(op, s, d, home(a, &homes)?, home(b, &homes)?)?),
+                words.push(select(op, s, d, home(a, homes)?, home(b, homes)?)?),
             Inst::Bin { op, s, lhs: Operand::Imm { bits: x }, rhs: Operand::Imm { bits: y }, .. } => {
                 // Leaf-local scratch registers, never live across a call.
-                constant(&mut words, 16, x);
-                constant(&mut words, 17, y);
+                constant(words, 16, x);
+                constant(words, 17, y);
                 words.push(select(op, s, d, 16, 17)?);
             }
-            Inst::Set { test: Test::Int { cond: Cond::Uge, w: machine::Width::W64,
+            Inst::Set { test: Test::Int { cond, w,
                 lhs: Operand::Reg { reg: a }, rhs: Operand::Reg { reg: b } }, .. } => {
-                words.push(data::cmp_reg(Size::X, home(a, &homes)?, home(b, &homes)?));
-                words.push(data::cset(Size::X, d, arm64_encode::Cond::Hs));
+                let size = match w {
+                    machine::Width::W32 => Size::W,
+                    machine::Width::W64 => Size::X,
+                    _ => return None,
+                };
+                let cc = match cond {
+                    Cond::Ult => arm64_encode::Cond::Lo,
+                    Cond::Uge => arm64_encode::Cond::Hs,
+                    Cond::Ugt => arm64_encode::Cond::Hi,
+                    Cond::Ule => arm64_encode::Cond::Ls,
+                    Cond::Eq => arm64_encode::Cond::Eq,
+                    Cond::Ne => arm64_encode::Cond::Ne,
+                    _ => return None,
+                };
+                words.push(data::cmp_reg(size, home(a, homes)?, home(b, homes)?));
+                words.push(data::cset(size, d, cc));
             }
             Inst::Zext { from: machine::Width::W32, src, .. } =>
-                words.push(data::mov_reg(Size::W, d, home(src, &homes)?)),
+                words.push(data::mov_reg(Size::W, d, home(src, homes)?)),
             // Mid defines these assumptions as moves on inputs that satisfy
             // their preconditions. No behavior is promised outside that domain.
             Inst::AssumeFits { w: machine::Width::W32, src, .. }
             | Inst::AssumeIs { bits: 1, src, .. }
             | Inst::Zext { from: machine::Width::W64, src, .. }
             | Inst::Move { src: Operand::Reg { reg: src }, .. } => {
-                let n = home(src, &homes)?;
+                let n = home(src, homes)?;
                 if d != n { words.push(data::mov_reg(Size::X, d, n)); }
             }
-            Inst::Move { src: Operand::Imm { bits }, .. } => constant(&mut words, d, bits),
+            Inst::Move { src: Operand::Imm { bits }, .. } => constant(words, d, bits),
             _ => return None,
         }
     }
-    let out = home(result, &homes)?;
-    if out != 0 { words.push(data::mov_reg(Size::X, 0, out)); }
-    words.push(arm64_encode::branch::ret());
-    Some(words)
+    Some(())
 }
 
-// Accept a straight-line chain of Mid blocks returning a single GP register.
-// Validate every run before using table offsets, including the parameter
-// run in results and the return run in operands.
+fn finish(words: &mut Vec<u32>, homes: &[u32; 64], result: Reg) -> Option<()> {
+    let out = home(result, homes)?;
+    if out != 0 { words.push(data::mov_reg(Size::X, 0, out)); }
+    words.push(arm64_encode::branch::ret());
+    Some(())
+}
+
+// Follow direct jumps only. A path ends at a return or the first split.
+fn path(f: &mid::Func, mut label: ids::Label, seen: &mut [bool; 64],
+        words: &mut Vec<u32>, homes: &mut [u32; 64], folds: bool) -> Option<mid::Term> {
+    while !seen[label.id as usize] {
+        seen[label.id as usize] = true;
+        let block = f.blocks[label.id as usize];
+        let first = block.insts.first as usize;
+        let end = first + block.insts.len as usize;
+        emit(words, homes, &f.insts[first..end], folds)?;
+        match block.term {
+            mid::Term::Jump { to } => label = to,
+            mid::Term::Return { values } => {
+                if values.len != 1 { return None; }
+                let Operand::Reg { reg } = f.operands[values.first as usize] else { return None; };
+                finish(words, homes, reg)?;
+                return Some(block.term);
+            }
+            mid::Term::Branch { .. } => return Some(block.term),
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub fn function(f: &mid::Func) -> Option<Vec<u32>> {
     with_folding(f, true)
 }
 
 pub fn with_folding(f: &mid::Func, folds: bool) -> Option<Vec<u32>> {
-    if f.nblocks > 64 || f.area != 0 || f.nregs > 64 || f.params.len != 2
+    if f.nblocks > 64 || f.ninsts > 4096 || f.area != 0 || f.nregs > 64 || f.params.len != 2
         || !mid_func::shape::fits(f) {
         return None;
     }
     for i in 0..f.nregs {
         if f.classes[i] != ids::Class::Int { return None; }
     }
-    let mut label = ids::ENTRY;
+    let p = f.params.first as usize;
+    let mut homes = arguments([f.results[p], f.results[p + 1]])?;
     let mut seen = [false; 64];
-    let mut insts = Vec::new();
-    for count in 1..=f.nblocks {
-        let i = label.id as usize;
-        if seen[i] { return None; }
-        seen[i] = true;
-        let block = f.blocks[i];
-        let first = block.insts.first as usize;
-        let len = block.insts.len as usize;
-        if insts.len() + len > f.ninsts { return None; }
-        insts.extend_from_slice(&f.insts[first..first + len]);
-        match block.term {
-            mid::Term::Jump { to } => label = to,
-            mid::Term::Return { values } => {
-                if count != f.nblocks || values.len != 1 { return None; }
-                let Operand::Reg { reg } = f.operands[values.first as usize] else { return None; };
-                let p = f.params.first as usize;
-                return lower([f.results[p], f.results[p + 1]], &insts, reg, folds);
-            }
-            _ => return None,
-        }
+    let mut words = Vec::new();
+    let term = path(f, ids::ENTRY, &mut seen, &mut words, &mut homes, folds)?;
+    let mut other = seen;
+    if let mid::Term::Branch { test, yes, no } = term {
+        let Test::Int { cond, w: machine::Width::W8, lhs: Operand::Reg { reg },
+            rhs: Operand::Imm { bits: 0 } } = test else { return None; };
+        let nonzero = match cond { Cond::Ne => true, Cond::Eq => false, _ => return None };
+        // Only the low byte participates. X16 is never a virtual's home.
+        words.push(data::ubfx(Size::W, 16, home(reg, &homes)?, 0, 8));
+        let site = words.len();
+        words.push(0);
+        // Duplicate a shared suffix so neither path sees the other's assignments.
+        let mut taken = homes;
+        let mid::Term::Return { .. } = path(f, no, &mut seen, &mut words, &mut homes, folds)?
+            else { return None; };
+        let distance = ((words.len() - site) * 4) as i64;
+        let offset = arm64_encode::imm::branch19(distance)?;
+        words[site] = arm64_encode::branch::compare_branch(Size::W, nonzero, 16, offset);
+        let mid::Term::Return { .. } = path(f, yes, &mut other, &mut words, &mut taken, folds)?
+            else { return None; };
     }
-    None
+    for i in 0..f.nblocks {
+        if !seen[i] && !other[i] { return None; }
+    }
+    Some(words)
 }

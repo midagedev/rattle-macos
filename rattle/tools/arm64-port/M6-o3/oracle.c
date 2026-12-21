@@ -6,6 +6,9 @@ typedef unsigned long long U;
 
 // Pairs of direct and chained leaves, W first then X, in main.rt order.
 static U reference(unsigned i, U x, U y) {
+    if (i == 64) return x < y ? x : y;
+    if (i == 65 || i == 67) return x >= y ? x - y : y - x;
+    if (i == 66) return x > y ? x : y;
     if (i >= 46) {
         // Exact source operations are tested only on representable inputs.
         switch ((i - 46) % 9) {
@@ -47,11 +50,18 @@ static U reference(unsigned i, U x, U y) {
 }
 
 int run_checks(void) {
-    unsigned i;
+    unsigned i, orders = 0;
     U x, y, baseline;
     for (unsigned n = 0; n < 100 * sizeof(leaves) / sizeof(leaves[0]); ++n) {
         if (scanf("%u%llu%llu%llu", &i, &x, &y, &baseline) != 4 || i != n / 100u) return 2;
-        if (i >= 46) {
+        if (i >= 64) {
+            if (i >= 66 && (x > UINT32_MAX || y > UINT32_MAX)) return 2;
+            orders |= x < y ? 1 : x > y ? 2 : 4;
+            if (n % 100 == 99) {
+                if (orders != 7) return 2;
+                orders = 0;
+            }
+        } else if (i >= 46) {
             unsigned op = (i - 46) % 9;
             unsigned width = i >= 55 ? 32 : 64;
             U max = i >= 55 ? UINT32_MAX : UINT64_MAX;

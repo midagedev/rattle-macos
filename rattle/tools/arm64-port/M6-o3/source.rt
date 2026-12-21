@@ -19,8 +19,15 @@ pub fn chain32(x: u32, y: u32) -> u32 { (x - y) * y + x }
 pub fn shl32(x: u32, y: u32) -> u32 { x << y }
 pub fn shr32(x: u32, y: u32) -> u32 { x >> y }
 
+pub fn minimum(x: u64, y: u64) -> u64 { if x < y { x } else { y } }
+pub fn gap64(x: u64, y: u64) -> u64 { if x >= y { x - y } else { y - x } }
+pub fn maximum(x: u32, y: u32) -> u32 { if x > y { x } else { y } }
+pub fn gap32(x: u32, y: u32) -> u32 { if x >= y { x - y } else { y - x } }
+
 // Outside this experiment's ABI or control flow.
 pub fn unary(x: u64) -> u64 { x }
 pub fn mixed(x: u32, y: u64) -> u64 { y ^ (x as u64) }
-pub fn branch(x: u64, y: u64) -> u64 { if x < y { x } else { y } }
+pub fn nested(x: u64, y: u64) -> u64 {
+    if x < y { x } else if x == y { y } else { x ^ y }
+}
 pub fn divide(x: u32, y: u32) -> u32 { x / y }
