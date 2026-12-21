@@ -13,7 +13,7 @@ here = Path(__file__).resolve().parent
 mir = here.parent/"M7-mir-step"
 steps = here.parent/"M7-steps"
 sys.path[:0] = [str(mir), str(here.parent/"M7-writes")]
-from boundary import verify
+from boundary import Reader, verify
 from measure import section
 layout_dir = here.parent / "M7-layout"
 sys.path.insert(0, str(layout_dir))
@@ -27,7 +27,16 @@ caller, callee = verify(work/"mylib.mir", work/"p.build/prove/p.mir")
 text = section(exe.read_bytes())
 layout = subprocess.check_output(["otool", "-l", exe], text=True)
 base = int(re.search(r"sectname __text\s+segname __TEXT\s+addr (0x\w+)", layout)[1], 16)
-image = {"caller": caller, "callee": callee}
+verdict = (work/"p.build/prove/p.mir").read_bytes()
+reader = Reader(verdict)
+reader.take(12)
+if reader.count() != 15:
+    raise ValueError("review verdict unit count")
+prefix_items = {}
+for _ in range(8):
+    reader.unit(prefix_items)
+end = reader.pos
+image = {"caller": caller, "callee": callee, "envelope": verdict[:end]}
 for field, pc, size in [("child", 0x100004010, 68), ("parent", 0x100004070, 60),
                         ("overflow", 0x1000041A0, 4)]:
     if not base <= pc <= base + len(text) - size:
@@ -47,13 +56,15 @@ from MirStep.Loaded use read-image, text-end, """ + ", ".join(f"fetch-{i}" for i
 pub mod Flags
 from MirStep.Flags use ge, compare
 from native.Bool use leb
+from native.List use get_or
+from RattleLemmas.Widths use w8, w32
 from std.Path use subst⁻¹, ap, ◌∙◌
 from Prim.Native.Nat use ◌≤◌
 from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
 """
 payload = imports + (mir/"Payload.antt").read_text()
-machine = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Stack.antt"))
+machine = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Stack.antt", "Envelope.antt"))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -68,6 +79,11 @@ with tempfile.TemporaryDirectory() as temp:
     subprocess.run(cmd, check=True, timeout=180)
     # Keep the MIR and machine model fixed when corrupting a linked word.
     for name, field, offset, bit, theorem in [
+        ("change the entry point", "envelope", 4, 1, "entry-matches"),
+        ("change the caller length", "envelope", 32, 1, "entry-matches"),
+        ("change the call target", "envelope", 66, 1, "entry-matches"),
+        ("change an intervening unit count", "envelope", 95, 1, "entry-matches"),
+        ("change the callee ID", "envelope", 907, 1, "entry-matches"),
         ("move both parent spill accesses", "parent", 40, None, "footprint"),
         ("wrong call destination", "parent", 32, 1, "agreement"),
         ("wrong argument", "parent", 28, 32, "agreement"),
@@ -94,7 +110,7 @@ with tempfile.TemporaryDirectory() as temp:
             raise ValueError(name)
         # Check the targeted theorem before the general guard proofs. A broken
         # PC can make elaborating unrelated symbolic execution paths expensive.
-        prefix = machine.split("abbrev pub parent-check", 1)[0]
+        prefix = machine if field == "envelope" else machine.split("abbrev pub parent-check", 1)[0]
         (src/"Lib.antt").write_text(payload + inputs.replace(old, new) + prefix)
         bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:

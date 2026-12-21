@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The first eight units of this verdict each have exactly one named item.
+-- A declaration follows an empty function list. A function is followed
+-- by an empty declaration list. All eight name lengths use the short form.
+abbrev pub name-size : List ℕ → ℕ
+name-size item = read_le w8 item 8
+
+abbrev pub payload-size : List ℕ → ℕ
+payload-size item = read_le w32 item (9 + name-size item)
+
+abbrev pub body-of : List ℕ → List ℕ
+body-of item = take (payload-size item) (drop (13 + name-size item) item)
+
+abbrev pub past-item : List ℕ → List ℕ
+past-item item = drop (13 + name-size item + payload-size item) item
+
+abbrev pub skip-function : List ℕ → List ℕ
+skip-function unit =
+    let item = drop 1 unit in
+    let rest = past-item item in
+    cond (eqb (get_or unit 0 256) 1 && ltb (name-size item) 255 && eqb (get_or rest 0 256) 0)
+        (drop 1 rest) []
+
+abbrev pub skip-declaration : List ℕ → List ℕ
+skip-declaration unit =
+    let item = drop 2 unit in
+    cond (same (take 2 unit) [ 0, 1 ] && ltb (name-size item) 255) (past-item item) []
+
+abbrev pub first-unit : List ℕ → List ℕ
+first-unit blob = drop 13 blob
+
+abbrev pub eighth-unit : List ℕ → List ℕ
+eighth-unit blob =
+    let a = skip-function (first-unit blob) in
+    let b = skip-function (skip-function a) in
+    let c = skip-function (skip-function b) in
+    skip-declaration (skip-declaration c)
+
+abbrev pub linked-items : List ℕ → Bool
+linked-items blob =
+    let x = drop 1 (first-unit blob) in
+    let y = drop 1 (eighth-unit blob) in
+    eqb (read_le w8 blob 12) 15 &&
+    same (take 8 (drop 4 blob)) (take 8 x) &&
+    same (take (name-size x) (drop 9 x)) [ 97, 112, 112, 58, 58, 109, 97, 105, 110 ] &&
+    eqb (get_or (eighth-unit blob) 0 256) 1 &&
+    same (take (name-size y) (drop 9 y)) [ 109, 121, 108, 105, 98, 58, 58, 110, 101, 120, 116 ] &&
+    eqb (get_or (past-item y) 0 256) 0 &&
+    same (take 8 (drop 30 (body-of x))) (take 8 y)
+
+abbrev pub verdict-result : List ℕ → Option Value
+verdict-result blob =
+    cond (linked-items blob)
+        (evaluate (argument (body-of (drop 1 (first-unit blob))))
+                  (increment (body-of (drop 1 (eighth-unit blob))))) none
+
+pub entry-matches : (linked-items envelope ≡ true) ×
+    (body-of (drop 1 (first-unit envelope)) ≡ caller) ×
+    (body-of (drop 1 (eighth-unit envelope)) ≡ callee)
+entry-matches = (refl, refl, refl)
+
+pub result-agrees : verdict-result envelope ≡ evaluate (argument caller) (increment callee)
+result-agrees = refl
+
+pub verdict-to-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
+    let out = run-at z k (entry-at z s f l a b g m) (take 30 child) in
+    verdict-result envelope ≡ some (int u8 (pos out.acc))
+verdict-to-return z s k f l a b g m space low fits =
+    result-agrees ∙ linked-mir z s k f l a b g m space low fits

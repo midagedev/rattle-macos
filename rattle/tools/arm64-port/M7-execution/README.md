@@ -17,6 +17,24 @@ must match the bytes used by [Run.antt](Run.antt). This joins the file
 mapping and execution proofs, including the branch to the trap handler.
 Tests substitute an adjacent fetch proof at both entry and the guard.
 
+## From the verdict to the call
+
+[Envelope.antt](Envelope.antt) reads the first eight units of the verdict
+from a contiguous byte prefix. It follows the encoded name and body lengths
+through five function units and two declaration units to the eighth unit.
+It checks that the entry ID names `app::main` and that the call operand
+names the ID of `mylib::next`. Both extracted bodies must equal those
+matched against the compiler replay. The `verdict-to-return` theorem
+connects evaluation of these bytes to X6 after 30 mapped instructions.
+
+This recognizer is specific to this fixture's unit ordering, short names
+and one-item units. Python still checks the full envelope, checksums,
+uniqueness of IDs, all other items and correspondence with compiler inputs.
+It supplies the prefix and executable bytes to AnTT. The proof assumes that
+these belong to the same build and that the verifier accepted the verdict.
+
+## Execution
+
 [Stack.antt](Stack.antt) follows this same linked program for every entry
 stack pointer `s` from 208 through 2⁶³−1 and every lower limit `k ≤ s`.
 It uses the signed GE comparison proof at both guard instructions. The
