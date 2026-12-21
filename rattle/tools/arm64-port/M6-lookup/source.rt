@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+pub fn keep_and64(x: u64, y: u64) -> u64 { x & (x | y) }
+pub fn keep_or64(x: u64, y: u64) -> u64 { x | (x & y) }
+pub fn keep_and32(a: u32, b: u32) -> u32 { a & (a | b) }
+pub fn keep_or32(a: u32, b: u32) -> u32 { a | (a & b) }
+pub fn return64(x: u64, y: u64) -> u64 { x }
+pub fn return32(a: u32, b: u32) -> u32 { a }
+pub fn other(x: u64, y: u64) -> u64 { x & (y | y) }
+pub fn changed(x: u64, y: u64) -> u64 { x & (x ^ y) }
