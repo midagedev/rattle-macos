@@ -1,8 +1,19 @@
-# M7.1 · Signed comparison and stack guard
+# M7.1 · 64-bit integer comparisons and stack guard
 
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` with the
 [bootstrap mounts](../M7-branches/). The checker also challenges the
-condition code, the stack limit, V, the overflow boundary and the sign bit.
+condition codes, strictness, signedness, stack limit, V, overflow boundary
+and sign bit.
+
+`test` uses the bootstrap encoder's `condition_code` and the existing
+[branch condition evaluator](../M7-branches/) on the modeled CMP flags.
+The following results hold for any two 64-bit operands.
+
+| Theorem | Branches | Meaning for CMP x, y |
+| --- | --- | --- |
+| `equality` | EQ, NE | x = y, x ≠ y |
+| `unsigned-order` | HS, LO, HI, LS | unsigned x ≥ y, x < y, x > y, x ≤ y |
+| `signed-order` | GE, LT, GT, LE | signed x ≥ y, x < y, x > y, x ≤ y |
 
 For any two 64-bit words, `rank` maps signed order onto natural order by
 rotating the unsigned range by 2^63. Thus INT64_MIN maps to zero, −1 to

@@ -19,7 +19,10 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(source)
     subprocess.run(cmd, cwd=root, check=True)
     for old, new, theorem in [
-        ("holds 10", "holds 11", "compare"),
+        ("ge x y = test Ge", "ge x y = test Lt", "compare"),
+        ("test Ne x y", "test Eq x y", "equality"),
+        ("test Hi x y", "test Hs x y", "unsigned-order"),
+        ("test Gt x y", "test Hi x y", "signed-order"),
         ("limit + 112", "limit + 111", "guard"),
         ("x - y)) (overflow x y)", "x - y)) false", "signed-ge"),
         ("ltb (rank x + 2 ^ 63)", "leb (rank x + 2 ^ 63)", "signed-overflow"),

@@ -1,5 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from A64Branches use holds
+from RattleMiniA64.A64.Instructions use Condition, Eq, Ne, Hs, Lo, Hi, Ls, Ge, Lt, Gt, Le
+from RattleMiniA64.A64.Encoding use condition_code
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, false, not, xor, ◌&&◌
 from native.Bool use eqb, leb, ltb
@@ -14,9 +16,12 @@ sign x = leb (2 ^ 63) x
 abbrev pub overflow : ℕ → ℕ → Bool
 overflow x y = xor (sign x) (sign y) && xor (sign x) (sign (diff x y))
 
-abbrev pub ge : ℕ → ℕ → Bool
-ge x y = holds 10 (sign (diff x y)) (eqb (diff x y) 0)
+abbrev pub test : Condition → ℕ → ℕ → Bool
+test cc x y = holds (condition_code cc) (sign (diff x y)) (eqb (diff x y) 0)
     (leb (2 ^ 64) (2 ^ 64 + x - y)) (overflow x y)
+
+abbrev pub ge : ℕ → ℕ → Bool
+ge x y = test Ge x y
 
 pub flags : (x y : ℕ) → x < 2 ^ 63 → y < 2 ^ 63 →
     (sign (diff x y) ≡ ltb x y) × (eqb (diff x y) 0 ≡ eqb x y)
@@ -56,3 +61,18 @@ pub full-flags : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
     × (leb (2 ^ 64) (2 ^ 64 + x - y) ≡ leb y x)
 unfolding xor
 full-flags x y a b = (grind (signed-ge x y a b), grind, grind)
+
+pub equality : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    (test Eq x y ≡ eqb x y) × (test Ne x y ≡ not (eqb x y))
+equality x y a b = (grind, grind)
+
+pub unsigned-order : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    (test Hs x y ≡ leb y x) × (test Lo x y ≡ ltb x y)
+    × (test Hi x y ≡ ltb y x) × (test Ls x y ≡ leb x y)
+unsigned-order x y a b = (grind, grind, grind, grind)
+
+pub signed-order : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    (test Ge x y ≡ leb (rank y) (rank x)) × (test Lt x y ≡ ltb (rank x) (rank y))
+    × (test Gt x y ≡ ltb (rank y) (rank x)) × (test Le x y ≡ leb (rank x) (rank y))
+unfolding xor
+signed-order x y a b = (signed-ge x y a b, grind, grind, grind)
