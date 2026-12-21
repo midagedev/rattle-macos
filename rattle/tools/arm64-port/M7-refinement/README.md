@@ -5,7 +5,7 @@ rustc (tested with 1.97.1) and the [bootstrap mounts](../M7-branches/README.md).
 generates the concrete theorems in a temporary directory. Checking just
 `src` omits the concrete emitter checks.
 
-The reference is `execute` for Mov, MovAbs, ZeroExtend and SignExtend from the original
+The reference is `execute` for Mov, MovAbs, logical Alu operations, ZeroExtend and SignExtend from the original
 [Machine.antt](../../../compiler/backend/x86/assembler/specs/Machine.antt).
 These instructions ignore the two extra arguments, both set to zero. The
 script checks that the mounted Machine, Loaded, Instructions and Encoding
@@ -132,6 +132,28 @@ that the compiler always chooses an applicable shape, that ORR is always
 preferred over multiple moves, or that scratch-register handling works
 for every possible 64-bit SP assignment.
 
+## AND, OR and XOR immediates
+
+`transfer-mask` transports the decoded mask from ORR with XZR to an
+in-place logical instruction by changing the prefix and source register.
+For ordinary destinations the register proofs cover ANDS, ORR and EOR
+with a mask representing the upstream integer operand. AND and OR also
+preserve the upstream zero-result observation. XOR has unknown flags in
+the reference. The `test-result` theorem verifies that the TST after ORR
+and EOR reads the updated destination twice, uses no shift, writes to
+the zero register and tests the result itself.
+
+The extracted logic helper must use its immediate arm. The harness
+deliberately fails if a representable mask triggers register fallback.
+It compares 992 masks representable as sign-extended i32 values for
+three operations and 15 ordinary destinations, including the extra TST
+where required. Eighteen concrete words instantiate the AnTT transfer
+and register proofs. On Apple Silicon each X0 sequence runs twice per
+input, once returning X0 and once returning the zero condition via CSET.
+Six inputs per sequence yield 17,856 result and Z checks, including XOR.
+The suite omits SP, memory sources, unrepresentable immediates and
+observable flags other than Z for these operations.
+
 ## Extensions
 
 The harness checks all 128 combinations of signedness, register and width.
@@ -152,9 +174,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Twenty-two negative claims run together in a second uncached check. Each must
+Twenty-five negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Three change the TST destination, ORR opcode and EOR register.
 Two change the period search and the population bound.
 Two change the ORR field stride and a concrete rotation.
 Two mutations change the seed selection and a concrete plan claim.

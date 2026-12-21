@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, suc, zero, bit_or, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs
-from Rattle.assembler.specs.Machine use Core, execute
+from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor
+from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word
 from A64Bitfield use step, decode, raw, prefix, signed-step
-from RattleIntegers.Integer use pos, negsuc
+from RattleIntegers.Integer use pos, negsuc, ℤ
 from native.Nat use mod-lt, div-add-mod, div-div-eq-div-mul, mul_assoc, pow-suc, div-add-mod', mul_comm, mul-one, mul-sub, pow-add, mod-eq_of_lt, div-eq_of_lt, mul-add-div, mul-add-mod_self_left
-from native.Bits use two-pow-pos, two-pow-le-two-pow, bit_and-eq-zero, bit_or-add-bit_and
+from native.Bits use bit_and_self, two-pow-pos, two-pow-le-two-pow, bit_and-eq-zero, bit_or-add-bit_and
 from RattleLemmas.Bits use count_low_ones, count_trailing_zeros
 from RattleLemmas.Proofs.Bits.Counting use count_trailing_zeros_even, count_trailing_zeros_odd
 from RattleLemmas.Proofs.Numbers use odd_or_even
@@ -567,3 +567,60 @@ host-64 r v ordinary nonempty small found =
             (cond wrapped (2 ^ host-width - 1 - x) x) omega grind grind in
     rw (trail, pop-wider 64 host-width x omega omega)
         (checked-64 r v ordinary nonempty small found)
+
+-- ANDS writes flags. ORR and EOR are followed by TST Xd,Xd.
+abbrev pub alu-result : ℕ → (ℕ → ℕ) → ℕ
+alu-result w regs =
+    let src = regs (w / 32 % 32) in
+    let op = w / 536870912 % 4 in
+    cond (eqb op 3) (bit_and src (logical w))
+        (cond (eqb op 1) (bit_or src (logical w)) (bit_xor src (logical w)))
+
+abbrev pub alu-step : ℕ → (ℕ → ℕ) → ℕ → ℕ
+alu-step w regs = put (w % 32) (alu-result w regs) regs
+
+abbrev pub alu-fields : ℕ → Register → ℤ → ℕ → Type 0
+alu-fields base r n w =
+    (w / 8388608 ≡ base / 8388608) × (w / 32 % 32 ≡ home r)
+    × (w % 32 ≡ home r) × (home r < 31) × (logical w ≡ immediate_word n)
+
+pub and-imm : (r : Register) (n : ℤ) (w : ℕ) → alu-fields 0xF2000000 r n w →
+    let ins = Alu And r (Imm n) in
+    Refines ins (alu-step w) × ((s : Core) (regs : ℕ → ℕ) → Matches s regs →
+        (execute ins 0 0 s).flags ≡ exchanged (eqb (alu-result w regs) 0))
+and-imm r n w h =
+    (λ s regs agree j. grind (agree j, agree r, h.0, h.1, h.2, h.4),
+     λ s regs agree. grind (agree r, h.0, h.1, h.4))
+
+pub or-imm : (r : Register) (n : ℤ) (w : ℕ) → alu-fields 0xB2000000 r n w →
+    let ins = Alu Or r (Imm n) in
+    Refines ins (alu-step w) × ((s : Core) (regs : ℕ → ℕ) → Matches s regs →
+        (execute ins 0 0 s).flags ≡ exchanged (eqb (alu-result w regs) 0))
+or-imm r n w h =
+    (λ s regs agree j. grind (agree j, agree r, h.0, h.1, h.2, h.4),
+     λ s regs agree. grind (agree r, h.0, h.1, h.4))
+
+pub xor-imm : (r : Register) (n : ℤ) (w : ℕ) → alu-fields 0xD2000000 r n w →
+    let ins = Alu Xor r (Imm n) in
+    Refines ins (alu-step w) × ((s : Core) → (execute ins 0 0 s).flags ≡ unknown_flags)
+xor-imm r n w h =
+    (λ s regs agree j. grind (agree j, agree r, h.0, h.1, h.2, h.4), λ s. refl)
+
+-- Reuse the ORR-from-XZR mask result for any X logical operation.
+pub transfer-mask : (base field : ℕ) (r : Register) (n : ℤ) →
+    base % 8388608 ≡ 0 → field < 8192 → home r < 31 →
+    logical (physical field 0) ≡ immediate_word n →
+    alu-fields base r n (base + field * 1024 + home r * 32 + home r)
+transfer-mask base field r n aligned small ordinary mask-ok =
+    let p = physical-sum field 0 small omega in
+    (omega, omega, omega, ordinary, grind (p, mask-ok))
+
+pub test-result : (r : Register) (w : ℕ) (regs : ℕ → ℕ) →
+    home r < 31 → w % 32 ≡ home r →
+    let d = home r in
+    let tst = 0xEA00001F + d * 65536 + d * 32 in
+    let after = alu-step w regs in
+    (tst / 2097152 ≡ 0xEA000000 / 2097152) × (tst / 1024 % 64 ≡ 0)
+    × (tst % 32 ≡ 31) × (bit_and (after (tst / 32 % 32)) (after (tst / 65536 % 32)) ≡ alu-result w regs)
+test-result r w regs ordinary dest =
+    (omega, omega, omega, grind (bit_and_self (alu-result w regs)))

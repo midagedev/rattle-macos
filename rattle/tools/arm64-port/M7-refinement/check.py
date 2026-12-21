@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 
 import constants
+import logic
 
 here = Path(__file__).resolve().parent
 root = here.parents[2]
@@ -60,8 +61,10 @@ def emitted(tmp):
     rust += mov[:arm.end()] + "\n" + immediate.group() + "\n    }\n}\n"
     if text.count("MovAbs(r, n) => set_constant(out, r, n),") != 1:
         raise ValueError("review MovAbs dispatch")
+    rust += logic.harness(text, (asm / "instruction.rt").read_text(), extract, names)
     rust += """
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("logic") { return probes(); }
     if std::env::args().nth(1).is_some() {
         for line in std::io::stdin().lines() {
             let mut out = Vec::new();
@@ -232,12 +235,15 @@ pub imm-{i} : Refines (Mov {r} (Imm ({literal}))) ({run})
 imm-{i} = {proof}
 """
     model = constants.run(tmp, model)
+    model = logic.run(tmp, model)
     path = src / "Lib.antt"
     path.write_text(model)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
     # One additional dependency check for several independent broken claims.
     mutations = [
+        ("0xEA00001F + d * 65536", "0xEA00001E + d * 65536", "test-result"),
+
         ("(cond (repeats 2 v) 2 4)", "(cond (repeats 2 v) 4 2)", "found-period"),
         ("count_low_ones e x + count_trailing_zeros e x ≤ e",
          "count_low_ones e x + count_trailing_zeros e x < e", "population"),
@@ -272,6 +278,9 @@ imm-{i} = {proof}
     claim = re.search(r"^pub recognized-2-true : logical (\d+) .*", model, re.M)
     mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ 65536)),
                       "recognized-2-true"))
+    for name, flip in [("alu-or-0", 1 << 30), ("alu-xor-1", 32)]:
+        claim = re.search(rf"^pub {name} : .*alu-step (\d+).*\n{name} = .*", model, re.M)
+        mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), name))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
     mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:
