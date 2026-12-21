@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 from DarwinMemory use Bytes, store, load, roundtrip, load_before, load_after
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
-from std.Path use ◌≡◌, ◌∙◌
+from std.Path use refl, ◌≡◌, ◌∙◌
 
 -- sp is the incoming SP. Model MOVN #15; ADDS; ANDS and signed B.GE
 -- on the low-half Darwin stack. x27 is the stack limit.
@@ -29,3 +29,45 @@ bounded x = omega
 -- UBFM X0, X0, #63, #62 inserts the low 63 bits starting at bit 1.
 pub shift : (x : ℕ) → (x % (2 ^ 63)) * 2 ≡ twice x
 shift x = omega
+
+-- Fields shared by the linked unsigned-offset, unscaled and pair forms.
+abbrev pub rt : ℕ → ℕ
+rt word = word % 32
+
+abbrev pub rn : ℕ → ℕ
+rn word = word / 32 % 32
+
+abbrev pub rt2 : ℕ → ℕ
+rt2 word = word / 1024 % 32
+
+abbrev pub imm12 : ℕ → ℕ
+imm12 word = word / 1024 % 4096
+
+abbrev pub scaled : ℕ → ℕ
+scaled word = imm12 word * 8
+
+abbrev pub back : ℕ → ℕ
+back word = 512 - word / 4096 % 512
+
+abbrev pub Spill : ℕ → ℕ → Type 0
+Spill word reg = (word / 4194304 ≡ 0x3e4) × (rn word ≡ 31) ×
+    (rt word ≡ reg) × (scaled word + 8 ≤ 160)
+
+abbrev pub FloatSpill : ℕ → ℕ → ℕ → Type 0
+FloatSpill move word index = (move / 1024 ≡ 0x279980) × (rn move ≡ index) ×
+    (rt move ≡ 6) × Spill word 6
+
+abbrev pub Pair : ℕ → ℕ → ℕ → Type 0
+Pair word op field = (word / 8388608 ≡ op) × (word / 32768 % 128 ≡ field) ×
+    (rn word ≡ 31) × (rt word ≡ 29) × (rt2 word ≡ 30)
+
+abbrev pub Unscaled : ℕ → ℕ → ℕ → Type 0
+Unscaled word reg delta = (word / 2097152 ≡ 0x7c2) × (word / 1024 % 4 ≡ 0) ×
+    (rn word ≡ 7) × (rt word ≡ reg) × (back word ≡ delta)
+
+abbrev pub Adjust : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Adjust word op dest src delta = (word / 4194304 ≡ op) × (rt word ≡ dest) ×
+    (rn word ≡ src) × (imm12 word ≡ delta)
+
+abbrev pub Exact : ℕ → ℕ → Type 0
+Exact word expected = word ≡ expected

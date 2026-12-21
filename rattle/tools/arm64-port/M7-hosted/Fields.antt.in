@@ -1,0 +1,37 @@
+-- W0..W46 are consecutive linked adapter words. W47..W48 are the C leaf.
+pub scratch : Adjust W0 0x344 31 31 160 × Adjust W27 0x244 7 31 160 ×
+    Adjust W39 0x244 7 29 176 × Adjust W45 0x244 31 31 160
+scratch = ((refl, refl, refl, refl), (refl, refl, refl, refl),
+           (refl, refl, refl, refl), (refl, refl, refl, refl))
+
+pub saves : Spill W1 0 × Spill W2 1 × Spill W3 2 × Spill W4 3 ×
+    Spill W5 4 × Spill W6 5 × Spill W7 6 × Spill W8 7 × Spill W9 8 × Spill W10 19
+saves = ((refl, refl, refl, omega), (refl, refl, refl, omega),
+         (refl, refl, refl, omega), (refl, refl, refl, omega),
+         (refl, refl, refl, omega), (refl, refl, refl, omega),
+         (refl, refl, refl, omega), (refl, refl, refl, omega),
+         (refl, refl, refl, omega), (refl, refl, refl, omega))
+
+pub vectors : FloatSpill W11 W12 0 × FloatSpill W13 W14 1 × FloatSpill W15 W16 2 ×
+    FloatSpill W17 W18 3 × FloatSpill W19 W20 4 × FloatSpill W21 W22 5 ×
+    FloatSpill W23 W24 6 × FloatSpill W25 W26 7
+vectors = ((refl, refl, refl, (refl, refl, refl, omega)), (refl, refl, refl, (refl, refl, refl, omega)),
+           (refl, refl, refl, (refl, refl, refl, omega)), (refl, refl, refl, (refl, refl, refl, omega)),
+           (refl, refl, refl, (refl, refl, refl, omega)), (refl, refl, refl, (refl, refl, refl, omega)),
+           (refl, refl, refl, (refl, refl, refl, omega)), (refl, refl, refl, (refl, refl, refl, omega)))
+
+pub frame : Pair W28 0x153 126 × Pair W44 0x151 2 × Unscaled W37 0 144 × Unscaled W42 19 8
+frame = ((refl, refl, refl, refl, refl), (refl, refl, refl, refl, refl),
+         (refl, refl, refl, refl, refl), (refl, refl, refl, refl, refl))
+
+pub answer : Spill W40 0 × (scaled W40 ≡ 0) × (W41 / 4194304 ≡ 0x3e5) ×
+    (rn W41 ≡ 31) × (rt W41 ≡ 6) × (scaled W41 ≡ 0) ×
+    (W47 / 4194304 ≡ 0x34d) × (W47 / 65536 % 64 ≡ 63) ×
+    (W47 / 1024 % 64 ≡ 62) × (rn W47 ≡ 0) × (rt W47 ≡ 0)
+answer = ((refl, refl, refl, omega), refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub control : Exact W29 0x910003fd × Exact W30 0x928001e6 × Exact W31 0xab1d00c6 ×
+    Exact W32 0xf27cecc6 × Exact W33 0xeb1b00df × Exact W34 0x5400004a ×
+    (W35 / 67108864 ≡ 5) × Exact W36 0x910000df × (W38 / 33554432 ≡ 74) ×
+    Exact W43 0x910003bf × Exact W46 0xd65f03c0 × Exact W48 0xd65f03c0
+control = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)

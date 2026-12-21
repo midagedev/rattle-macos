@@ -65,7 +65,7 @@ def decode(pc, invoke, overflow, text):
     for word in (0x910003fd, 0x928001e6, 0xab1d00c6, 0xf27cecc6,
                  0xeb1b00df, 0x5400004a):
         take(word)
-    if not at < overflow < at + 2**27 or (overflow-at) % 4:
+    if not at < overflow < min(at + 2**27, 2**64) or (overflow-at) % 4:
         raise ValueError("overflow branch range")
     take(0x14000000 | (overflow-at)//4)
     take(0x910000df)
@@ -79,27 +79,46 @@ def decode(pc, invoke, overflow, text):
     for word in (0x9102c3a7, 0xf90003e0, 0xf94003e6, 0xf85f80f3,
                  0x910003bf, 0xa8c17bfd, 0x910283ff, 0xd65f03c0):
         take(word)
-    return stores, bl, invoke
+    return stores, bl, invoke, overflow, words(pc, invoke, text)
 
 
-def certificate(stores, bl, invoke):
+def words(pc, invoke, text):
+    return [text[pc + 4*i] for i in range(47)] + [text[invoke], text[invoke + 4]]
+
+
+def fill(template, raw):
+    return re.sub(r"\bW(\d+)\b", lambda m: hex(raw[int(m[1])]), template)
+
+
+def certificate(stores, bl, invoke, overflow, raw):
     # Base b is SP at BL. Derive all saved-word observations from one byte RAM.
-    output = f"""pub target : ({bl} + 4 * ({0x94000000+(invoke-bl)//4} % 67108864) ≡ {invoke})
+    output = (HERE / "Fields.antt.in").read_text()
+    output += f"""
+pub bypass : (W35 / 33554432 ≡ 10) × ({bl-12} + 4 * (W35 % 67108864) ≡ {overflow})
+bypass = (refl, refl)
+
+pub target : ({bl} + 4 * (W38 % 67108864) ≡ {invoke})
 target = (branch {bl} {(invoke-bl)//4} omega omega).1
 
-pub transfer : (m0 : Bytes) (x d : ℕ → ℕ) (b : ℕ) →
+pub transfer : (m0 : Bytes) (x d : ℕ → ℕ) (sp limit : ℕ) →
+    sp < 2 ^ 63 → 192 ≤ sp → sp % 16 ≡ 0 → limit ≤ sp - 192 →
     ((i : ℕ) → x i < 256 ^ 8) →
 """
-    lets = ""
-    for i, (offset, value) in enumerate(stores):
-        lets += f"    let m{i+1} = store 8 m{i} (b + {offset}) {value} in\n"
-    lets += """    let arg = load 8 m20 (b + 48) in
-    let m21 = store 8 m20 (b + 0) ((arg % (2 ^ 63)) * 2) in
+    lets = "    let b = sp - 192 in\n"
+    for i in range(18):
+        k = i + 1 if i < 10 else 2*i - 8
+        value = f"(x (rt W{k}))" if i < 10 else f"(d (rn W{k-1}))"
+        lets += f"    let m{i+1} = store 8 m{i} (b + (32 + scaled W{k})) {value} in\n"
+    lets += """    let m19 = store 8 m18 (b + 16) (x (rt W28)) in
+    let m20 = store 8 m19 (b + 24) (x (rt2 W28)) in
+    let arg = load 8 m20 (b + (192 - back W37)) in
+    let m21 = store 8 m20 (b + scaled W40) ((arg % (2 ^ 63)) * 2) in
 """
-    output += lets + """    (arg ≡ x 0) × (load 8 m21 (b + 0) ≡ twice (x 0)) ×
-    (load 8 m21 (b + 184) ≡ x 19) × (load 8 m21 (b + 16) ≡ x 29) ×
-    (load 8 m21 (b + 24) ≡ x 30)
-transfer m0 x d b bits =
+    output += lets + """    (arg ≡ x 0) × (load 8 m21 (b + scaled W41) ≡ twice (x 0)) ×
+    (load 8 m21 (b + (192 - back W42)) ≡ x 19) × (load 8 m21 (b + 16) ≡ x 29) ×
+    (load 8 m21 (b + 24) ≡ x 30) × (b % 16 ≡ 0) × (limit ≤ b) ×
+    (b + 16 + (W44 / 32768 % 128) * 8 + imm12 W45 ≡ sp)
+transfer m0 x d sp limit fits room aligned ok bits =
 """ + lets
     for reg, slot in [(0, 48), (19, 184), (29, 16), (30, 24)]:
         steps = []
@@ -113,8 +132,9 @@ transfer m0 x d b bits =
             steps.append(f"{side} 8 8 m{i} (b + {offset}) {value} (b + {slot}) omega")
         output += f"    let p{reg} : load 8 m{len(writes)} (b + {slot}) ≡ x {reg} =\n        "
         output += " ∙\n        ".join(steps) + " in\n"
-    return output + """    (p0, rw (p0, shift (x 0)) (roundtrip 8 m20 (b + 0) (twice (x 0)) (bounded (x 0))), p19, p29, p30)
+    output += """    (p0, rw (p0, shift (x 0)) (roundtrip 8 m20 (b + 0) (twice (x 0)) (bounded (x 0))), p19, p29, p30, omega, omega, omega)
 """
+    return fill(output, raw)
 
 
 def check(directory, source, rejected=()):
@@ -167,6 +187,17 @@ def verify(work):
             ):
                 name = "bad-" + label
                 bad[name] = ("pub transfer" + source.split("pub transfer")[1]).replace("transfer", name)
+            # Bypass Python opcode checks and feed corrupted fields to AnTT.
+            template = (HERE / "Fields.antt.in").read_text()
+            for label, index, mask in [
+                ("scratch", 0, 1024), ("saves", 1, 32), ("vectors", 25, 32),
+                ("frame", 44, 1024), ("answer", 47, 65536), ("control", 38, 1 << 25)
+            ]:
+                raw = words(pc, invoke, text)
+                raw[index] ^= mask
+                block = template[template.index("pub " + label + " :"):].split("\n\n")[0]
+                name = "bad-" + label
+                bad[name] = fill(block.replace(label, name), raw)
             check(root, base + "\n" + "\n".join(bad.values()), bad)
 
 
