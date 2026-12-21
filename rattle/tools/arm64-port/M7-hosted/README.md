@@ -192,9 +192,43 @@ In particular the thread record must not alias those words. We assume
 normal instruction execution without asynchronous interference. The
 middle of `_enter` (TLS, adoption, mapping, path selection), the return
 through the runtime, register arguments and C execution are outside the
-mixed-width proof. Native execution tests the actual path chosen by the
-runtime. It does not establish that both dispatch branches ran.
+mixed-width proof. The ordinary mixed test leaves the runtime dispatch unobserved.
+The separate probe below distinguishes the two paths.
 
 Thirteen additional negative proofs independently change stack adjustments,
 saved-slot addresses, both dispatch reload pairs and the borrowed limit.
 They bypass the exact-word guards.
+
+### Observing both runtime dispatches
+
+```sh
+ANTT=/path/to/antt python3 -B paths.py --compiler /path/to/rattle-aarch64-macos
+```
+
+The [C driver](paths/bridge.c) calls the mixed-width export from a Rattle
+thread inside an existing foreign call. It then creates and joins a fresh
+pthread which calls the same export twice. The original thread calls the
+export once more. All four calls check the stack values before reaching
+a four-instruction leaf probe. The probe walks two saved X29 links from
+its import adapter through the Rattle body to the export adapter, then
+reads the X30 saved there. This is the return PC written by the dispatch
+BLR X8. Subtracting the address of the public export removes the slide.
+
+Before executing the probe, the checker matches the linked frame records,
+calls, probe words and both BLR instructions. Six offline instruction
+mutations must fail those checks. It also runs the mixed-width AnTT checks
+on this same binary. Expected offsets are computed afresh from linked
+symbols. The following values were observed with archive 31 on Apple Silicon.
+
+| Call | Saved PC | Saved PC minus address of exported |
+| --- | --- | --- |
+| Original thread, before pthread | `_enter + 0xa0` | `0x11870` |
+| Fresh pthread, first call | `_enter + 0x188` | `0x11958` |
+| Same pthread, second call | `_enter + 0x188` | `0x11958` |
+| Original thread, after join | `_enter + 0xa0` | `0x11870` |
+
+The first PC follows the same-stack BLR. The second follows the
+borrowed-stack BLR. This is execution evidence for these callbacks under
+the checked frame layout. It does not prove the runtime selection rules,
+determine whether a borrowed allocation was reused, or cover concurrent
+callbacks. The probe changes only the test program.
