@@ -30,6 +30,12 @@ fn data_word(w: u32) -> bool {
     if n >= 18 { return false; }
     match w & 0x7f800000 {
         0x11000000 | 0x51000000 => return true, // ADD/SUB imm
+        0x12000000 | 0x32000000 | 0x52000000 => {
+            // AND/ORR/EOR immediate. Rd and Rn were checked above.
+            // Reject reserved N:immr:imms fields, including N=1 on W.
+            let size = if w >> 31 == 0 { Size::W } else { Size::X };
+            return arm64_encode::imm::bitmask_value((w >> 10) & 0x1fff, size).is_some();
+        }
         _ => {}
     }
     // Check sf and N together. LSR and ASR reach the top bit.
