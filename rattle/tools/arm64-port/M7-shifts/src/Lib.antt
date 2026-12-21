@@ -1,0 +1,94 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, bit_and, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Nat use add-mul, pow-add, div-add-mod', mod-lt, div-lt_iff_lt-mul
+from native.Bits use two-pow-pos, bit_and-two-pow-sub-one, two-pow-le-two-pow
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true, false
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+
+abbrev pub bits : Bool → ℕ
+bits wide = cond wide 64 32
+
+abbrev pub word : Bool → ℕ → ℕ → ℕ → ℕ → ℕ
+word wide op m n d =
+    cond wide 0x9AC00000 0x1AC00000 + m * 65536 + op * 1024 + n * 32 + d
+
+abbrev pub decode : ℕ → Bool × ℕ × ℕ × ℕ × ℕ
+decode w = (eqb (w / 2147483648) 1, w / 1024 % 64, w / 65536 % 32, w / 32 % 32, w % 32)
+
+pub fields : (wide : Bool) (op m n d : ℕ) →
+    8 ≤ op → op ≤ 11 → m < 32 → n < 32 → d < 32 →
+    let w = word wide op m n d in
+    (w / 2097152 ≡ cond wide 1238 214) × (decode w ≡ (wide, op, m, n, d))
+fields true op m n d a b c e f = (omega, grind)
+fields false op m n d a b c e f = (omega, grind)
+
+abbrev pub count : Bool → ℕ → ℕ
+count wide x = bit_and (x % 2 ^ (bits wide)) (bits wide - 1)
+
+pub masked : (wide : Bool) (x : ℕ) →
+    (count wide x ≡ x % bits wide) × (count wide x < bits wide)
+masked true x =
+    let mask = bit_and-two-pow-sub-one 6 (x % 2 ^ 64) in (mask ∙ omega, omega mask)
+masked false x =
+    let mask = bit_and-two-pow-sub-one 5 (x % 2 ^ 32) in (mask ∙ omega, omega mask)
+
+abbrev pub asr : ℕ → ℕ → ℕ → ℕ
+asr b v k = v / 2 ^ k + cond (ltb v (2 ^ (b - 1))) 0 (2 ^ b - 2 ^ (b - k))
+
+pub negative : (b v k : ℕ) → k < b → 2 ^ (b - 1) ≤ v →
+    asr b v k + 2 ^ (b - k) ≡ v / 2 ^ k + 2 ^ b
+negative b v k valid sign =
+    let off : ltb v (2 ^ (b - 1)) ≡ false = grind in
+    rw off (omega (two-pow-le-two-pow (b - k) b omega))
+
+abbrev pub shift : ℕ → ℕ → ℕ → ℕ → ℕ
+shift b op v k =
+    cond (eqb op 8) (v * 2 ^ k % 2 ^ b)
+    (cond (eqb op 9) (v / 2 ^ k)
+    (cond (eqb op 10) (asr b v k) (v / 2 ^ k + v % 2 ^ k * 2 ^ (b - k))))
+
+abbrev pub step : (Bool × ℕ × ℕ × ℕ × ℕ) → (ℕ → ℕ) → ℕ → ℕ
+step ins regs j = cond (eqb j ins.4)
+    (shift (bits ins.0) ins.1 (regs ins.3 % 2 ^ (bits ins.0)) (count ins.0 (regs ins.2))) (regs j)
+
+pub execute : (wide : Bool) (op m n d j : ℕ) (regs : ℕ → ℕ) →
+    8 ≤ op → op ≤ 11 → m < 31 → n < 31 → d < 31 →
+    let after = step (decode (word wide op m n d)) regs in
+    (after d ≡ shift (bits wide) op (regs n % 2 ^ (bits wide)) (regs m % bits wide))
+    × (eqb j d ≡ false → after j ≡ regs j)
+execute wide op m n d j regs a b c e f =
+    let dec = (fields wide op m n d a b omega omega omega).1 in
+    (ap (λ ins. step ins regs d) dec ∙ grind (masked wide (regs m)).0,
+     λ other. ap (λ ins. step ins regs j) dec ∙ grind)
+
+-- For negative two's-complement values subtract 2^b from both v and the
+-- result. Clearing those offsets yields Euclidean division with remainder.
+pub signed-floor : (b v k : ℕ) → k < b → 2 ^ (b - 1) ≤ v → v < 2 ^ b →
+    let y = asr b v k in
+    (2 ^ (b - 1) ≤ y) × (y < 2 ^ b) × (v % 2 ^ k < 2 ^ k)
+    × (y * 2 ^ k + v % 2 ^ k + 2 ^ b ≡ v + 2 ^ b * 2 ^ k)
+signed-floor b v zero valid sign small =
+    let same : asr b v 0 ≡ v =
+        let sub : b - 0 ≡ b = omega in
+        let neg = negative b v 0 valid sign in
+        let id : asr b v 0 + 2 ^ b ≡ v / 1 + 2 ^ b = omega (neg, ap (λ i. 2 ^ i) sub) in
+        omega id in
+    rw same (sign, small, omega, omega)
+signed-floor b v (suc t) valid sign small =
+    let k = suc t in
+    let y = asr b v k in
+    let p = 2 ^ (b - k) in
+    let q = 2 ^ k in
+    let split : p * q ≡ 2 ^ b = rw (← pow-add 2 (b - k) k, (ap (λ i. 2 ^ i)
+        (let h : b - k + k ≡ b = omega in h))) refl in
+    let neg = negative b v k valid sign in
+    let upper : v / q < p = (div-lt_iff_lt-mul (two-pow-pos k)).1 omega in
+    let lower : 2 ^ (b - 1) ≤ y =
+        let twice : 2 ^ (b - 1) * 2 ≡ 2 ^ b =
+            rw (← pow-add 2 (b - 1) 1, (ap (λ i. 2 ^ i)
+                (let h : b - 1 + 1 ≡ b = omega in h))) refl in
+        omega (two-pow-le-two-pow (b - k) (b - 1) omega) in
+    let scaled = ap (λ i. i * q) neg in
+    (lower, omega, mod-lt v (two-pow-pos k),
+     omega (add-mul y p q, add-mul (v / q) (2 ^ b) q, div-add-mod' v q))
