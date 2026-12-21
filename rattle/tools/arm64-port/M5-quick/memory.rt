@@ -39,7 +39,7 @@ fn main() -> u8 {
     if !lower(0, 0xffff_ffff) || lower(0xffff_ffff, 0) || !lower(7, 7) { return 8; }
     if branch(11, 3) != 33 || branch(3, 11) != 8 || branch(6, 6) != 0 { return 9; }
     if loop_sum(0) != 0 || loop_sum(10) != 55 { return 10; }
-    let min = 0x8000_0000_0000_0000u64 as i64;
+    let min = i64::MIN;
     let max = 0x7fff_ffff_ffff_ffffi64;
     if !signed_less(min, max) || signed_less(max, min) { return 11; }
     if !lower(0x7fff_ffff, 0x8000_0000) || lower(0x8000_0000, 0x7fff_ffff) { return 12; }

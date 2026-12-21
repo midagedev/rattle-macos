@@ -50,7 +50,8 @@ fn signed_division(a: i64, b: i64) -> (i64, i64) { (a / b, a % b) }
 
 #[inline(never)]
 fn long_division(high: u64, low: u64, b: u64) -> u64 {
-    ((((high as u128) << 64) | low as u128) / b as u128) as u64
+    let q = (((high as u128) << 64) | low as u128) / b as u128;
+    (q & 0xffff_ffff_ffff_ffff) as u64
 }
 
 #[inline(never)]

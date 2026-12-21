@@ -44,7 +44,7 @@ impl Encoder {
         } else if place.scale < DIRECT && let Some(base) = address_base(place.base)
             && let Some(index) = leaf_register(place.index)
         {
-            self.native.quick_indexed_fp(load, width, vector, base, index, place.scale, place.offset as i32);
+            self.native.quick_indexed_fp(load, width, vector, base, index, place.scale, place.offset.cast_signed());
         } else {
             self.decline("unsupported fp_memory operands");
         }

@@ -95,7 +95,7 @@ impl Encoder {
         } else if to.scale < DIRECT && let Some(base) = address_base(to.base)
             && let Some(index) = leaf_register(to.index) && let Some(bits) = memory_width(width)
         {
-            self.native.quick_store_index(bits, base, index, to.scale, to.offset as i32, word);
+            self.native.quick_store_index(bits, base, index, to.scale, to.offset.cast_signed(), word);
         } else {
             self.decline("unsupported store_literal operands");
         }
