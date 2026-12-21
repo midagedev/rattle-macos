@@ -986,7 +986,17 @@ static void test_sockets(void) {
     flood.msg_iov = &part;
     flood.msg_iovlen = 1;
     flood.msg_control = flood_control;
+    // Exercise truncation with a portable batch on older CI runners.
+    // Keep the 254-descriptor boundary as the default and on macOS 26.
+    const char *batch = getenv("RATTLE_TEST_RIGHTS_BATCH");
     int flood_count = FLOOD;
+    if (batch && strcmp(batch, "254") != 0) {
+        if (strcmp(batch, "64") != 0) {
+            fprintf(stderr, "RATTLE_TEST_RIGHTS_BATCH must be 64 or 254\n");
+            exit(2);
+        }
+        flood_count = 64;
+    }
     int open_before = open_descriptors();
 
     // Room for two of them.

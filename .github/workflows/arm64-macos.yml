@@ -24,6 +24,12 @@ jobs:
       - uses: actions/checkout@v4
       - name: Link and run both bootstrap entry points against the Darwin shim
         run: bash rattle/tools/a64-harness/m1/check-start.sh
+      - name: Check descriptor truncation with a smaller control buffer
+        if: matrix.os == 'macos-15'
+        timeout-minutes: 4
+        env:
+          RATTLE_TEST_RIGHTS_BATCH: '64'
+        run: bash rattle/compiler/backend/runtime/darwin/tests/run.sh "$RUNNER_TEMP/shim-small"
       - name: Shim tests
         timeout-minutes: 6
         shell: bash
