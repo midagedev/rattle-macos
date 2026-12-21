@@ -2,11 +2,12 @@
 """Check against the same slide model used in the native Mach-O fixture."""
 import json
 import re
-import struct
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+from negative import checked_object
 
 here = Path(__file__).resolve().parent
 steps = here.parent / "M7-steps"
@@ -26,28 +27,16 @@ with tempfile.TemporaryDirectory() as tmp:
         prefix = ".byte 42\n.space 11\n" if extra == -12 else ""
         (folder / "data.s").write_text(
             f".data\n.space {padding}\n{prefix}.globl _payload\n_payload:\n{payload}\n")
-        subprocess.run(["clang", "-arch", "arm64", "-c", "caller.s"], cwd=folder, check=True)
+        original = folder / f"{binary}.o"
+        subprocess.run(["clang", "-arch", "arm64", "-c", "caller.s", "-o", original], cwd=folder, check=True)
         field = extra & 0xffffff
-        if extra < 0:
-            # Some assemblers sign-extend the payload into the type and flags.
-            # Repair only that high byte at each verified ADDEND site.
-            obj = folder/"caller.o"
-            data = obj.read_bytes()
-            for site in (0, 4):
-                bad = struct.pack("<III", site, 0xff000000 | field, site)
-                good = struct.pack("<III", site, 0xa4000000 | field, site)
-                if data.count(bad) + data.count(good) != 1:
-                    raise ValueError("unexpected negative ADDEND layout")
-                if bad in data:
-                    print("Correcting malformed ADDEND flags at", site, flush=True)
-                    data = data.replace(bad, good)
-            obj.write_bytes(data)
-        subprocess.run(["clang", "-arch", "arm64", "caller.o", "data.s", "-o", binary], cwd=folder, check=True)
+        obj = checked_object(original, field) if extra < 0 else original.name
+        subprocess.run(["clang", "-arch", "arm64", obj, "data.s", "-o", binary], cwd=folder, check=True)
 
         def output(*args):
             return subprocess.check_output(args, cwd=folder, text=True)
 
-        rel = output("otool", "-rv", "caller.o")
+        rel = output("otool", "-rv", obj)
         if extra:
             for site in ("00000004", "00000000"):
                 record = rf"^{site} False\s+long\s+False\s+ADDEND\s+False\s+addend = 0x{field:06x}\n(?={site} )"
@@ -66,7 +55,7 @@ with tempfile.TemporaryDirectory() as tmp:
                             output("otool", "-t", file), re.M)
             return tuple(int(word, 16) for word in row.groups())
 
-        before = pair("caller.o", 0)
+        before = pair(obj, 0)
         if before != (0x90000009, placeholder):
             raise ValueError("unexpected relocation placeholders")
         hi, lo = pair(binary, pc)
@@ -87,6 +76,14 @@ with tempfile.TemporaryDirectory() as tmp:
                                          4092, ".byte 0", 0x91000129, -12)
     if symbol % 4096 != 8:
         raise ValueError("expected a borrow across the page boundary")
+    # Independent unmodified Apple assembly. Place a real label at symbol-12.
+    oracle, target, oh, ol, _, _ = fixture(
+        "oracle", "add x9,x9,_payload@PAGEOFF\n ldrb w0,[x9]", 4092,
+        ".byte 42\n.space 11\n.globl _anchor\n_anchor:\n.byte 0", 0x91000129)
+    symbols = subprocess.check_output(["nm", folder / "oracle"], text=True)
+    anchor, = re.findall(r"^([a-f0-9]+) D _anchor$", symbols, re.M)
+    if int(anchor, 16) != target + 12 or (oracle, target, oh, ol) != (point, symbol - 12, h, l):
+        raise ValueError("negative relocation disagrees with unmodified label fixture")
     body = (here / "Lib.antt").read_text() + f"""
 pub native-pair : Pair {pc} {dst} 9 {hi} {lo}
 native-pair = page-pair {pc} {dst} 9 omega omega omega
@@ -122,6 +119,9 @@ native-borrow = negative-pair {point} {symbol} 16777204 9 {x} {y} {h} {l}
     if subprocess.run([folder / "borrow"], timeout=10).returncode != 42:
         raise ValueError("failed to borrow into the previous page")
     print("Negative ADDENDs reached the previous page and returned 42", flush=True)
+    if subprocess.run([folder / "oracle"], timeout=10).returncode != 42:
+        raise ValueError("unmodified alternate-label fixture failed")
+    print("Unmodified direct-label fixture matched both linked words and returned 42", flush=True)
     for theorem, old, new in [
         ("negative-exact", "sym - (16777216 - field)", "sym + (16777216 - field)"),
         ("negative-exact", "16777216 - field ≤ sym →", "16777216 - field ≤ sym + 1 →"),

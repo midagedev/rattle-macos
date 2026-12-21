@@ -53,12 +53,25 @@ to the same symbol and addend.
 
 The fourth fixture requests a symbol at offset 8 minus 12 bytes. The
 signed 24-bit field 0xfffff4 must reach byte 4092 of the preceding page.
-The local assembler emitted type 15 instead of ADDEND for negative
-expressions. When this happens the probe fixes only the flags byte of
-each malformed relocation in its temporary object and reports both
-sites. It keeps the signed payload, checks the relocation listing and
-uses the Apple linker for both fixups. This tests the linker and resulting
-code, not the assembler's support for negative expressions.
+Apple clang 21.0.0 and the Xcode assembler emitted 0xff instead of
+0xa4 in both relocation descriptor high bytes. The 24-bit payload was
+correct but the relocation type was 15. Passing a masked positive
+0xfffff4 instead was rejected as out of range.
+
+The checker locates both records via LC_SEGMENT_64. If the flags are
+valid it links the original object directly. For the exact observed
+0xff case it requires the linker to reject the untouched `borrow.o`,
+reports that diagnostic and both file offsets, and links a separate
+`corrected.o` with the two high bytes set to 0xa4. Any other unexpected
+layout fails. The probe checks that the original stays unchanged and
+rejects corrupt payload, flags and relocation-site variants.
+
+An independent fifth fixture uses an unmodified assembly label exactly
+12 bytes before its anchor. The checker compares its addresses and both
+linked instruction words with the negative relocation fixture. Both
+programs must return 42. The label checks the same destination without
+using a negative ADDEND. A run that requires correction does not certify
+assembler support for signed ADDEND syntax.
 
 `negative-exact` establishes the signed subtraction given a symbol address
 at least as large as the magnitude. `negative-pair` applies the same
