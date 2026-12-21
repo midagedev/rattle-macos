@@ -104,8 +104,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       when the stride is a power of two. Check [the arithmetic and NZCV flags](rattle/tools/arm64-port/M7-stride-power/).
     - [x] Select [integer leaves with one to six register arguments](rattle/tools/arm64-port/M7-arguments/#mid-integer-argument-registers).
       Check 241 results against Rust and retain baseline for a seventh argument.
-  - [ ] Extend native selection beyond the current integer and stack
-    patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
+  - [x] Extend native selection beyond integer and stack patterns with
+    [scalar floating-point arithmetic](rattle/tools/arm64-port/M6-scalar/).
+    Eight leaves and two fallbacks matched baseline in 1,440 calls.
+    See [coverage and limits](rattle/tools/arm64-port/M6-native/#selection-coverage).
   - [x] Check [transitive callbacks and unused C imports](rattle/tools/arm64-port/M6-object-ffi/#transitive-callbacks) with standard library dependencies.
   - [x] Check [zlib](rattle/tools/arm64-port/M6-zlib/) at all eleven compression levels.
     Compare 88 streams byte for byte and decode each independently.
