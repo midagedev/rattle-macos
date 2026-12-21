@@ -53,7 +53,7 @@ def rewrite(fn, rule):
     return (*prefix, ("*Ty", ty, *trailing), entry, body)
 
 
-def run(probe, work):
+def run(probe, work, candidates=None):
     path = here/"source.rt"
     source = path.read_bytes()
     names = {m.end()-1: m[1].decode() for m in re.finditer(rb"pub fn (\w+)[^{]+\{", source)}
@@ -64,7 +64,9 @@ def run(probe, work):
     if keys.keys() != parsed.keys():
         raise ValueError("source and MIR owners disagree")
     cache = work/"rules.json"
-    cache.write_text(json.dumps({keys["keep_"+op+"64"]: op for op in RULES}))
+    if candidates is None:
+        candidates = {keys["keep_"+op+"64"]: op for op in RULES}
+    cache.write_text(json.dumps(candidates))
     hints = json.loads(cache.read_text())
     updates = {}
     for name, (key, label, raw, fn) in parsed.items():

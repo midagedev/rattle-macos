@@ -44,3 +44,21 @@ A local relink of the compiler with the updated selector reduced both
 u64 bodies from 17 to 13 words and both u32 bodies from 19 to 13.
 These counts include the frame and exit. They do not measure elapsed
 time or establish a whole-program speedup.
+
+## Offline hints from C
+
+Run `RATTLE_BIN=/path/to/rattle python3 -B clang_hints.py /path/to/probe`
+using the same AST probe as above and Apple Clang. The test parses seven
+small C functions with Clang. It translates ordinary unsigned parameter
+reads and bitwise expressions into the same tree rows used by the Rattle
+fingerprint. It considers only functions for which Clang at `-O3` emits
+a single return of the first argument. A call, a volatile read, a changed
+operator, a different repeated operand and a return of the second argument
+must produce no candidates.
+
+Two C shapes suggest existing absorption rules. The local typed MIR
+guard accepts four Rattle bodies across two widths and leaves four
+untouched. The resulting 681 bytes match a fresh compilation of the
+simplified source, down from 749 bytes. This checks a small controlled
+example. It neither discovers new proofs nor measures runtime speed.
+The compiler does not invoke Clang or import foreign implementations.
