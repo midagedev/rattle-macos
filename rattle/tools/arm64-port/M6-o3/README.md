@@ -171,7 +171,9 @@ does not relax source-level preconditions on shift counts.
 
 Leaves 176–271 cover AND, OR and XOR for both Mid widths and both
 literal positions. The selector asks the existing ARM64 bitmask encoder
-for an exact field and emits AND, ORR or EOR when it succeeds. For W
+for a field, then decodes bits 22–10 of the packed AND, ORR or EOR.
+It keeps the instruction only if the decoded value equals the original
+Mid literal. This check runs during compilation. For W
 operations, high bits in the supplied literal conservatively force the
 register path. The 48 direct instructions are compared byte for byte
 with Apple clang. Another 48 leaves exercise register fallback, including

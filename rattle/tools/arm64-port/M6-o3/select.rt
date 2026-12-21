@@ -43,7 +43,13 @@ fn immediate(op: BinOp, width: machine::Size, left: bool, bits: u64, d: u32, n: 
     };
     if let Some(kind) = logic {
         let field = arm64_encode::imm::bitmask(bits, size)?;
-        return Some(data::logic_imm(size, kind, d, n, field));
+        let word = data::logic_imm(size, kind, d, n, field);
+        // Check the packed instruction against the Mid literal before
+        // discarding the register form. Invalid fields also fall back.
+        if arm64_encode::imm::bitmask_value((word >> 10) & 0x1fff, size)? != bits {
+            return None;
+        }
+        return Some(word);
     }
     // Mid masks the right-hand shift count, including counts >= width.
     // A literal on the left is data, and still needs a variable shift.
