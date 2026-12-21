@@ -3,16 +3,16 @@ from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%�
 from native.Nat use pow-add, div-lt_iff_lt-mul, div-add-mod', mod-lt, div-eq_of_lt-le, add-mul, mul_comm, mul-one, mul_assoc, mul-le-mul_right, one-mul, add_comm, add_assoc, mul-add-mod_self_right, mod-eq_of_lt
 from native.Bits use two-pow-pos, two-pow-le-two-pow
 from A64Shifts use asr, step, decode, word, masked, fields, shift
-from Rattle.assembler.specs.Machine use signed_shr, Core, execute, unknown_flags
+from Rattle.assembler.specs.Machine use signed_shr, Core, execute, unknown_flags, is_known
 from std.Path use ◌≡◌, refl, ap, ◌∙◌
-from std.Bool use true, cond
+from std.Bool use Bool, true, false, cond
 from native.Bool use eqb
-from A64Refinement use put
+from A64Refinement use put, PathResult, Live
 from Rattle.assembler.specs.Loaded use rotate_right
 from RattleLists.Cases use below_or_beyond
 from std.Logic use inl, inr
 from std.Path use sym
-from Rattle.assembler.specs.Instructions use Register, Rcx, Rax, Rdx, Rbx, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, Shift, Shl, Shr, Sar, Instruction, Rorx, ShiftImm
+from Rattle.assembler.specs.Instructions use Register, Rcx, Rax, Rdx, Rbx, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, Shift, Shl, Shr, Sar, Instruction, Rorx, ShiftImm, Below
 from A64Refinement use home, Matches
 
 -- The inverse word equals (p-1-a)*q + (q-1-r) when x = a*q + r.
@@ -153,3 +153,34 @@ pub imm-signed : (r : Register) (n : ℕ) → home r < 31 →
     Immediate (ShiftImm Sar r n) r 10 (bit-code 10 (home r) n)
 imm-signed r n ok s regs agree fits =
     ((λ j. grind (agree r, agree j, arithmetic (s.register r) (n % 64) fits omega)), refl)
+
+-- Extend an arbitrary carry-producing path, retaining the exact polarity
+-- and physical C bit. The result can feed A64Refinement.append directly.
+pub keep-live : (r : Register) (n : ℕ) → home r < 31 →
+    (s : Core) (regs : ℕ → ℕ) (direct c : Bool) → Live s regs direct c →
+    Live (execute (Rorx r n) 0 0 s) (immediate 11 (extr (home r) n) regs) direct c
+keep-live r n ok s regs direct c prior =
+    ((preserve r n ok s regs prior.0 (prior.1 r)).0,
+     λ j. grind (prior.1 j), prior.2, prior.3)
+
+pub append-rotate : (r : Register) (n : ℕ) → home r < 31 →
+    (reference : Core → Core) (run : (ℕ → ℕ) → ℕ → ℕ)
+    (direct : Bool) (carry : (ℕ → ℕ) → Bool) → PathResult reference run direct carry →
+    PathResult (λ s. execute (Rorx r n) 0 0 (reference s))
+        (λ regs. immediate 11 (extr (home r) n) (run regs)) direct carry
+append-rotate r n ok reference run direct carry path s regs agree bound =
+    keep-live r n ok (reference s) (run regs) direct (carry regs) (path s regs agree bound)
+
+pub drop-carry : (s : Core) (r : Register) (n : ℕ) →
+    (is_known Below (execute (Shift Shl r) 0 0 s).flags ≡ false)
+    × (is_known Below (execute (ShiftImm Sar r n) 0 0 s).flags ≡ false)
+drop-carry s r n = (refl, refl)
+
+pub alias-fields : (op d n : ℕ) → 8 ≤ op → op ≤ 10 → d < 31 →
+    let w = bit-code op d n in
+    let k = n % 64 in
+    (w / 4194304 ≡ cond (eqb op 10) (0x93400000 / 4194304) (0xD3400000 / 4194304))
+    × (w / 65536 % 64 ≡ cond (eqb op 8) ((64 - k) % 64) k)
+    × (w / 1024 % 64 ≡ cond (eqb op 8) (63 - k) 63)
+    × (w / 32 % 32 ≡ d) × (w % 32 ≡ d)
+alias-fields op d n low high ok = (grind, grind, grind, grind, grind)

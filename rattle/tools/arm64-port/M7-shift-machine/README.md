@@ -35,3 +35,17 @@ and remainder decomposition. It handles a zero effective count separately.
 The native probes run all immediate bytes on RDI with six input words.
 Unlike ordinary shifts, RORX preserves the incoming abstract flags and the
 assembler's flag mode. Physical NZCV is checked for every test.
+
+## Carry across a rotate
+
+`append-rotate` extends any M7-refinement PathResult by an ordinary-register
+rotation while preserving register bounds, the physical carry bit and the
+direct or inverted interpretation of Below. Its result may feed the existing
+ADC/SBB continuation theorem. The checker also rejects claims that choose
+the wrong polarity or retain known Below after an ordinary shift. The
+alias field theorem checks the UBFM/SBFM class, rotation and mask, including
+the LSL-by-zero encoding.
+
+Additional native probes execute ADDS, the actual RORX word and ADC with
+a zero second operand for all byte counts and 36 pairs of input words.
+The surrounding instructions in this hardware probe come from clang.

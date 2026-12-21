@@ -137,6 +137,10 @@ def run(root, cases):
     for op, d, w, _ in cases:
         lines.extend(["mov x3,x1", "msr nzcv,x2", f".long {w}", "mrs x4,nzcv",
                       "str x4,[x5]", f"mov x0,x{d}", "ret", ".balign 32"])
+    rotations = [(n, w) for op, _, w, n in cases if op == "Rorx"]
+    lines.extend([".globl _via_carry", "_via_carry:"])
+    for _, w in rotations:
+        lines.extend(["adds x0,x0,x1", f".long {w}", "adc x0,x0,xzr", "ret"])
     (root/"probe.s").write_text("\n".join(lines)+"\n")
     subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", "probe.s", "-o", "probe.dylib"],
                    cwd=root, check=True)
@@ -161,6 +165,19 @@ def run(root, cases):
                     raise ValueError((op, d, x, raw, flags))
                 count += 1
     print(f"Checked {count} native results and NZCV", flush=True)
+    start = ctypes.cast(lib.via_carry, ctypes.c_void_p).value
+    pair = ctypes.CFUNCTYPE(u, u, u)
+    mask = 2**64 - 1
+    for i, (n, _) in enumerate(rotations):
+        call = pair(start+16*i)
+        k = n % 64
+        for x in values:
+            for y in values:
+                carry, low = divmod(x+y, 2**64)
+                rotated = (low >> k) | (low << (64-k))
+                if call(x, y) != ((rotated+carry) & mask):
+                    raise ValueError(("ADD/RORX/ADC", x, y, n))
+    print(f"Checked {len(rotations)*len(values)**2} native carry paths", flush=True)
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -181,6 +198,16 @@ with tempfile.TemporaryDirectory() as tmp:
     path.write_text(model)
     subprocess.run(cmd, cwd=root, check=True)
     targets = []
+    for old, new, label in [
+        ("(run regs)) direct carry", "(run regs)) false carry", "append-rotate"),
+        ("(ShiftImm Sar r n) 0 0 s).flags ≡ false", "(ShiftImm Sar r n) 0 0 s).flags ≡ true", "drop-carry"),
+        ("(w / 1024 % 64 ≡ cond (eqb op 8) (63 - k) 63)",
+         "(w / 1024 % 64 ≡ cond (eqb op 8) (62 - k) 63)", "alias-fields"),
+    ]:
+        if model.count(old) != 1:
+            raise ValueError(old)
+        model = model.replace(old, new)
+        targets.append(label)
     for label, flip in [("shl-rdi", 65536), ("shr-rcx", 1), ("sar-rsi", 1024),
                         ("imm-rorx-255", 1024), ("imm-shl-63", 65536),
                         ("imm-shr-128", 32), ("imm-sar-64", 1)]:
