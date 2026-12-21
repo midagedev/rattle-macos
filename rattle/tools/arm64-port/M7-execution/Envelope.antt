@@ -93,3 +93,21 @@ pub verdict-to-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     verdict-result envelope ≡ some (int u8 (pos out.acc))
 verdict-to-return z s k f l a b g m space low fits =
     result-agrees ∙ linked-mir z s k f l a b g m space low fits
+
+pub leaf-mir : (z s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 112 ≤ s → x % 256 < 255 →
+    let out = run-at z k (leaf-entry z s f l x b g m) (take 16 child) in
+    evaluate (some (x % 256)) (increment (body-of (drop 1 (eighth-unit envelope)))) ≡
+        some (int u8 (pos out.acc))
+leaf-mir z s k f l x b g m space low room safe =
+    let exact : result 0xB10004C6 (x % 256) ≡ x % 256 + 1 = omega in
+    subst⁻¹ (λ (t : Cpu). evaluate (some (x % 256)) (increment callee) ≡ some (int u8 (pos t.acc)))
+        (leaf-return z s k f l x b g m space low room safe)
+        (byte-add (x % 256) 1 0xB10004C6 omega encoding ∙
+         ap (λ n. some (int u8 (pos n))) exact)
+
+-- The strict MIR operation has no value here. No correspondence with an
+-- arithmetic trap is claimed outside the source contract.
+pub leaf-overflow :
+    evaluate (some 255) (increment (body-of (drop 1 (eighth-unit envelope)))) ≡ none
+leaf-overflow = refl

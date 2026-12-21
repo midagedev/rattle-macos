@@ -35,6 +35,30 @@ uniqueness of IDs across the entire verdict, all other items and correspondence 
 It supplies the prefix and executable bytes to AnTT. The proof assumes that
 these belong to the same build and that the verifier accepted the verdict.
 
+## The linked function in isolation
+
+[Leaf.antt](Leaf.antt) starts at the mapped entry of `mylib::next` with
+arbitrary X0, return address, frame pointer, accumulator and word map.
+For an entry SP from 112 through 2⁶³−1 and a stack limit at most SP,
+the two paths are as follows.
+
+- With 112 or more bytes available, `leaf-return` follows all 16 instructions
+  through RET, restores SP, FP and LR, and describes the final word map.
+  For any low byte from 0 to 254, [`leaf-mir`](Envelope.antt) equates the decoded callee's
+  strict MIR addition with the X6 result. The upper bits of X0 do not matter.
+- With less space, `leaf-trap` follows seven instructions through BRK,
+  including the register save before the guard.
+
+The source contract requires the low byte to be below 42. The wider arithmetic
+domain does not relax that contract. For 255, `leaf-overflow` checks that
+strict MIR addition has no result. The proof makes no claim about arithmetic
+traps for out-of-contract calls.
+
+[Stack.antt](Stack.antt) uses `enter-call` to establish the callee entry state
+from the mapped BL. It composes the first eight instructions with either
+`leaf-trap`, or `leaf-return` and the caller's six remaining instructions.
+The caller still supplies 41. The result applies to these linked bytes.
+
 ## Execution
 
 [Stack.antt](Stack.antt) follows this same linked program for every entry

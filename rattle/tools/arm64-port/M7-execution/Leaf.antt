@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+abbrev pub outer : ℕ → ℕ → ℕ → Store → Store
+outer s f l m = write (write m (s - 16) f) (s - 8) l
+
+abbrev pub slot : ℕ → ℕ → ℕ
+slot fp d = fp + (512 - d) - 512
+
+pub same-slot : (m : Store) → (a v : ℕ) → write m a v a ≡ v
+same-slot m a v = grind
+
+-- Enter the linked callee directly. X0's high bits are unconstrained.
+abbrev pub leaf-entry : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → Cpu
+leaf-entry z s f l x b g m = cpu (0x100004010 + z) s f l x b g m
+
+abbrev pub leaf-map : ℕ → ℕ → ℕ → ℕ → Store → Store
+leaf-map s f l x m =
+    let u = s - 16 in
+    write (write (outer s f l m) (slot u 24) (x % 256)) (slot u 32) (x % 256 + 1)
+
+pub leaf-return : (z s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 112 ≤ s → x % 256 < 255 →
+    run-at z k (leaf-entry z s f l x b g m) (take 16 child) ≡
+    cpu l s f l x (x % 256 + 1) true (leaf-map s f l x m)
+leaf-return z s k f l x b g m space low room safe =
+    let u = s - 16 in
+    let v = x % 256 in
+    let saved = outer s f l m in
+    let first = write saved (slot u 24) v in
+    let last = leaf-map s f l x m in
+    let yes : ge (u - 96) k ≡ true = grind (compare (u - 96) k omega omega) in
+    let exact : (v + 1) % (2 ^ 64) ≡ v + 1 = omega in
+    let fp : last u ≡ f = grind in
+    let lr : last (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let to-body = cpu (0x100004020 + z) u u l x (u - 96) true saved in
+    let pc : 0x100004010 + z + 4 + 4 + 4 + 4 ≡ 0x100004020 + z = omega in
+    ap (λ t. run-at z k t (take 12 child))
+        (checked-trace z k (leaf-entry z s f l x b g m)
+            [ 0x100004010, 0x100004014, 0x100004018, 0x10000401C ]
+            (fetch-0 z space, (fetch-1 z space, (fetch-2 z space, (fetch-3 z space, refl))))
+            (refl, (omega, (omega, (omega, refl)))) ∙
+         ap (λ p. cpu p u u l x (u - 96) (ge (u - 96) k) saved) pc ∙
+         ap (λ flag. cpu (0x100004020 + z) u u l x (u - 96) flag saved) yes) ∙
+    checked-trace z k to-body
+        [ 0x100004020, 0x100004028, 0x10000402C, 0x100004030, 0x100004034, 0x100004038,
+          0x10000403C, 0x100004040, 0x100004044, 0x100004048, 0x10000404C, 0x100004050 ]
+        (fetch-4 z space, (fetch-6 z space, (fetch-7 z space, (fetch-8 z space,
+        (fetch-9 z space, (fetch-10 z space, (fetch-11 z space, (fetch-12 z space,
+        (fetch-13 z space, (fetch-14 z space, (fetch-15 z space, (fetch-16 z space, refl))))))))))))
+        (refl, (omega, (omega, (omega, (omega, (omega,
+        (omega, (omega, (omega, (omega, (omega, (omega, refl)))))))))))) ∙
+    (rw (same-slot saved (slot u 24) v, exact, same-slot first (slot u 32) (v + 1), fp, lr, sp) refl)
+
+pub leaf-trap : (z s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    run-at z k (leaf-entry z s f l x b g m) (take 7 child) ≡
+    cpu 1 (s - 16) (s - 16) l x (s - 16 - 96) false (outer s f l m)
+leaf-trap z s k f l x b g m space room low top short =
+    let u = s - 16 in
+    let no : ge (u - 96) k ≡ false = grind (compare (u - 96) k omega omega) in
+    let pc : 0x100004010 + z + 4 + 4 + 4 + 4 ≡ 0x100004020 + z = omega in
+    ap (λ t. run-at z k t (take 3 child))
+        (checked-trace z k (leaf-entry z s f l x b g m)
+            [ 0x100004010, 0x100004014, 0x100004018, 0x10000401C ]
+            (fetch-0 z space, (fetch-1 z space, (fetch-2 z space, (fetch-3 z space, refl))))
+            (refl, (omega, (omega, (omega, refl)))) ∙
+         ap (λ p. cpu p u u l x (u - 96) (ge (u - 96) k) (outer s f l m)) pc ∙
+         ap (λ flag. cpu (0x100004020 + z) u u l x (u - 96) flag (outer s f l m)) no) ∙
+    checked-trace z k (cpu (0x100004020 + z) u u l x (u - 96) false (outer s f l m))
+        [ 0x100004020, 0x100004024, 0x1000041A0 ]
+        (fetch-4 z space, (fetch-5 z space, (fetch-32 z space, refl))) (refl, (omega, (omega, refl)))

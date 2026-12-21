@@ -1,18 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
-abbrev pub outer : ℕ → ℕ → ℕ → Store → Store
-outer s f l m = write (write m (s - 16) f) (s - 8) l
-
 abbrev pub inner : ℕ → ℕ → ℕ → ℕ → Store → Store
 inner z s f l m = outer (s - 16 - 80) (s - 16) (0x100004094 + z) (outer s f l m)
 
 abbrev pub at-parent : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Bool → Cpu
 at-parent z s f l a m flag =
     cpu (0x100004080 + z) (s - 16) (s - 16) l a (s - 16 - 80) flag (outer s f l m)
-
-abbrev pub at-child : ℕ → ℕ → ℕ → ℕ → Store → Bool → Cpu
-at-child z s f l m flag =
-    let u = s - 16 - 80 - 16 in
-    cpu (0x100004020 + z) u u (0x100004094 + z) 41 (u - 96) flag (inner z s f l m)
 
 pub first-guard : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) → text-end + z ≤ 2 ^ 64 →
     208 ≤ s → s < 2 ^ 63 → k ≤ s →
@@ -28,27 +20,24 @@ first-guard z s k f l a b g m space room low top =
     ap (λ v. cpu v (s - 16) (s - 16) l a (s - 16 - 80) (ge (s - 16 - 80) k) (outer s f l m)) pc ∙
     ap (at-parent z s f l a m) h
 
-pub next-guard : (z s k f l a : ℕ) → (m : Store) → text-end + z ≤ 2 ^ 64 →
-    208 ≤ s → s < 2 ^ 63 → k ≤ s →
-    run-at z k (at-parent z s f l a m true) (take 8 child) ≡
-        at-child z s f l m (leb (k + 208) s)
-next-guard z s k f l a m space room low top =
-    let h : ge (s - 16 - 80 - 16 - 96) k ≡ leb (k + 208) s =
-        grind (compare (s - 16 - 80 - 16 - 96) k omega omega) in
-    let u = s - 16 - 80 - 16 in
+
+-- Enter exactly the function covered by leaf-return or leaf-trap.
+pub enter-call : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s →
+    run-at z k (entry-at z s f l a b g m) (take 8 child) ≡
+    leaf-entry z (s - 16 - 80) (s - 16) (0x100004094 + z) 41 (s - 16 - 80) true (outer s f l m)
+enter-call z s k f l a b g m space room low fits =
+    let yes : leb (k + 96) s ≡ true = grind in
     let lr = 0x100004080 + z + 4 + 4 + 4 + 4 + 4 in
-    let pc : target26 (0x100004080 + z + 4 + 4 + 4 + 4) 0x97FFFFE0 + 4 + 4 + 4 + 4 ≡ 0x100004020 + z = omega in
+    let pc : target26 (0x100004080 + z + 4 + 4 + 4 + 4) 0x97FFFFE0 ≡ 0x100004010 + z = omega in
     let ret : lr ≡ 0x100004094 + z = omega in
+    ap (λ t. run-at z k t (take 4 child))
+        (first-guard z s k f l a b g m space room low omega ∙ ap (at-parent z s f l a m) yes) ∙
     checked-trace z k (at-parent z s f l a m true)
-        [ 0x100004080, 0x100004088, 0x10000408C, 0x100004090, 0x100004010, 0x100004014, 0x100004018, 0x10000401C ]
-        (fetch-21 z space, (fetch-23 z space, (fetch-24 z space, (fetch-25 z space,
-        (fetch-0 z space, (fetch-1 z space, (fetch-2 z space, (fetch-3 z space, refl))))))))
-        (refl, (omega, (omega, (omega, (omega, (omega, (omega, (omega, refl)))))))) ∙
-    ap (λ v. cpu v u u lr 41 (u - 96) (ge (u - 96) k)
-        (outer (s - 16 - 80) (s - 16) lr (outer s f l m))) pc ∙
-    ap (λ v. cpu (0x100004020 + z) u u v 41 (u - 96) (ge (u - 96) k)
-        (outer (s - 16 - 80) (s - 16) v (outer s f l m))) ret ∙
-    ap (at-child z s f l m) h
+        [ 0x100004080, 0x100004088, 0x10000408C, 0x100004090 ]
+        (fetch-21 z space, (fetch-23 z space, (fetch-24 z space, (fetch-25 z space, refl))))
+        (refl, (omega, (omega, (omega, refl)))) ∙
+    (rw (pc, ret) refl)
 
 pub outer-trap : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
@@ -63,17 +52,6 @@ outer-trap z s k f l a b g m space room low top short =
         [ 0x100004080, 0x100004084, 0x1000041A0 ]
         (fetch-21 z space, (fetch-22 z space, (fetch-32 z space, refl))) (refl, (omega, (omega, refl)))
 
-pub reached-child : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
-    text-end + z ≤ 2 ^ 64 →
-    208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s →
-    run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 12 child) ≡
-    at-child z s f l m (leb (k + 208) s)
-reached-child z s k f l a b g m space room low fits =
-    let yes : leb (k + 96) s ≡ true = grind in
-    ap (λ t. run-at z k t (take 8 child))
-        (first-guard z s k f l a b g m space room low omega ∙ ap (at-parent z s f l a m) yes)
-        ∙ next-guard z s k f l a m space room low omega
-
 pub inner-trap : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
     208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
@@ -81,98 +59,39 @@ pub inner-trap : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 15 child) ≡
     cpu 1 u u (0x100004094 + z) 41 (u - 96) false (inner z s f l m)
 inner-trap z s k f l a b g m space room low fits short =
-    let no : leb (k + 208) s ≡ false = grind in
-    ap (λ t. run-at z k t (take 3 child))
-        (reached-child z s k f l a b g m space room low fits ∙ ap (at-child z s f l m) no) ∙
-    checked-trace z k (at-child z s f l m false)
-        [ 0x100004020, 0x100004024, 0x1000041A0 ]
-        (fetch-4 z space, (fetch-5 z space, (fetch-32 z space, refl))) (refl, (omega, (omega, refl)))
+    ap (λ t. run-at z k t (take 7 child)) (enter-call z s k f l a b g m space room low fits) ∙
+    leaf-trap z (s - 16 - 80) k (s - 16) (0x100004094 + z) 41 (s - 16 - 80) true
+        (outer s f l m) space omega omega omega omega
 
-abbrev pub slot : ℕ → ℕ → ℕ
-slot fp d = fp + (512 - d) - 512
-
-abbrev pub spill-one : ℕ → Store → Store
-spill-one u m = write m (slot u 24) 41
-
-abbrev pub spill-two : ℕ → Store → Store
-spill-two u m = write (spill-one u m) (slot u 32) 42
-
-pub same-slot : (m : Store) → (a v : ℕ) → write m a v a ≡ v
-same-slot m a v = grind
-
-pub after-child-loads : (z s k f l : ℕ) → (m : Store) → text-end + z ≤ 2 ^ 64 →
-    let u = s - 16 - 80 - 16 in
-    run-at z k (at-child z s f l m true) (take 9 child) ≡
-    cpu (0x100004048 + z) (u - 96) u (0x100004094 + z) 41 42 true (spill-two u (inner z s f l m))
-after-child-loads z s k f l m space =
-    let u = s - 16 - 80 - 16 in
-    let a = inner z s f l m in
-    let first = λ (v : ℕ). cpu (0x10000403C + z) (u - 96) u (0x100004094 + z) 41 v true (spill-one u a) in
-    let last = λ (v : ℕ). cpu (0x100004048 + z) (u - 96) u (0x100004094 + z) 41 v true (spill-two u a) in
-    let pc : 0x100004020 + z + 4 + 4 + 4 + 4 + 4 + 4 + 4 ≡ 0x10000403C + z = omega in
-    let next : 0x10000403C + z + 4 + 4 + 4 ≡ 0x100004048 + z = omega in
-    ap (λ t. run-at z k t (take 3 child))
-        (checked-trace z k (at-child z s f l m true)
-            [ 0x100004020, 0x100004028, 0x10000402C, 0x100004030, 0x100004034, 0x100004038 ]
-        (fetch-4 z space, (fetch-6 z space, (fetch-7 z space, (fetch-8 z space,
-        (fetch-9 z space, (fetch-10 z space, refl))))))
-            (refl, (omega, (omega, (omega, (omega, (omega, refl)))))) ∙
-         ap (λ p. cpu p (u - 96) u (0x100004094 + z) 41 ((spill-one u a) (slot u 24)) true (spill-one u a)) pc ∙
-         ap first (same-slot a (slot u 24) 41)) ∙
-    checked-trace z k (first 41) [ 0x10000403C, 0x100004040, 0x100004044 ]
-        (fetch-11 z space, (fetch-12 z space, (fetch-13 z space, refl))) (refl, (omega, (omega, refl))) ∙
-    ap (λ p. cpu p (u - 96) u (0x100004094 + z) 41 ((spill-two u a) (slot u 32)) true (spill-two u a)) next ∙
-        ap last (same-slot (spill-one u a) (slot u 32) 42)
-
-pub child-pair : (z s f l : ℕ) → (m : Store) → 208 ≤ s →
-    let u = s - 16 - 80 - 16 in
-    let a = spill-two u (inner z s f l m) in
-    (a u ≡ s - 16) × (a (u + 8) ≡ (0x100004094 + z))
-child-pair z s f l m room = (grind, grind)
+abbrev pub returned-map : ℕ → ℕ → ℕ → ℕ → Store → Store
+returned-map z s f l m = leaf-map (s - 16 - 80) (s - 16) (0x100004094 + z) 41 (outer s f l m)
 
 abbrev pub final-map : ℕ → ℕ → ℕ → ℕ → Store → Store
 final-map z s f l m =
-    write (spill-two (s - 16 - 80 - 16) (inner z s f l m)) (slot (s - 16) 24) 42
+    write (returned-map z s f l m) (slot (s - 16) 24) 42
 
 pub parent-pair : (z s f l : ℕ) → (m : Store) → 208 ≤ s →
     let a = final-map z s f l m in
     (a (s - 16) ≡ f) × (a (s - 16 + 8) ≡ l)
 parent-pair z s f l m room = (grind, grind)
 
-pub after-child-pop : (z s k f l : ℕ) → (m : Store) → text-end + z ≤ 2 ^ 64 → 208 ≤ s →
-    let u = s - 16 - 80 - 16 in
-    run-at z k (at-child z s f l m true) (take 11 child) ≡
-    cpu (0x100004050 + z) (u + 16) (s - 16) (0x100004094 + z) 41 42 true (spill-two u (inner z s f l m))
-after-child-pop z s k f l m space room =
-    let u = s - 16 - 80 - 16 in
-    let a = spill-two u (inner z s f l m) in
-    let pair = child-pair z s f l m room in
-    let pc : 0x100004048 + z + 4 + 4 ≡ 0x100004050 + z = omega in
-    ap (λ t. run-at z k t (take 2 child)) (after-child-loads z s k f l m space) ∙
-    checked-trace z k (cpu (0x100004048 + z) (u - 96) u (0x100004094 + z) 41 42 true a)
-        [ 0x100004048, 0x10000404C ]
-        (fetch-14 z space, (fetch-15 z space, refl)) (refl, (omega, refl)) ∙
-    ap (λ p. cpu p (u + 16) (a u) (a (u + 8)) 41 42 true a) pc ∙
-    ap (λ v. cpu (0x100004050 + z) (u + 16) v (a (u + 8)) 41 42 true a) pair.0 ∙
-    ap (λ v. cpu (0x100004050 + z) (u + 16) (s - 16) v 41 42 true a) pair.1
-
 pub finish : (z s k f l : ℕ) → (m : Store) → text-end + z ≤ 2 ^ 64 → 208 ≤ s →
-    run-at z k (at-child z s f l m true) (take 18 child) ≡
+    run-at z k (cpu (0x100004094 + z) (s - 16 - 80) (s - 16) (0x100004094 + z)
+        41 42 true (returned-map z s f l m)) (take 6 child) ≡
     cpu l s f l 41 42 true (final-map z s f l m)
 finish z s k f l m space room =
-    let u = s - 16 - 80 - 16 in
-    let a = spill-two u (inner z s f l m) in
+    let u = s - 16 - 80 in
+    let a = returned-map z s f l m in
     let final = final-map z s f l m in
     let pair = parent-pair z s f l m room in
     let sp : s - 16 + 16 ≡ s = omega in
     let pc : 0x100004094 + z + 4 + 4 + 4 ≡ 0x1000040A0 + z = omega in
-    let loaded = λ (v : ℕ). cpu (0x1000040A0 + z) (u + 16) (s - 16) (0x100004094 + z) 41 v true final in
-    ap (λ t. run-at z k t (take 7 child)) (after-child-pop z s k f l m space room) ∙
+    let loaded = λ (v : ℕ). cpu (0x1000040A0 + z) u (s - 16) (0x100004094 + z) 41 v true final in
     ap (λ t. run-at z k t (take 3 child))
-        (checked-trace z k (cpu (0x100004050 + z) (u + 16) (s - 16) (0x100004094 + z) 41 42 true a)
-            [ 0x100004050, 0x100004094, 0x100004098, 0x10000409C ]
-        (fetch-16 z space, (fetch-26 z space, (fetch-27 z space, (fetch-28 z space, refl)))) (refl, (refl, (omega, (omega, refl)))) ∙
-         ap (λ p. cpu p (u + 16) (s - 16) (0x100004094 + z) 41 (final (slot (s - 16) 24)) true final) pc ∙
+        (checked-trace z k (cpu (0x100004094 + z) u (s - 16) (0x100004094 + z) 41 42 true a)
+            [ 0x100004094, 0x100004098, 0x10000409C ]
+        (fetch-26 z space, (fetch-27 z space, (fetch-28 z space, refl))) (refl, (omega, (omega, refl))) ∙
+         ap (λ p. cpu p u (s - 16) (0x100004094 + z) 41 (final (slot (s - 16) 24)) true final) pc ∙
          ap loaded (same-slot a (slot (s - 16) 24) 42)) ∙
     checked-trace z k (loaded 42) [ 0x1000040A0, 0x1000040A4, 0x1000040A8 ]
         (fetch-29 z space, (fetch-30 z space, (fetch-31 z space, refl))) (refl, (omega, (omega, refl))) ∙
@@ -186,10 +105,12 @@ pub linked-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 30 child) ≡
     cpu l s f l 41 42 true (final-map z s f l m)
 linked-return z s k f l a b g m space low fits =
-    let yes : leb (k + 208) s ≡ true = grind in
-    ap (λ t. run-at z k t (take 18 child))
-        (reached-child z s k f l a b g m space omega low omega ∙ ap (at-child z s f l m) yes)
-        ∙ finish z s k f l m space omega
+    ap (λ t. run-at z k t (take 22 child))
+        (enter-call z s k f l a b g m space omega low omega) ∙
+    ap (λ t. run-at z k t (take 6 child))
+        (leaf-return z (s - 16 - 80) k (s - 16) (0x100004094 + z) 41 (s - 16 - 80)
+            true (outer s f l m) space omega omega omega) ∙
+    finish z s k f l m space omega
 
 pub linked-mir : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →

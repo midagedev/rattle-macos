@@ -95,7 +95,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
   fetches instructions through the Mach-O segment mapping and covers
   the return value, both stack traps and the bounds of stack writes
-  as the stack and program move independently in memory. All eight areas have partial results.
+  as the stack and program move independently in memory. The [linked callee](rattle/tools/arm64-port/M7-execution/#the-linked-function-in-isolation)
+  has a separate proof for every input allowed by its contract.
+  All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics.

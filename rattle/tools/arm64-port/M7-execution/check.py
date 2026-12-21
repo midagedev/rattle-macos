@@ -66,7 +66,7 @@ from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
 """
 payload = imports + (mir/"Payload.antt").read_text()
-machine = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Stack.antt", "Envelope.antt"))
+machine = "\n".join((here/name).read_text() for name in ("Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Envelope.antt"))
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -79,6 +79,21 @@ with tempfile.TemporaryDirectory() as temp:
     (src/"Lib.antt").write_text(payload + inputs + machine)
     cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", src]
     subprocess.run(cmd, check=True, timeout=180)
+    for theorem, before, after in [
+        ("leaf-mir", "x % 256 < 255 →", "x % 256 < 256 →"),
+        ("leaf-return", "k + 112 ≤ s →", "k + 111 ≤ s →"),
+        ("leaf-return", "cpu l s f l x (x % 256 + 1)", "cpu l s f l x (x + 1)"),
+        ("leaf-trap", "s < k + 112 →", "s < k + 113 →"),
+    ]:
+        prefix, spec = machine.split("pub " + theorem + " :", 1)
+        altered = spec.replace(before, after, 1)
+        if altered == spec:
+            raise ValueError(before)
+        (src/"Lib.antt").write_text(payload + inputs + prefix + "pub " + theorem + " :" + altered)
+        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
+            raise ValueError(f"{theorem}: {bad.stdout[:600]}")
+        print("Rejected", after, "in", theorem, flush=True)
     # Copy the eighth function ID over the first declaration's ID. Both
     # selected bodies and the direct call operand are left intact.
     duplicate = bytearray(image["envelope"])
@@ -133,7 +148,7 @@ with tempfile.TemporaryDirectory() as temp:
     for theorem, before, after in [
         ("first-guard", "fetch-17 z space", "fetch-18 z space"),
         ("outer-trap", "fetch-22 z space", "fetch-23 z space"),
-        ("next-guard", "let ret : lr ≡ 0x100004094 + z", "let ret : lr ≡ 0x100004094"),
+        ("enter-call", "let ret : lr ≡ 0x100004094 + z", "let ret : lr ≡ 0x100004094"),
         ("finish", "0x100004098, 0x10000409C ]", "0x100004098, 0x1000040A0 ]"),
         ("slid-call", "0x10000404c, 0x100004050, 0x100004094,", "0x10000404c, 0x100004050, 0x100004098,"),
         ("slid-return", "3992 (0x100004094 + z)", "3992 0x100004094"),
