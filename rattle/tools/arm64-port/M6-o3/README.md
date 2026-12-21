@@ -66,7 +66,7 @@ splits. It follows direct jumps and permits back edges to an earlier
 conditional block on the same path. Registers already assigned at that
 block retain their homes. At least one return must be reachable. This
 does not prove termination. It requires zero stack area, integer classes
-and one or two parameter registers. Up to 16 distinct assigned virtuals per path
+and one to six integer parameter registers. Up to 16 distinct assigned virtuals per path
 with IDs below 64 receive homes in X0 through X15.
 The selector handles register ADD, SUB, MUL, AND, OR, XOR and three variable
 shifts in both widths. A literal on either side can use scratch X16.

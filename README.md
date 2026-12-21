@@ -100,6 +100,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       in byte indexing and [check address results and flags](rattle/tools/arm64-port/M7-stride/).
     - [x] Use [shifts for strides of 2 to 128 bytes](rattle/tools/arm64-port/M6-stride-power/)
       when the stride is a power of two. Check [the arithmetic and NZCV flags](rattle/tools/arm64-port/M7-stride-power/).
+    - [x] Select [integer leaves with one to six register arguments](rattle/tools/arm64-port/M7-arguments/#mid-integer-argument-registers).
+      Check 241 results against Rust and retain baseline for a seventh argument.
   - [ ] Extend native selection beyond the current integer and stack
     patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
   - [x] Check [transitive callbacks and unused C imports](rattle/tools/arm64-port/M6-object-ffi/#transitive-callbacks) with standard library dependencies.
@@ -117,6 +119,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   arguments 0, 1, 17 and 41. The verifier rejected 42 at the call site.
   The [symbolic range proof](rattle/tools/arm64-port/M7-execution/Range.antt)
   covers all inputs from 0 through 41 for the same instruction layout.
+  The [stack proof](rattle/tools/arm64-port/M7-execution/#writable-stack-and-early-faults)
+  gives the writable reserve needed for both frame saves in that example.
   [MIR decoding](rattle/tools/arm64-port/M7-execution/#from-the-verdict-to-the-call)
   checks the first eight records, including the two packed functions.
   All eight areas have partial results.
@@ -142,6 +146,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
+    [Linked adapter proofs](rattle/tools/arm64-port/M7-hosted/) cover nine
+    integer arguments and mixed-width stack slots. [Import pruning](rattle/tools/arm64-port/M7-crossings/)
+    covers shared symbols and thread cleanup dependencies.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. Extend the [arithmetic proofs](rattle/tools/arm64-port/M6-proof/README.md)
     to the emitted instructions.

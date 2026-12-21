@@ -72,6 +72,27 @@ def link_and_run(obj):
     return run.returncode, run.stdout, run.stderr
 
 
+def sixth_mutation(work, checks):
+    # Make the six-input leaf read its fifth argument twice. The first
+    # call uses 69 and 86, so losing the last input must change its OR.
+    obj = work / "native.o"
+    data = bytearray(obj.read_bytes())
+    code = section(data)
+    asm = subprocess.check_output(["otool", "-tvV", obj], text=True)
+    body, = re.findall(r"^app::six:\n((?:[0-9a-fA-F]+\s+[^\n]*\n)+)", asm, re.M)
+    site, = re.findall(r"^([0-9a-fA-F]+)\s+orr\s+x\d+, x4, x5$", body, re.M)
+    offset = int(site, 16)
+    word = int.from_bytes(code[offset:offset+4], "little")
+    if word & ~31 != 0xaa050080:
+        raise ValueError("unexpected sixth argument encoding")
+    code[offset:offset+4] = (word ^ (1 << 16)).to_bytes(4, "little")
+    broken = work / "lost-sixth.o"
+    broken.write_bytes(data)
+    expected = int(re.findall(r"if six\(.*?return (\d+);", checks)[0])
+    if link_and_run(broken) != (expected, b"", b""):
+        raise ValueError("sixth argument substitution went undetected")
+
+
 def signed_mutation(work, checks):
     # The baseline caller also sign extends X6. NOP that redundant extension
     # in a disposable object so a zero-extended return cannot hide behind it.
@@ -113,6 +134,7 @@ with tempfile.TemporaryDirectory() as temp:
     if native != baseline or baseline[0] != 42:
         raise ValueError((native, baseline))
     signed_mutation(work, checks)
+    sixth_mutation(work, checks)
     if path := os.environ.get("M6_NATIVE_OBJECT"):
         with Path(path).open("xb") as saved:
             saved.write((work / "native.o").read_bytes())

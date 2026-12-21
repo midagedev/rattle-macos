@@ -131,7 +131,7 @@ on [512 integer cases](../M6-differential/).
 A [separate calling convention test](../M6-abi/)
 ran 420 calls to [selected functions](../M6-o3/)
 and 60 baseline fallback calls. The [experimental compiler](../M6-native/)
-selected 33 functions in a test with 48 loop iterations and 217 Rust
+selected 37 functions in a test with 48 loop iterations and 241 Rust
 comparisons. On the [unmodified 17-crate assembler](../M6-forward/),
 it selected 3 of 127 whole functions and optimized parts of 84 others.
 The linked code checks cover 1,032 adjacent loads, 2,584
