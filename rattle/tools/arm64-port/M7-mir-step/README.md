@@ -3,7 +3,7 @@
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` with the generated
 mounts described in [M7-branches](../M7-branches/). This checks the recorded
 instruction fixture with one thread, no cache, and no compiler rebuild.
-AnTT admits 12 declarations. Changing the immediate from 1 to 2 must
+AnTT admits 24 declarations, including 12 in the payload check. Changing the immediate from 1 to 2 must
 fail the encoding proof.
 
 For an existing [M7-path](../M7-path/) build, supply the four artifacts
@@ -65,11 +65,30 @@ IDs, changed entry and target IDs, altered limits, invalid lengths and
 trailing data. Checksums detect corruption. Authenticity of the original
 verdict and the provenance of the recorded driver arguments remain trusted.
 
+## From packed bytes to the byte-add theorem
+
+The [fixture recognizer](Payload.antt) accepts the two particular packed
+function layouts, following the [MIR grammar](../../../compiler/mir/specs/Internal/Grammar.antt).
+It checks the complete prefix through each constant's type tag, reads the
+eight-byte little-endian literal at byte 47 of the caller and 45 of the
+callee, enforces the u8 bounds and matches the complete return suffix.
+The prefixes include the call target and the callee's Binary, Add, Strict,
+Int(U8) and Copy tags. Only the literals vary.
+
+In artifact mode the proof input is both packed bodies extracted from
+the verdict after the replay comparison. Without artifacts it uses the
+two recorded bodies from the envelope tests. AnTT must decode 41 and 1
+and apply `decoded-add` to the observed ADDS encoding. `decoded-overflow`
+also bridges a sum above 255 to MIR rejection. These lemmas are conditional
+on successful decoding and their stated arithmetic bounds. Five mutations
+alter the target, argument, arithmetic mode and two bytes of the increment
+inside the proof input, bypassing the preliminary checksum and digest tests.
+
 ## Remaining obligations
 
-The mapping to strict u8 addition comes from inspecting the source and
-lowering. A verified decoder and correspondence between verdict MIR,
-compiler inputs and emitted instructions are still needed. The logic
+The recognizer specializes the layouts by inspection. Its agreement with
+the full Rattle parser, the envelope extraction and the compiler input
+still need proof. The logic
 assumes the specified unshifted ADDS destination semantics and the input
 in X6. It does not prove register allocation, the move, extraction, spill
 memory, NZCV effects, instruction fetch, or any continuation. In particular

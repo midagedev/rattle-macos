@@ -1,0 +1,66 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Increment
+from MirStep.Increment use byte-add, byte-overflow, encoding, result
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Syntax use add, strict, u8
+from RattleLanguage.Value use Value, int
+from RattleIntegers.Integer use pos
+from RattleMiniA64.A64.Instructions use AddSubImm, Add, Size64, X6
+from RattleMiniA64.A64.Encoding use encode
+from native.Bool use ltb
+from std.Bool use true, false
+from std.Option use some, none, Option
+from std.Path use refl, ◌≡◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, ◌&&◌
+from native.Bool use eqb
+from native.List use drop, take
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w64
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (a ∷ xs) (b ∷ ys) = eqb a b && same xs ys
+same _ _ = false
+
+-- Fixed type tables, local layouts, instruction lengths and operand tags.
+-- main calls ItemId(mylib::next), followed by Constant(Int(U8), u64).
+abbrev pub caller-prefix : List ℕ
+caller-prefix = [ 0, 0, 0, 6, 0, 10, 11, 0, 0, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3,
+    31, 0, 0, 0, 4, 0, 0, 131, 143, 82, 177, 199, 232, 202, 185, 0, 2, 11, 0, 0, 0, 1, 6, 0 ]
+
+-- Binary(Add(Strict), Int(U8), Copy(0), Constant(Int(U8), u64)).
+abbrev pub callee-prefix : List ℕ
+callee-prefix = [ 0, 0, 2, 2, 0, 0, 0, 6, 0, 6, 0, 10, 11, 0, 0, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0,
+    3, 23, 0, 0, 0, 0, 1, 2, 0, 0, 6, 0, 0, 0, 1, 6, 0 ]
+
+abbrev pub literal : List ℕ → ℕ → ℕ → List ℕ → Option ℕ
+literal prefix index local body =
+    let value = read_le w64 body index in
+    cond (same (take index body) prefix && same (drop (index + 8) body) [ 13, 0, local ] && ltb value 256)
+        (some value) none
+
+abbrev pub argument : List ℕ → Option ℕ
+argument = literal caller-prefix 47 0
+
+abbrev pub increment : List ℕ → Option ℕ
+increment = literal callee-prefix 45 1
+
+abbrev pub evaluate : Option ℕ → Option ℕ → Option Value
+evaluate (some x) (some k) = int_binary (add strict) u8 (pos x) (pos k)
+evaluate _ _ = none
+
+pub decoded-add : (caller callee : List ℕ) (x k w : ℕ) →
+    argument caller ≡ some x → increment callee ≡ some k → x + k < 256 →
+    encode (AddSubImm Add true Size64 X6 X6 k) ≡ some w →
+    evaluate (argument caller) (increment callee) ≡ some (int u8 (pos (result w x)))
+decoded-add caller callee x k w left right fits-sum ins =
+    rw (left, right) (byte-add x k w fits-sum ins)
+
+pub decoded-overflow : (caller callee : List ℕ) (x k : ℕ) →
+    argument caller ≡ some x → increment callee ≡ some k →
+    x < 256 → k < 256 → 255 < x + k →
+    evaluate (argument caller) (increment callee) ≡ none
+decoded-overflow caller callee x k left right a b big =
+    rw (left, right) (byte-overflow x k a b big)

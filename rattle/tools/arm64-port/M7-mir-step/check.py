@@ -39,11 +39,30 @@ def extract(path):
 subprocess.run([sys.executable, "-B", here / "test_boundary.py"], check=True)
 if args.artifacts:
     mir, verdict, obj, exe = args.artifacts
-    verify(mir, verdict)
+    caller, callee = verify(mir, verdict)
     for path in (obj, exe):
         extract(path)
     print("Matched seven native words in both artifacts", flush=True)
+else:
+    from test_boundary import APP, LIB
+    caller, callee = APP[22:], LIB[24:]
 
+
+def payload_proof(caller, callee):
+    return (here / "Payload.antt").read_text() + f"""
+abbrev pub caller : List ℕ
+caller = [ {", ".join(map(str, caller))} ]
+
+abbrev pub callee : List ℕ
+callee = [ {", ".join(map(str, callee))} ]
+
+pub actual : evaluate (argument caller) (increment callee)
+    ≡ some (int u8 (pos (result 0xB10004C6 41)))
+actual = decoded-add caller callee 41 1 0xB10004C6 refl refl omega encoding
+"""
+
+
+payload = payload_proof(caller, callee)
 steps = here.parent / "M7-steps"
 config = json.loads((steps / "antt-project.json").read_text())
 config["name"] = "MirStep"
@@ -53,10 +72,27 @@ with tempfile.TemporaryDirectory() as tmp:
     (folder / "antt-project.json").write_text(json.dumps(config))
     src = folder / "src"
     src.mkdir()
-    path = src / "Lib.antt"
+    path = src / "Increment.antt"
+    (src / "Lib.antt").write_text(payload)
     path.write_text(model)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
+    # Mutate the bytes inside the proof input, after the envelope checks.
+    for name, offset, reason in [
+        ("caller", 30, "wrong target ID"),
+        ("caller", 47, "argument 40"),
+        ("callee", 37, "wrapping mode"),
+        ("callee", 45, "wrong increment"),
+        ("callee", 46, "out-of-range literal"),
+    ]:
+        bodies = {"caller": bytearray(caller), "callee": bytearray(callee)}
+        bodies[name][offset] ^= 1
+        (src / "Lib.antt").write_text(payload_proof(**bodies))
+        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if bad.returncode != 1 or "in `actual`" not in bad.stdout:
+            raise ValueError(f"expected rejection of {reason}: {bad.stdout[:600]}")
+        print("AnTT rejected", reason)
+    (src / "Lib.antt").write_text(payload)
     # Compare every byte literal with an independent assembler.
     asm = folder / "bytes.s"
     obj = folder / "bytes.o"

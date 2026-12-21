@@ -164,6 +164,7 @@ def verify(mir, verdict):
     if crates.keys() != CRATES:
         raise ValueError("incomplete crate inventory")
     compare(items, crates)
+    return items[item_id(b'app::main')][2], items[item_id(b'mylib::next')][2]
 
 
 CRATES = set("core os access global alloc heap std mylib app".split())
