@@ -147,7 +147,7 @@ patch(app/"build/whole.rt", "pub fn write_executable(", [
             let merged = Bodies::program(bodies, roots).map_err(
                 |name| format!("error: two items have the id of `{}`", name.as_str()),
             )?;
-            let object = crate::bodies::compile(arguments, &[merged], pool)?;
+            let object = crate::bodies::compile(arguments, vec![merged], pool)?;
             return steps::link_hosted_mach_object(arguments, vec![object], pool);
         }
     }
