@@ -390,3 +390,33 @@ The proof assumes the flattened signature, sufficient aligned storage,
 and the dense local layout. It covers neither arbitrary padding and
 alignment choices nor the lifetime of compiler temporaries. Only the
 single-pair fixture is tied to an emitted object.
+
+## Mid integer argument registers
+
+Run `ANTT=/path/to/antt python3 -B mid.py`. This separate check needs
+the source checkout and AnTT. It reads the baseline `WORD_REGISTERS`
+order, checks it against `word_register` and projects each name through
+the ARM64 assembler's [number](../../../compiler/backend/arm64/assembler/src/encode.rt)
+function. It also checks the arity gates, the Mid home assignment loop
+in [select.rt](../M6-o3/select.rt) and the preserved seven-word frame
+prefix checks in [adapter.rt](../M6-abi/adapter.rt).
+
+[The proof](mid.antt) covers one through six scalar integer arguments.
+For arbitrary distinct Mid register IDs below 64, `accepts` establishes
+the sentinel checks. Conversely, `lookup` and `separate` prove that every
+accepted list has distinct IDs and homes in parameter order.
+`mid-input` follows each value from the logical argument bank through
+the physical map and the successful guard to the register selected by
+its Mid ID. The guard writes X29 and X6. The proof decodes the SUB fields
+for every 12-bit immediate, including the aligned subset the adapter
+accepts. `clobber` exhibits the new X6 value for a non-wrapping frame.
+The seventh argument in the baseline convention lives on the stack.
+
+Source extraction and the correspondence between the checked fragments
+and their operational meaning remain trusted. The model assumes lowering
+keeps the scalar parameters in order, valid register IDs and slices,
+a successful guard with valid frame storage and no underflow. It tracks
+integer register values up to Mid body entry. Subsequent register reuse,
+control flow, stack parameters, wrapper paths and foreign calls are
+outside this proof. Negative checks change the source fragments and the
+formal model independently.

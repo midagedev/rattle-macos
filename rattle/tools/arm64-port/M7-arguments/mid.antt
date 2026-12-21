@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌/◌
+from std.Path use ◌≡◌, sym, refl, ◌∙◌
+from std.Logic use inl, inr, ◌⊎◌
+from native.Bool use eqb
+from std.Bool use cond, false
+
+-- SOURCE TABLE
+
+abbrev pub set-reg : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+set-reg bank d v i = cond (eqb i d) v (bank i)
+
+-- f.results[p + i].id = ids i. 16 denotes the unassigned sentinel.
+unfoldable pub table : (ℕ → ℕ) → ℕ → ℕ → ℕ
+table ids zero = λ _. 16
+table ids (suc n) = set-reg (table ids n) (ids n) n
+
+abbrev pub Checked : (ℕ → ℕ) → ℕ → Type 0
+Checked ids n = (i : ℕ) → i < n → (ids i < 64) × (table ids i (ids i) ≡ 16)
+
+pub lookup : (ids : ℕ → ℕ) (n i : ℕ) → n ≤ 6 → Checked ids n → i < n →
+    table ids n (ids i) ≡ i
+unfolding table
+lookup ids zero i size accepted bad = absurd omega
+lookup ids (suc n) i size accepted small =
+    let parts : (i < n) ⊎ (i ≡ n) = omega in
+    elim parts [
+      | inl earlier ↦
+        let prior = lookup ids n i omega (λ j h. accepted j omega) earlier in
+        let empty = (accepted n omega).1 in
+        grind only (prior, empty, earlier, size)
+      | inr last ↦ grind
+    ]
+
+pub separate : (ids : ℕ → ℕ) (n i j : ℕ) → n ≤ 6 → Checked ids n → i < j → j < n →
+    (eqb (ids i) (ids j) ≡ false) × (table ids n (ids i) < table ids n (ids j))
+separate ids n i j size accepted prior small =
+    let first = lookup ids n i size accepted omega in
+    let second = lookup ids n j size accepted small in
+    (grind, omega)
+
+-- Place the logical words via the assembler's physical numbering.
+unfoldable pub place : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → ℕ → ℕ
+place args bank zero = bank
+place args bank (suc n) = set-reg (place args bank n) (physical n) (args n)
+
+pub convention : (i : ℕ) → i < 6 → physical i ≡ i
+convention i small = grind
+
+pub placed : (args bank : ℕ → ℕ) (n i : ℕ) → n ≤ 6 → i < n →
+    place args bank n i ≡ args i
+unfolding place
+placed args bank zero i size bad = absurd omega
+placed args bank (suc n) i size small =
+    let dest = convention n omega in
+    let parts : (i < n) ⊎ (i ≡ n) = omega in
+    elim parts [
+      | inl earlier ↦ grind (placed args bank n i omega earlier)
+      | inr last ↦ grind
+    ]
+
+-- Only the successful guard path reaches the Mid code. STP and the
+-- final ADD SP change SP, CMP changes flags, B.GE changes only the PC.
+abbrev pub guarded-gp : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+guarded-gp bank fp imm =
+    let with-fp = set-reg bank (setup % 32) fp in
+    let sub = frame + 1024 * imm in
+    set-reg with-fp (sub % 32) (with-fp (sub / 32 % 32) - imm)
+
+pub frame-fields : (imm : ℕ) → imm < 4096 →
+    let sub = frame + 1024 * imm in
+    (setup % 32 ≡ 29) × (sub % 32 ≡ scratch) × (sub / 32 % 32 ≡ 29) ×
+    (sub / 1024 % 4096 ≡ imm) × (scratch ≡ 6)
+frame-fields imm valid = (refl, omega, omega, omega, refl)
+
+pub mid-input : (ids args bank : ℕ → ℕ) (n i fp imm : ℕ) →
+    1 ≤ n → n ≤ 6 → Checked ids n → i < n → imm < 4096 →
+    let home = table ids n (ids i) in
+    (home ≡ physical i) × (home < scratch) ×
+    (guarded-gp (place args bank n) fp imm home ≡ args i)
+mid-input ids args bank n i fp imm nonempty size accepted small valid =
+    let id = lookup ids n i size accepted small in
+    let arg = placed args bank n i size small in
+    let fields = frame-fields imm valid in
+    (id ∙ sym (convention i omega), omega, grind (fields.0, fields.1))
+
+-- The lookup precondition really holds for every valid parameter list,
+-- regardless of gaps or permutations in the Mid register numbers.
+pub unused : (ids : ℕ → ℕ) (n r : ℕ) →
+    ((j : ℕ) → j < n → eqb (ids j) r ≡ false) → table ids n r ≡ 16
+unfolding table
+unused ids zero r fresh = refl
+unused ids (suc n) r fresh =
+    let old = unused ids n r (λ j h. fresh j omega) in
+    grind (fresh n omega)
+
+pub accepts : (ids : ℕ → ℕ) (n : ℕ) →
+    ((i : ℕ) → i < n → ids i < 64) →
+    ((i j : ℕ) → i < j → j < n → eqb (ids i) (ids j) ≡ false) →
+    Checked ids n
+accepts ids n bounded unique i valid =
+    (bounded i valid, unused ids i (ids i) (λ j earlier. unique j i earlier valid))
+
+pub clobber : (bank : ℕ → ℕ) (fp imm : ℕ) → imm < 4096 → imm ≤ fp →
+    guarded-gp bank fp imm 6 ≡ fp - imm
+clobber bank fp imm valid room =
+    let h = frame-fields imm valid in
+    grind (h.0, h.1, h.2, h.4)
