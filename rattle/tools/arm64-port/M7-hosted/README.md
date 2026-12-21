@@ -125,3 +125,39 @@ A separate negative run omits the helper theorem and word guards.
 It rejects ten corruptions covering swapped register saves, swapped
 register and stack reloads, the ninth argument, C argument slot, leaf
 load, result reload, and the saves of X19, X29 and X30.
+
+## Mixed-width arguments in both directions
+
+```sh
+ANTT=/path/to/antt python3 -B mixed.py --compiler /path/to/rattle-aarch64-macos
+```
+
+The [Rattle helper](mixed/helper.rt) and [C bridge](mixed/bridge.c) call
+one another with eight u64 arguments followed by four stack arguments.
+The executable checks all four stack values in each direction, including
+high bits. Swapping the last two at the Rattle call must produce status 1.
+Swapping them only at the C call must produce status 2. The original must
+return 42. Use `--retained /path/to/mixed` for the proof alone.
+
+| Argument | Width | Rattle stack byte | Darwin stack byte |
+| --- | --- | --- | --- |
+| 9 | u32 | 16 | 0 |
+| 10 | u64 | 24 | 8 |
+| 11 | u32 | 32 | 16 |
+| 12 | u32 | 40 | 20 |
+
+For each direction the checker extracts the four consecutive load/store
+pairs from the linked adapter. AnTT checks [the instruction fields](mixed/Fields.antt),
+the BL destination and [the byte transfers](mixed/Transfer.antt.in). For
+arbitrary values of the indicated widths it proves all four arrive in
+the specified slots, the u64 and final u32 are aligned, and bytes in the
+four-byte gap after argument 9 remain unchanged. Python checks that only
+register loads occur between the copies and BL. Six negative proofs per
+direction cover width, source and destination offsets, and the base register.
+
+This local result starts at the first copy with X7 pointing at the incoming
+arguments and SP at the outgoing frame. Both must be 16-byte aligned with
+the outgoing base at least 48 bytes below the incoming one. It assumes
+valid private stack memory and stable executable code. It excludes the
+export trampoline and runtime entry, register arguments, native C execution
+and result conversion. The executable tests exercise those paths.

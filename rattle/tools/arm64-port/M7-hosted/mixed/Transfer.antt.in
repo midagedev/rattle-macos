@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- W0..W7 are the consecutive LDR/STR pairs in a linked adapter.
+-- s is X7, the address of the incoming stack arguments. b is the
+-- outgoing SP. The caller and callee regions have at least 48 bytes
+-- of separation. They share byte memory.
+pub DIRECTION : (m : Bytes) (s b i j k l : ℕ) →
+    b % 16 ≡ 0 → s % 16 ≡ 0 → b + 48 ≤ s → s + 48 < 2 ^ 64 →
+    i < 256 ^ 4 → j < 256 ^ 8 → k < 256 ^ 4 → l < 256 ^ 4 →
+    load 4 m (s + S0) ≡ i → load 8 m (s + S1) ≡ j →
+    load 4 m (s + S2) ≡ k → load 4 m (s + S3) ≡ l →
+    RUN
+    (load 4 m4 (b + T0) ≡ i) × (load 8 m4 (b + T1) ≡ j) ×
+    (load 4 m4 (b + T2) ≡ k) × (load 4 m4 (b + T3) ≡ l) ×
+    ((q : ℕ) → b + T0 + 4 ≤ q → q < b + T1 → m4 q ≡ m q) ×
+    ((b + T1) % 8 ≡ 0) × ((b + T3) % 4 ≡ 0) × (b + T3 + 4 ≤ s)
+DIRECTION m s b i j k l dst src disjoint fits wi wj wk wl a0 a1 a2 a3 =
+    RUN
+    let p0 : y0 ≡ i = a0 in
+    let p1 : y1 ≡ j =
+        load_after 8 4 m (b + T0) y0 (s + S1) omega ∙ a1 in
+    let p2 : y2 ≡ k =
+        load_after 4 8 m1 (b + T1) y1 (s + S2) omega ∙
+        load_after 4 4 m (b + T0) y0 (s + S2) omega ∙ a2 in
+    let p3 : y3 ≡ l =
+        load_after 4 4 m2 (b + T2) y2 (s + S3) omega ∙
+        load_after 4 8 m1 (b + T1) y1 (s + S3) omega ∙
+        load_after 4 4 m (b + T0) y0 (s + S3) omega ∙ a3 in
+    (load_before 4 4 m3 (b + T3) y3 (b + T0) omega ∙
+     load_before 4 4 m2 (b + T2) y2 (b + T0) omega ∙
+     load_before 4 8 m1 (b + T1) y1 (b + T0) omega ∙
+     roundtrip 4 m (b + T0) y0 (rw p0 wi) ∙ p0,
+     load_before 8 4 m3 (b + T3) y3 (b + T1) omega ∙
+     load_before 8 4 m2 (b + T2) y2 (b + T1) omega ∙
+     roundtrip 8 m1 (b + T1) y1 (rw p1 wj) ∙ p1,
+     load_before 4 4 m3 (b + T3) y3 (b + T2) omega ∙
+     roundtrip 4 m2 (b + T2) y2 (rw p2 wk) ∙ p2,
+     roundtrip 4 m3 (b + T3) y3 (rw p3 wl) ∙ p3,
+     λ q lo hi.
+       before 4 m3 (b + T3) y3 q omega ∙ before 4 m2 (b + T2) y2 q omega ∙
+       before 8 m1 (b + T1) y1 q hi ∙ after 4 m (b + T0) y0 q lo,
+     omega, omega, omega)

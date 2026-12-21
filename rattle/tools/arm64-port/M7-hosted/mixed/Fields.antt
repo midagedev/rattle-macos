@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, load, store, before, after, load_before, load_after, roundtrip
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+
+abbrev pub width : ℕ → ℕ
+width word = 2 ^ (word / 1073741824)
+
+abbrev pub disp : ℕ → ℕ
+disp word = width word * (word / 1024 % 4096)
+
+-- Unsigned-offset scalar load from X7 into W6/X6 and store to SP.
+abbrev pub Copy : ℕ → ℕ → ℕ → Type 0
+Copy ld st n =
+    (ld / 4194304 % 256 ≡ 229) × (st / 4194304 % 256 ≡ 228) ×
+    (ld % 1024 ≡ 230) × (st % 1024 ≡ 998) ×
+    (width ld ≡ n) × (width st ≡ n)

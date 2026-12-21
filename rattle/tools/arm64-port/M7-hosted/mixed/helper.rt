@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+unsafe extern "C" {
+    safe fn mixed(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64, i: u32, j: u64, k: u32, l: u32) -> u64;
+    pub safe fn callback() -> u64;
+}
+
+#[inline(never)]
+pub fn read(x: u64) -> u64 {
+    mixed(1, 2, 3, 4, 5, 6, 7, 8, 0x80000001, x, 0x40200100, 0x098b8ccf)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn exported(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64, g: u64, h: u64,
+                            i: u32, j: u64, k: u32, l: u32) -> u64 {
+    if i == 0xdeadbeef && j == 0x9876543210abcdef && k == 0xcafebabe && l == 0x12345678 { 42 } else { 3 }
+}
