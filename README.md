@@ -105,6 +105,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] Extend native selection beyond the current integer and stack
     patterns. See [coverage and execution tests](rattle/tools/arm64-port/M6-native/#selection-coverage).
   - [x] Check [transitive callbacks and unused C imports](rattle/tools/arm64-port/M6-object-ffi/#transitive-callbacks) with standard library dependencies.
+  - [x] Check [zlib](rattle/tools/arm64-port/M6-zlib/) at all eleven compression levels.
+    Compare 88 streams byte for byte and decode each independently.
   - [ ] Compare execution time and code size across representative programs
     before enabling ARM64 O3 by default.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.

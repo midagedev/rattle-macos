@@ -1,0 +1,11 @@
+format ../../../examples/zlib/format/src/lib.rt core std
+lemmas ../../../examples/zlib/lemmas/src/lib.rt format core std
+bytes ../../../examples/zlib/bytes/src/lib.rt format lemmas core std
+common ../../../examples/zlib/common/src/lib.rt bytes format lemmas core std
+blocks ../../../examples/zlib/blocks/src/lib.rt bytes common format lemmas core std
+deflate ../../../examples/zlib/deflate/src/lib.rt blocks bytes common lemmas core std
+inflate ../../../examples/zlib/inflate/src/lib.rt bytes common format lemmas core std
+codec ../../../examples/zlib/variants/faster/src/lib.rt common deflate inflate core std
+checksum ../../../third_party/adler2/checksum/src/lib.rt format lemmas core std
+zip ../../../examples/zlib/zip/src/lib.rt codec bytes common format lemmas checksum core std
+round_trip ../../../examples/zlib/round_trip/src/main.rt zip core std

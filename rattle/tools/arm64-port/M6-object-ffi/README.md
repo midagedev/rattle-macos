@@ -62,3 +62,8 @@ The third run builds all seven standard library crates. The app passes
 42 and 14. The unused import has no definition. Apple links the baseline
 with dead stripping. Rattle links whole-program O3 with import checks.
 Both signed programs must exit with 42 and produce no output.
+
+With `--check-imports`, the test also requests a whole-program O3
+Mach-O object without `--executable`. The object must retain its C
+exports and leave `_price_batch` undefined until Apple links the C
+client. This case also occurs with [standard library I/O](../M6-zlib/).
