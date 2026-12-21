@@ -9,6 +9,7 @@ import tempfile
 
 import fixture
 import guards
+import failure
 
 here = Path(__file__).resolve().parent
 base = here.parents[2]
@@ -110,5 +111,9 @@ with tempfile.TemporaryDirectory() as tmp:
             extra, bad = proof(*object_words)
             model += extra
             mutations += bad
+        failure.exercise(root, obj, object_words, args.mixed, base/"compiler/backend/runtime/darwin")
+        extra, bad = failure.evidence(object_words, args.mixed)
+        model += extra
+        mutations += bad
         print("Checked", source, "baseline object, executable and exit status 42")
     check(root, model, mutations)

@@ -188,3 +188,17 @@ The guards detect insufficient space relative to a soft limit. Each
 pre-indexed FP/LR save happens **before** the corresponding guard, so
 those bytes must already be accessible. These checks do not prove the
 exception delivery, the OS stack mapping or recovery after BRK.
+
+## Short-circuit failures
+
+For each comparison the test changes only the nonzero MOVZ literal of its
+input to zero in a disposable object copy. All eight integer and fifteen
+mixed variants are linked and run independently. Expected exit codes are
+80 for the first comparison group, 81 for the second and 82 for the final
+floating comparison. The original object remains unchanged.
+
+AnTT checks the mismatching predicate value, the fallthrough path through
+each chain of forward branches, the error literal, the LDP increment and
+the RET word. The extractor recognizes the expected CMP, B.EQ, NOP and
+MOV/SP/LDP/RET patterns. The error cases exercise finite values, not
+floating traps or arbitrary data-dependent branches.
