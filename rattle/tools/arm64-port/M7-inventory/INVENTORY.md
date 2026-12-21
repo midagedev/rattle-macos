@@ -40,7 +40,7 @@ Links identify related work only. See [scope and limitations](README.md).
 | memory | word | Scaled memory | [`load_store_scaled`](../../../compiler/backend/arm64/encode/src/memory.rt#L100) | [pages](../M7-pages/README.md) |
 | memory | word | Signed displacement | [`load_store_unscaled`](../../../compiler/backend/arm64/encode/src/memory.rt#L109) | [compose](../M7-compose/README.md) |
 | memory | word | Indexed and selected forms | [`load_store_post`](../../../compiler/backend/arm64/encode/src/memory.rt#L114), [`load_store_pre`](../../../compiler/backend/arm64/encode/src/memory.rt#L119), [`load_store_reg`](../../../compiler/backend/arm64/encode/src/memory.rt#L133), [`load_store_offset`](../../../compiler/backend/arm64/encode/src/memory.rt#L139) | — |
-| memory | word | Literal loads | [`load_literal`](../../../compiler/backend/arm64/encode/src/memory.rt#L148) | — |
+| memory | word | Literal loads | [`load_literal`](../../../compiler/backend/arm64/encode/src/memory.rt#L148) | [literal](../M7-literal/README.md) |
 | memory | word | Pair memory | [`pair`](../../../compiler/backend/arm64/encode/src/memory.rt#L162) | [compose](../M7-compose/README.md) |
 | memory | word | Acquire and release | [`load_acquire`](../../../compiler/backend/arm64/encode/src/memory.rt#L192), [`store_release`](../../../compiler/backend/arm64/encode/src/memory.rt#L197) | [atomic](../M7-atomic/README.md) |
 | memory | word | Exclusive operations | [`load_exclusive`](../../../compiler/backend/arm64/encode/src/memory.rt#L202), [`store_exclusive`](../../../compiler/backend/arm64/encode/src/memory.rt#L207) | — |

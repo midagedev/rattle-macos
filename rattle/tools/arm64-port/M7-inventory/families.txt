@@ -33,7 +33,7 @@ memory | helper | Address and opcode fields | scale access_bits nine index_bits 
 memory | word | Scaled memory | load_store_scaled | pages
 memory | word | Signed displacement | load_store_unscaled | compose
 memory | word | Indexed and selected forms | load_store_post load_store_pre load_store_reg load_store_offset |
-memory | word | Literal loads | load_literal |
+memory | word | Literal loads | load_literal | literal
 memory | word | Pair memory | pair | compose
 memory | word | Acquire and release | load_acquire store_release | atomic
 memory | word | Exclusive operations | load_exclusive store_exclusive |
