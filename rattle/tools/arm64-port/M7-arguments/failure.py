@@ -67,6 +67,38 @@ pub {label} : ({condition} ≡ 1)
     × ({b[pc+3]} + 0 ≡ 0xD65F03C0)
 {label} = (refl, refl, refl, refl, refl)
 """
+        if mixed:
+            ran = f"body {i+1} fp expected m"
+            slot = f"spill-test fp {i}"
+            unit = f"mixed-fail {i} fp expected m"
+            protect = f"untouched {i+1} fp expected m"
+            depth = 336
+            arg = 15 if i == 14 else i
+            prefix = f"Passed {i} fp expected m"
+            before = "load 8 m (local fp (index-of j)) ≡ inputs (index-of j)"
+            prefix_proof = f"mixed-prefix {i} fp inputs expected m omega omega agreed{'.0'*(15-i)} earlier"
+        else:
+            ran = f"comparisons {i+1} fp m"
+            slot = f"scratch fp {i}"
+            unit = f"integer-fail {i} fp m"
+            protect = f"protected {i+1} fp m"
+            depth = 224
+            arg = i
+            prefix = f"Taken {i} fp m"
+            before = "load 8 m (local fp j) ≡ suc j"
+            prefix_proof = f"integer-prefix {i} fp m omega omega earlier"
+        claims += f"""
+pub early-{i} : (fp parent : ℕ) (m : Bytes) → {depth} ≤ fp → fp + 48 ≤ parent →
+    ((j : ℕ) → j < {i} → {before}) →
+    load 8 m (local fp {arg}) ≡ literal {changed} →
+    {prefix} ×
+    (load 8 ({ran}) ({slot}) ≡ 1)
+    × Returns fp parent {code} m ({ran})
+early-{i} fp parent m room space earlier zeroed =
+    ({prefix_proof}, {unit} omega omega zeroed {label}.0,
+     error-exit fp parent (literal {b[pc]}) m ({ran}) space omega
+        (λ p high. {protect} omega omega p omega))
+"""
         if i == 0:
             bad.append((f"({end} ≡ {pc})", f"({end} ≡ {pc+1})", label))
     return claims, bad

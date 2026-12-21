@@ -57,7 +57,9 @@ with tempfile.TemporaryDirectory() as tmp:
     model = (here/"src/Lib.antt").read_text()
     model += "\n" + (here/"mixed.antt").read_text()
     model += "\n" + (here/"guards.antt").read_text()
+    model += "\n" + (here/"failure.antt").read_text()
     mutations = [
+        ("(load 8 out (parent - 24) ≡ code)", "(load 8 out (parent - 32) ≡ code + 1)", "error-exit"),
         ("cond (ge low limit) 0 3", "cond (ge low limit) 3 0", "classify"),
         ("store 8 prev (fp - 152)", "store 8 prev (fp - 144)", "result-word"),
         ("(load 8 done (fp + 8) ≡ link)\n    × ((p", "(load 8 done (fp + 8) ≡ link + 4)\n    × ((p", "mixed-return"),

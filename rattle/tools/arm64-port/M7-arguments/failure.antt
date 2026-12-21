@@ -1,0 +1,77 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A short circuit consumes the first nonzero reloaded predicate.
+pub integer-fail : (i fp : ℕ) (m : Bytes) → i < 8 → 160 ≤ fp →
+    load 8 m (local fp i) ≡ 0 → different 0 (suc i) ≡ 1 →
+    load 8 (comparisons (suc i) fp m) (scratch fp i) ≡ 1
+unfolding comparisons
+integer-fail i fp m bound room changed failure =
+    let prev = comparisons i fp m in
+    let x = load 8 prev (local fp i) in
+    let zeroed = read_same 8 m prev (local fp i)
+        (λ p low high. protected i fp m room omega p omega) ∙ changed in
+    let one : different x (suc i) ≡ 1 = rw zeroed failure in
+    roundtrip 8 prev (scratch fp i) (different x (suc i)) (omega one) ∙ one
+
+pub mixed-fail : (i fp : ℕ) (ys : ℕ → ℕ) (m : Bytes) → i < 15 → 272 ≤ fp →
+    load 8 m (local fp (index-of i)) ≡ 0 → compare-at i 0 (ys i) ≡ 1 →
+    load 8 (body (suc i) fp ys m) (spill-test fp i) ≡ 1
+unfolding body
+mixed-fail i fp ys m bound room changed failure =
+    let prev = body i fp ys m in
+    let x = load 8 prev (local fp (index-of i)) in
+    let idx : index-of i < 16 = grind in
+    let zeroed = read_same 8 m prev (local fp (index-of i))
+        (λ p low high. untouched i fp ys m room omega p omega) ∙ changed in
+    let one : compare-at i x (ys i) ≡ 1 = rw zeroed failure in
+    roundtrip 8 prev (spill-test fp i) (compare-at i x (ys i)) (omega one) ∙ one
+
+-- The child failure path returns a literal without a final result spill.
+-- Reuse the original caller's spill pair and recover both frame records.
+abbrev pub Returns : ℕ → ℕ → ℕ → Bytes → Bytes → Type 0
+Returns fp parent code before-tests after-tests =
+    let out = caller-word parent after-tests code in
+    (load 8 after-tests fp ≡ load 8 before-tests fp)
+    × (load 8 after-tests (fp + 8) ≡ load 8 before-tests (fp + 8))
+    × (load 8 out (parent - 24) ≡ code)
+    × (load 8 out parent ≡ load 8 before-tests parent)
+    × (load 8 out (parent + 8) ≡ load 8 before-tests (parent + 8))
+
+pub error-exit : (fp parent code : ℕ) (m done : Bytes) →
+    fp + 48 ≤ parent → code < 2 ^ 64 →
+    ((p : ℕ) → fp ≤ p → done p ≡ m p) → Returns fp parent code m done
+error-exit fp parent code m done space fits same =
+    let keep : (a : ℕ) → fp ≤ a → load 8 done a ≡ load 8 m a =
+        λ a high. read_same 8 m done a (λ p low top. same p omega) in
+    let parent-out = caller-return parent (load 8 m parent) (load 8 m (parent + 8)) code done
+        omega fits (keep parent omega) (keep (parent + 8) omega) in
+    (keep fp omega, keep (fp + 8) omega, parent-out.0, parent-out.1, parent-out.2)
+
+-- Only previously tested slots are constrained. Untested slots (including
+-- the failed slot) need not agree with the successful fixture.
+pub integer-prefix : (n fp : ℕ) (m : Bytes) → n ≤ 8 → 160 ≤ fp →
+    ((j : ℕ) → j < n → load 8 m (local fp j) ≡ suc j) → Taken n fp m
+unfolding comparisons
+integer-prefix n fp m count room earlier i valid =
+    let prev = comparisons i fp m in
+    let x = load 8 prev (local fp i) in
+    let found = read_same 8 m prev (local fp i)
+        (λ p low high. protected i fp m room omega p omega) ∙ earlier i valid in
+    let pass = (matches x (suc i)).1 found in
+    roundtrip 8 prev (scratch fp i) (different x (suc i)) (omega pass) ∙ pass
+
+pub mixed-prefix : (n fp : ℕ) (args ys : ℕ → ℕ) (m : Bytes) →
+    n ≤ 15 → 272 ≤ fp → Inputs n args ys →
+    ((j : ℕ) → j < n → load 8 m (local fp (index-of j)) ≡ args (index-of j)) →
+    Passed n fp ys m
+unfolding body
+mixed-prefix zero fp args ys m count room ok earlier = omega
+mixed-prefix (suc n) fp args ys m count room ok earlier =
+    let i = index-of n in
+    let prev = body n fp ys m in
+    let value = load 8 prev (local fp i) in
+    let idx : i < 16 = grind in
+    let got = read_same 8 m prev (local fp i)
+        (λ p low high. untouched n fp ys m room omega p omega) ∙ earlier n omega in
+    let pass = equal-data n value args ys got ok.1 in
+    (mixed-prefix n fp args ys m omega room ok.0 (λ j less. earlier j omega),
+     roundtrip 8 prev (spill-test fp n) (compare-at n value (ys n)) (omega pass) ∙ pass)

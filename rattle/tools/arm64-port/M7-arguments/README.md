@@ -202,3 +202,12 @@ each chain of forward branches, the error literal, the LDP increment and
 the RET word. The extractor recognizes the expected CMP, B.EQ, NOP and
 MOV/SP/LDP/RET patterns. The error cases exercise finite values, not
 floating traps or arbitrary data-dependent branches.
+
+For each of those first-mismatch cases, `early-i` starts at the end of
+the callee prologue. It assumes the earlier local inputs match and the
+current input is zero. The prefix proof establishes that execution reaches
+this comparison. Its one-valued predicate survives a real byte store and
+reload. The error return preserves both saved frame records and the
+caller's final result slot contains the actual error code. Later input
+slots are unconstrained. Native object variants test the connection from
+each changed caller literal to that initial local state.
