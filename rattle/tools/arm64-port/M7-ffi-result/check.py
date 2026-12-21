@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Run the result proof and require four broken versions to be rejected."""
+"""Run the result proof and require six broken versions to be rejected."""
 import json
 import os
 from pathlib import Path
@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ("word (modulus - err)", "word err", "failure"),
         ("modulus - 4095", "modulus - 4094", "failure"),
         ("0 < err → err ≤ 4095 →\n    let", "0 ≤ err → err ≤ 4095 →\n    let", "failure"),
+        ("requested - result", "requested - 0", "write_count"),
+        ("(failed result) requested", "(failed result) 0", "write_error"),
     ]:
         if model.count(old) != 1:
             raise SystemExit("review mutation: " + old)
@@ -39,7 +41,18 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = subprocess.check_output([exe], text=True, timeout=15).splitlines()
     if not rows:
         raise ValueError("no errno observations")
-    checks = [model.replace("use ◌≡◌", "use refl, ◌≡◌")]
+    tag, *fields = rows.pop().split()
+    if tag != "write" or len(fields) != 4 or not rows:
+        raise ValueError("missing write or errno observations")
+    requested, sent, seen, full = map(int, fields)
+    checks = [model, f"""
+pub short-write : (answer {seen} 5 ≡ {sent}) × (0 < {sent}) × ({sent} < {requested})
+    × (pending {requested} {sent} ≡ {requested - seen})
+short-write = (refl, omega, omega, refl)
+
+pub full-pipe : (answer (modulus - 1) 11 ≡ {full}) × (pending 1 {full} ≡ 1)
+full-pipe = (refl, refl)
+"""]
     for index, line in enumerate(rows, 1):
         darwin, linux, word = map(int, line.split())
         if darwin != index:
@@ -51,3 +64,4 @@ observed-{index} = refl
     (root / "src/Lib.antt").write_text("".join(checks))
     subprocess.run(command, cwd=root, check=True)
     print(f"Matched {len(rows)} errno results and tested EBADF, EAGAIN, data and EOF")
+    print(f"Verified {seen}/{requested} bytes written and zero, EBADF and EAGAIN results")

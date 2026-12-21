@@ -1,4 +1,4 @@
-# M7.6 · Darwin read results and Linux errno words
+# M7.6 · Darwin read and write results and Linux errno words
 
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` here on Apple Silicon
 with Xcode Command Line Tools installed.
@@ -23,3 +23,22 @@ errno on failure. The probe checks selected numeric translations independently.
 It does not formally derive the C implementation or establish the intended
 Linux mapping for every Darwin error. Other handlers may use different
 policies, including close on EINTR.
+
+## One write through the dispatcher
+
+The native probe calls Linux syscall number 1 through the actual Darwin
+shim. It checks EBADF, zero length, a one-byte success and a short write
+to a nonblocking pipe. A 2 MiB request exceeds the pipe capacity on the
+tested system. The next one-byte request must return Linux EAGAIN. The
+probe closes the writer and checks every byte against the requested prefix.
+The observed count and error word become AnTT equalities. The capacity
+is measured at runtime and the test assumes the first short write fills
+the pipe.
+
+`write_count` proves that a successful count and the caller's pending
+suffix sum to the request, including zero and partial results. The caller
+retains the entire request after a reported error in `write_error`.
+Two mutations ignore partial progress or consume the request on failure.
+This accounting assumes that a successful count matches the transferred
+prefix and an error reports no progress. It does not model retries,
+signals, concurrent writers or durability.

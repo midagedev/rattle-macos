@@ -1,8 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
 from std.Bool use Bool, cond, true, false
 from native.Bool use ltb, leb
-from std.Path use ◌≡◌
+from std.Path use ◌≡◌, refl
 
 -- Interpret the low 64 bits as a libSystem signed long.
 abbrev pub modulus : ℕ
@@ -30,3 +30,24 @@ pub read_error : (err : ℕ) → 0 < err → err ≤ 4095 →
 read_error err positive bounded =
     let contract = failure (modulus - 1) err omega omega positive bounded in
     (contract.1, contract.2)
+
+-- A caller accounting for one write result. The shim does not loop.
+abbrev pub pending : ℕ → ℕ → ℕ
+pending requested result = cond (failed result) requested (requested - result)
+
+pub write_count : (requested sent stale : ℕ) →
+    sent ≤ requested → sent < 2 ^ 63 →
+    let result = answer sent stale in
+    (result ≡ sent) × (failed result ≡ false)
+    × (sent + pending requested result ≡ requested)
+    × (sent < requested → 0 < pending requested result)
+write_count requested sent stale bounded fits =
+    let ok = success sent stale fits in
+    (ok.0, ok.1, grind (ok.0, ok.1), λ short. grind (ok.0, ok.1))
+
+pub write_error : (requested err : ℕ) → 0 < err → err ≤ 4095 →
+    (pending requested (answer (modulus - 1) err) ≡ requested)
+    × (modulus - answer (modulus - 1) err ≡ err)
+write_error requested err positive bounded =
+    let error = read_error err positive bounded in
+    (rw error.0 refl, error.1)
