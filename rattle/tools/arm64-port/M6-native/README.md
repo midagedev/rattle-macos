@@ -14,6 +14,11 @@ python3 -B "$port/M6-native/check.py"
 python3 -B "$port/M6-mir/check.py"
 ```
 
+Run `python3 -B "$port/M6-native/regression.py" "$work" --assembler`
+to check the archive, compiler modes, selection reports, integer results,
+C callbacks, constants and signed assembler. Omit `--assembler` for the
+smaller programs. The tests need rustc and Xcode Command Line Tools.
+
 The flag implies [M6-mir](../M6-mir/) and stages two additional crate
 roots in the archive before source ID generation. The same graph drives
 the bootstrap hash and selfbuild. The archive check recomputes the
@@ -54,8 +59,8 @@ Division, a signedness change, three arguments and population count
 exercise fallback. The test checks the ARM64 object, the number of selected bodies and their X6 exits,
 links each mode with Darwin shims and compares exit code and both streams.
 
-This experiment depends on the M6-mir command gates. It adds no proof,
-no separate compilation and no general register allocator. It assumes
+The native compiler extends the M6-mir command gates to support
+separate objects. It has no general O3 register allocator or end-to-end proof. It assumes
 the internal calling convention, the graph loader's zeroed scratch
 invariant and compatible bootstrap, image and shim inputs.
 
@@ -66,7 +71,14 @@ The experimental native compiler also accepts `--executable` on
 Compile the Darwin shim and threads C files to arm64 objects and provide
 each via `--native-object`. Rattle links and signs the result. The
 compiler rejects missing runtime symbols. Without `--executable` the
-same pipeline emits a Mach-O object for an external linker.
+compiler emits a Mach-O object for an external linker for closed programs.
+
+With C imports or exports, direct executable builds use the merged
+object path to retain functions reached only by C. Pass the C objects
+via `--native-object`. On macOS, `--check-imports` checks remaining
+imports against the running Mac's libSystem. This is optional and
+does not verify the C ABI. [Callback tests](../M6-object-ffi/) cover
+direct builds and separate links, including missing C definitions.
 
 ```sh
 python3 -B "$port/M6-native/modes.py" "$RATTLE_BIN" --direct-o3
