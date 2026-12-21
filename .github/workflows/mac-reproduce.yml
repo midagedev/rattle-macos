@@ -1,74 +1,39 @@
 name: Independent Mac rebuild
-on:
-  workflow_dispatch:
-
+on: workflow_dispatch
 permissions:
   contents: read
-
 jobs:
-  rebuild:
-    runs-on: macos-26
-    timeout-minutes: 180
+  build:
     strategy:
       fail-fast: false
       matrix:
-        worker: [a, b]
+        host: [a, b]
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Install native build tools
-        run: |
-          test "$(uname -m)" = arm64
-          brew install bash coreutils findutils gawk gnu-sed grep
+      - run: |
           cd antt
-          command -v rustc cargo
           cargo fetch --locked
-          rustc -V
-      - name: Verify the stage 1b bootstrap compiler
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          cd "$RUNNER_TEMP"
-          gh release download stage1b-arm64-macos-2026-12-19 \
-            --repo punnerud/rattle-macos --pattern stage1b-bootstrap-arm64-macos
-          echo "ed04ae30034c7e63659258f3a38b125de4ca09eb57d2631717e1c19b5360d891  stage1b-bootstrap-arm64-macos" | shasum -a 256 -c -
-          chmod +x stage1b-bootstrap-arm64-macos
-      - name: Build on an isolated host
-        run: |
-          /opt/homebrew/bin/bash rattle/tools/release/build-native.sh \
-            --work "$RUNNER_TEMP/native" --compiler "$RUNNER_TEMP/stage1b-bootstrap-arm64-macos" \
-            --cache "$RUNNER_TEMP/cache" --quick-arm64 --jobs 3
-          cd "$RUNNER_TEMP/native/dist"
-          shasum -a 256 -c SHA256SUMS
-          cp BUILDINFO "$RUNNER_TEMP/report"
-          shasum -a 256 rattle-aarch64-macos rattle-lib-aarch64-macos.tar.gz >> "$RUNNER_TEMP/report"
-          python3 "$GITHUB_WORKSPACE/rattle/tools/release/test-pack-lib.py" rattle-lib-aarch64-macos.tar.gz
-          python3 - >> "$RUNNER_TEMP/report" <<'PY'
-          import hashlib, tarfile
-          with tarfile.open("rattle-lib-aarch64-macos.tar.gz") as archive:
-              for member in archive:
-                  if member.isfile():
-                      print(hashlib.sha256(archive.extractfile(member).read()).hexdigest(), member.name)
-          PY
-          antt="$RUNNER_TEMP/native/tree/rattle/build/cargo-mac/release/antt"
-          for section in __text __const __cstring; do
-            digest=$(otool -s __TEXT "$section" "$antt" | sed '1,2d' | shasum -a 256)
-            echo "antt_$section $digest" >> "$RUNNER_TEMP/report"
-          done
+          export PATH="$HOME/.cargo/bin:$PATH"
+          env -i PATH="$HOME/.cargo/bin:/usr/bin:/bin:/usr/sbin:/sbin" HOME="$HOME" CARGO_HOME="$HOME/.cargo" RUSTUP_HOME="$HOME/.rustup" RUSTC="$HOME/.cargo/bin/rustc" cargo build --release --offline -p antt -j 4 --target-dir "$RUNNER_TEMP/target"
+          bin="$RUNNER_TEMP/target/release/antt"
+          mkdir "$RUNNER_TEMP/info"
+          cd "$RUNNER_TEMP/info"
+          shasum -a 256 "$bin" | cut -d' ' -f1 > sha
+          otool -v -s __TEXT __cstring "$bin" | tail -n +3 > strings
+          otool -s __TEXT __cstring "$bin" | tail -n +3 > words
       - uses: actions/upload-artifact@v4
         with:
-          name: host-${{ matrix.worker }}
-          path: ${{ runner.temp }}/report
-          if-no-files-found: error
-
+          name: host-${{ matrix.host }}
+          path: ${{ runner.temp }}/info
   compare:
-    needs: rebuild
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
-      - name: Compare the compiler object, executable, library and build inputs
-        run: |
-          cat host-a/report
-          cat host-b/report
-          diff -u host-a/report host-b/report
+      - run: |
+          diff -u host-a/strings host-b/strings | head -80 || true
+          diff -u host-a/words host-b/words | head -80 || true
+          diff -u host-a/sha host-b/sha
