@@ -25,8 +25,8 @@ Only the copied archive changes. In this compiler,
 `build --unproved --target aarch64-macos -O3 --whole-program --notes`
 runs the M6-mir passes and builds baseline definitions first. Before the
 Mach-O link, the experimental path matches named functions by item ID
-against those definitions. Each candidate must have two homogeneous u32
-or u64 parameters and the same return type. A successful lowering uses
+against those definitions. Each candidate must have one or
+two homogeneous u32, u64, i32 or i64 parameters and the same return type. A successful lowering uses
 the compiler's MIR-to-Mid translation, graph loader and constant evaluator,
 the [selector](../M6-o3/) and the [X6 adapter](../M6-abi/). The adapter
 keeps the original declaration, frame, overflow guard and relocation.
@@ -34,7 +34,15 @@ A declined candidate keeps its entire baseline body. The report counts
 actual replacements. Both body generation passes cost time.
 
 The fixture exercises arithmetic, comparisons, nested branches and a
-back edge. It also includes division to exercise fallback. The test checks
+back edge. A Rust oracle covers signed limits, bitwise NOT, arithmetic
+right shift and mixed register/literal forms. For i32 results the adapter
+uses SXTW X6, W0 to preserve the internal sign-extended representation.
+The caller widens each i32 result to i64 before comparing it with rustc.
+Because this also extends the sign at the caller, a separate check
+removes the redundant extension after each call to `invert_signed` in a
+disposable object. The raw X6 result must still agree. Replacing the
+signed return with MOV W6, W0 must then fail specifically at i32::MAX.
+Division and three arguments exercise fallback. The test checks
 the ARM64 object, the number of selected bodies and their X6 exits,
 links each mode with Darwin shims and compares exit code and both streams.
 
