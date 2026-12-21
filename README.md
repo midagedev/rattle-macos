@@ -7,7 +7,8 @@
 This is the **macOS port of [Anthropic’s Rattle](https://github.com/anthropics/rattle)** for Apple Silicon (M1 and newer).
 
 Rattle is a Rust-like language that lets you state what a function should do and prove that it does it.
-On a Mac, you can build a program, check its proofs and run it natively. The compiler can even rebuild itself byte for byte.
+On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
+including all 210 crates and the signed executable.
 
 ## Try it on your Mac
 

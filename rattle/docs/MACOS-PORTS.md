@@ -14,7 +14,7 @@ Source builds can include features absent from downloadable releases.
 | --- | --- | --- | --- | --- |
 | Mac code generation | Rattle ARM64 | Rattle ARM64 | Rattle ARM64 on `arm64-verified` | C via Clang |
 | [Homebrew compiler and standard library](https://github.com/punnerud/homebrew-rattle#run-your-first-program) | ✓ | — | — | — |
-| Byte-identical rebuild | ✓ Bootstrap, stages 1b–3 | Reported, full compiler stages 3–4 | — | — |
+| Byte-identical rebuild | [Run · Full CLI, stages 2–3](../tools/release/CHECK-FIXPOINT.md#local-result) | Reported, full compiler stages 3–4 | — | — |
 | Built-in signed Mach-O linker | ✓ | ✓ | — | — |
 | Native ARM64 `-O3` | Partial, opt-in integer functions | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
 | Mac library output | Static, C and Rust consumers | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
@@ -31,6 +31,7 @@ Neither label indicates that we reproduced a build or reran another port’s pro
 | Reviewed | Revision | Evidence and limit |
 | --- | --- | --- |
 | 2026-12-21 | [Local run started at 3c6b630](https://github.com/punnerud/rattle-macos/commit/3c6b630be) | **Run** · [Native M7 suite](../tools/arm64-port/M7/check.sh) with `--native` during development. Interpreter and signed executable returned 42. Invalid stack configuration trapped. This checks one linked example. |
+| 2026-12-21 | [eugenebokhan 09ab083](https://github.com/eugenebokhan/rattle/blob/09ab083bb67819a8f246792980554bd56ec854e5/rattle/compiler/backend/refinement/darwin/README.md#what-is-proved) | **Reported** · [Upstream PR #3](https://github.com/anthropics/rattle/pull/3) describes a Darwin process model and six checked runs of one typed program. The authors list remaining work on memory, runtime calls and scheduling. |
 | 2026-12-21 | [xymoxy 56851a6](https://github.com/xymoxy/rattle/blob/56851a6e2a8ea85f0f665974ccb8fa28019a349d/rattle/compiler/cli/rattle/src/proved.rt#L133-L156) | **Source** · Executables can fall back to original MIR. Library builds skip the passes or reject strict mode. **Reported** · Identical full compiler binaries. |
 | 2026-12-21 | [roscopeco 7eb3e8e](https://github.com/roscopeco/rattle/blob/7eb3e8ec9525c117aa5891d245db41816c828721/rattle/compiler/backend/arm64/linking/lemmas/Theorem.antt#L33-L41) | **Source** · `arm64_implements` quantifies over function IDs given mapping and foreign-code assumptions. We inspected the theorem without running AnTT on this fork. |
 | 2026-12-21 | [jiayaoqijia 6f643b6](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/rattle/macos/rattle.py#L453-L466) | **Source** · The driver invokes `mirc` and the C build script. Its [verdict path](https://github.com/jiayaoqijia/rattle-arm/blob/6f643b6323fa82343b125f7f9de2774684f40852/rattle/macos/rattle.py#L640-L655) checks MIR separately. **Reported** · Cross-target test results. |
@@ -38,7 +39,7 @@ Neither label indicates that we reproduced a build or reran another port’s pro
 ## What the differences mean
 
 **Building and linking.** Both this fork and xymoxy can emit signed Mach-O
-executables with their own linkers. We document a [bootstrap compiler
+executables with their own linkers. We document a [210-crate local fixed point](../tools/release/CHECK-FIXPOINT.md#local-result) and a [bootstrap compiler
 fixpoint](ARM64-MACOS.md) across Linux and macOS and ship the full compiler
 as a [single native binary with a separate prebuilt standard library](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20).
 Xymoxy reports identical stage 3 and 4 **full compiler** binaries and uses

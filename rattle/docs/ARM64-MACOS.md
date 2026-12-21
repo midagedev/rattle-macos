@@ -10,7 +10,8 @@ Mac into a native arm64 compiler, and that compiler reproduces itself exactly.**
 
 | What | Measured | Where |
 |---|---|---|
-| Self-hosting fixpoint | stage 1b = stage 2 = stage 3, byte for byte: 174 crate outputs, the linked object and the signed executable (`ed04ae30…d891`) | `tools/arm64-port/W8.1` |
+| [Full CLI fixed point](../tools/release/CHECK-FIXPOINT.md#local-result) | Stages 2 and 3 matched locally across all 210 crates, linked object and signed CLI | 2026-12-21 |
+| Bootstrap fixpoint | stage 1b = stage 2 = stage 3, byte for byte: 174 crate outputs, the linked object and the signed executable (`ed04ae30…d891`) | `tools/arm64-port/W8.1` |
 | Host independence | stage 1b, cross-built on x86-64 Linux, equals stage 2, built natively on the Mac | `W8.1` |
 | Diverse double-compiling | the arm64-emitting compiler built by stage0 (the AnTT reference) and by Rattle: 174 of 174 outputs identical | `W8.4` |
 | Self-build time | 58 crates, 174 steps, natively in 13-16 min on an M3 Pro, under 0.7 GB | `W8.1` |
