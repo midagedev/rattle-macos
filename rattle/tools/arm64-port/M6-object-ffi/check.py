@@ -12,11 +12,11 @@ RUNTIME = HERE.parents[2]/'compiler/backend/runtime/darwin'
 EXPORTS = {'_adjust', '_rattle_fee', '_split_amount', '_total'}
 
 
-def check(compiler, work):
+def check(compiler, work, check_imports=False):
     def run(*args, status=0):
         p = subprocess.run(args, cwd=work, text=True, capture_output=True, timeout=90,
                            env={**os.environ, 'RATTLE_NATIVE_TRACE': '1'}, stdin=subprocess.DEVNULL)
-        if p.returncode != status:
+        if (p.returncode <= 0 if status is None else p.returncode != status):
             raise ValueError((args, p.returncode, p.stdout, p.stderr))
         return p
 
@@ -51,6 +51,11 @@ def check(compiler, work):
         extra = [arg for path in objects for arg in ('--native-object', path)]
         step('link', 'app', label+'-direct', '--unproved', '--executable', *extra, *inputs)
         execute(label+'-direct', status)
+        if check_imports:
+            step('link', 'app', label+'-checked', '--unproved', '--executable', '--check-imports',
+                 *extra, *inputs)
+            if (work/(label+'-direct')).read_bytes() != (work/(label+'-checked')).read_bytes():
+                raise ValueError(('import checking changed executable', label))
 
     for name in ['shim', 'threads']:
         run('cc', '-arch', 'arm64', '-O2', '-c', RUNTIME/(name+'.c'), '-o', name+'.o')
@@ -81,6 +86,19 @@ def check(compiler, work):
                         raise ValueError(log)
         linked(mode+'-roundtrip', inputs, 'client.o')
 
+    if check_imports:
+        for out, flags, expected in [
+            ('wrong-mode', [], '`--check-imports` needs `--executable`'),
+            ('missing-client', ['--executable', '--native-object', 'shim.o',
+                                '--native-object', 'threads.o'], 'unresolved Mach-O import _price_batch'),
+        ]:
+            p = run(compiler, 'link', '--target', 'aarch64-macos', '--threads', '1',
+                    '--crate-name', 'app', '--output', out, '--unproved', '--check-imports',
+                    *flags, 'o3-ledger.rto', 'o3-app.rto', status=None)
+            if expected not in p.stderr or (work/out).exists():
+                raise ValueError((out, p.stderr, (work/out).exists()))
+        print('Rejected missing client.o and import checking outside executable mode')
+
     # The C client must observe the actual callback result.
     linked('o3-bad', ['o3-ledger.rto', 'o3-app.rto'], 'bad.o', 1)
     # Without any C imports, export roots must still force hosted linking.
@@ -95,6 +113,7 @@ def check(compiler, work):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('compiler', type=Path)
+    parser.add_argument('--check-imports', action='store_true')
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        check(args.compiler.resolve(strict=True), Path(tmp))
+        check(args.compiler.resolve(strict=True), Path(tmp), args.check_imports)

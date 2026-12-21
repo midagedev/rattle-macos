@@ -27,3 +27,15 @@ successful signature check alone says nothing about symbol resolution.
 The archive17 executable writer accepts an omitted client as an
 unresolved libSystem import. The test checks for unresolved fixture
 symbols before executing any image.
+
+For compilers staged with [enable-imports.py](../M6-native/enable-imports.py),
+run `python3 -B check.py /path/to/rattle-aarch64-macos --check-imports`.
+The five valid signed images must be byte-identical with the check on and
+off. Linking without client.o must diagnose `_price_batch` before writing
+the executable. The option also requires `--executable`.
+
+The check looks up the remaining imports in the running Mac's already
+loaded libSystem and its reexports. It trusts Darwin's dynamic loader.
+It cannot establish ABI compatibility, deployment on older systems,
+or whether a user intended a different function with the same name.
+Cross-host builds retain their existing behavior without the option.
