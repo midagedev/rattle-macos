@@ -1,8 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm
 from Rattle.assembler.specs.Machine use Core, execute
 from A64Bitfield use step, decode, raw, prefix, signed-step
+from RattleIntegers.Integer use pos, negsuc
 from native.Bool use eqb
 from std.Bool use true, false, cond, ◌||◌
 from std.Path use ◌≡◌, refl
@@ -53,8 +54,8 @@ identity r s regs agree bound =
 
 pub signed-range : (w n : ℕ) (regs : ℕ → ℕ) → 0 < w → w ≤ 64 → n < 31 →
     step (decode (raw (prefix true true) 0 w n n)) regs n < 2 ^ 64
-signed-range w n regs pos fits ok =
-    (signed-step true 0 w n n regs pos omega ok ok).0
+signed-range w n regs positive-width fits ok =
+    (signed-step true 0 w n n regs positive-width omega ok ok).0
 
 -- ORR Xd,XZR,Xm,LSL #0 uses field 31 for the zero register.
 -- ADD Xd,Xn,#0 instead interprets 31 as SP in either operand.
@@ -78,3 +79,46 @@ pub project-move : (dst src : Register) (w : ℕ) →
     move-code dst src w → move-step w ≡ copy (home src) (home dst) →
     move-code dst src w × Refines (Mov dst (Reg src)) (move-step w)
 project-move dst src w encoding form = (encoding, rw form (project-copy dst src))
+
+-- X-form MOVZ and MOVN followed by an optional MOVK at halfword one.
+abbrev pub put : ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+put d v regs j = cond (eqb j d) v (regs j)
+
+abbrev pub initial : ℕ → (ℕ → ℕ) → ℕ → ℕ
+initial w =
+    let v = w / 32 % 65536 * 2 ^ (16 * (w / 2097152 % 4)) in
+    put (w % 32) (cond (eqb (w / 8388608) (0x92800000 / 8388608)) (2 ^ 64 - 1 - v) v)
+
+abbrev pub keep-one : ℕ → (ℕ → ℕ) → ℕ → ℕ
+keep-one w regs =
+    let d = w % 32 in
+    let old = regs d in
+    put d (old / 2 ^ 32 * 2 ^ 32 + w / 32 % 65536 * 65536 + old % 65536) regs
+
+pub pair-z : (r : Register) (n : ℕ) → home r < 31 → n < 2 ^ 31 →
+    let first = 0xD2800000 + n % 65536 * 32 + home r in
+    let last = 0xF2A00000 + n / 65536 * 32 + home r in
+    Refines (Mov r (Imm (pos n))) (λ regs. keep-one last (initial first regs))
+pair-z r n ordinary range s regs agree j = grind (agree j)
+
+pub pair-n : (r : Register) (n : ℕ) → home r < 31 → n < 2 ^ 31 →
+    let first = 0x92800000 + n % 65536 * 32 + home r in
+    let last = 0xF2A00000 + (65535 - n / 65536) * 32 + home r in
+    Refines (Mov r (Imm (negsuc n))) (λ regs. keep-one last (initial first regs))
+pair-n r n ordinary range s regs agree j = grind (agree j)
+
+pub single-z : (r : Register) (n : ℕ) → home r < 31 → n < 65536 →
+    Refines (Mov r (Imm (pos n))) (initial (0xD2800000 + n * 32 + home r))
+single-z r n ordinary range s regs agree j = grind (agree j)
+
+pub single-n : (r : Register) (n : ℕ) → home r < 31 → n < 65536 →
+    Refines (Mov r (Imm (negsuc n))) (initial (0x92800000 + n * 32 + home r))
+single-n r n ordinary range s regs agree j = grind (agree j)
+
+pub high-z : (r : Register) (n : ℕ) → home r < 31 → n < 32768 →
+    Refines (Mov r (Imm (pos (n * 65536)))) (initial (0xD2A00000 + n * 32 + home r))
+high-z r n ordinary range s regs agree j = grind (agree j)
+
+pub high-n : (r : Register) (n : ℕ) → home r < 31 → n < 32768 →
+    Refines (Mov r (Imm (negsuc (n * 65536)))) (initial (0x92A00000 + n * 32 + home r))
+high-n r n ordinary range s regs agree j = grind (agree j)

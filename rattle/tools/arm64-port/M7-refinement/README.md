@@ -14,14 +14,33 @@ modules match the checkout and imports the upstream model directly.
 ## Register moves
 
 The harness extracts the register arm of `mov` with the Source enumeration
-restricted to Reg. It requires exactly one emitted word for each of the
+restricted to Reg and Imm. It requires exactly one emitted word for each of the
 256 ordered pairs. All 16 self-copies are included. The 225 pairs without
 SP must encode ORR with XZR, no shift and the source in Rm. The other
 31 pairs must encode ADD immediate with zero offset. In that form field
 31 denotes SP. The proof checks the fixed bits and both operands, then
 uses a shared theorem for register correspondence after copying. The
 copy operation models the architectural effect of these two forms.
-Memory and immediate sources are outside this check.
+Memory operands are outside this check.
+
+## Signed 32-bit immediates
+
+The symbolic pair theorems cover every signed 32-bit value for destinations
+other than SP **when expressed in the specified two-word form**. A
+nonnegative value n starts with MOVZ of its low halfword. A negative value
+−1−n starts with MOVN of the low halfword of n. MOVK replaces bits 16–31
+with the high halfword of the signed value. Four more theorems cover
+single MOVZ or MOVN instructions at shifts 0 and 16. The model reads the
+initial instruction's inversion, shift, value and destination fields and
+assumes the second instruction is MOVK at shift 16. Separate word equalities
+check that shape against the actual bytes.
+
+The Rust harness runs the extracted Imm arm, including the original
+`imm::materialize`, for 14 constants at every destination. AnTT checks
+224 sequences, including the X16-to-SP copies. These finite checks connect
+the symbolic forms to compiler output for the selected inputs. They do
+not prove the general selection algorithm. The ORR logical-immediate
+shortcut and arbitrary 64-bit MovAbs are outside this suite.
 
 ## Extensions
 
@@ -43,10 +62,11 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Ten negative claims run together in a second uncached check. Each must
+Thirteen negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
-The four move mutations change the ORR zero operand, ORR source, ADD
+Three immediate mutations change a MOVK payload, inversion bit and halfword.
+The four register move mutations change the ORR zero operand, ORR source, ADD
 immediate and SP self-copy destination in the actual word under test.
 
 ## Limits

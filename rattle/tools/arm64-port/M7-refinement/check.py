@@ -15,6 +15,11 @@ encoder = backend / "arm64/encode/src"
 names = "Rax Rcx Rdx Rbx Rbp Rsi Rdi R8 R9 R10 R11 R12 R13 R14 R15 Rsp".split()
 
 
+# Single low and high halfwords, dense pairs and sign boundaries.
+values = [0, 1, 65535, 65536, 0x45670000, 0x12345678, 0x7FFF1234,
+          -1, -2, -65536, -65537, -0x45670001, -0x12345679, -0x7FFF1235]
+
+
 def extract(text, start):
     match = re.search(r"^" + start + r".*?^}", text, re.M | re.S)
     if not match:
@@ -39,12 +44,18 @@ def emitted(tmp):
     if text.count("Mov(r, from) => mov(out, r, from),") != 1:
         raise ValueError("review Mov dispatch")
     mov = extract(text, r"fn mov\(")
-    # Limit the Source type to the arm under test and keep that arm intact.
+    # Only the memory arm requires the rest of the assembler.
     arm = re.search(r"^        Reg\(other\) => \{.*?^        \}", mov, re.M | re.S)
     if not arm or not mov[:arm.start()].endswith("match from {\n"):
         raise ValueError("review register move")
-    rust += "enum Source { Reg(Register) }\nuse Source::*;\n"
-    rust += mov[:arm.end()] + "\n    }\n}\n"
+    immediate = re.search(r"^        Imm\(n\) => .*,$", mov, re.M)
+    if not immediate:
+        raise ValueError("review immediate move")
+    rust += "pub mod imm; pub mod memory; use imm::MAX_MATERIALIZE;\n"
+    for name in ("materialize", "extended", "set_constant"):
+        rust += extract(text, r"(?:pub )?fn " + name + r"\(")
+    rust += "enum Source { Reg(Register), Imm(i32) }\nuse Source::*;\n"
+    rust += mov[:arm.end()] + "\n" + immediate.group() + "\n    }\n}\n"
     rust += "fn main() {\n"
     for name in names:
         rust += f"""
@@ -70,8 +81,22 @@ def emitted(tmp):
         }}
     }}
 """
+    rust += f"""
+    for dst in [{registers}] {{
+        for n in {values} {{
+            let mut out = Vec::new();
+            mov(&mut out, dst, Imm(n));
+            assert_eq!(out.len() % 4, 0);
+            for bytes in out.chunks_exact(4) {{
+                print!("{{}} ", u32::from_le_bytes(bytes.try_into().unwrap()));
+            }}
+            println!();
+        }}
+    }}
+"""
     (tmp / "main.rs").write_text(rust + "}\n")
-    (tmp / "data.rs").write_bytes((encoder / "data.rt").read_bytes())
+    for module in ("data", "imm", "memory"):
+        (tmp / f"{module}.rs").write_bytes((encoder / f"{module}.rt").read_bytes())
     subprocess.run(["rustc", "--edition=2021", "main.rs", "-o", "emit"], cwd=tmp, check=True)
     return [list(map(int, row.split())) for row in subprocess.check_output([tmp / "emit"]).splitlines()]
 
@@ -91,7 +116,7 @@ with tempfile.TemporaryDirectory() as directory:
     src.mkdir()
     model = (here / "src/Lib.antt").read_text()
     words = emitted(tmp)
-    if len(words) != 128 + 256:
+    if len(words) != 128 + 256 + len(values)*16:
         raise ValueError("unexpected emitter count")
     for i, sequence in enumerate(words[:128]):
         r, w = names[i//8], (8, 16, 32, 64)[i%4]
@@ -127,12 +152,52 @@ pub refines-{i} : Refines ({op} {r} Bits{w}) ({run})
 pub bounded-{i} : (regs : ℕ → ℕ) → ({run}) regs (home {r}) < 2 ^ 64
 bounded-{i} regs = signed-range {w} {n} {source} omega omega omega
 """
-    for i, (code,) in enumerate(words[128:]):
+    for i, (code,) in enumerate(words[128:384]):
         dst, source = names[i//16], names[i%16]
         fields = "(refl, refl, refl)" if "Rsp" in (dst, source) else "(refl, refl, refl, refl)"
         model += f"""
 pub mov-{i} : move-code {dst} {source} {code} × Refines (Mov {dst} (Reg {source})) (move-step {code})
 mov-{i} = project-move {dst} {source} {code} {fields} refl
+"""
+    for i, sequence in enumerate(words[384:]):
+        r = names[i//len(values)]
+        value = values[i % len(values)]
+        n = value if value >= 0 else -1-value
+        dest = "16" if r == "Rsp" else f"(home {r})"
+        sign = "z" if value >= 0 else "n"
+        literal = f"pos {n}" if value >= 0 else f"negsuc {n}"
+        prefix = 0xD2800000 if value >= 0 else 0x92800000
+        if r == "Rsp":
+            *sequence, after = sequence
+            if after != 0x9100021F:
+                raise ValueError("unexpected SP copy")
+        if n < 65536 or n % 65536 == 0:
+            first, = sequence
+            high = n >= 65536
+            arg = n//65536 if high else n
+            base = prefix + (0x200000 if high else 0)
+            shape = "high" if high else "single"
+            run = f"initial {first}"
+            expected = f"{first} ≡ {base} + {arg} * 32 + {dest}"
+            check = "refl"
+        else:
+            first, last = sequence
+            shape, arg = "pair", n
+            run = f"λ (regs : ℕ → ℕ). keep-one {last} (initial {first} regs)"
+            hi = n//65536 if value >= 0 else 65535 - n//65536
+            expected = (f"({first} ≡ {prefix} + {n % 65536} * 32 + {dest})"
+                        f" × ({last} ≡ 0xF2A00000 + {hi} * 32 + {dest})")
+            check = "(refl, refl)"
+        proof = f"{shape}-{sign} {r} {arg} omega omega"
+        if r == "Rsp":
+            run = f"λ regs. move {after} (({run}) regs)"
+            proof = "λ s regs agree j. grind (agree j)"
+        model += f"""
+pub wide-{i} : {expected}
+wide-{i} = {check}
+
+pub imm-{i} : Refines (Mov {r} (Imm ({literal}))) ({run})
+imm-{i} = {proof}
 """
     path = src / "Lib.antt"
     path.write_text(model)
@@ -148,6 +213,11 @@ mov-{i} = project-move {dst} {source} {code} {fields} refl
         (f"stack {words[120][0]} {words[120][1]} {words[120][2]})\nrefines-120",
          f"stack {words[120][0]} {words[120][1]} {words[120][2] ^ 32})\nrefines-120", "refines-120"),
     ]
+    for i, flip in [(5, 32), (8, 1 << 30), (12, 1 << 21)]:
+        code = words[384+i][-1]
+        label = "wide" if i == 12 else "imm"
+        claim = re.search(rf"^pub {label}-{i} : .*", model, re.M).group()
+        mutations.append((claim, claim.replace(str(code), str(code ^ flip)), f"{label}-{i}"))
     for i, flip in [(0, 32), (1, 65536), (15, 1024), (255, 1)]:
         # Change the emitted word consistently in the claim and proof.
         claim = re.search(rf"^pub mov-{i} : .*\nmov-{i} = .*", model, re.M).group()
