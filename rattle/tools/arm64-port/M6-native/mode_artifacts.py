@@ -12,7 +12,7 @@ TARGET = ['--target', 'aarch64-macos']
 O3 = ['-O3', '--whole-program']
 
 
-def artifacts(compiler, work, require_direct):
+def artifacts(compiler, work, require_direct, require_object):
     work.mkdir()
     (work/'lib.rt').write_text('''#[inline(never)]
 pub fn scale(x: u64) -> u64 { x * 16 }
@@ -75,6 +75,9 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
 
     help_text = run(compiler, '--help')
     direct = 'experimental build --unproved -O3 --whole-program' in help_text.stdout + help_text.stderr
+    objects = 'experimental object -O3 for aarch64-macos' in help_text.stdout + help_text.stderr
+    if require_object and not objects:
+        raise ValueError('compiler lacks native O3 object staging')
     if require_direct and not direct:
         raise ValueError('compiler lacks native O3 direct executable staging')
     shims = ['shim.o', 'threads.o']
@@ -163,7 +166,46 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
              '--native-object', shims[1], helper, app)
         execute(mode+'-direct')
 
-    for flags in (['-O3'], O3):
+    if objects:
+        log = step('object', 'helper', 'opt-helper.rto', '-O3', '--notes', 'helper.rtb')
+        if 'native-arm64 selected helper::scale' not in log or 'native-arm64 mid helper::quotient' not in log:
+            raise ValueError(('missing separate object selection or fallback', log))
+        step('object', 'app', 'opt-app.rto', '-O3', 'app.rtb', 'helper.rtb', target=False)
+        # An O3 caller consumed full bodies. Its linker requires that hash,
+        # absent from a source-only baseline dependency even with the same ABI.
+        for lower, upper in [('opt','opt'), ('opt','dev'), ('opt','baseline'),
+                             ('dev','opt')]:
+            prefix = lower+'-'+upper
+            inputs = [lower+'-helper.rto', upper+'-app.rto']
+            obj = prefix+'.o'
+            step('link', 'app', obj, *inputs)
+            if lower == 'opt':
+                asm = run('otool', '-tvV', obj).stdout
+                if not re.search(r'helper::scale(?:\.thunk)?:\n(?:[^\n]+\n){7}[0-9a-f]+\s+lsl\s+x1, x0, #4\b', asm):
+                    raise ValueError('separately selected shift missing in ' + prefix)
+            apple(obj)
+            step('link', 'app', prefix+'-signed', '--executable', '--native-object', shims[0],
+                 '--native-object', shims[1], *inputs)
+            execute(prefix+'-signed')
+        (work/'variant.rt').write_text((work/'lib.rt').read_text().replace('x * 16', 'x * 8'))
+        step('bodies', 'helper', 'variant.rtb', 'variant.rt')
+        step('object', 'helper', 'variant.rto', '-O3', 'variant.rtb')
+        for bad in ('baseline-helper.rto', 'variant.rto'):
+            for flags in ([], ['--executable', '--native-object', shims[0], '--native-object', shims[1]]):
+                step('link', 'app', 'blocked', *flags, bad, 'opt-app.rto',
+                     reject='compiled against another version of `helper`')
+        step('object', 'helper', 'blocked.rto', '-O3', 'lib.rt', reject='takes what `bodies` writes')
+        # Upstream object BODIES EXPORT... also accepts exported dependencies.
+        step('object', 'app', 'export-app.rto', '-O3', 'app.rtb', 'helper.rtg')
+        step('link', 'app', 'export.o', 'opt-helper.rto', 'export-app.rto')
+        apple('export.o')
+        step('object', 'app', 'blocked.rto', '-O3', 'app.rtb', 'dev-helper.rto', reject='dev-helper.rto')
+        step('object', 'app', 'blocked.rto', '-O3', 'app.rtb', 'missing.rtb', reject='missing.rtb')
+        step('object', 'helper', 'blocked.rto', '-O3', '--executable', 'helper.rtb', reject='only `link`')
+        for extra in (['--no-fallback'], ['--profile', 'helper.rtg']):
+            step('object', 'helper', 'blocked.rto', '-O3', *extra, 'helper.rtb',
+                 reject='native -O3 is unavailable')
+    for flags in ([O3] if objects else [['-O3'], O3]):
         step('object', 'helper', 'blocked.rto', *flags, 'helper.rtb',
              reject='native -O3 is unavailable')
     step('link', 'app', 'blocked.o', *O3, 'dev-helper.rto', 'dev-app.rto',
