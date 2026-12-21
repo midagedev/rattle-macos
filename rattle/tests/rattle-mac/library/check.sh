@@ -17,7 +17,7 @@ test ! -e "$work/rejected"
 ../../../tools/rattle-mac/library.sh kit ../../../tools/cargo/tests/boundary/rattle/kit/src/lib.rt "$OUT_DIR"
 cd "$work"
 lib="$OUT_DIR/librattle_build_objects.a"
-lipo -verify_arch arm64 "$lib"
+lipo "$lib" -verify_arch arm64
 clang -arch arm64 -Wall -Werror -I"$OUT_DIR" "$testdir/consumer.c" "$lib" -o c-test
 "${RUSTC:-rustc}" --edition 2021 "$testdir/consumer.rs" -L "$OUT_DIR" -l static=rattle_build_objects -o rust-test
 for consumer in c-test rust-test; do
@@ -57,7 +57,7 @@ echo "count example passed"
 export OUT_DIR="$work/multi output"
 "$mac/library.sh" --crates "$testdir/multi/library.crates" "$OUT_DIR"
 multi_lib="$OUT_DIR/librattle_build_objects.a"
-lipo -verify_arch arm64 "$multi_lib"
+lipo "$multi_lib" -verify_arch arm64
 clang -arch arm64 -Wall -Werror -I"$OUT_DIR" "$testdir/multi/consumer.c" "$multi_lib" -o multi-c
 "${RUSTC:-rustc}" --edition 2021 "$testdir/multi/consumer.rs" -L "$OUT_DIR" \
     -l static=rattle_build_objects -o multi-rust
