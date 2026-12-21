@@ -1,0 +1,102 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Bound work per proof to a small group of complete named items. The
+-- underlying page boundaries are independent of the proposed item sizes.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌
+from native.List use drop, take, get_or, length
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some
+from std.Path use ◌≡◌, refl
+from MirStep.Format use Format as Decoder, return, fail, ◌>>=◌
+from MirStep.Primitives use little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string, text, compact
+from RattleLemmas.Widths use w64
+use MirStep.Parser
+use MirStep.Shape
+use MirStep.Shapes
+use MirStep.Sound
+from MirStep.Pages use pages
+
+abbrev pub same : List ℕ → List ℕ → Bool
+same [] [] = true
+same (a ∷ xs) (b ∷ ys) = eqb a b && same xs ys
+same _ _ = false
+
+-- SHARED DECODERS
+
+abbrev pub page : ℕ → List ℕ
+page i = get_or pages i []
+
+abbrev pub slice : ℕ → ℕ → List ℕ
+slice pos size =
+    let i = pos / 1024 in
+    take size (drop (pos % 1024) (page i ++ page (i + 1)))
+
+abbrev pub accepted : Bool → Option (WireItem × List ℕ) → Bool
+accepted fn (some ((_, _, bytes), [])) = cond fn (packed-valid bytes) (declaration-ok bytes)
+accepted _ _ = false
+
+abbrev pub batch : Bool → ℕ → List ℕ → Bool
+batch fn pos [] = true
+batch fn pos (size ∷ more) =
+    let part = slice pos size in
+    eqb (length part) size && accepted fn (wire-item.read part) &&
+    batch fn (pos + size) more
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (x ∷ xs) = x + total xs
+
+abbrev pub Group : Type 0
+Group = ℕ × List ℕ
+
+abbrev pub contiguous : ℕ → ℕ → ℕ → List Group → Bool
+contiguous pos end left [] = eqb pos end && eqb left 0
+contiguous pos end left ((start, sizes) ∷ more) =
+    eqb pos start && ltb 0 (length sizes) && leb (length sizes) 8 && leb (length sizes) left &&
+    contiguous (pos + total sizes) end (left - length sizes) more
+
+abbrev pub all-groups : Bool → List Group → Bool
+all-groups fn [] = true
+all-groups fn ((start, sizes) ∷ more) = batch fn start sizes && all-groups fn more
+
+-- All internal pages have a fixed independent stride. The last page
+-- may be short, and its length determines the end of the input.
+abbrev pub page-sizes : List (List ℕ) → Bool
+page-sizes [] = false
+page-sizes [ p ] = ltb 0 (length p) && leb (length p) 1024
+page-sizes (p ∷ rest) = eqb (length p) 1024 && page-sizes rest
+
+abbrev pub file-size : ℕ
+file-size = let n = length pages - 1 in n * 1024 + length (page n)
+
+abbrev pub stream : Bool → ℕ → ℕ → List Group → Bool
+stream fn start end groups =
+    let count = get_or (slice start 1) 0 256 in
+    ltb count 255 && contiguous (start + 1) end count groups && all-groups fn groups
+
+-- The only remaining bytes after the final declaration stream are
+-- the fixture's empty optimizer hints and the 8-byte file checksum.
+abbrev pub trailer : ℕ → Bool
+trailer at =
+    eqb (at + 26 + 8) file-size &&
+    same (slice at 26)
+        [ 1, 9, 0, 0, 0, 0, 0, 0, 0, 0, 52, 63, 40, 19, 211, 129, 182, 175, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+-- GROUPS
+
+-- The stream count is short in all six lists in this fixture. The
+-- ninth unit, directly after the prefix, is empty. The lease span
+-- covers units 11-13. Every adjacent pair shares a cursor.
+abbrev pub audit : ℕ → List ℕ → List ℕ → Bool
+audit prefix first lease =
+    page-sizes pages && same first (page 0) && eqb (length first) 1024 &&
+    same (slice prefix 2) [ 0, 0 ] &&
+    stream true (prefix + 2) start-decl10 fn10 &&
+    stream false start-decl10 start-lease decl10 &&
+    same (slice start-lease (length lease)) lease &&
+    stream true (start-lease + length lease) start-decl14 fn14 &&
+    stream false start-decl14 start-fn15 decl14 &&
+    stream true start-fn15 start-decl15 fn15 &&
+    stream false start-decl15 end-records decl15 &&
+    trailer end-records

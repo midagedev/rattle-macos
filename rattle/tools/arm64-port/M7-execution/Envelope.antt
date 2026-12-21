@@ -76,9 +76,17 @@ decoded-result (some ((_, _, _, [ ([ (_, _, x) ], []), _, _, _, _, _, _, ([ (_, 
     packed-result x y
 decoded-result _ = none
 
+-- The prefix end and both extracted windows must coincide with the
+-- contiguous full-image proof, independently of Python cursor proposals.
+abbrev pub remaining-ok : Bool
+remaining-ok = audit (length envelope) window lease-window
+
+pub covered : remaining-ok ≡ true
+covered = reviewed
+
 abbrev pub verdict-result : List ℕ → Option Value
 verdict-result blob =
-    cond (linked-items blob app-file) (decoded-result (wire-prefix.read (blob ++ leftover))) none
+    cond (remaining-ok && linked-items blob app-file) (decoded-result (wire-prefix.read (blob ++ leftover))) none
 
 pub entry-matches : (linked-items envelope app-file ≡ true) ×
     (body-of (drop 1 (first-unit envelope)) ≡ caller) ×
@@ -87,7 +95,7 @@ unfolding child_id
 entry-matches = (rw (companions-accepted.0, companions-accepted.1) refl, refl, refl)
 
 pub result-agrees : verdict-result envelope ≡ evaluate (argument caller) (increment callee)
-result-agrees = rw (entry-matches.0, ← wire-checked.1, wire-checked.0) packed-checked.2
+result-agrees = rw (covered, entry-matches.0, ← wire-checked.1, wire-checked.0) packed-checked.2
 
 pub verdict-to-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →

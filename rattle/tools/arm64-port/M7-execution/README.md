@@ -29,7 +29,7 @@ Tests substitute an adjacent fetch proof at both entry and the guard.
 
 ## From the verdict to the call
 
-Python supplies the first 1,024 bytes of the verdict. [Wire.antt](Wire.antt)
+The first window contains 1,024 bytes of the verdict. [Wire.antt](Wire.antt)
 finds the end of the eighth unit in AnTT. It uses Rattle's
 [reference decoder](../../../compiler/encoding/specs/Format.antt) and
 [byte-oriented primitives](../../../compiler/encoding/specs/Primitives.antt)
@@ -50,8 +50,8 @@ connects evaluation of these bytes to X6 after 30 mapped instructions.
 
 [Companions.antt](Companions.antt) checks the other four functions and
 two declarations in the prefix, using upstream `Sound.accepts` and exact
-payload consumption. The ninth unit is empty. Python locates a second
-window after unit 10. AnTT decodes units 11–13 there as an empty unit,
+payload consumption. The ninth unit is empty. Python proposes a second
+window after unit 10. The full-image check below verifies its location. AnTT decodes units 11–13 there as an empty unit,
 the type declaration `global::Lease` and another empty unit. It checks
 the declaration shape, its name and ID, disjointness from the prefix
 and exact consumption of the window.
@@ -69,7 +69,7 @@ A negative test changes the entry ID consistently in all three locations.
 The replay records still agree, but the path-derived ID rejects the change.
 
 This recognizer is specific to the fixture's unit ordering, short names
-and zero- or one-item verdict units in the selected slices.
+and zero- or one-item units in these two slices.
 [wire.py](wire.py) stages the upstream
 format and primitive modules with the target-independent UTF-8 recognizer
 from [core](../../../library/core/specs/Text/Str.antt). The decoder checks
@@ -98,13 +98,39 @@ observed programs and does not establish agreement for other MIR forms.
 Negative tests change tags, byte lengths, a call target, the operator,
 overflow mode, input local and return locals.
 
-The proof makes no claim that arbitrary tails preserve the result.
-Python supplies the files, object header lines, verdict windows
-and executable bytes. It still checks the full framing, unit and verdict
-checksums, duplicate IDs across all units and replay matches for the
-remaining crates. Units 10, 14 and 15 contain 331 of 340 items in the
-reference build. Their payloads are outside this AnTT execution proof.
-The proof assumes these inputs belong to the same build and that the verifier accepted the verdict.
+### Checking the entire verdict
+
+[Coverage.antt](Coverage.antt) checks the other 331 records in the
+reference build. [coverage_pages.py](coverage_pages.py) splits the
+original file into 1,024-byte pages independently of record boundaries.
+It separately proposes starts and lengths in groups of up to eight
+items. Each item can span two pages. AnTT reads each proposed range
+from those pages, requires the wire decoder to exhaust it and checks
+the payload with the same upstream acceptance and consumption tests
+as the prefix. The six lists cover 253 functions and 32 declarations
+in unit 10, five of each in unit 14 and 26 and ten in unit 15.
+
+The `audit` predicate requires contiguous ranges and exact list counts.
+It joins the independently decoded prefix to unit 9, the two streams
+of unit 10, the full lease window and both streams of units 14 and 15.
+It requires the expected empty optimizer hints and exactly eight
+checksum bytes at EOF. `covered` identifies the two execution windows
+with those ranges and the decoded prefix length with the start of unit
+9. Both the ordinary verdict and the symbolic literal theorem require
+this check. The symbolic theorem varies only the caller byte in the
+prefix and the matching replay record. It keeps the checked tail fixed.
+
+The tests move group boundaries, change two adjacent sizes while
+preserving their sum, damage each of the six streams and alter counts,
+UTF-8, hints and file length. No compiler rebuild is needed.
+
+This covers wire framing and packed shape acceptance for all 340 items.
+It does not establish semantics for all 340 functions and declarations.
+Python supplies the file bytes, object header lines and executable image.
+It checks checksum values, duplicate IDs across all units and replay
+matches outside the three small crates. The formal execution still
+assumes these inputs belong to the same build and the verifier accepted
+the verdict.
 
 ## The linked function in isolation
 

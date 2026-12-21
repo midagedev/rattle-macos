@@ -56,7 +56,7 @@ contract-wire _ = none
 abbrev pub contract-result : ℕ → Option Value
 contract-result x =
     let blob = variant-envelope x in
-    cond (linked-items blob (variant-app x)) (contract-wire (wire-prefix.read (blob ++ leftover))) none
+    cond (remaining-ok && linked-items blob (variant-app x)) (contract-wire (wire-prefix.read (blob ++ leftover))) none
 
 pub contract-eval : (x : ℕ) → x < 256 →
     contract-result x ≡ cond (ltb x 42) (evaluate (argument (variant-body x)) (increment callee)) none
@@ -65,7 +65,7 @@ contract-eval x byte =
     let decoded : contract-body (variant-body x) callee ≡
             cond (ltb x 42) (evaluate (argument (variant-body x)) (increment callee)) none =
         rw (ok.0, ok.1, ok.2, packed-checked.1, packed-checked.4) refl in
-    rw ((variant-match x).0, variant-read x) decoded
+    rw (covered, (variant-match x).0, variant-read x) decoded
 
 pub contract-reject :
     (contract-result 42 ≡ none) × (evaluate (some 42) (some 1) ≡ some (int u8 (pos 43)))

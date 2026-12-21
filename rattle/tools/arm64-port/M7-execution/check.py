@@ -15,6 +15,7 @@ steps = here.parent/"M7-steps"
 sys.path[:0] = [str(mir), str(here.parent/"M7-writes")]
 from boundary import Reader, verify
 from wire import stage_wire
+from coverage_pages import stage as stage_coverage, negative as reject_coverage
 from measure import section
 layout_dir = here.parent / "M7-layout"
 sys.path.insert(0, str(layout_dir))
@@ -94,6 +95,9 @@ pub mod Parser
 pub mod Shape
 pub mod Shapes
 pub mod Sound
+pub mod Pages
+pub mod Coverage
+from MirStep.Coverage use audit, reviewed
 from MirStep.Format use Format as Decoder, return, fail, ◌>>=◌
 from MirStep.Primitives use compact, little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string, text
 pub mod Entries
@@ -124,6 +128,7 @@ with tempfile.TemporaryDirectory() as temp:
     src = root/"src"
     src.mkdir()
     stage_wire(src)
+    groups = stage_coverage(src, Reader(verdict))
     (src/"Entries.antt").write_text(stream_source(exe.read_bytes()))
     (src/"Loaded.antt").write_text(layout_src)
     shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
@@ -141,6 +146,7 @@ fixture-result = fixture-arg + 1
     # The positive run checked every module. For each refusal request only
     # the target file, skipping diagnostic retries on intentionally bad terms.
     bad_cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-advice", src/"Lib.antt"]
+    reject_coverage(src, bad_cmd[:-1], verdict, groups)
     # Reject reading from the neighbouring word after rebasing. Checking
     # Loaded separately keeps a failed fetch from cascading into the CPU proof.
     key = "little (fixed-image (mapped-text z) z) pc"
