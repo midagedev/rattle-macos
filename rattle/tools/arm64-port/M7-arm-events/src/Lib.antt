@@ -1546,7 +1546,7 @@ bypass_pc cpu pc s d n =
 -- X30 is live at every block boundary. Check the destination register
 -- of every operation, including unreachable instructions after a branch.
 abbrev pub safe_dest : ℕ → Bool
-safe_dest rd = cond (eqb rd 30) false true
+safe_dest rd = cond (eqb rd 30) false (cond (eqb rd 29) false true)
 
 abbrev pub keeps_lr : CopyOp → Bool
 keeps_lr (change b rn rd k) = safe_dest rd
@@ -1570,6 +1570,22 @@ step_lr (branch_to target) cpu ok = refl
 step_lr ret_copy cpu ok = refl
 step_lr nop_copy cpu ok = refl
 step_lr invalid_copy cpu ok = refl
+
+pub step_fp : (op : CopyOp) (cpu : CopyCPU) → keeps_lr op ≡ true →
+    (copy_step op cpu).x 29 ≡ cpu.x 29
+step_fp (change b rn rd k) cpu ok = grind
+step_fp (move_x rm rd) cpu ok = grind
+step_fp (flagged b rn rm rd) cpu ok = grind
+step_fp (scalar_op true sz rn rt disp) cpu ok = refl
+step_fp (scalar_op false sz rn rt disp) cpu ok = refl
+step_fp (pair_op true rn rt rt2 disp) cpu ok = refl
+step_fp (pair_op false rn rt rt2 disp) cpu ok = refl
+step_fp (compare_imm rn k) cpu ok = refl
+step_fp (branch_if cc target) cpu ok = refl
+step_fp (branch_to target) cpu ok = refl
+step_fp ret_copy cpu ok = refl
+step_fp nop_copy cpu ok = refl
+step_fp invalid_copy cpu ok = refl
 
 abbrev pub safe_block : List CopyOp → Bool
 safe_block [] = true
@@ -2083,6 +2099,13 @@ return_lr image cpu out (fetched inside tail) =
     return_lr image (copy_step (fetch_op image cpu.pc) cpu) out tail ∙
         step_lr (fetch_op image cpu.pc) cpu inside.1
 
+pub return_fp : (image : Image) (cpu out : CopyCPU) →
+    PathCPU image cpu out → out.x 29 ≡ cpu.x 29
+return_fp image cpu _ stay = refl
+return_fp image cpu out (fetched inside tail) =
+    return_fp image (copy_step (fetch_op image cpu.pc) cpu) out tail ∙
+        step_fp (fetch_op image cpu.pc) cpu inside.1
+
 abbrev pub linked_cpu : CopyCPU → ℕ → CopyCPU
 linked_cpu cpu site = record cpu { x = setreg cpu.x 30 (site + 4) }
 
@@ -2108,7 +2131,7 @@ CallCopy image site n = (cpu : CopyCPU) (s d : ℕ) →
     s + n < 2 ^ 64 → d + n < 2 ^ 64 →
     (out : CopyCPU) × ObjectTrace image (start_cpu cpu site s d n) out
     × (out.pc ≡ site + 4) × (out.x 30 ≡ site + 4)
-    × Moved cpu.ram out.ram s d n
+    × Moved cpu.ram out.ram s d n × (out.x 29 ≡ cpu.x 29)
 
 pub call_copy : (image : Image) (site n : ℕ) → LocalCopy image →
     Calls site (image.read site) image.origin → 640 < site + 4 →
@@ -2121,7 +2144,7 @@ call_copy image site n local call high before fits cpu s d src dst =
     let link : trace.0.pc ≡ site + 4 = trace.2 in
     let next : object_pc image.origin trace.0.pc ≡ site + 4 = grind only (link, high) in
     (place image.origin trace.0, at_bl call (rw (bl_entry image cpu site s d n call) placed),
-     next, return_lr image entry trace.0 trace.1, trace.3)
+     next, return_lr image entry trace.0 trace.1, trace.3, return_fp image entry trace.0 trace.1)
 
 abbrev pub worker_addr : ℕ → ℕ → ℕ
 worker_addr base disp = cond (leb 1024 disp) (base + (disp - 1024)) (base - (1024 - disp))
@@ -2146,16 +2169,18 @@ abbrev pub WorkerMove : Image → CopyCPU → ℕ → ℕ → ℕ → ℕ → �
 WorkerMove image cpu count site s d n m =
     (out : CopyCPU) × ObjectTrace image (setup_steps image count cpu) out
     × (out.pc ≡ site + 4) × (out.x 30 ≡ site + 4) × Moved m out.ram s d n
+    × (out.x 29 ≡ cpu.x 29)
 
 pub worker_invoke : (image : Image) (cpu : CopyCPU) (count site s d n : ℕ) (m : Bytes) →
+    (setup_steps image count cpu).x 29 ≡ cpu.x 29 →
     CallCopy image site n → Round (setup_steps image count cpu) site s d n m →
     s + n < 2 ^ 64 → d + n < 2 ^ 64 → WorkerMove image cpu count site s d n m
-worker_invoke image cpu count site s d n m call args src dst =
+worker_invoke image cpu count site s d n m fp call args src dst =
     let next = setup_steps image count cpu in
     let trace = call next s d src dst in
     let same = reenter next site s d n m args in
     (trace.0, subst (λ z. ObjectTrace image z trace.0) same trace.1,
-     trace.2, trace.3, rw (sym args.4) trace.4)
+     trace.2, trace.3, rw (sym args.4) trace.4, trace.5 ∙ fp)
 
 pub zero_offset : (a k : ℕ) → k ≡ 0 → a < 2 ^ 64 → (a + k) % (2 ^ 64) ≡ a
 zero_offset a k h fit = omega
@@ -2166,3 +2191,74 @@ pub job_spill : (m : Bytes) (fp s : ℕ) → 120 ≤ fp → s + 48 < 2 ^ 64 →
 job_spill m fp s frame_ok fit =
     (load_after 8 8 m (fp - 88) s (fp - 80) omega,
      roundtrip 8 m (fp - 88) s omega)
+
+abbrev pub OutsideJob : ℕ → ℕ → ℕ → Type 0
+OutsideJob d a k = (a + k ≤ d) ⊎ (d + 48 ≤ a)
+
+pub outside_load : (k : ℕ) (m out : Bytes) (s d a : ℕ) →
+    Moved m out s d 48 → OutsideJob d a k → load k out a ≡ load k m a
+unfolding load
+outside_load zero m out s d a moved safe = refl
+outside_load (suc k) m out s d a moved (inl before) =
+    rw (moved.1 a omega, outside_load k m out s d (a + 1) moved (inl omega)) refl
+outside_load (suc k) m out s d a moved (inr after) =
+    rw (moved.2 a after, outside_load k m out s d (a + 1) moved (inr omega)) refl
+
+abbrev pub TaskLayout : Bytes → ℕ → ℕ → ℕ → Type 0
+TaskLayout m fp d t =
+    let root = load 8 m (fp - 8) in
+    let task = load 8 m (root - 16) in
+    let parent = load 8 m (root - 24) in
+    (load 8 m (fp - 80) ≡ d) × (load 8 m (fp - 32) ≡ t)
+    × (load 8 m (task - 8) ≡ 32) × (load 8 m (parent - 48) ≡ 0)
+
+abbrev pub TaskSafe : Bytes → ℕ → ℕ → Type 0
+TaskSafe m fp d =
+    let root = load 8 m (fp - 8) in
+    let task = load 8 m (root - 16) in
+    let parent = load 8 m (root - 24) in
+    OutsideJob d (fp - 80) 8 × OutsideJob d (fp - 32) 8 × OutsideJob d (fp - 8) 8
+    × OutsideJob d (root - 16) 8 × OutsideJob d (root - 24) 8
+    × OutsideJob d (task - 8) 8 × OutsideJob d (parent - 48) 8
+
+pub task_survives : (m out : Bytes) (fp s d t : ℕ) → Moved m out s d 48 →
+    TaskSafe m fp d → TaskLayout m fp d t → TaskLayout out fp d t
+task_survives m out fp s d t moved safe layout =
+    let keep : (a : ℕ) → OutsideJob d a 8 → load 8 out a ≡ load 8 m a = λ a h. outside_load 8 m out s d a moved h in
+    let root = load 8 m (fp - 8) in
+    let root_ok = keep (fp - 8) safe.2 in
+    (keep (fp - 80) safe.0 ∙ layout.0, keep (fp - 32) safe.1 ∙ layout.1,
+     rw (root_ok, keep (root - 16) safe.3) (keep (load 8 m (root - 16) - 8) safe.5 ∙ layout.2),
+     rw (root_ok, keep (root - 24) safe.4) (keep (load 8 m (root - 24) - 48) safe.6 ∙ layout.3))
+
+pub task_bytes : (m mid out : Bytes) (s d t : ℕ) →
+    Moved m mid s d 48 → Moved mid out d t 32 →
+    (i : ℕ) → i < 32 → out (t + i) ≡ m (s + i)
+task_bytes m mid out s d t first second i bound =
+    second.0 i bound ∙ first.0 i omega
+
+abbrev pub JobTask : Image → CopyCPU → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Type 0
+JobTask image cpu job_pc task_pc s d t m =
+    (mid out : CopyCPU) × ObjectTrace image (setup_steps image 7 cpu) mid
+    × (mid.pc ≡ job_pc + 4) × (mid.x 29 ≡ cpu.x 29)
+    × Moved m mid.ram s d 48
+    × ObjectTrace image (setup_steps image 9 mid) out
+    × (out.pc ≡ task_pc + 4) × (out.x 30 ≡ task_pc + 4)
+    × (out.x 29 ≡ cpu.x 29) × Moved mid.ram out.ram d t 32
+    × ((i : ℕ) → i < 32 → out.ram (t + i) ≡ m (s + i))
+
+pub join_tasks : (image : Image) (cpu : CopyCPU) (job_pc task_pc s d t : ℕ) (m : Bytes) →
+    TaskSafe m (cpu.x 29) d → TaskLayout m (cpu.x 29) d t →
+    WorkerMove image cpu 7 job_pc s d 48 m →
+    ((mid : CopyCPU) → mid.pc ≡ job_pc + 4 → mid.x 29 ≡ cpu.x 29 →
+        TaskLayout mid.ram (mid.x 29) d t → WorkerMove image mid 9 task_pc d t 32 mid.ram) →
+    JobTask image cpu job_pc task_pc s d t m
+join_tasks image cpu job_pc task_pc s d t m safe layout first next =
+    let mid = first.0 in
+    let ready = task_survives m mid.ram (cpu.x 29) s d t first.4 safe layout in
+    let last = next mid first.2 first.5 (rw first.5 ready) in
+    (mid, last.0, first.1, first.2, first.5, first.4, last.1, last.2, last.3,
+     last.5 ∙ first.5, last.4, task_bytes m mid.ram last.0.ram s d t first.4 last.4)
+
+pub resume_worker : (cpu : CopyCPU) (pc : ℕ) → cpu.pc ≡ pc → advance_to cpu pc ≡ cpu
+resume_worker cpu pc at_start = rw (sym at_start) refl

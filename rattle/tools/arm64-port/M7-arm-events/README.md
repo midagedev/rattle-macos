@@ -1,8 +1,8 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 47
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 51
 negative checks. Append an unstripped arm64 `quick.o` from the
-[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 43
+[M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 44
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
@@ -219,7 +219,7 @@ The same image contains the four measured worker BL instructions, their
 argument setup sequences, successors and the copy routine. It is sparse outside those slices.
 `InImage` checks that decoding at the actual text offset translates every
 internal target by the helper's origin. It also checks confinement of
-internal transfers and preservation of X30. `placed_path` transports
+internal transfers and preservation of X29 and X30. `placed_path` transports
 the fetched path to object addresses one step at a time. A return uses
 the caller's unmodified link address.
 
@@ -261,9 +261,26 @@ size at descriptor−8. Task and Work assume a zero field offset at the
 parent descriptor−48. These premises concern actual loads, including
 any effects of the spill. The caller must supply valid frame and table
 addresses, non-wrapping address arithmetic, byte-valued RAM, readable
-sources and writable destinations. The proofs stop before each successor.
-They leave the intervening worker code, consistency of slots across calls
-and relocation to a process virtual address open.
+sources and writable destinations. Each individual proof stops
+before its successor.
+
+### From Job to Task
+
+`job_then_task` joins the first two calls. The first RET reaches the
+first Task load at 0xb13c. All nine Task setup instructions execute from
+that exact CPU, including its RAM. The proof checks X29 across every
+setup and both copy paths. `TaskSafe` requires the 48-byte Job destination
+to miss seven 8-byte words, each on either side of that destination.
+These are the FP−80, FP−32 and FP−8 slots, the two descriptor pointers,
+the Task size and the Job field offset. `task_survives` derives their
+values after copying from the pre-copy layout and byte-level `Moved`.
+For every index below 32 the final Task byte equals the corresponding
+Job source byte in RAM after the initial FP−88 spill. Relating that
+snapshot to the original heap assumes the spill does not alias the Job.
+
+The Task return at 0xb164 ends the joined trace. Intervening code and
+slot consistency up to Work and Final, and relocation to a process
+virtual address, remain open.
 
 ## Remaining assumptions
 

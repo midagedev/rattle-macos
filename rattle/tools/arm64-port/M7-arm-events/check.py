@@ -217,6 +217,10 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("eqb rd 29", "eqb rd 28", "step_fp"),
+            ("d + 48 ≤ a", "d + 47 ≤ a", "outside_load"),
+            ("out (t + i) ≡ m (s + i)", "out (t + i) ≡ m (s + i + 1)", "task_bytes"),
+            ("setup_steps image 9 mid", "setup_steps image 9 cpu", "join_tasks"),
             ("imm quick.payload_literal ≡ 42", "imm quick.payload_literal ≡ 41", "decode"),
             ("base quick.get_data ≡ 8", "base quick.get_data ≡ 0", "decode"),
             ("0x54000081 % 32 ≡ 1", "0x54000081 % 32 ≡ 0", "branches"),
@@ -309,6 +313,9 @@ def main():
                     rf"pub bl_{role} : \(copy_image_words.read (\d+) ≡ (\d+)\)", source).groups()
                 mutations.append((f"{site} {branch})", f"{site} {int(branch)^1})", "landing_" + role))
                 mutations.append((f"({site} + 4)", f"({site} + 8)", "bl_" + role))
+            address = int(re.search(r"resume_worker mid (\d+) here", source).group(1))
+            mutations.append((f"resume_worker mid {address} here",
+                              f"resume_worker mid {address + 4} here", "job_then_task"))
             # Corrupt one real prefix instruction per check. Address disambiguates
             # identical words at distinct sites in the sparse image.
             for role, distance, word, replacement in (
@@ -328,6 +335,9 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "step_fp": ["safe_dest", "keeps_lr"],
+            "outside_load": ["OutsideJob"],
+            "join_tasks": ["JobTask"],
             "bl_entry": ["bl_step"], "step_place": ["shifted"],
             "retained_program": ["copy_image_words"],
             "coverage": ["schedule"], "edge_limits": ["edge_width"], "edges_ok": ["edges"],

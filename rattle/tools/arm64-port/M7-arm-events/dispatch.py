@@ -354,7 +354,30 @@ def dispatch(raw, start, thunk, body):
         invocation = f"copy_image_words (advance_to cpu {start}) {length} {pc} s d {size} m"
         emit("invoke_" + role, premises + f"WorkerMove {invocation}",
              f"""λ {args}. {base}
-        worker_invoke {invocation} bl_{role}.2
+        worker_invoke {invocation} refl bl_{role}.2
             (arguments_{role} {args}) src_ok dst_ok""")
+    job_pc, task_pc = copy_sites[0][0], copy_sites[1][0]
+    state = """let fp = cpu.x 29 in
+        let s = load 8 cpu.ram (fp - 24) in
+        let d = load 8 cpu.ram (fp - 80) in
+        let t = load 8 cpu.ram (fp - 32) in
+        let m = store 8 cpu.ram (fp - 88) s in
+        let root = load 8 m (fp - 8) in"""
+    joint = f"copy_image_words (advance_to cpu {job_pc - 28}) {job_pc} {task_pc} s d t m"
+    emit("job_then_task", f"""(cpu : CopyCPU) → {state}
+        120 ≤ fp → s + 48 < 2 ^ 64 → d + 48 < 2 ^ 64 → t + 32 < 2 ^ 64 →
+        load 8 m (load 8 m (root - 24) - 8) ≡ 48 →
+        load 8 m (load 8 m (root - 16) - 8) ≡ 32 →
+        load 8 m (load 8 m (root - 24) - 48) ≡ 0 →
+        TaskSafe m fp d → JobTask {joint}""",
+         f"""λ cpu frame_ok src_ok job_ok task_ok size_job size_task offset_ok safe. {state}
+        let layout : TaskLayout m fp d t =
+            ((job_spill cpu.ram fp s frame_ok src_ok).0,
+             load_after 8 8 cpu.ram (fp - 88) s (fp - 32) omega, size_task, offset_ok) in
+        let first = invoke_job cpu frame_ok src_ok job_ok size_job in
+        join_tasks {joint} safe layout first λ mid here same ready.
+            let second = invoke_task mid (rw same frame_ok) (rw ready.0 (omega (job_ok)))
+                (rw ready.1 task_ok) ready.2 ready.3 in
+            rw (sym (resume_worker mid {task_pc - 36} here), sym ready.0, sym ready.1) second""")
     check_copy(words)
     return "".join(output)
