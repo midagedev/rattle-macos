@@ -5,7 +5,7 @@ import struct
 from copy_trace import check_copy
 
 
-def dispatch(raw, start, thunk, body):
+def dispatch(raw, start, thunk, body, linked=None):
     def get(fmt, offset):
         return struct.unpack_from("<" + fmt, raw, offset)
 
@@ -52,7 +52,7 @@ def dispatch(raw, start, thunk, body):
             raise ValueError(f"expected {name} in section {section}")
         return addr
 
-    def pair(pc, name, section, reg):
+    def page_pair(pc, name, section, reg):
         high = target(text, pc, [0x3d], name, section)
         low = target(text, pc + 4, [0x4c], name, section)
         if high != low or get("II", text_offset + pc) != (0x90000000 + reg, 0x91000000 + 33 * reg):
@@ -84,12 +84,17 @@ def dispatch(raw, start, thunk, body):
         emit(name, f"Leads {pc} {disp} {dest}")
         return dest
 
+    if linked:
+        reader, = (a for label, sec, a in defined if label == "_table_6" and sec == 1)
+        if page_pair(reader+0x174, "_table_built_in", 2, 3) != sections[1][2]:
+            raise ValueError("unexpected builtin table base")
+    starter = start
     shortcut = "std::thread::try_start.shortcut"
-    table = pair(start + 0x48, shortcut, 5, 1)
+    table = page_pair(start + 0x48, shortcut, 5, 1)
     for offset in (0x128, 0x178):
-        if pair(start + offset, shortcut, 5, 3) != table:
+        if page_pair(start + offset, shortcut, 5, 3) != table:
             raise ValueError("different shortcut on spawn path")
-    recipe = pair(start + 0x70, "std::thread::try_start", 1, 0)
+    recipe = page_pair(start + 0x70, "std::thread::try_start", 1, 0)
     _, cold = body("std::thread::try_start", 0x50, 8, at=start)
     exact("cold_check", cold, "0xCA0600C6, 0xEA0600DF, 0xD3407CC6, 0xC8DFFC26, 0xAA0603E3, 0xEA03007F, 0x540000A1, 0xD503201F")
     pc, call = body("std::thread::try_start", 0x78, 1, at=start)
@@ -104,7 +109,7 @@ def dispatch(raw, start, thunk, body):
     units("worker_sources", recipe+70, "3 2 3 10 6 0 14")
     units("runner_header", run, "0 5 7")
     worker = link("worker_pc", run+6, "std::thread::run.thunk")
-    if pair(worker+60, "std::thread::run", 1, 0) != run:
+    if page_pair(worker+60, "std::thread::run", 1, 0) != run:
         raise ValueError("different run table at callback")
     units("runner_first", run+14, "8 65 2")
     units("runner_second", run+28, "4 8 81 9")
@@ -617,5 +622,27 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
         (pair, work, λ post returns unchanged.
             framed_final cpu post size pair work input (omega (src)) high returns
                 (final_table_size m post.ram fp size input domain unchanged view))""")
+    if linked:
+        from linked import linked_tables
+        unit, unit_size = linked_tables(
+            linked.read_bytes(), raw, sections, defined, starter, recipe, run, worker, table,
+            [(recipe, 84), (run, 112), (witness, 62), (capture, 40), (job, 70), (child, 40),
+             (task, 54), (claim, 96), (arc, 34), (option, 40)], emit, exact)
+        emit("linked_snapshot", f"""(m : Bytes) (fp root j t f slide : ℕ) →
+            j < 2 ^ 64 → t < 2 ^ 64 → load 8 m ({unit} + slide - 8) ≡ {unit_size} →
+            ColdSlots m fp root j t f ({unit} + slide) → table_view m fp ≡ measured_layout""",
+             f"""λ m fp root j t f slide jf tf const filled.
+            installed_view m fp root j t f ({unit} + slide) jf tf const filled ∙ sym layout_values""")
+        emit("linked_chain", f"""(cpu : CopyCPU) (root j t f slide : ℕ) → {frozen}
+            FrameInput fp size → TableDomain m fp size → j < 2 ^ 64 → t < 2 ^ 64 →
+            load 8 m ({unit} + slide - 8) ≡ {unit_size} → ColdSlots m fp root j t f ({unit} + slide) →
+            s + 48 < 2 ^ 64 → load 8 m (s + 32) < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
+            (pair : {pair}) × (work : {work_result}) ×
+            ((post : CopyCPU) → let call = free_input copy_image_words work.0 in
+                FreeReturns call post (work_sp fp) → FinalTableStable m post.ram fp →
+                FinalResult copy_image_words call post {final_pc} fp s (work_sp fp) (final_sp fp size)
+                    {deallocator} m)""",
+             f"""λ cpu root j t f slide. {frozen} λ input domain jf tf const filled.
+            recipe_chain cpu input domain (linked_snapshot m fp root j t f slide jf tf const filled)""")
     check_copy(words)
     return "".join(output)

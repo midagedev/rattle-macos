@@ -1,12 +1,15 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 63
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 67
 negative checks. Append an unstripped arm64 `quick.o` from the
 [M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 65
 more negative checks. Object mode also runs a native pthread check.
 It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
+Add `--linked /path/to/quick` for the matching arm64 executable and
+nine additional negative checks (141 total). This mode reads the two
+Mach-O files without executing them.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
 has its own theorem and private copies of changed dependencies. A
@@ -148,6 +151,43 @@ reuse by `_table_0`, descriptor placement outside the worker frame,
 and the three observations across deallocation. The proof does not
 execute the runtime table builder. The native pthread probe uses a
 substitute worker.
+
+### Linked installation path
+
+The optional linked check uses preferred virtual addresses from the
+executable. It requires the fixture's text and constant sections to be
+placed without internal reordering. It compares the selected recipes,
+worker slices, helper and runtime blocks with the object. AnTT checks
+the actual ADRP and ADD words for both recipe pointers, three references
+to the same shortcut, and the builtin table base, allowing a common
+page-aligned slide under the no-wrap assumption. These are static
+image checks. They do not observe a running process or prove dyld.
+
+In the retained executable, the cold calls reach `_table_0` at
+0x100018d10. The branch at +64 enters `_table_114`. `dispatch_inputs`
+proves that the entry spills make the recipe, root and continuation
+available at the new frame's offsets −8, −16 and 0. The checker also
+follows the assignment branches to `_table_7`, the size and field
+publication branches to `_table_22`, and checks the non-plain CASAL
+sequences against the object. `fill_location` projects the slot address
+from the multiplication and subtraction immediates. The first four
+builtin sizes in the linked constant section are 0, 1, 8 and 8.
+
+`linked_chain` replaces the eight-word table equality in `recipe_chain`
+with a conditional installation proof. It assumes the correct root and
+argument pointers and an intact mapped unit descriptor. For each dynamic
+word, `SlotHistory` starts at zero. Each observed CASAL compares against
+zero and offers the same computed value, including a possible zero field
+offset. `installed_slot` proves the result after one or more attempts,
+including a loss to another installer of the same value. The resulting
+snapshot supplies the entire copy chain.
+
+The per-slot histories are explicit premises. The proof does not yet
+derive those histories from a continuous execution of the recipe
+interpreter, establish memory ordering between different slots, or
+prove that each installer computes the same value. The opcode and branch
+checks cover selected blocks. The frame and CASAL projections assume
+their instruction semantics and valid aligned addresses.
 
 ## Copying the job and closure
 

@@ -2809,3 +2809,133 @@ final_table_size m post fp size (aligned, fits, enough) domain stable view =
     let b = load_before 8 8 post (fp - 104) hi (root + 32) (omega (domain.1, enough)) ∙ stable.1 in
     let c = load_before 8 8 post (fp - 104) hi (f - 8) (omega (domain.6, domain.7, enough)) ∙ stable.2 in
     rw (a, b, c) (ap (λ xs. word_at xs 2) view)
+
+-- The non-plain assignment path (_table_7) and layout fill (_table_22)
+-- share a zero-expected CASAL at table - index*8 - 8.
+abbrev pub slot_address : ℕ → ℕ → ℕ
+slot_address table index = table - (index * 8 + 8)
+
+pub slot_subs : (table index : ℕ) → table - index * 8 - 8 ≡ slot_address table index
+slot_subs table index = omega
+
+abbrev pub fill_once : Bytes → ℕ → ℕ → Bytes
+fill_once m a value = cond (eqb (load 8 m a) 0) (store 8 m a value) m
+
+pub publish_slot : (m : Bytes) (a value : ℕ) → value < 2 ^ 64 →
+    (load 8 m a ≡ 0) ⊎ (load 8 m a ≡ value) →
+    load 8 (fill_once m a value) a ≡ value
+publish_slot m a value fit (inl fresh) =
+    rw fresh (roundtrip 8 m a value omega)
+publish_slot m a value fit (inr same) =
+    let test = split_bool (eqb (load 8 m a) 0) in
+    elim test [
+        inl success ↦ rw success (roundtrip 8 m a value omega)
+      | inr miss ↦ rw miss same ]
+
+-- One projected history per slot. Other threads may change unrelated
+-- bytes. Repeated installation attempts use the same computed value.
+pub data SlotHistory (a value : ℕ) : Bytes → Type 0 where
+    empty_slot : {ram : Bytes} → load 8 ram a ≡ 0 → SlotHistory a value ram
+    filled_slot : {m ram : Bytes} → SlotHistory a value m →
+        load 8 ram a ≡ load 8 (fill_once m a value) a → SlotHistory a value ram
+
+pub compatible_slot : (a value : ℕ) (ram : Bytes) → value < 2 ^ 64 →
+    SlotHistory a value ram → (load 8 ram a ≡ 0) ⊎ (load 8 ram a ≡ value)
+compatible_slot a value ram fit (empty_slot fresh) = inl fresh
+compatible_slot a value ram fit (filled_slot {m = m} prior seen) =
+    inr (seen ∙ publish_slot m a value fit (compatible_slot a value m fit prior))
+
+abbrev pub SlotSeen : Bytes → ℕ → ℕ → ℕ → Type 0
+SlotSeen ram table index value =
+    let addr = slot_address table index in
+    (before_fill : Bytes) × SlotHistory addr value before_fill
+    × (load 8 ram addr ≡ load 8 (fill_once before_fill addr value) addr)
+
+pub installed_slot : (ram : Bytes) (table index value : ℕ) →
+    value < 2 ^ 64 → SlotSeen ram table index value →
+    load 8 ram (slot_address table index) ≡ value
+installed_slot ram table index value fit (m, prior, seen) =
+    let addr = slot_address table index in
+    seen ∙ publish_slot m addr value fit (compatible_slot addr value m fit prior)
+
+abbrev pub ColdSlots : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+ColdSlots ram fp root j t f unit_addr =
+    (load 8 ram (fp - 8) ≡ root)
+    × SlotSeen ram root 1 t × SlotSeen ram root 2 j
+    × (load 8 ram (root + 32) ≡ f) × (load 8 ram (root + 24) ≡ unit_addr)
+    × SlotSeen ram j 0 48 × SlotSeen ram t 0 32 × SlotSeen ram f 0 16
+    × SlotSeen ram j 5 0 × SlotSeen ram j 6 32
+    × SlotSeen ram t 5 0 × SlotSeen ram t 6 16
+
+pub installed_view : (m : Bytes) (fp root j t f unit_addr : ℕ) →
+    j < 2 ^ 64 → t < 2 ^ 64 → load 8 m (unit_addr - 8) ≡ 0 →
+    ColdSlots m fp root j t f unit_addr →
+    table_view m fp ≡ [ 48, 32, 16, 0, 0, 32, 0, 16 ]
+installed_view m fp root j t f unit_addr jfit tfit unit slots =
+    let publish = installed_slot m in
+    let tp : load 8 m (root - 16) ≡ t = publish root 1 t tfit slots.1 in
+    let jp : load 8 m (root - 24) ≡ j = publish root 2 j jfit slots.2 in
+    rw (slots.0, tp, jp, slots.3, slots.4,
+        publish j 0 48 omega slots.5, publish t 0 32 omega slots.6,
+        publish f 0 16 omega slots.7, unit, publish j 5 0 omega slots.8,
+        publish j 6 32 omega slots.9, publish t 5 0 omega slots.10,
+        publish t 6 16 omega slots.11) refl
+
+-- Signed ADRP page displacement plus an unshifted ADD, for the same Xn.
+abbrev pub page_target : ℕ → ℕ → ℕ → ℕ
+page_target pc hi lo =
+    let u = 4 * (hi / 32 % 524288) + (hi / 536870912 % 4) in
+    let page = pc / 4096 in
+    let base_page = cond (leb 1048576 u) (page + u - 2097152) (page + u) in
+    base_page * 4096 + offset lo
+
+abbrev pub LinkedPair : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+LinkedPair pc hi lo reg target =
+    (hi / 2147483648 ≡ 1) × (hi / 16777216 % 32 ≡ 16) × (hi % 32 ≡ reg)
+    × (lo / 4194304 ≡ 0x244) × (base lo ≡ reg) × (lo % 32 ≡ reg)
+    × ((slide : ℕ) → slide % 4096 ≡ 0 → page_target (pc + slide) hi lo ≡ target + slide)
+
+abbrev pub FillShape : List ℕ → Type 0
+FillShape words =
+    words ≡ [ 0xF85F83A3, 0xF85F03A1, 0xD2800111, 0x9B117C21, 0xEB010063,
+        0xD2800001, 0xF85E83A0, 0xAA0103E6, 0xD1002071, 0xAA0603F0, 0xC8F0FE20 ]
+
+abbrev pub fill_address : List ℕ → ℕ → ℕ → ℕ
+fill_address words table index =
+    table - index * imm (word_at words 2) - offset (word_at words 8)
+
+pub fill_location : (words : List ℕ) (table index : ℕ) → FillShape words →
+    fill_address words table index ≡ slot_address table index
+fill_location words table index shape = rw shape (slot_subs table index)
+
+-- _table_0 spills X0..X3 before pushing the local continuation.
+-- At _table_114 entry the new private frame pointer is eight lower.
+abbrev pub dispatch_spills : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes
+dispatch_spills m fp recipe root x2 x3 ret =
+    let a = store 8 m (fp - 16) recipe in
+    let b = store 8 a (fp - 24) root in
+    let c = store 8 b (fp - 32) x2 in
+    let d = store 8 c (fp - 40) x3 in
+    store 8 d (fp - 8) ret
+
+pub dispatch_inputs : (m : Bytes) (fp recipe root x2 x3 ret : ℕ) →
+    40 ≤ fp → recipe < 2 ^ 64 → root < 2 ^ 64 → ret < 2 ^ 64 →
+    let ram = dispatch_spills m fp recipe root x2 x3 ret in
+    let next = fp - 8 in
+    (load 8 ram (next - 8) ≡ recipe) × (load 8 ram (next - 16) ≡ root)
+    × (load 8 ram next ≡ ret)
+dispatch_inputs m fp recipe root x2 x3 ret valid rfit tfit lfit =
+    let a = store 8 m (fp - 16) recipe in
+    let b = store 8 a (fp - 24) root in
+    let c = store 8 b (fp - 32) x2 in
+    let d = store 8 c (fp - 40) x3 in
+    let x : fp - 8 - 8 ≡ fp - 16 = omega in
+    let y : fp - 8 - 16 ≡ fp - 24 = omega in
+    (rw x (load_before 8 8 d (fp - 8) ret (fp - 16) omega ∙
+        load_after 8 8 c (fp - 40) x3 (fp - 16) omega ∙
+        load_after 8 8 b (fp - 32) x2 (fp - 16) omega ∙
+        load_after 8 8 a (fp - 24) root (fp - 16) omega ∙ roundtrip 8 m (fp - 16) recipe omega),
+     rw y (load_before 8 8 d (fp - 8) ret (fp - 24) omega ∙
+        load_after 8 8 c (fp - 40) x3 (fp - 24) omega ∙
+        load_after 8 8 b (fp - 32) x2 (fp - 24) omega ∙ roundtrip 8 a (fp - 24) root omega),
+     roundtrip 8 d (fp - 8) ret omega)

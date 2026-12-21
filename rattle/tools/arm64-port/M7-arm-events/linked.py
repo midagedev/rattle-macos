@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Read-only validation of the retained arm64 executable's worker table sites."""
+import struct
+
+
+def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, shortcut,
+                  regions, emit, exact):
+    def get(fmt, offset):
+        return struct.unpack_from("<" + fmt, exe, offset)
+
+    magic, cpu, _, kind, count = get("5I", 0)
+    if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 2):
+        raise ValueError("expected a thin ARM64 Mach-O executable")
+    loaded = {}
+    pos = 32
+    for _ in range(count):
+        cmd, size = get("II", pos)
+        if cmd == 25:
+            for i in range(get("I", pos + 64)[0]):
+                name, seg, addr, length, off = get("16s16sQQI", pos + 72 + i * 80)
+                key = (seg.rstrip(b"\0"), name.rstrip(b"\0"))
+                if key in loaded:
+                    raise ValueError("ambiguous executable section")
+                loaded[key] = addr, length, off
+        pos += size
+    text, length, offset = loaded[b"__TEXT", b"__text"]
+    const, const_size, c_off = loaded[b"__TEXT", b"__const"]
+    tables, table_size, _ = loaded[b"__DATA", b"__rattle_tables"]
+    obj_off = sections[0][4]
+
+    def symbol(name):
+        address, = (a for label, sec, a in defined if label == name and sec == 1)
+        return address
+
+    def unchanged(pc, size):
+        if pc < 0 or pc + size > min(length, sections[0][3]):
+            raise ValueError("invalid linked code range")
+        if exe[offset+pc:offset+pc+size] != raw[obj_off+pc:obj_off+pc+size]:
+            raise ValueError(f"linked bytes differ from object at {pc:#x}")
+
+    def code(pc, n):
+        unchanged(pc, 4*n)
+        return get(f"{n}I", offset+pc)
+
+    for pc, n in regions:
+        unchanged(pc, n)
+    unchanged(worker, 60)
+    unchanged(worker+68, 0x230)
+    unchanged(symbol("rattle_copy"), 644)
+    if min(const_size, sections[1][3]) < 192 or (
+            exe[c_off:c_off+192] != raw[sections[1][4]:sections[1][4]+192]):
+        raise ValueError("inconsistent builtin tables")
+    if ("_table_built_in", 2, sections[1][2]) not in defined:
+        raise ValueError("expected builtin tables at start of __const")
+    if not (0 <= shortcut - sections[4][2] <= table_size - 8):
+        raise ValueError("invalid shortcut address")
+    cache = tables + shortcut - sections[4][2]
+
+    def pair(name, pc, reg, target):
+        hi, lo = get("II", offset+pc)
+        emit(name, f"LinkedPair {text+pc} {hi} {lo} {reg} {target}",
+             "(refl, refl, refl, refl, refl, refl, λ slide aligned. omega)")
+
+    entry = symbol("_table_0")
+    top = symbol("_table_114")
+    assign = symbol("_table_7")
+    fill = symbol("_table_22")
+    reader = symbol("_table_6")
+    pair("loaded_starter", start+0x70, 0, text+recipe)
+    pair("loaded_runner", worker+60, 0, text+run)
+    for i, delta in enumerate((0x48, 0x128, 0x178)):
+        pair(f"loaded_cache_{i}", start+delta, 1 if not i else 3, cache)
+    pair("loaded_builtin", reader+0x174, 3, const)
+    for name, pc in (("starter", start+0x78), ("runner", worker+68)):
+        emit("loaded_bl_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+entry}",
+             "(refl, omega, refl)")
+
+    def block(name, pc, expected):
+        exact(name, code(pc, len(expected.split())),
+              ", ".join("0x" + word for word in expected.split()))
+
+    def branch(name, pc, target):
+        word, = code(pc, 1)
+        emit(name, f"({word} / 67108864 ≡ 5) × (branch_pc {text+pc} 67108864 "
+             f"({word} % 67108864) ≡ {text+target})", "(refl, refl)")
+
+    block("loaded_entry", entry, """A9BF7BFD 910003FD D10023BD D14007FF D10043FF F11643BD
+          F81F03A0 F81E83A1 F81E03A2 F81D83A3 AA1D03E8 D2800002 D10023BD 10000087 D503201F F90003A7""")
+    branch("dispatch_builder", entry+64, top)
+    for name, item, continuation in (("starter", recipe, entry+68), ("runner", run, entry+68)):
+        actual, ret = text + item, text + continuation
+        emit("entry_" + name, f"""(m : Bytes) (fp root x2 x3 slide : ℕ) →
+            40 ≤ fp → {actual} + slide < 2 ^ 64 → root < 2 ^ 64 → {ret} + slide < 2 ^ 64 →
+            let ram = dispatch_spills m fp ({actual} + slide) root x2 x3 ({ret} + slide) in
+            (load 8 ram (fp - 8 - 8) ≡ {actual} + slide)
+            × (load 8 ram (fp - 8 - 16) ≡ root) × (load 8 ram (fp - 8) ≡ {ret} + slide)""",
+             f"""λ m fp root x2 x3 slide.
+            dispatch_inputs m fp ({actual} + slide) root x2 x3 ({ret} + slide)""")
+    block("runner_enter", worker+56, "AA0603E1")
+    block("runner_spill", worker+72, "F81F83A6")
+    block("builder_result", top+0x180, "F85F03A3 AA0303E6 F94003A7 910023BD D61F00E0")
+    block("loaded_return", entry+68, "B11643BD 910023BD 910003BF A8C17BFD D65F03C0")
+    block("recipe_guard", top, "F85F83A3 79401C63 F100007F 540000E1")
+    block("recipe_draft", top+0x6c, """AA0803E3 F85F03A1 F9007061 AA0803E3 F85F83A1 F9007461
+          F85F83A3 F85F83A1 79401C21 D2800051 9B117C21 AB010063 F81E83A3""")
+    branch("publish_ready", top+0x174, assign)
+    branch("publish_field", top+0x29c, assign)
+    block("nonplain_target", assign+0xe8, """F85D83A3 F85E03A1 D2800111 9B117C21 EB010063
+          D2800001 F85E83A0 AA0103E6 D1002071 AA0603F0 C8F0FE20""")
+    block("size_source", symbol("_table_95"), "F85F83A3 D2800001 AA0803E0 F9400400 D5033BBF")
+    block("field_base", symbol("_table_88")+0xf8, "B1001421")
+    branch("size_fill", symbol("_table_95")+0x34, fill)
+    branch("offset_fill", symbol("_table_88")+0x120, fill)
+    words = ", ".join(map(str, code(fill, 11)))
+    emit("linked_fill", f"FillShape [ {words} ]")
+    emit("linked_slot", f"(table index : ℕ) → fill_address [ {words} ] table index ≡ "
+         "slot_address table index", f"λ table index. fill_location [ {words} ] table index linked_fill")
+    block("builtin_math", reader+0x17c, "F85E83A1 D28000D1 9B117C21 B1001421 D2800111 9B117C21 AB010063")
+    sizes = [get("Q", c_off + 48*i + 32)[0] for i in range(4)]
+    exact("builtin_sizes", sizes, "0, 1, 8, 8")
+    return const + 40, sizes[0]

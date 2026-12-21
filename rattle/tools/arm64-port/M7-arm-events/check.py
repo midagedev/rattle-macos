@@ -16,7 +16,7 @@ from measure import section
 from dispatch import dispatch
 
 
-def extract(obj):
+def extract(obj, linked=None):
     raw = obj.read_bytes()
     code = section(raw)
     symbols = subprocess.check_output(["nm", "-n", obj], text=True)
@@ -87,7 +87,7 @@ def extract(obj):
     branch, = struct.unpack_from("<I", code, call)
     _, add = body("atomic::add", 0, 3)
     _, attempt = body("atomic::attempt", 0, 7)
-    verified = dispatch(raw, start, thunk_pc, body)
+    verified = dispatch(raw, start, thunk_pc, body, linked)
     return (keep, request, entry, invoke), verified + f"""
 pub runtime : Bootstrap {request_pc+20} {callback} {keep} {request} {entry} {invoke}
 runtime = (refl, refl, refl, refl, refl)
@@ -184,13 +184,16 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("obj", nargs="?", type=Path)
     parser.add_argument("--no-probe", action="store_true", help="omit the native pthread build")
+    parser.add_argument("--linked", type=Path, help="also check the matching linked Quick executable")
     args = parser.parse_args()
+    if args.linked and not args.obj:
+        parser.error("--linked requires quick.o")
     os.nice(10)
     project = json.loads((HERE / "antt-project.json").read_text())
     project["mounts"] = {k: str((HERE / v).resolve()) for k, v in project["mounts"].items()}
     source = (HERE / "src/Lib.antt").read_text()
     if args.obj:
-        slices, emitted = extract(args.obj)
+        slices, emitted = extract(args.obj, args.linked)
         source += emitted
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -217,6 +220,10 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("cond (eqb (load 8 m a) 0", "cond (eqb (load 8 m a) 1", "publish_slot"),
+            ("SlotSeen ram j 6 32", "SlotSeen ram j 5 32", "installed_view"),
+            ("next - 16) ≡ root", "next - 24) ≡ root", "dispatch_inputs"),
+            ("table - index * 8 - 8", "table - index * 8 - 16", "slot_subs"),
             ("tail_offset last fp ≡ 32", "tail_offset last fp ≡ 16", "keep_tables"),
             ("load 8 post (f - 8) ≡ load 8 m (f - 8)",
              "load 8 post (f - 8) ≡ load 8 m (f - 16)", "final_table_size"),
@@ -381,10 +388,25 @@ def main():
             for name in ("direct", "retried"):
                 line, = (line for line in source.splitlines() if line.startswith(f"pub {name} :"))
                 mutations.append((line, line.replace(str(0xF9401BF4), str(0xF94017F4)), name))
+        if args.linked:
+            for name in ("loaded_runner", "loaded_cache_0", "loaded_builtin"):
+                lo = re.search(rf"pub {name} : LinkedPair \d+ \d+ (\d+)", source).group(1)
+                mutations.append((f" {lo} ", f" {int(lo)^1024} ", name))
+            for name, old, new in (
+                    ("loaded_entry", 0xF81F03A0, 0xF81F03A1),
+                    ("nonplain_target", 0xC8F0FE20, 0xC8F0FC20),
+                    ("linked_fill", 0xC8F0FE20, 0xC8F07E20),
+                    ("field_base", 0xB1001421, 0xB1001021),
+                    ("size_source", 0xD2800001, 0xD2800021)):
+                mutations.append((str(old), str(new), name))
+            mutations.append(("actual : List ℕ = [ 0, 1, 8, 8 ]",
+                              "actual : List ℕ = [ 1, 1, 8, 8 ]", "builtin_sizes"))
         # Isolate each mutation in its own declaration and clone only
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "publish_slot": ["fill_once"],
+            "installed_view": ["ColdSlots"],
             "final_table_size": ["FinalTableStable"],
             "layout_values": ["capture_inputs", "run_inputs", "type_arc", "type_claim", "type_job",
                               "measured_layout"],
