@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compile the two pure adapter guards alone and replay selected object words."""
 import argparse
-import os
 from pathlib import Path
 import re
 import struct
@@ -11,7 +10,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent/"M6-native"))
-from calls import program, section
+from calls import section
 
 
 def replay(path):
@@ -65,15 +64,15 @@ def main():
     source = (HERE/"adapter.rt").read_text()
     source = source[source.index("fn data_word("):source.index("// Keep the exact baseline")]
     # Both widths, scratch registers, compare with ZR, and special aliases.
-    good = {0xD2EFFFF1, 0xF29FFFF0, 0x93407C20, 0x53001C10, 0x5AC00800, 0xDAC00C00}
+    good = {0x92800010, 0xB2742FF0, 0xB2402FE0, 0xD2EFFFF1, 0xF29FFFF0, 0x93407C20, 0x53001C10, 0x5AC00800, 0xDAC00C00}
     for w in (0x0B010000, 0x4B100022, 0x1B117E03, 0x0A020001, 0x2A0003E0, 0x2A2103E0,
               0x4A110201, 0x1AC12002, 0x1AC12402, 0x1AC12802, 0x5AC01000, 0x5AC00000,
               0x6B1F001F, 0x6B01001F, 0x1A9F17E0, 0x1A9FD7EF, 0x117FFC01, 0x51000400):
         good.update((w, w | 0x80000000))
-    bad = {0x10000000, 0x90000000, 0x910003FF, 0x910003E0, 0x8B130000, 0x9AC23000,
+    bad = {0xB240FFE0, 0x32402FE0, 0xD2402FE0, 0x92402FE0, 0x10000000, 0x90000000, 0x910003FF, 0x910003E0, 0x8B130000, 0x9AC23000,
            0xFFFFFFFF, 0x6B010000, 0x1A9FF7E0, 0xF9400000, 0x94000001, 0xD61F0000}
     for r in range(18, 32):
-        for w in (0xAA0003E0, 0xD2800000, 0x91000000, 0x93407C00, 0x5AC00800, 0x1A9F17E0):
+        for w in (0x92800000, 0xB2742FE0, 0xAA0003E0, 0xD2800000, 0x91000000, 0x93407C00, 0x5AC00800, 0x1A9F17E0):
             bad.add(w | r)
     good.update(assembled_shifts())
     good.update((0x53001C83, 0x93407C83))  # UXTB W3,W4 and SXTW X3,W4
@@ -108,12 +107,20 @@ def main():
     tests += ["if frame_word(0xd14003a6) || frame_word(0xd10003bf) { return 5; }"]
     with tempfile.TemporaryDirectory() as tmp:
         rt = Path(tmp)/"probe.rt"
-        obj = Path(tmp)/"probe.o"
-        rt.write_text(source + "\nfn main() -> u8 {\n" + "\n".join(tests) + "\n42\n}\n")
-        subprocess.run([os.environ["RATTLE_BIN"], "build", "--baseline", "--unproved", "--threads", "1",
-                        "--target", "aarch64-macos", "--crate-name", "app", "--output", obj, f"app={rt}"],
-                       check=True, timeout=120)
-        program(obj, 42)
+        rt.write_text("use arm64_encode::Size;\n" + source + "\nfn main() -> u8 {\n" + "\n".join(tests) + "\n42\n}\n")
+        tree = HERE.parents[2]
+        manifest = Path(tmp)/"probe.crates"
+        deps = []
+        for row in (HERE.parent/"M6-o3/crates").read_text().splitlines():
+            name, path, *needs = row.split()
+            if name in ("core", "std", "arm64_encode"):
+                deps.append(" ".join([name, str((HERE.parent/"M6-o3"/path).resolve()), *needs]))
+        manifest.write_text("\n".join([*deps, f"probe {rt} core std arm64_encode", ""]))
+        exe = Path(tmp)/"run"
+        subprocess.run(["bash", tree/"tools/rattle-mac/build.sh", manifest, "-o", exe], check=True)
+        result = subprocess.run([exe], timeout=30)
+        if result.returncode != 42:
+            raise ValueError(f"guard test exited {result.returncode}")
     print(f"Accepted {len(good)} and rejected {len(bad)} words, checked all 4096 frame sizes and two malformed forms")
 
 

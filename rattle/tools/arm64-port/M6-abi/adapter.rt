@@ -20,12 +20,16 @@ fn data_word(w: u32) -> bool {
     }
     if d >= 18 { return false; }
     match w & 0xff800000 {
-        0xd2800000 | 0xf2800000 => return true, // MOVZ/MOVK X
+        0x92800000 | 0xd2800000 | 0xf2800000 => return true, // MOVN/MOVZ/MOVK X
         _ => {}
     }
     if w & 0x7fff0fe0 == 0x1a9f07e0 { return ((w >> 12) & 15) < 14; } // CSET
     if op == 0x2a000000 || op == 0x2a200000 { // ORR, MOV and MVN
         return (n < 18 || n == 31) && m < 18;
+    }
+    // Materialize a constant with ORR Xd, XZR, #mask only.
+    if n == 31 && w & 0xff800000 == 0xb2000000 {
+        return arm64_encode::imm::bitmask_value((w >> 10) & 0x1fff, Size::X).is_some();
     }
     if n >= 18 { return false; }
     match w & 0x7f800000 {
