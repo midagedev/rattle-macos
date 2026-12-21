@@ -31,6 +31,7 @@ def stage(work):
           """    replace_units(&units, defs, limits, false).selected
 }
 
+#[derive(Drop)]
 pub struct MacReport {
     pub selected: usize,
     pub local: usize,
