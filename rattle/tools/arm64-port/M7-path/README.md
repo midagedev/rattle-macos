@@ -20,7 +20,9 @@ direction. The parser is trusted. Replay does not establish which MIR the
 native code generator consumed.
 [M7.2](../M7-mir-step/) requires a single matching
 71-byte MIR fragment in the verdict plus seven instruction words in both
-the object and executable. [M7.8](../M7-compose/) checks the successful
+the object and executable. AnTT decodes the argument 41 and increment 1
+from the two packed function bodies and checks the byte addition. The
+decoder accepts only the two layouts used here. [M7.8](../M7-compose/) checks the successful
 call path in that executable and models both stack frames and returns.
 The object and executable must agree on all 33 resolved words in the two
 functions and the breakpoint. External calls have separate relocation checks.
@@ -28,8 +30,11 @@ functions and the breakpoint. External calls have separate relocation checks.
 addresses agree in this same signed executable under a common slide.
 The fetch proof connects 132 extracted bytes to 33 instruction words
 at their slid addresses, assuming the loader preserves those bytes.
+Executing the fetched BL in the model reaches `mylib::next.thunk` and
+sets X30 to the address immediately after the call.
 [Register liveness](../M7-allocation/) tracks the value from X0 to X6
-through ten operations on the successful path. These checks leave the
+through ten operations on the successful path. The slot separation proof
+uses the 96-byte caller frame and 112-byte callee frame. These checks leave the
 general lowering and Darwin exception delivery open. The checker verifies the branch
 and breakpoint encoding, then tests both stack limits in a separate probe.
 The signed program must return 42 with a 256 KiB stack and report an invalid
