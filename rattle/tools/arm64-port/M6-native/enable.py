@@ -138,11 +138,7 @@ patch(app/"build/whole.rt", "pub fn write_executable(", [
     ("for it in bodies {", "for it in &bodies {"),
     ("hints: bodies,", "hints: &bodies,"),
     ("Bodies::undefined(bodies, main)", "Bodies::undefined(&bodies, main)"),
-    ("    let program = Program {", """    // A full library can declare unused Darwin crossings. Its whole-program
-    // inputs need not have the interfaces required by the hosted object path.
-    if arguments.target == BuildTarget::Arm64Macos && arguments.writes_executable
-        && arguments.library_crates.is_empty()
-    {
+    ("    let program = Program {", """    if arguments.target == BuildTarget::Arm64Macos && arguments.writes_executable {
         let mut roots = vec![main];
         for it in &bodies {
             driver::add_crossings(it.functions(), it.declarations(), &mut roots);
@@ -153,6 +149,10 @@ patch(app/"build/whole.rt", "pub fn write_executable(", [
             for it in &mut bodies {
                 it.refresh_mac_summaries();
             }
+        }
+        // Preserve exported roots even if C is their only caller. A library
+        // declaring unused foreign symbols does not require hosted linking.
+        if roots.len() > 1 || (!foreign.is_empty() && Bodies::mac_calls_foreign(&bodies, main)) {
             let merged = Bodies::program(bodies, roots).map_err(
                 |name| format!("error: two items have the id of `{}`", name.as_str()),
             )?;
@@ -170,7 +170,27 @@ runpy.run_path(str(here / "enable-powers.py"))["stage"](work)
 # Match the caller's naming-hint policy without dropping linked or foreign items.
 bodies_src = backend / "bodies/src/bodies.rt"
 patch(bodies_src, "impl Bodies {", [
-    ("    fn summarized(&self) -> Bodies {", """    pub fn refresh_mac_summaries(&mut self) {
+    ("    fn summarized(&self) -> Bodies {", """    pub fn mac_calls_foreign(crates: &[Bodies], main: ItemId) -> bool {
+        let mut roots = vec![main];
+        for it in crates {
+            for declared in &it.declarations {
+                if let Declaration::Static(_) = declared.declaration.get() {
+                    roots.push(declared.id);
+                }
+            }
+        }
+        let reached = reached_in(crates, roots, Visible::All);
+        for it in crates {
+            for name in &it.foreign {
+                if reached.contains(&object::foreign_id(name.as_str())) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    pub fn refresh_mac_summaries(&mut self) {
         for function in &mut self.functions {
             if let Some(source) = &mut function.source {
                 source.summary = Summary::of(&source.function.get(), source.summary.hint);
