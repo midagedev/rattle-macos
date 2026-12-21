@@ -1,10 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs
 from Rattle.assembler.specs.Machine use Core, execute
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc
-from native.Bool use eqb
+from native.Bool use eqb, ltb
 from std.Bool use true, false, cond, ◌||◌
 from std.Path use ◌≡◌, refl
 
@@ -122,3 +122,58 @@ high-z r n ordinary range s regs agree j = grind (agree j)
 pub high-n : (r : Register) (n : ℕ) → home r < 31 → n < 32768 →
     Refines (Mov r (Imm (negsuc (n * 65536)))) (initial (0x92A00000 + n * 32 + home r))
 high-n r n ordinary range s regs agree j = grind (agree j)
+
+-- MOVK updates exactly one halfword of a value.
+abbrev pub patch : ℕ → ℕ → ℕ → ℕ
+patch old lane v =
+    let p = 2 ^ (16 * lane) in
+    old / (p * 65536) * (p * 65536) + v * p + old % p
+
+pub absolute : (r : Register) (n v : ℕ) → n ≡ v →
+    Refines (MovAbs r v) (put (home r) n)
+absolute r n v same s regs agree j = grind (agree j)
+
+-- Logical-immediate X-form ORR from XZR. Only valid canonical inputs
+-- with 0 < count < size and rotation < size are used by the caller.
+abbrev pub mask : ℕ → ℕ → ℕ → ℕ
+mask size count rotation =
+    let ones = 2 ^ count - 1 in
+    let elem = ones / 2 ^ rotation + ones % 2 ^ rotation * 2 ^ (size - rotation) in
+    elem * ((2 ^ 64 - 1) / (2 ^ size - 1))
+
+abbrev pub logical : ℕ → ℕ
+logical w =
+    let s = w / 1024 % 64 in
+    let size = cond (eqb (w / 4194304 % 2) 1) 64
+        (cond (ltb s 32) 32 (cond (ltb s 48) 16
+        (cond (ltb s 56) 8 (cond (ltb s 60) 4 2)))) in
+    mask size (s % size + 1) (w / 65536 % 64 % size)
+
+pub logical-64 : (r : Register) (count rotation : ℕ) →
+    home r < 31 → 0 < count → count < 64 → rotation < 64 →
+    let w = 0xB24003E0 + rotation * 65536 + (count - 1) * 1024 + home r in
+    Refines (MovAbs r (mask 64 count rotation)) (put (w % 32) (logical w))
+logical-64 r count rotation ordinary pos-count valid rot s regs agree j =
+    grind (agree j)
+
+pub skip-same : (v lane : ℕ) → lane < 4 →
+    let p = 2 ^ (16 * lane) in
+    patch v lane (v / p % 65536) ≡ v
+skip-same v lane valid = grind
+
+pub movabs-overlay : (r : Register) (v old : ℕ) → v < 2 ^ 64 → old < 2 ^ 64 →
+    let a = patch old 0 (v % 65536) in
+    let b = patch a 1 (v / 65536 % 65536) in
+    let c = patch b 2 (v / 2 ^ 32 % 65536) in
+    Refines (MovAbs r v) (put (home r) (patch c 3 (v / 2 ^ 48 % 65536)))
+movabs-overlay r v old bound valid = absolute r _ v omega
+
+-- Either seed can supply all omitted lanes. The remaining lanes are
+-- overwritten in ascending order by the same overlay calculation.
+pub seed-z : (lane x : ℕ) → lane < 4 → x < 65536 →
+    patch 0 lane x ≡ x * 2 ^ (16 * lane)
+seed-z lane x valid small = grind
+
+pub seed-n : (lane x : ℕ) → lane < 4 → x < 65536 →
+    patch (2 ^ 64 - 1) lane x ≡ 2 ^ 64 - 1 - (65535 - x) * 2 ^ (16 * lane)
+seed-n lane x valid small = grind

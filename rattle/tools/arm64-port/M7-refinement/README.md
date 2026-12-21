@@ -1,11 +1,11 @@
 # ARM64 register operations and the upstream abstract machine
 
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` here with Python 3.10+,
-rustc and the [bootstrap mounts](../M7-branches/README.md). The script
+rustc (tested with 1.97.1) and the [bootstrap mounts](../M7-branches/README.md). The script
 generates the concrete theorems in a temporary directory. Checking just
 `src` omits the concrete emitter checks.
 
-The reference is `execute` for Mov, ZeroExtend and SignExtend from the original
+The reference is `execute` for Mov, MovAbs, ZeroExtend and SignExtend from the original
 [Machine.antt](../../../compiler/backend/x86/assembler/specs/Machine.antt).
 These instructions ignore the two extra arguments, both set to zero. The
 script checks that the mounted Machine, Loaded, Instructions and Encoding
@@ -39,8 +39,40 @@ The Rust harness runs the extracted Imm arm, including the original
 `imm::materialize`, for 14 constants at every destination. AnTT checks
 224 sequences, including the X16-to-SP copies. These finite checks connect
 the symbolic forms to compiler output for the selected inputs. They do
-not prove the general selection algorithm. The ORR logical-immediate
-shortcut and arbitrary 64-bit MovAbs are outside this suite.
+not prove the general selection algorithm. The MovAbs check below exercises
+the same constant emitter with the logical-immediate shortcut.
+
+## Arbitrary 64-bit constants
+
+The `movabs-overlay` theorem proves that writing the four halfwords in
+ascending order to any initial 64-bit value implements MovAbs for every
+64-bit constant. The `seed-z` and `seed-n` lemmas identify the first
+replacement in an all-zero or all-one word with MOVZ or MOVN. The
+`skip-same` lemma permits omission of a write when the lane already
+matches. This covers the arithmetic used for sparse and dense constants.
+
+For ORR from XZR, six symbolic theorems cover element sizes 2 through
+64, all valid counts and canonical rotations. They check field decoding
+against a mask specification that rotates a run of low ones and repeats
+the element by multiplication. The small-size statements are generated
+from the 64-bit theorem. Each proves register correspondence to MovAbs
+for ordinary destinations. The architectural meaning of the mask and
+wide-immediate operations is assumed.
+
+The test independently constructs all 5,334 distinct logical immediates
+by placing individual bits. It also tests every four-lane combination of
+0, 65535, 0x1234 and 0x89AB. After deduplication this gives 5,576 inputs
+to the extracted `set_constant` path for Rdi (X0). The checker requires
+the exact ORR word or independently decodes a MOVZ/MOVN and up to three
+MOVKs. It generates additional AnTT claims for one representative per
+observed instruction shape and length. On arm64 macOS, Apple clang builds
+a temporary library from the validated instructions and each result is
+checked on the CPU. Other hosts explicitly skip native execution.
+
+This checks the emitted choices on finite inputs. It does not prove
+that the compiler always chooses an applicable shape, that ORR is always
+preferred over multiple moves, or that scratch-register handling works
+for every possible 64-bit SP assignment.
 
 ## Extensions
 
@@ -62,9 +94,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Thirteen negative claims run together in a second uncached check. Each must
+Sixteen negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Three MovAbs mutations change rotation, MOVN inversion and the high lane.
 Three immediate mutations change a MOVK payload, inversion bit and halfword.
 The four register move mutations change the ORR zero operand, ORR source, ADD
 immediate and SP self-copy destination in the actual word under test.

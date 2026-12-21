@@ -7,6 +7,8 @@ import re
 import subprocess
 import tempfile
 
+import constants
+
 here = Path(__file__).resolve().parent
 root = here.parents[2]
 backend = root / "compiler/backend"
@@ -56,7 +58,23 @@ def emitted(tmp):
         rust += extract(text, r"(?:pub )?fn " + name + r"\(")
     rust += "enum Source { Reg(Register), Imm(i32) }\nuse Source::*;\n"
     rust += mov[:arm.end()] + "\n" + immediate.group() + "\n    }\n}\n"
-    rust += "fn main() {\n"
+    if text.count("MovAbs(r, n) => set_constant(out, r, n),") != 1:
+        raise ValueError("review MovAbs dispatch")
+    rust += """
+fn main() {
+    if std::env::args().nth(1).is_some() {
+        for line in std::io::stdin().lines() {
+            let mut out = Vec::new();
+            set_constant(&mut out, Register::Rdi, line.unwrap().parse().unwrap());
+            assert_eq!(out.len() % 4, 0);
+            for bytes in out.chunks_exact(4) {
+                print!("{} ", u32::from_le_bytes(bytes.try_into().unwrap()));
+            }
+            println!();
+        }
+        return;
+    }
+"""
     for name in names:
         rust += f"""
     for signed in [false, true] {{
@@ -199,12 +217,17 @@ wide-{i} = {check}
 pub imm-{i} : Refines (Mov {r} (Imm ({literal}))) ({run})
 imm-{i} = {proof}
 """
+    model = constants.run(tmp, model)
     path = src / "Lib.antt"
     path.write_text(model)
     cmd = [os.environ["ANTT"], "check", "--no-cache", "-j", "1", src]
     subprocess.run(cmd, check=True)
     # One additional dependency check for several independent broken claims.
     mutations = [
+        ("0xB24003E0 + rotation * 65536", "0xB24003E0 + rotation * 32768", "logical-64"),
+        ("(65535 - x) * 2 ^ (16 * lane)", "(65534 - x) * 2 ^ (16 * lane)", "seed-n"),
+        ("patch c 3 (v / 2 ^ 48 % 65536)))", "patch c 3 (v / 2 ^ 32 % 65536)))", "movabs-overlay"),
+
         ("refines-0 : Refines (ZeroExtend Rax", "refines-0 : Refines (ZeroExtend Rcx", "refines-0"),
         ("refines-1 : Refines (ZeroExtend Rax Bits16", "refines-1 : Refines (ZeroExtend Rax Bits8", "refines-1"),
         (f"encoding-2 : {words[2][0]}", f"encoding-2 : {words[2][0]^0x40000000}", "encoding-2"),
