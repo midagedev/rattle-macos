@@ -79,6 +79,12 @@ pub sample-{checks} : shift {bits} {8+i%4} {v} {k} ≡ {result}
 sample-{checks} = refl
 """
     print(f"Matched {len(words)} words and {checks} native shifts", flush=True)
+    extra = []
+    if "M6_O3_OBJECT" in os.environ:
+        from leaves import claims
+        proofs, extra = claims(Path(os.environ["M6_O3_OBJECT"]).resolve())
+        model += proofs
+        print("Checking 12 M6-o3 shift instructions", flush=True)
     (root/"antt-project.json").write_text(json.dumps(config))
     src = root/"src"
     src.mkdir()
@@ -92,7 +98,7 @@ sample-{checks} = refl
         ("(bits wide - 1)", "(bits wide - 2)", "masked"),
         ("regs ins.2", "regs ins.3", "execute"),
         ("0 (2 ^ b - 2 ^ (b - k))", "0 (2 ^ b - 2 ^ (b - k) + 1)", "negative"),
-    ]:
+    ] + extra:
         if model.count(old) != 1:
             raise ValueError(old)
         path.write_text(model.replace(old, new))

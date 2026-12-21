@@ -26,3 +26,28 @@ count field, mask, register selection and sign fill.
 The arithmetic shift and rotate formulas specify the modeled instruction
 semantics. The suite assumes ordinary registers and does not prove register
 31 behavior, the Rust translation, the M6 selector, or CPU conformance.
+
+## Optional M6-o3 object check
+
+Use the same absolute path for the object produced and checked below. Set
+`ANTT` as above and provide the normal M6-o3 build environment.
+
+```sh
+export M6_O3_OBJECT="$(mktemp -d)/leaves.o"
+python3 -B ../M6-o3/check.py && python3 -B check.py
+```
+
+When the variable is set, a missing or invalid object fails the check.
+For leaves 12–17 and 30–35, the checker extracts each first instruction
+from the arm64 Mach-O text at its exported symbol. It checks the fixture
+layout, entry relocation and trailing RET or SUB/MOV/RET bytes. Each
+extracted word must equal the expected encoding in AnTT. Applying
+`execute` then proves the register result of that word for arbitrary
+inputs. The direct cases write register 0 and the chained cases write
+register 2. Two more negative checks change an opcode and a destination
+in the extracted equality claims.
+
+This relies on the fixture's operation order, zero-based text section,
+Python extraction, nm and otool. It proves only the first instruction's
+register result. The tail, link and execution are covered by comparisons,
+not by this theorem. M6-o3 has no variable rotate fixture.
