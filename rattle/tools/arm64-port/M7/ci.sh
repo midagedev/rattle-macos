@@ -5,8 +5,8 @@ set -eu
 cd "$(dirname "$0")/.."
 export ANTT=${ANTT:-"$PWD/../../build/cargo-mac/release/antt"}
 python3 -B M7-path/test_replay.py
-for suite in flags fp simd bounds cas addends mir-step mir-edge loop slots spill-set \
-             plan-check layout pages long-call products ffi-result compose; do
+for suite in flags fp fp-arith simd bounds cas addends mir-step mir-edge blocks loop slots spill-set \
+             plan-check allocation layout pages long-call products ffi-result compose; do
   echo "::group::M7-$suite"
   (cd "M7-$suite"; python3 -B check.py)
   echo "::endgroup::"
