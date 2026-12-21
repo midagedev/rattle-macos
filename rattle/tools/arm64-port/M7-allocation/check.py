@@ -12,7 +12,7 @@ import tempfile
 here = Path(__file__).resolve().parent
 sys.path.insert(0, str(here.parent / "M7-writes"))
 from measure import section
-from liveness import proof
+from liveness import proof, nested
 
 # Each None denotes an instruction whose allocation fields AnTT checks.
 prefix = [0xa9bf7bfd, 0x910003fd, None, 0xeb1b00df, 0x5400004a]
@@ -78,7 +78,7 @@ pub callee : (m : Bytes) (sp x y : ℕ) → local {sub} + 16 ≤ sp →
 callee m sp x y room lo hi =
     successive m sp {sub} {st} {ld} {second} {read} x y phase-0.0 phase-1.0 omega room lo hi
 """
-body += proof(phases, templates)
+body += proof(phases, templates) + nested(phases)
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root / "antt-project.json").write_text(json.dumps(project))
@@ -87,6 +87,9 @@ with tempfile.TemporaryDirectory() as tmp:
     file.write_text(body)
     subprocess.run(cmd, cwd=root, check=True)
     for label, old, new, theorem in [
+        ("erase nested depth", "32 + depth + 16 + distance word", "32 + 16 + distance word", "physical"),
+        ("reuse caller SP", "let during = written (written m inner", "let during = written (written m sp", "nested"),
+        ("write into callee after return", "let final = written during sp", "let final = written during inner", "nested"),
         ("short write", "store 8 m (at_word", "store 4 m (at_word", "effects"),
         ("overwrite input", "sp next y in", "sp st y in", "successive"),
         ("same slot", f"{second} {read}", f"{st} {ld}", "callee"),
@@ -107,7 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for label, position, target in [
         ("destroy argument before MOV", 0, "0"),
         ("destroy X6 before ADDS", 4, "6"),
-        ("destroy saved input before LDUR", 3, f"(32 + distance {st})"),
+        ("destroy saved input before LDUR", 3, f"(tag (frame {phases[2][0]}) {st})"),
         ("destroy X6 at return", 10, "6"),
     ]:
         broken = body + f"""

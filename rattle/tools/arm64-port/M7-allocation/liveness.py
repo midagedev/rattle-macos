@@ -16,16 +16,17 @@ def proof(phases, templates):
 
     def spill(number, frame):
         _, st, ld = phases[number]
-        steps.extend([(f"({st} % 32)", f"({frame} + distance {st})"),
-                      (f"({frame} + distance {ld})", f"({ld} % 32)")])
+        steps.extend([(f"({st} % 32)", f"(tag {frame} {st})"),
+                      (f"(tag {frame} {ld})", f"({ld} % 32)")])
 
     unary(move, 16)
     unary(narrow)
-    spill(0, 32)
+    depth = f"(frame {phases[2][0]})"
+    spill(0, depth)
     unary(add)
-    spill(1, 32)
+    spill(1, depth)
     unary(mask)
-    spill(2, 544)
+    spill(2, 0)
 
     # X6 is the observed result. The incoming argument is in X0.
     count = len(steps)
@@ -41,9 +42,9 @@ live-{i} = live_in live-{i+1} {src} {dst}
 """
     # Include the exact positions where a dead X6 may be overwritten.
     # Immediately after a store its value is recovered from the slot.
-    live = ["0", "6", "6", f"(32 + distance {phases[0][1]})", "6", "6",
-            f"(32 + distance {phases[1][1]})", "6", "6",
-            f"(544 + distance {phases[2][1]})", "6"]
+    live = ["0", "6", "6", f"(tag {depth} {phases[0][1]})", "6", "6",
+            f"(tag {depth} {phases[1][1]})", "6", "6",
+            f"(tag 0 {phases[2][1]})", "6"]
     for i, k in enumerate(live):
         text += f"""
 pub needed-{i} : live-{i} {k} ≡ 1
@@ -73,3 +74,56 @@ pub flow : (a b : Map) (ops : ℕ → Map) → a 0 ≡ b 0 →
 flow a b ops argument = let same = incoming a b argument in {chain} 6 refl
 """
     return text
+
+
+def nested(phases):
+    sub, st, ld = phases[0]
+    _, second, read = phases[1]
+    outer, out, back = phases[2]
+    depth = f"(frame {outer})"
+    text = ""
+    for i, (adjust, store, load) in enumerate(phases):
+        d = depth if i < 2 else "0"
+        text += f"""
+pub physical-{i} : (sp : ℕ) → sp % 16 ≡ 0 → {depth} + frame {sub} ≤ sp →
+    Physical sp {d} {adjust} {store} × Physical sp {d} {adjust} {load}
+    × (tag {d} {store} ≡ tag {d} {load})
+physical-{i} sp aligned room =
+    physical sp {d} {adjust} {store} {load} phase-{i}.0 omega aligned refl
+"""
+    return text + f"""
+pub nested : (m : Bytes) (sp x y z : ℕ) → sp % 16 ≡ 0 →
+    {depth} + frame {sub} ≤ sp → sp < 2 ^ 64 →
+    x < 256 ^ 8 → y < 256 ^ 8 → z < 256 ^ 8 →
+    let inner = sp - {depth} in
+    let during = written (written m inner {st} x) inner {second} y in
+    let final = written during sp {out} z in
+    (inner % 16 ≡ 0) × (inner - frame {sub} + frame {sub} ≡ inner)
+    × ((k : ℕ) → inner ≤ k → during k ≡ m k)
+    × (load 8 final (at_word inner {ld}) ≡ x)
+    × (load 8 final (at_word inner {read}) ≡ y)
+    × (load 8 final (at_word sp {back}) ≡ z)
+    × (load 8 final (sp - 16) ≡ load 8 m (sp - 16))
+    × (load 8 final (sp - 8) ≡ load 8 m (sp - 8))
+nested m sp x y z aligned room fits lo hi result =
+    let inner = sp - {depth} in
+    let first = written m inner {st} x in
+    let during = written first inner {second} y in
+    let p = callee m inner x y omega lo hi in
+    let q = bytes-2 during sp z omega result in
+    let stable = λ (k : ℕ) (h : inner ≤ k).
+        protect first sp {outer} {sub} {second} {read} y k phase-1.0 room h ∙
+        protect m sp {outer} {sub} {st} {ld} x k phase-0.0 room h in
+    let caller = at_word sp {out} in
+    let input = at_word inner {ld} in
+    let output = at_word inner {read} in
+    let a = (physical-0 sp aligned room).1.3 in
+    let b = (physical-1 sp aligned room).1.3 in
+    let c = (physical-2 sp aligned room).0.2 in
+    (omega, omega, stable,
+     load_before 8 8 during caller z input (omega (a, c)) ∙ p.0,
+     load_before 8 8 during caller z output (omega (b, c)) ∙ p.1,
+     q.0,
+     q.1 ∙ unchanged 8 m during inner (sp - 16) stable omega,
+     q.2 ∙ unchanged 8 m during inner (sp - 8) stable omega)
+"""

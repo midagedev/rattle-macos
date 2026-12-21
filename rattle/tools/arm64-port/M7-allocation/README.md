@@ -31,14 +31,26 @@ The [liveness checker](liveness.py) follows ten ordered scalar transfers
 from the argument in X0 through the callee's MOV, UBFX, spills, reloads
 and ADDS, then through the caller's UBFX and final spill pair. The extractor
 pins the surrounding instructions and checks the store before each reload.
-The model names stack words by frame and decoded distance from FP. For
+The model names stack words by depth below the outer incoming SP. For
 each transfer, `step` proves that agreement on live inputs implies agreement
 on live outputs for any deterministic unary value operation. Composing
 these steps proves that equal initial X0 values suffice for equal final X6
 values. It checks the expected live location at every boundary and permits
 an arbitrary X6 clobber between each store and reload.
 
-Thirteen mutations cover a swapped store and reload, clobbers of X0,
+Each stack tag equals 32 plus the physical byte depth, reserving tags 0–31
+for registers. The extracted caller consumes 96 bytes and the callee 112.
+Given a 16-byte aligned incoming SP, room for both frames and successful
+guards, `physical` relates each tag to its byte address. The generated
+`nested` theorem places the callee below the caller's allocated frame.
+Both callee spills preserve every caller byte. After the caller writes its
+result, all three projected words remain distinct and readable in the
+model, and the caller's saved FP and LR are unchanged. Reading a popped
+frame is a property of the byte map, not permission for the caller to
+dereference released storage.
+
+Sixteen mutations cover lost frame depth, using the caller SP in the callee,
+a caller store into released storage, a swapped store and reload, clobbers of X0,
 the input slot, the ADDS operand and the return value, plus frame alignment, FP alias, out-of-frame access,
 a different reload address, the wrong value register, a short store,
 overwriting the input and aliasing two otherwise valid slots.
@@ -46,6 +58,6 @@ overwriting the input and aliasing two otherwise valid slots.
 This validates the projected memory effects. The proof assumes
 valid private stack memory, a successful guard, correct extraction and the
 modeled effects of these encodings. The liveness transfer abstracts away control,
-addresses, flags and exceptions. Frame identities are separate by assumption.
+addresses, flags and exceptions. It assumes the prologues and epilogues implement the modeled SP changes.
 The model does not derive live ranges across arbitrary branches, model
 the chronology of all FP/LR operations or verify the general allocator.

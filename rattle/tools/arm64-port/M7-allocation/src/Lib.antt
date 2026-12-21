@@ -1,9 +1,9 @@
 -- SPDX-License-Identifier: Apache-2.0
-from DarwinMemory use Bytes, load, store, roundtrip, before, after, load_after
+from DarwinMemory use Bytes, load, store, roundtrip, before, after, load_after, load_before
 from PlanCheck use check, checked, sound, row
 from StackSlots use Registers
 from SpillSet use Map, spill, restore
-from Prim.Native.Nat use ℕ, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌/◌, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use all_below, eqb, ltb
 from std.Bool use Bool, true, cond, ◌&&◌
 from std.Path use ◌≡◌, ◌∙◌
@@ -134,3 +134,42 @@ step live a b src dst op same k needed =
 pub dead_write : (live state : Map) (dst x : ℕ) → live dst ≡ 0 →
     agree live state (λ k. cond (eqb k dst) x (state k))
 dead_write live state dst x dead k needed = grind
+
+-- Physical depths below the outer incoming SP. Reserve tags 0..31 for registers.
+abbrev pub frame : ℕ → ℕ
+frame sub = 16 + local sub
+
+abbrev pub tag : ℕ → ℕ → ℕ
+tag depth word = 32 + depth + 16 + distance word
+
+abbrev pub Physical : ℕ → ℕ → ℕ → ℕ → Type 0
+Physical sp depth sub word =
+    let a = at_word (sp - depth) word in
+    (a + tag depth word ≡ sp + 32) × (a % 8 ≡ 0)
+    × (sp - depth - frame sub ≤ a) × (a + 8 ≤ sp - depth - 16)
+
+pub physical : (sp depth sub st ld : ℕ) → validate sub st ld ≡ true →
+    depth + frame sub ≤ sp → sp % 16 ≡ 0 → depth % 16 ≡ 0 →
+    Physical sp depth sub st × Physical sp depth sub ld × (tag depth st ≡ tag depth ld)
+physical sp depth sub st ld valid room aligned multiple =
+    let p = decode_pair sub st ld valid in
+    let even : distance st % 8 ≡ 0 = grind in
+    ((omega (p.3), omega (p.3, even), omega (p.3), omega (p.2, p.3)),
+     (omega (p.0, p.3), omega (p.0, p.3, even), omega (p.0, p.3), omega (p.0, p.2, p.3)),
+     omega p.0)
+
+-- Any callee store below its incoming SP preserves the caller's entire frame.
+pub protect : (m : Bytes) (sp outer sub st ld x k : ℕ) → validate sub st ld ≡ true →
+    frame outer + frame sub ≤ sp → sp - frame outer ≤ k →
+    written m (sp - frame outer) st x k ≡ m k
+protect m sp outer sub st ld x k valid room caller =
+    let p = decode_pair sub st ld valid in
+    after 8 m (at_word (sp - frame outer) st) x k (omega (p.2, p.3))
+
+pub unchanged : (n : ℕ) (m new : Bytes) (start addr : ℕ) →
+    ((k : ℕ) → start ≤ k → new k ≡ m k) → start ≤ addr →
+    load n new addr ≡ load n m addr
+unfolding load
+unchanged zero m new start addr stable bound = refl
+unchanged (suc n) m new start addr stable bound =
+    rw (stable addr bound, unchanged n m new start (addr + 1) stable omega) refl
