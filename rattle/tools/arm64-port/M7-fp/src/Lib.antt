@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌^◌, ◌<◌
+from native.Bits use bit_and-eq-zero, bit_or-add-bit_and
+from std.Bool use cond
+from native.Bool use eqb
+from std.Path use ap, refl, ◌≡◌
+
+-- float::convert with sf = ftype = width and FromGeneral = 1.
+abbrev pub base : ℕ → ℕ → ℕ
+base width from-gpr = bit_or (bit_or (bit_or (width * 2 ^ 31) 0x1E200000)
+    (width * 2 ^ 22)) (cond (eqb from-gpr 1) 0x70000 0x60000)
+
+abbrev pub raw : ℕ → ℕ → ℕ → ℕ → ℕ
+raw width from-gpr d n = bit_or (bit_or (base width from-gpr) (n * 32)) d
+
+pub bases : (base 0 0 ≡ 0x1E260000) × (base 0 1 ≡ 0x1E270000)
+    × (base 1 0 ≡ 0x9E660000) × (base 1 1 ≡ 0x9E670000)
+bases = (refl, refl, refl, refl)
+
+abbrev pub decode : ℕ → ℕ × ℕ × ℕ × ℕ × ℕ
+decode w = (w / 2147483648, w / 65536 % 2,
+    w / 1024,
+    w % 32, w / 32 % 32)
+
+pub fields : (s f d n : ℕ) → s < 2 → f < 2 → d < 32 → n < 32 →
+    base s f ≡ 0x1E260000 + s * 0x80400000 + f * 65536 →
+    (decode (raw s f d n) ≡ (s, f, (0x1E260000 + s * 0x80400000 + f * 65536) / 1024, d, n))
+    × (raw s f d n / 4194304 % 2 ≡ s)
+fields s f d n a b c e ph =
+    let p = base s f in
+    let q = bit_or p (n * 32) in
+    let qh : q ≡ p + n * 32 = omega (bit_or-add-bit_and p (n * 32),
+        bit_and-eq-zero 10 p (n * 32) omega omega) in
+    let r : raw s f d n ≡ q + d = omega (bit_or-add-bit_and q d,
+        bit_and-eq-zero 5 q d omega omega) in
+    (grind, omega)
+
+-- Return destination bank (1 for SIMD), index and zero-extended contents.
+abbrev pub step : (ℕ × ℕ × ℕ × ℕ × ℕ) → (ℕ → ℕ) → (ℕ → ℕ) → ℕ × ℕ × ℕ
+step ins g v =
+    let bank = cond (eqb ins.1 1) g v in
+    (ins.1, ins.3, bank ins.4 % (cond (eqb ins.0 1) (2 ^ 64) (2 ^ 32)))
+
+pub s-to-w : (g v : ℕ → ℕ) (r q : ℕ) → r < 31 → q < 32 →
+    step (decode (raw 0 0 r q)) g v ≡ (0, r, v q % (2 ^ 32))
+s-to-w g v r q a b =
+    ap (λ ins. step ins g v) (fields 0 0 r q omega omega omega omega refl).0
+
+pub w-to-s : (g v : ℕ → ℕ) (r q : ℕ) → r < 31 → q < 32 →
+    step (decode (raw 0 1 q r)) g v ≡ (1, q, g r % (2 ^ 32))
+w-to-s g v r q a b =
+    ap (λ ins. step ins g v) (fields 0 1 q r omega omega omega omega refl).0
+
+pub d-to-x : (g v : ℕ → ℕ) (r q : ℕ) → r < 31 → q < 32 →
+    step (decode (raw 1 0 r q)) g v ≡ (0, r, v q % (2 ^ 64))
+d-to-x g v r q a b =
+    ap (λ ins. step ins g v) (fields 1 0 r q omega omega omega omega refl).0
+
+pub x-to-d : (g v : ℕ → ℕ) (r q : ℕ) → r < 31 → q < 32 →
+    step (decode (raw 1 1 q r)) g v ≡ (1, q, g r % (2 ^ 64))
+x-to-d g v r q a b =
+    ap (λ ins. step ins g v) (fields 1 1 q r omega omega omega omega refl).0
+
+-- The second move reads the low bits written by the first.
+pub round32 : (g v : ℕ → ℕ) (r q : ℕ) → r < 31 → q < 32 →
+    g r < 2 ^ 32 →
+    let first = step (decode (raw 0 1 q r)) g v in
+    let updated = λ (j : ℕ). cond (eqb j first.1) first.2 (v j) in
+    step (decode (raw 0 0 r q)) g updated ≡ (0, r, g r)
+round32 g v r q a b valid =
+    let first = step (decode (raw 0 1 q r)) g v in
+    let updated = λ (j : ℕ). cond (eqb j first.1) first.2 (v j) in
+    grind (w-to-s g v r q a b, s-to-w g updated r q a b)
+-- The second move reads the low bits written by the first.
+pub round64 : (g v : ℕ → ℕ) (r q : ℕ) → r < 31 → q < 32 →
+    g r < 2 ^ 64 →
+    let first = step (decode (raw 1 1 q r)) g v in
+    let updated = λ (j : ℕ). cond (eqb j first.1) first.2 (v j) in
+    step (decode (raw 1 0 r q)) g updated ≡ (0, r, g r)
+round64 g v r q a b valid =
+    let first = step (decode (raw 1 1 q r)) g v in
+    let updated = λ (j : ℕ). cond (eqb j first.1) first.2 (v j) in
+    grind (x-to-d g v r q a b, d-to-x g updated r q a b)
