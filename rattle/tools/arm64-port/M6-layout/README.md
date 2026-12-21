@@ -26,3 +26,19 @@ The scan still visits every edge. These counts measure neither speedup
 nor executable size. Relocated branches are excluded. Producing an image
 would also require handling other PC-relative instructions, alignment,
 relocations, symbol references and metadata.
+
+## Check two emitted objects
+
+Run `python3 -B pair.py BEFORE/native.o AFTER/native.o --mutations` on
+the two [17-crate builds](../M6-bool/). The optional mutations expect
+the particular jump to a UDF trap in this fixture. The checker aligns
+the actual objects by counting each Boolean sequence once and skipping
+untargeted zero words. It retains targeted UDF traps, and compares the
+opcode, non-displacement bits and normalized destination of each local
+direct branch. It also checks condition codes at corresponding sites.
+
+On December 21 both builds matched at 2,641 conditions and 13,248
+edges (including compare/test branches). Changing a trap destination
+or condition was rejected. This comparison assumes the same order of
+code and embedded data. It does not establish equivalence of other
+instructions, relocated calls, fallthrough paths or untargeted zeros.
