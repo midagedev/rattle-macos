@@ -17,7 +17,7 @@ requires 48 immediate and 48 register cases.
   map. The witness checks the opcode, width, source, destination, mask
   legality and decoded magnitude. `side` proves both orders using native
   bitwise commutativity.
-* `fallback` models the fixture's MOVZ X16, optional MOVK halfword
+* `fallback` models the fixture's MOVZ X16 or ORR X16 from XZR, optional MOVK halfword
   replacements and register logical instruction in the selected order.
   It proves the returned integer for every initial X0. X16 is scratch.
   A W input and literal are both truncated, including when the literal

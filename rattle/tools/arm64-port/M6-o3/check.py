@@ -92,7 +92,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     host = root / "host"
     subprocess.run(["bash", build, manifest(root), "-o", host], check=True)
-    lengths = [2, 4] * 18 + [6, 4, 7, 4, 6, 4, 7, 5, 12, 7]
+    lengths = [2, 4] * 18 + [6, 4, 6, 4, 6, 4, 6, 4, 9, 7]
     lengths += [4, 4, 4, 7, 4, 4, 11, 4, 4]  # source u64
     lengths += [6, 6, 6, 7, 7, 7, 13, 6, 6]  # source u32
     lengths += [11, 13, 13, 17]  # minimum, gap64, maximum, gap32
@@ -103,7 +103,7 @@ with tempfile.TemporaryDirectory() as tmp:
     immediate_words = []
     for width, sub, left, n in patterns:
         direct = not (sub and left) and n not in (4097, 0x1000000)
-        lengths.append(2 if direct else 3 + int(n >= 65536))
+        lengths.append(2 if direct else 3)
         field = n if n < 4096 else 4096 + n // 4096
         base = (0x91000000 if width == 64 else 0x11000000) | (int(sub) << 30)
         immediate_words.append(base | (field << 10) if direct else None)
@@ -128,7 +128,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     logical.append(len(assembly) if direct else None)
                     if direct:
                         assembly.append(f"{op} {reg}, {reg}, #{bits}")
-                    lengths.append(2 if direct else 3 + sum(bool((bits >> k) & 65535) for k in (16, 32, 48)))
+                    lengths.append(2 if direct else 3 + int(width == 64 and j in (3, 4)))
     subprocess.run(["clang", "-arch", "arm64", "-c", "-x", "assembler", "-", "-o", "logic.o"],
                    input="\n".join(assembly)+"\n", text=True, cwd=root, check=True)
     logic_bytes = section((root / "logic.o").read_bytes())

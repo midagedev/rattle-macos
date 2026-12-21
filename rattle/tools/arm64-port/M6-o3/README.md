@@ -121,8 +121,9 @@ the original cases against the baseline and an independent C implementation.
 
 The selector runs O3's [integer evaluator](../../../compiler/backend/codegen/optimizing/passes/simplify/src/values/eval.rt)
 directly on Mid binary operations with two literal operands. It replaces
-each with an immediate move before selection. MOVZ and MOVK materialize the
-result. For comparison, the same function with folding disabled loads both
+each with an immediate move before selection. The shared ARM64 encoder materializes
+64-bit constants with MOVZ or MOVN and any necessary MOVK instructions.
+A single ORR from XZR replaces a longer sequence for encodable masks. For comparison, the same function with folding disabled loads both
 literals into X16 and X17 and executes the original operation. The experiment
 does no propagation between rows.
 

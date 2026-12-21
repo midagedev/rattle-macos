@@ -25,19 +25,18 @@ def witnesses(obj):
             label, = re.findall(rf"^([0-9a-fA-F]+) T _leaf{idx}$", symbols, re.M)
             first, second = struct.unpack_from("<II", text, int(label, 16))
             if (sub and left) or magnitude in (4097, 0x1000000):
-                # No MOVK is modelled by a zero upper halfword.
-                hi = second if magnitude >= 65536 else 0
-                tail, ret = struct.unpack_from("<II", text, int(label, 16) + (8 if hi else 4))
+                expected = {0xfff000: 0xb2742ff0, 0x1000000: 0xd2a02010}.get(
+                    magnitude, 0xd2800010 + magnitude * 32)
+                tail, ret = struct.unpack_from("<II", text, int(label, 16) + 4)
                 v = f"(x % {1 << (64 if wide else 32)})"
                 args = f"{magnitude} {v}" if left else f"{v} {magnitude}"
                 op = 0x0B000000 | wide << 31 | sub << 30 | (16 << (5 if left else 16))
                 proofs.append(f"""
 pub leaf-{idx} :
-    (◌≡◌ {{A = ℕ}} {first} {0xd2800010 + (magnitude % 65536) * 32})
-    × (◌≡◌ {{A = ℕ}} {hi} {0xf2a00010 + (magnitude >> 16) * 32 if magnitude >= 65536 else 0})
+    (◌≡◌ {{A = ℕ}} {first} {expected})
     × (◌≡◌ {{A = ℕ}} {tail} {op}) × (◌≡◌ {{A = ℕ}} {ret} {0xd65f03c0})
-    × ((x : ℕ) → reg-op {tail} x (literal {first} {hi}) ≡ effect {wide} {sub} {args})
-leaf-{idx} = (refl, refl, refl, refl, λ x. refl)
+    × ((x : ℕ) → reg-op {tail} x (literal {first}) ≡ effect {wide} {sub} {args})
+leaf-{idx} = (refl, refl, refl, λ x. refl)
 """)
                 continue
             if second != 0xd65f03c0:
@@ -93,11 +92,11 @@ def main():
                 raise ValueError(before)
             check(source.replace(before, after, 1), target)
         if extra:
-            for idx in (73, 110, 93, 127):
+            for idx in (73, 110, 93, 98, 127):
                 prefix, body = extra.split(f"pub leaf-{idx} :", 1)
                 wrong = re.sub(r"0 0 ≡ (\d+)", lambda m: f"0 0 ≡ {int(m[1]) ^ 1024}", body, count=1)
-                if idx in (93, 127):
-                    word = 0x4B000200 if idx == 93 else 0xF2A02010
+                if idx in (93, 98, 127):
+                    word = {93: 0x4B000200, 98: 0xB2742FF0, 127: 0xD2A02010}[idx]
                     wrong = body.replace(str(word), str(word ^ 32), 1)
                 check(source + prefix + f"pub leaf-{idx} :" + wrong, f"leaf-{idx}")
 

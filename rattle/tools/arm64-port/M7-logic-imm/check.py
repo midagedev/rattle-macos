@@ -28,7 +28,7 @@ def examples(obj):
         op, rem = divmod(rem, 16)
         left, j = divmod(rem, 8)
         m = MASKS[j]
-        count = 2 if j in DIRECT[wide] else 3 + sum(bool(m >> k & 65535) for k in (16, 32, 48))
+        count = 2 if j in DIRECT[wide] else 3 + int(wide and j in (3, 4))
         words = struct.unpack_from(f"<{count}I", text, int(offset, 16))
         yield f"leaf-{idx}", wide, op, ("false", "true")[left], m, words
 

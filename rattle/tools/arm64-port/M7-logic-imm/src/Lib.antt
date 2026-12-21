@@ -77,7 +77,7 @@ pub encoded : (wide op field n d m : ℕ) → wide ≤ 1 → op ≤ 2 →
 encoded wide op field n d m sf kind bound rn rd valid value =
     (sf, kind, rn, rd, omega, omega, omega, omega, omega, valid, value)
 
--- Register fallback uses X16, starting with MOVZ, then zero or more
+-- Register fallback uses X16, starting with MOVZ or ORR from XZR, then zero or more
 -- MOVK instructions patching a halfword before the final logic operation.
 abbrev pub keeps : ℕ → List ℕ → ℕ
 keeps x [] = x
@@ -88,11 +88,17 @@ Moves [] = true ≡ true
 Moves (w ∷ ws) = (w / 8388608 ≡ 485) × (w % 32 ≡ 16) × Moves ws
 
 abbrev pub constant : ℕ → List ℕ → ℕ
-constant first ws = keeps (first / 32 % 65536) ws
+constant first ws = keeps (cond (eqb (first / 8388608) 356)
+    (logical first) (first / 32 % 65536)) ws
+
+abbrev pub valid-start : ℕ → Bool
+valid-start w = cond (eqb (w / 8388608) 356)
+    (eqb (w / 32 % 32) 31 && legal w)
+    (eqb (w / 2097152) 1684)
 
 abbrev pub Register : ℕ → ℕ → Bool → ℕ → ℕ → List ℕ → ℕ → Type 0
 Register wide op left m first ws last =
-    (wide ≤ 1) × (op ≤ 2) × (first / 2097152 ≡ 1684) × (first % 32 ≡ 16)
+    (wide ≤ 1) × (op ≤ 2) × (valid-start first ≡ true) × (first % 32 ≡ 16)
     × Moves ws × (constant first ws ≡ m)
     × (last ≡ wide * 2147483648 + op * 536870912 + 0x0a000000 +
         cond left (16 * 32) (16 * 65536))

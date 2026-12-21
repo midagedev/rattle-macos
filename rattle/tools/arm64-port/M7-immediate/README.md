@@ -13,9 +13,9 @@ The index distinguishes width, operation and literal position. Addition can
 swap operands. Subtraction with a literal on the left needs the register path.
 AnTT checks the index, instruction fields and wrapping arithmetic in the local
 model. The object test binds 30 concrete words to that model for every input
-value and checks 26 complete register sequences. For the latter it checks the MOVZ,
-optional MOVK, source order, arithmetic word and RET. The register model
-reads the literal from the emitted halfwords and truncates the input to
+value and checks 26 complete register sequences. For the latter it checks MOVZ or ORR from XZR,
+source order, arithmetic word and RET. The register model
+decodes the shifted halfword or non-wrapping mask from the emitted word and truncates the input to
 the register width. The M6 harness
 compares execution with baseline and a C oracle.
 
