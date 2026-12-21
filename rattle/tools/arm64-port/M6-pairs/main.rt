@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: Apache-2.0
+mod pairs;
+use object::{Code, Field, Runtime, Symbol, Relocation};
+
+fn as_code(words: &[u32], relocs: Vec<Relocation<Symbol>>) -> Code {
+    let mut out = Vec::new();
+    for w in words { out.extend_from_slice(&w.to_le_bytes()); }
+    Code::checked(&out, relocs).unwrap()
+}
+
+fn overflow(offset: u32) -> Relocation<Symbol> {
+    Relocation::new(offset, Field::Branch26, Symbol::Runtime(Runtime::Overflow))
+}
+
+fn main() {
+    for large in [false, true] {
+        let mut words = vec![0xa9bf7bfdu32, 0x910003fd];
+        if large { words.extend_from_slice(&[0xd14007a6, 0xd10080c6]); }
+        else { words.push(0xd10083a6); }
+        let offset = if large { 24u32 } else { 20 };
+        words.extend_from_slice(&[0xeb1b00df, 0x5400004a, 0x14000000, 0x910000df]);
+        let start = words.len();
+        words.extend_from_slice(&[0xaa0003e6, 0xf81e83a6, 0xaa0103e6, 0xf81e03a6, 0x94000000, 0xd65f03c0]);
+        let end = start + 4;
+        let relocs = vec![overflow(offset), overflow(offset+24)];
+        let old = as_code(&words, relocs.clone());
+        let new = pairs::optimize(&old).unwrap();
+        let mut expected = words.clone();
+        expected[start] = 0xa93e03a1;
+        expected[start+1] = 0xaa0103e6;
+        expected[start+2] = 0xd503201f;
+        expected[start+3] = 0xd503201f;
+        assert!(new.bytes() == as_code(&expected, relocs.clone()).bytes());
+        if !large {
+            for i in start..end {
+                let j = i * 4;
+                let b = new.bytes();
+                println!("{}", u32::from_le_bytes([b[j], b[j+1], b[j+2], b[j+3]]));
+            }
+        }
+        assert!(new.relocations().len() == 2);
+        assert!(new.relocations()[1].offset() == offset+24);
+        assert!(pairs::optimize(&new).is_none());
+        assert!(pairs::optimize(&as_code(&words, Vec::new())).is_none());
+        for i in 0..4u32 {
+            let bad = vec![overflow(offset), overflow(offset+8+4*i)];
+            assert!(pairs::optimize(&as_code(&words, bad)).is_none());
+        }
+        assert!(pairs::optimize(&as_code(&words, vec![overflow(offset), overflow(offset)])).is_none());
+        let wrong = Relocation::new(offset, Field::Cond19, Symbol::Runtime(Runtime::Overflow));
+        assert!(pairs::optimize(&as_code(&words, vec![wrong])).is_none());
+        for i in 0..end {
+            if i == start - 2 { continue; } // relocated branch displacement
+            let mut bad = words.clone();
+            bad[i] ^= 1;
+            assert!(pairs::optimize(&as_code(&bad, vec![overflow(offset)])).is_none());
+        }
+        for frame in [0xd10043a6u32, 0xd100a3a6, 0xd14003a6] {
+            let mut bad = words.clone();
+            bad[2] = frame;
+            assert!(pairs::optimize(&as_code(&bad, vec![overflow(offset)])).is_none());
+        }
+        for back in 1..=5u32 {
+            let b26 = (1u32 << 26) - back;
+            let b19 = ((1u32 << 19) - back) << 5;
+            let b14 = ((1u32 << 14) - back) << 5;
+            for branch in [0x14000000 | b26, 0x94000000 | b26, 0x54000000 | b19,
+                           0x34000000 | b19, 0xb5000000 | b19, 0x36000000 | b14, 0xb7000000 | b14] {
+                let mut bad = words.clone();
+                bad[end] = branch;
+                assert!(pairs::optimize(&as_code(&bad, vec![overflow(offset)])).is_none());
+            }
+        }
+        for branch in [0xd61f0000u32, 0xd63f0000, 0xd65f0000] {
+            let mut bad = words.clone();
+            bad[end] = branch;
+            assert!(pairs::optimize(&as_code(&bad, vec![overflow(offset)])).is_none());
+        }
+    }
+}
