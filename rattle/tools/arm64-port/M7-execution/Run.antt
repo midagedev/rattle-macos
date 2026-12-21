@@ -108,3 +108,53 @@ pub footprint : (f l a b : ℕ) → (g : Bool) → (m : Store) → (x : ℕ) →
     × ((resume f l a b g m).mem x ≡ spills x)
 unfolding std.Bool.xor
 footprint f l a b g m x = (refl, refl, refl)
+
+abbrev pub parent-check : ℕ → ℕ → ℕ → Store → Bool → Cpu
+parent-check f l a m flag = cpu 0x100004080 4080 4080 l a 4000 flag (saved-parent f l m)
+
+abbrev pub child-check : ℕ → ℕ → Store → Bool → Cpu
+child-check f l m flag = cpu 0x100004020 3984 3984 0x100004094 41 3888 flag (saved-child f l m)
+
+pub enough : (k f l a b : ℕ) → (g : Bool) → (m : Store) → k ≤ 3888 →
+    walk k (cpu 0x100004070 4096 f l a b g m) (take 30 child) ≡ resume f l a b g m
+unfolding std.Bool.xor
+enough k f l a b g m room =
+    let p : ge 4000 k ≡ true = grind (compare 4000 k omega omega) in
+    let c : ge 3888 k ≡ true = grind (compare 3888 k omega omega) in
+    let first : walk k (cpu 0x100004070 4096 f l a b g m) (take 4 child) ≡ parent-check f l a m (ge 4000 k) = refl in
+    let next : walk k (parent-check f l a m true) (take 8 child) ≡ child-check f l m (ge 3888 k) = refl in
+    ap (λ t. walk k t (take 26 child)) first ∙
+    subst⁻¹ (λ flag. walk k (parent-check f l a m flag) (take 26 child) ≡ resume f l a b g m) p
+        (ap (λ t. walk k t (take 18 child)) next ∙ subst⁻¹ (λ flag. walk k (child-check f l m flag) (take 18 child) ≡ resume f l a b g m) c refl)
+
+pub parent-short : (k f l a b : ℕ) → (g : Bool) → (m : Store) → 4000 < k → k ≤ 4096 →
+    let t = cpu 0x100004070 4096 f l a b g m in
+    walk k t (take 7 child) ≡ walk 4001 t (take 7 child)
+unfolding std.Bool.xor
+parent-short k f l a b g m low high =
+    let p : ge 4000 k ≡ false = grind (compare 4000 k omega omega) in
+    let t = cpu 0x100004070 4096 f l a b g m in
+    let first : walk k t (take 4 child) ≡ parent-check f l a m (ge 4000 k) = refl in
+    ap (λ it. walk k it (take 3 child)) first ∙
+    subst⁻¹ (λ flag. walk k (parent-check f l a m flag) (take 3 child) ≡ walk 4001 t (take 7 child)) p refl
+
+pub child-short : (k f l a b : ℕ) → (g : Bool) → (m : Store) → 3888 < k → k ≤ 4000 →
+    let t = cpu 0x100004070 4096 f l a b g m in
+    walk k t (take 15 child) ≡ walk 3889 t (take 15 child)
+unfolding std.Bool.xor
+child-short k f l a b g m low high =
+    let p : ge 4000 k ≡ true = grind (compare 4000 k omega omega) in
+    let c : ge 3888 k ≡ false = grind (compare 3888 k omega omega) in
+    let t = cpu 0x100004070 4096 f l a b g m in
+    let first : walk k t (take 4 child) ≡ parent-check f l a m (ge 4000 k) = refl in
+    let next : walk k (parent-check f l a m true) (take 8 child) ≡ child-check f l m (ge 3888 k) = refl in
+    ap (λ it. walk k it (take 11 child)) first ∙
+    subst⁻¹ (λ flag. walk k (parent-check f l a m flag) (take 11 child) ≡ walk 3889 t (take 15 child)) p
+        (ap (λ it. walk k it (take 3 child)) next ∙
+         subst⁻¹ (λ flag. walk k (child-check f l m flag) (take 3 child) ≡ walk 3889 t (take 15 child)) c refl)
+
+pub traps : (f l a b : ℕ) → (g : Bool) → (m : Store) →
+    let t = cpu 0x100004070 4096 f l a b g m in
+    ((walk 4001 t (take 7 child)).pc ≡ 1) × ((walk 3889 t (take 15 child)).pc ≡ 1)
+unfolding std.Bool.xor
+traps f l a b g m = (refl, refl)

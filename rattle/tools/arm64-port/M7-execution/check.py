@@ -36,7 +36,9 @@ config["name"] = "MirStep"
 config["mounts"]["A64Steps"] = "."
 config["mounts"] = {k: str((steps/v).resolve()) for k, v in config["mounts"].items()}
 imports = """pub mod Flags
-from MirStep.Flags use ge
+from MirStep.Flags use ge, compare
+from std.Path use subst⁻¹, ap, ◌∙◌
+from Prim.Native.Nat use ◌≤◌
 from Prim.Native.Nat use ◌*◌, ◌/◌, ◌%◌, ◌-◌, ◌^◌
 from A64Steps use target26
 """
@@ -79,7 +81,10 @@ with tempfile.TemporaryDirectory() as temp:
         new = f"{field} = [ {', '.join(map(str, altered))} ]"
         if old == new or inputs.count(old) != 1:
             raise ValueError(name)
-        (src/"Lib.antt").write_text(payload + inputs.replace(old, new) + machine)
+        # Check the targeted theorem before the general guard proofs. A broken
+        # PC can make elaborating unrelated symbolic execution paths expensive.
+        prefix = machine.split("abbrev pub parent-check", 1)[0]
+        (src/"Lib.antt").write_text(payload + inputs.replace(old, new) + prefix)
         bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
         if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
             raise ValueError(f"{name}: {bad.stdout[:600]}")
@@ -87,3 +92,16 @@ with tempfile.TemporaryDirectory() as temp:
                                             for other in ("agreement", "preserved", "guards")):
             raise ValueError("spill move also changed control flow or the result")
         print("Rejected", name, flush=True)
+    # Crossing a guard by one byte must invalidate the corresponding proof.
+    for theorem, before, after in [
+        ("enough", "k ≤ 3888", "k ≤ 3889"),
+        ("parent-short", "4000 < k", "3999 < k"),
+        ("child-short", "3888 < k", "3887 < k"),
+    ]:
+        if machine.count(before) != 1:
+            raise ValueError(before)
+        (src/"Lib.antt").write_text(payload + inputs + machine.replace(before, after))
+        bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
+        if bad.returncode != 1 or f"in `{theorem}`" not in bad.stdout:
+            raise ValueError(f"{theorem}: {bad.stdout[:600]}")
+        print("Rejected off-by-one limit in", theorem, flush=True)

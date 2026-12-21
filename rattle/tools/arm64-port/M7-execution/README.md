@@ -16,7 +16,19 @@ functions. At 207 bytes the callee fails its guard. At 95 bytes the caller
 fails its own guard. Both reach BRK. PC 1 denotes the modeled breakpoint
 and PC 0 an unsupported instruction. Neither is a valid aligned code PC here.
 
-The checker fixes layout, slide (zero), entry SP and the stack budgets.
+The checker fixes layout, slide (zero) and entry SP (4096).
+For every lower limit from 0 through 4096, the signed GE comparison proof
+reduces the complete modeled state to one of three reference runs.
+
+| Available bytes | Steps | Outcome | Theorem |
+| --- | --- | --- | --- |
+| 0–95 | 7 | Caller reaches BRK | `parent-short` |
+| 96–207 | 15 | Child reaches BRK | `child-short` |
+| 208–4096 | 30 | Return to the incoming LR | `enough` |
+
+The model assumes successful access for the register saves before each
+guard. A real unmapped guard page may fault before BRK.
+
 For the successful path, `preserved` quantifies over the incoming frame
 pointer, return address, argument, accumulator, GE flag and entire initial
 word map. After 30 steps the PC equals the incoming return address, SP,
