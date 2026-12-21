@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, ◌<◌, ◌^◌, ◌%◌
+from std.Path use ◌≡◌, refl
+from native.Bool use eqb, leb, ltb
+from std.Bool use true, Bool, ◌&&◌
+
+-- A decoded pointer run in a writable segment following the text mapping.
+abbrev pub valid : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+valid text end vm bytes off count i target =
+    leb end vm && leb text target && ltb target end &&
+    eqb ((vm + off) % 8) 0 && ltb i count &&
+    leb (off + 8 * count) bytes
+
+abbrev pub rebase : ℕ → ℕ → ℕ
+rebase word slide = (word + slide) % (2 ^ 64)
+
+abbrev pub Safe : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Safe text end vm bytes file pos slot target =
+    (z : ℕ) → vm + bytes + z ≤ 2 ^ 64 → z % 8 ≡ 0 →
+    (slot + z ≡ vm + z + (pos - file))
+    × ((slot + z) % 8 ≡ 0)
+    × (end + z ≤ slot + z)
+    × (slot + z + 8 ≤ vm + z + bytes)
+    × (rebase target z ≡ text + z + (target - text))
+    × (rebase target z < end + z)
+
+pub safe-run : (text end vm bytes file off count i target : ℕ) →
+    valid text end vm bytes off count i target ≡ true →
+    Safe text end vm bytes file (file + off + 8 * i) (vm + off + 8 * i) target
+safe-run text end vm bytes file off count i target good z fits aligned =
+    let bound : target + z < 2 ^ 64 = grind in
+    let exact : rebase target z ≡ target + z = omega in
+    (omega, grind, grind, grind, grind, grind)
