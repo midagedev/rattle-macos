@@ -16,8 +16,8 @@ root = Path(__file__).resolve().parents[3]
 parser = argparse.ArgumentParser()
 parser.add_argument("compiler")
 parser.add_argument("--atomic", action="store_true")
-parser.add_argument("--prove-fetch-add", action="store_true",
-                    help="check the emitted atomic::add words with AnTT and run the two-thread probe")
+parser.add_argument("--prove-atomics", action="store_true",
+                    help="check emitted atomic operations with AnTT and run the thread probes")
 parser.add_argument("--require-quick", action="store_true", help="fail on any fallback note")
 parser.add_argument("--native-o3", action="store_true", help="compare whole-program ARM64 O3 with baseline")
 parser.add_argument("--keep-encoders", action="store_true",
@@ -27,8 +27,8 @@ if args.keep_encoders and not args.native_o3:
     parser.error("--keep-encoders requires --native-o3")
 if args.native_o3 and (args.require_quick or args.atomic):
     parser.error("--native-o3 is for the assembler comparison only")
-if args.prove_fetch_add and not args.atomic:
-    parser.error("--prove-fetch-add requires --atomic")
+if args.prove_atomics and not args.atomic:
+    parser.error("--prove-atomics requires --atomic")
 atomic = args.atomic
 fixture = Path(__file__).with_name("atomic.crates") if atomic else root / "tools/arm64-port/M7-compact/test.crates"
 runtime = root / "compiler/backend/runtime/darwin"
@@ -92,9 +92,10 @@ if atomic:
         if not match or not re.search(rf"\s{opcode}\s", match[1]) or f"`atomic::{name}` is left" in notes:
             raise SystemExit(f"missing Quick {opcode} in {name}")
 
-    if args.prove_fetch_add:
-        subprocess.run([sys.executable, "-B", root / "tools/arm64-port/M7-fetch-add/check.py",
-                        work / "quick.o"], check=True)
+    if args.prove_atomics:
+        for suite in ("M7-fetch-add", "M7-rmw-sync"):
+            subprocess.run([sys.executable, "-B", root / "tools/arm64-port" / suite / "check.py",
+                            work / "quick.o"], check=True)
 
 if args.require_quick and counts:
     raise SystemExit("Quick unexpectedly fell back to baseline")

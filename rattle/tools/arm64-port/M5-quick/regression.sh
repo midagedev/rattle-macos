@@ -12,4 +12,4 @@ if grep -Fq 'is left to the baseline generator' "$log"; then
     exit 1
 fi
 python3 -B compare-std.py "$compiler" --require-quick
-python3 -B compare-std.py "$compiler" --require-quick --atomic --prove-fetch-add
+python3 -B compare-std.py "$compiler" --require-quick --atomic --prove-atomics
