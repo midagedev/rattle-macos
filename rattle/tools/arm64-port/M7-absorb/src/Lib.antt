@@ -1,6 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 pub mod Adapter
 pub mod Entry
+pub mod Spill
+from A64Absorb.Spill use Readback, spill, SpillCode
 from A64Absorb.Entry use Prefix, Paths, paths, SafeStart, entered
 from A64Absorb.Adapter use control, put
 from A64Steps use resume, execute, at
@@ -394,3 +396,33 @@ pub substitute : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
 substitute ty width outer inner entry handler push fp sub compare branch error install trap first jump transfer stack pop ret-word
     a b c d e f g h i j k l m n ra rb rc rd re rf rg rh ri rj rk rl rm rn proof =
     rw (ra, rb, rc, rd, re, rf, rg, rh, ri, rj, rk, rl, rm, rn) proof
+
+abbrev pub Continued : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Continued width entry handler first transfer z pc d narrow prep write again read =
+    SpillCode width d narrow prep write again read
+    × ((regs : Regs) (m : Bytes) (sp : ℕ) →
+       SafeStart entry handler z sp (regs 27) → regs 29 < 2 ^ 64 → regs 27 + 64 ≤ sp →
+       sp + 2064 ≡ regs 29 →
+       let link = pc + z + 4 in
+       let exit = move (move (entered (put regs 30 link) sp) first) transfer in
+       let mem = saved m (sp - 16) (regs 29) link in
+       let out = restore exit mem in
+       Readback width d sp (out 29) (out 6) (regs 0) mem)
+
+pub continue-at : (ty : IntTy) (width : ℕ) (outer inner : BinaryOp)
+    (entry handler first transfer ret-word z pc bl d narrow prep write again read : ℕ) →
+    RoundTrip ty width outer inner entry handler first transfer ret-word z pc bl →
+    (eqb width 32 ≡ false → width ≡ 64) → 8 ≤ d → d ≤ 2064 → d % 8 ≡ 0 →
+    SpillCode width d narrow prep write again read →
+    (c : Context) (g : Generics) (rest : List Ty) →
+    Continued width entry handler first transfer z pc d narrow prep write again read
+continue-at ty width outer inner entry handler first transfer ret-word z pc bl
+    d narrow prep write again read trip size lo hi aligned code c g rest =
+    (code, λ regs m sp ok frame room base.
+        let result = (trip regs).1 c g rest m sp ok frame room in
+        let link = pc + z + 4 in
+        let exit = move (move (entered (put regs 30 link) sp) first) transfer in
+        let mem = saved m (sp - 16) (regs 29) link in
+        let out = restore exit mem in
+        spill width d sp (out 29) (out 6) (regs 0) mem size lo hi aligned
+            (base ∙ sym result.1) (omega (result.1)) ok.3 result.0)

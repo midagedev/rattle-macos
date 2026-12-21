@@ -73,13 +73,17 @@ def caller_words(obj, data, symbols, delta, expected):
     loaded, final, linked = scan(data, symbols)
     if base or loaded != delta or entries != final or calls != linked:
         raise ValueError("object and linked call inventories differ")
+    original_code = text(original)[1]
     selected = {}
     for pc, (name, bl, next_word) in calls.items():
         if name in LEAVES:
-            selected[pc+loaded] = (name, bl, next_word)
+            d = 24 + 16 * len(selected)
+            n = (2 if d <= 256 else 4) + int(name.endswith("32"))
+            spill = struct.unpack_from(f"<{n}I", original_code, pc+4)
+            selected[pc+loaded] = (name, bl, next_word, d, spill)
             expected[pc+loaded] = bl
-            expected[pc+loaded+4] = next_word
-    if len(expected) != 181:
+            expected.update((pc+loaded+4+4*k, w) for k, w in enumerate(spill))
+    if len(expected) != 375:
         raise ValueError("unexpected overlapping calls or continuations")
     _, code, edits = text(data)
     first = min(calls)
@@ -103,7 +107,7 @@ def generate(calls, indices, start, handler, rule, width, actual, label, mutatio
     # loaded-*.16 supplies Complete after two placement and 14 RX facts.
     inner = "and" if rule == "or" else "or"
     seen = 0
-    for pc, (name, word, following) in calls.items():
+    for pc, (name, word, following, d, spill) in calls.items():
         if name != f"keep_{rule}{width}":
             continue
         i, j = indices[pc], indices[pc+4]
@@ -126,6 +130,7 @@ pub {ident} : {stmt}
             let lr : ({pc} + z + 4) % 2 ^ 64 ≡ {pc} + z + 4 = omega in
             rw (fetch-{i} z fits, dst, lr) refl))
 """
+        yield continuation(ident, width, start, handler, args, moves, pc, indices, d, spill, mutations)
         if seen == 1:
             for key, before, after in (
                 ("wrong-target", args, args.replace(str(start), str(start+4))),
@@ -154,3 +159,35 @@ call-destination pc w = cond (eqb (w / 67108864) 37) (target26 pc w + 2)
         source += f"\npub census-{offset} : " + "\n    × ".join(chunk)
         source += f"\ncensus-{offset} = (" + ", ".join(["refl"]*len(chunk)) + ")\n"
     return source
+
+def continuation(ident, width, start, handler, args, moves, pc, indices, d, spill, mutations):
+    fields = list(spill)
+    if width == 64:
+        fields.insert(0, 0)
+    if d <= 256:
+        fields = [fields[0], 0, fields[1], 0, fields[2]]
+    code = " ".join(map(str, fields))
+    claims = " × ".join(f"(fetch z {pc+4+4*i} ≡ some {w})" for i,w in enumerate(spill))
+    reads = ", ".join(f"rx-{indices[pc+4+4*i]} z fits aligned" for i in range(len(spill)))
+    pair = " ".join(f"(read-image z ({start+off} + z))" for off in (28,36))
+    if d in (24, 264, 536):
+        for i, word in enumerate(fields):
+            if word:
+                bad = f"bad-spill-{d}-{i}"
+                altered = fields.copy()
+                altered[i] ^= 1
+                mutations[bad] = f"""
+pub {bad} : SpillCode {width} {d} {" ".join(map(str, altered))}
+unfolding encode transfer_fields offset_bits
+{bad} = (refl, refl, refl, refl, refl)
+"""
+    return f"""
+pub spill-{ident} : (z : ℕ) → text-end + z ≤ 2 ^ 64 → z % 4 ≡ 0 →
+    (c : Context) (g : Generics) (rest : List Ty) →
+    {claims} × Continued {width} {start} {handler} {pair} z {pc} {d} {code}
+unfolding encode transfer_fields offset_bits
+spill-{ident} z fits aligned c g rest =
+    ({reads}, continue-at {args} {moves} z {pc} (read-image z ({pc} + z)) {d} {code}
+        ({ident} z fits aligned).3 (λ h. grind) omega omega refl
+        (refl, refl, refl, refl, refl) c g rest)
+"""

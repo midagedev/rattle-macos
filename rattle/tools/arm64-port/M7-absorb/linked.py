@@ -8,6 +8,26 @@ import sys
 LAYOUT = Path(__file__).resolve().parent.parent / "M7-layout"
 
 
+def balanced_image(source, data, count):
+    # Keep sparse file-byte lookup shallow for hundreds of independently
+    # reduced fetches. Validate each leaf against the original signed file.
+    row, = [line for line in source.splitlines() if line.startswith("image pos = ")]
+    leaves = [(int(k), int(v)) for k, v in re.findall(r"cond \(eqb pos (\d+)\) (\d+)", row)]
+    if len(leaves) != count*4 or [k for k, _ in leaves] != sorted(set(k for k, _ in leaves)):
+        raise ValueError("malformed image projection")
+    if any(data[k] != v for k, v in leaves):
+        raise ValueError("image projection mismatch")
+
+    def tree(items):
+        if len(items) == 1:
+            k, v = items[0]
+            return f"cond (eqb pos {k}) {v} 0"
+        i = len(items)//2
+        return f"cond (ltb pos {items[i][0]}) ({tree(items[:i])}) ({tree(items[i:])})"
+
+    return source.replace(row, "image pos = " + tree(leaves))
+
+
 def linked(exe, cases, obj):
     from callers import caller_words, generate
     sys.path.insert(0, str(LAYOUT))
@@ -62,10 +82,12 @@ rx-{i} z fits aligned =
                         "from std.Bool use true, false",
                         (LAYOUT/"Lib.antt").read_text(), (LAYOUT/"Segment.antt").read_text(),
                         facts(data, expected, None, emit_rx=rx)))
+    loaded = balanced_image(loaded, data, len(expected))
     imports = "pub mod Loaded\nfrom A64Absorb.Loaded use text-end, fetch, read-image, "
     imports += ", ".join(f"rx-{i}, fetch-{i}" for i in indices.values()) + "\n"
     imports += "from A64Steps use target26\n"
     imports += "from Prim.Native.Nat use ◌/◌, bit_and as mask\n"
+    imports += "from RattleMiniA64.A64.Encoding use encode, transfer_fields, offset_bits\n"
     extra = census
     mutations = {
         "hidden-bl": "pub hidden-bl : call-destination 4096 0x94000001 ≡ 0\nhidden-bl = refl\n",

@@ -1,0 +1,53 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌
+from DarwinMemory use Bytes, load, store, roundtrip, before, after
+from native.Bool use eqb, leb
+from std.Bool use cond, false
+from std.Path use ◌≡◌, ◌∙◌
+from std.Option use some
+from RattleMiniA64.A64.Instructions use
+    Bitfield, Ubfm, Size64, MovWide, Movn, LoadStore, Str, Ldr, X6, X29, X17,
+    Bytes8, Unscaled, Indexed, Uxtx
+from RattleMiniA64.A64.Encoding use encode
+from RattleIntegers.Integer use negsuc
+
+-- Absent optional words use zero as a placeholder, never a fetched instruction.
+abbrev pub SpillCode : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+SpillCode width d narrow prep write again read =
+    let offset = cond (leb d 256) (Unscaled (negsuc (d - 1))) (Indexed X17 Uxtx false) in
+    let setup = cond (leb d 256) (some 0) (encode (MovWide Movn Size64 X17 (d - 1) 0)) in
+    (cond (eqb width 32) (encode (Bitfield Ubfm Size64 X6 X6 0 31)) (some 0) ≡ some narrow)
+    × (setup ≡ some prep)
+    × (encode (LoadStore (Str Bytes8) X6 X29 offset) ≡ some write)
+    × (setup ≡ some again)
+    × (encode (LoadStore (Ldr Bytes8) X6 X29 offset) ≡ some read)
+
+abbrev pub value : ℕ → ℕ → ℕ
+value width x = cond (eqb width 32) (x % 2 ^ 32) x
+
+-- Signed imm9 or the complement of the MOVN immediate, added modulo 2^64.
+abbrev pub address : ℕ → ℕ → ℕ
+address fp d = cond (leb d 256)
+    ((fp + 2 ^ 64 - d) % 2 ^ 64)
+    ((fp + (2 ^ 64 - 1 - (d - 1))) % 2 ^ 64)
+
+abbrev pub Readback : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes → Type 0
+Readback width d sp fp x input m =
+    let slot = address fp d in
+    let written = store 8 m slot (value width x) in
+    (slot + d ≡ fp) × (slot % 8 ≡ 0) × (sp ≤ slot) × (slot + 8 ≤ fp)
+    × (load 8 written slot ≡ input % 2 ^ width)
+    × ((i : ℕ) → i < slot → written i ≡ m i)
+    × ((i : ℕ) → slot + 8 ≤ i → written i ≡ m i)
+
+pub spill : (width d sp fp x input : ℕ) (m : Bytes) →
+    (eqb width 32 ≡ false → width ≡ 64) → 8 ≤ d → d ≤ 2064 → d % 8 ≡ 0 →
+    sp + 2064 ≡ fp → fp < 2 ^ 64 → sp % 16 ≡ 0 →
+    x ≡ input % 2 ^ width → Readback width d sp fp x input m
+spill width d sp fp x input m size lo hi aligned room fits even result =
+    let slot = address fp d in
+    let bound : slot + d ≡ fp = grind in
+    let same : value width x ≡ input % 2 ^ width = grind in
+    let small : value width x < 256 ^ 8 = grind (size) in
+    (bound, omega, omega, omega, roundtrip 8 m slot (value width x) small ∙ same,
+     before 8 m slot (value width x), after 8 m slot (value width x))

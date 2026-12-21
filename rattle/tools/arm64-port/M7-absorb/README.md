@@ -136,10 +136,27 @@ of the BL and its continuation at PC + 4. `RoundTrip` proves the slid
 target and LR, installs that LR as X30 for `Complete`, and uses the
 successful callee path to return to that continuation with the MIR result
 in X6. Failure still follows the shared guard proof. The signed image
-therefore contributes 181 RX words including the 53 adapter words.
+therefore contributes 375 RX words including the 53 adapter words.
 
 Extraction of the census, symbols and relocations is trusted. The census
 covers BL and ordinary BLR encodings at fixed addresses. It does not
-prove reachability, absence of indirect calls elsewhere, or the effects
-of executing the continuation. The four control functions are counted
+prove reachability, absence of indirect calls elsewhere, or effects beyond
+the modeled continuation. The four control functions are counted
 but their bodies are outside this proof.
+
+### Continuation spills
+
+The 64 selected continuations use 258 instructions through the first
+reload. Fifteen use STUR and LDUR with negative offsets. The other 49
+materialize a negative offset in X17 with MOVN before each STR and LDR.
+All 32 narrow results pass through UBFX first. The proof checks each
+sequence against the bootstrap encoder. Its memory model specializes
+these encodings to an eight-byte little-endian store and load.
+
+`Continued` uses the restored X29 and X6 of `RoundTrip`. Given the
+caller's frame relation X29 = SP + 2064, each slot lies inside the
+caller frame, is aligned to eight bytes and reloads the original first
+argument modulo its width. Every byte outside the slot is unchanged
+relative to memory after the callee saved its register pair. This
+requires accessible stack memory and assumes the caller maintains that
+frame relation at the call site. The proof stops before comparison.
