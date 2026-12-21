@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- On the flattened stream mark the first word of each TwoWords value.
+-- A marked word must have a second scalar word, never another start.
+abbrev pub WellPaired : ℕ → (ℕ → Bool) → (ℕ → Bool) → Type 0
+WellPaired n kinds starts = (i : ℕ) → starts i ≡ true →
+    (suc i < n) × (starts (suc i) ≡ false) × (kinds i ≡ false) × (kinds (suc i) ≡ false)
+
+-- Homes descend from FP. Fields within a pair ascend, so exchange
+-- adjacent indices. Index zero has no predecessor.
+abbrev pub order : (ℕ → Bool) → ℕ → ℕ
+order starts i = cond (starts i) (suc i)
+    (cond (ltb 0 i) (cond (starts (i - 1)) (i - 1) i) i)
+
+pub order-range : (n : ℕ) (kinds starts : ℕ → Bool) → WellPaired n kinds starts →
+    (i : ℕ) → i < n → order starts i < n
+order-range n kinds starts good i in-range =
+    let marked : (starts i ≡ true) ⊎ (starts i ≡ false) = grind in
+    elim marked [
+      | inl marked-here ↦ grind ((good i marked-here).0)
+      | inr single ↦ grind
+    ]
+
+pub order-twice : (n : ℕ) (kinds starts : ℕ → Bool) → WellPaired n kinds starts →
+    (i : ℕ) → order starts (order starts i) ≡ i
+order-twice n kinds starts good i =
+    let marked : (starts i ≡ true) ⊎ (starts i ≡ false) = grind in
+    elim marked [
+      | inl marked-here ↦ grind ((good i marked-here).1)
+      | inr single ↦ grind
+    ]
+
+pub homes-apart : (n fp : ℕ) (kinds starts : ℕ → Bool) → WellPaired n kinds starts →
+    16 + 8 * n ≤ fp → (i j : ℕ) → i < j → j < n →
+    let a = local fp (order starts i) in
+    let b = local fp (order starts j) in
+    (a + 8 ≤ b) ⊎ (b + 8 ≤ a)
+homes-apart n fp kinds starts good room i j earlier valid =
+    let x = order-range n kinds starts good i omega in
+    let y = order-range n kinds starts good j valid in
+    let apart : (order starts i < order starts j) ⊎ (order starts j < order starts i) =
+        grind (order-twice n kinds starts good i, order-twice n kinds starts good j) in
+    elim apart [
+      | inl before ↦ inr omega
+      | inr after ↦ inl omega
+    ]
+
+abbrev pub home : (ℕ → Bool) → ℕ → ℕ → ℕ
+home starts fp i = cond (starts i) (local fp (suc i))
+    (cond (ltb 0 i) (cond (starts (i - 1)) (local fp i + 8) (local fp i)) (local fp i))
+
+pub address-order : (fp : ℕ) (starts : ℕ → Bool) (i : ℕ) →
+    24 + 8 * i ≤ fp → home starts fp i ≡ local fp (order starts i)
+address-order fp starts i room = grind
+
+pub pair-location : (n fp : ℕ) (kinds starts : ℕ → Bool) → WellPaired n kinds starts →
+    (i : ℕ) → starts i ≡ true →
+    (home starts fp (suc i) ≡ home starts fp i + 8)
+    × (slot kinds i ≡ 8 + (i - used kinds i)) × (slot kinds (suc i) ≡ 9 + (i - used kinds i))
+pair-location n fp kinds starts good i marked =
+    let shape = good i marked in
+    let slots = two-words kinds i shape.2 shape.3 in
+    (grind (shape.1), slots.0, slots.1)
+
+unfoldable pub place : (ℕ → Bool) → (ℕ → Bool) → (ℕ → ℕ) → ℕ → ℕ → Bytes → Bytes
+place kinds starts bank zero fp m = m
+place kinds starts bank (suc t) fp m =
+    let prev = place kinds starts bank t fp m in
+    store 8 prev (home starts fp t) (planned-read fp bank prev (slot kinds t))
+
+pub place-above : (n fp : ℕ) (kinds starts : ℕ → Bool) (bank : ℕ → ℕ) (m : Bytes) →
+    WellPaired n kinds starts → 16 + 8 * n ≤ fp →
+    (t : ℕ) → t ≤ n → (p : ℕ) → fp ≤ p → place kinds starts bank t fp m p ≡ m p
+unfolding place
+place-above n fp kinds starts bank m good room zero count p high = refl
+place-above n fp kinds starts bank m good room (suc t) count p high =
+    let prev = place kinds starts bank t fp m in
+    let value = planned-read fp bank prev (slot kinds t) in
+    let bound = order-range n kinds starts good t omega in
+    let addr = address-order fp starts t omega in
+    after 8 prev (home starts fp t) value p omega
+        ∙ place-above n fp kinds starts bank m good room t omega p high
+
+pub placed : (n sp : ℕ) (kinds starts : ℕ → Bool) (args initial : ℕ → ℕ)
+    (m current : Bytes) →
+    let bank = allocate kinds args initial n in
+    let k = n - used kinds n - 6 in
+    WellPaired n kinds starts → 32 + 8 * n ≤ sp → sp % 16 ≡ 0 → outgoing sp k ≤ 2 ^ 64 →
+    ((p : ℕ) → sp ≤ p → p < outgoing sp k → current p ≡ pack k sp (word-bank bank) m p) →
+    (t : ℕ) → t ≤ n → (i : ℕ) → i < t → args i < 2 ^ 64 →
+    load 8 (place kinds starts bank t (sp - 16) current) (home starts (sp - 16) i) ≡ args i
+unfolding place
+placed n sp kinds starts args initial m current good room align limit same zero count i never fits = absurd omega
+placed n sp kinds starts args initial m current good room align limit same (suc t) count i valid fits =
+    let bank = allocate kinds args initial n in
+    let fp = sp - 16 in
+    let prev = place kinds starts bank t fp current in
+    let value = planned-read fp bank prev (slot kinds t) in
+    let cases : (i < t) ⊎ (i ≡ t) = omega in
+    elim cases [
+      | inl earlier ↦
+        let prior = placed n sp kinds starts args initial m current good room align limit same t omega i earlier fits in
+        let left = address-order fp starts i omega in
+        let right = address-order fp starts t omega in
+        elim (homes-apart n fp kinds starts good omega i t earlier omega) [
+          | inl lower ↦ load_before 8 8 prev (home starts fp t) value (home starts fp i) omega ∙ prior
+          | inr higher ↦ load_after 8 8 prev (home starts fp t) value (home starts fp i) omega ∙ prior
+        ]
+      | inr last ↦
+        let actual = planned-fetch kinds args initial n t sp m prev omega align limit
+            (λ p low high. place-above n fp kinds starts bank current good omega t omega p omega ∙ same p low high)
+            omega (rw (← last) fits) in
+        let small : value < 256 ^ 8 = rw (actual, ← last) fits in
+        rw last (roundtrip 8 prev (home starts fp t) value small ∙ actual)
+    ]

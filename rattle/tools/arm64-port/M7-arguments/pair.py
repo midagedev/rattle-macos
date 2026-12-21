@@ -69,6 +69,33 @@ pub pair-projection : (sp parent link : ℕ) (args regs : ℕ → ℕ) (bytes : 
 unfolding allocate used planned-save pack
 pair-projection sp parent link args regs bytes = refl
 
+abbrev pub split-starts : ℕ → Bool
+split-starts i = eqb i 5
+
+pub split-shape : WellPaired 8 all-words split-starts
+split-shape i marked = (grind, grind, refl, refl)
+
+pub replay-homes : (sp parent link : ℕ) (args regs : ℕ → ℕ) (bytes : Bytes) →
+    let bank = allocate all-words args regs 8 in
+    let frame = enter sp parent link (pack 2 sp (word-bank bank) bytes) in
+    pair-machine sp parent link args regs bytes ≡ place all-words split-starts bank 8 (sp - 16) frame
+unfolding used allocate pack place
+replay-homes sp parent link args regs bytes = refl
+
+pub all-pair-locals : (sp parent link : ℕ) (args regs : ℕ → ℕ) (bytes : Bytes) →
+    96 ≤ sp → sp % 16 ≡ 0 → sp + 16 ≤ 2 ^ 64 →
+    (i : ℕ) → i < 8 → args i < 2 ^ 64 →
+    let out = pair-machine sp parent link args regs bytes in
+    load 8 out (home split-starts (sp - 16) i) ≡ args i
+unfolding used
+all-pair-locals sp parent link args regs bytes room aligned limit i valid fits =
+    let bank = allocate all-words args regs 8 in
+    let stack = pack 2 sp (word-bank bank) bytes in
+    let frame = enter sp parent link stack in
+    let actual = placed 8 sp all-words split-starts args regs bytes frame split-shape room aligned limit
+        (λ p low high. intact sp parent link stack omega p low) 8 omega i valid fits in
+    rw (replay-homes sp parent link args regs bytes) actual
+
 pub pair-locals : (sp parent link : ℕ) (args regs : ℕ → ℕ) (bytes : Bytes) →
     96 ≤ sp → sp % 16 ≡ 0 → sp + 16 ≤ 2 ^ 64 →
     args 5 < 2 ^ 64 → args 6 < 2 ^ 64 → args 7 < 2 ^ 64 →
@@ -168,6 +195,12 @@ source-to-local sp link regs m room align limit =
     (got.0 ∙ values.0, got.1 ∙ values.1, got.2)
 """
     bad = [
+        ("split-starts i = eqb i 5", "split-starts i = eqb i 5 || eqb i 6", "split-shape"),
+        ("split-starts i = eqb i 5", "split-starts i = eqb i 7", "split-shape"),
+        ("split-starts i = eqb i 5", "split-starts i = eqb i 4", "replay-homes"),
+        ("(local fp i + 8) (local fp i)", "(local fp i + 4) (local fp i)", "address-order"),
+        ("(home starts fp t) (planned-read fp bank prev (slot kinds t))",
+         "(home starts fp t) (planned-read fp bank prev (slot kinds 0))", "placed"),
         ("(load 8 out (local fp 7) ≡ 42)", "(load 8 out (local fp 7) ≡ 43)", "source-to-local"),
         ("slot kinds (suc i) ≡ 9 + words", "slot kinds (suc i) ≡ 8 + words", "two-words"),
         ("(base + 8) hi\n\npub pair-read", "base hi\n\npub pair-read", "pair-read"),

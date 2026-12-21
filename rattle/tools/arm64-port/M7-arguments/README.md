@@ -364,3 +364,29 @@ address immediately after the caller's BL for an arbitrary in-range
 text base. The four epilogue mutations redirect the LDP outputs to
 X6 or X2, change the increment or select the wrong RET register.
 Instruction effects and fault-free execution remain modeled assumptions.
+
+### Several two-word arguments among scalars
+
+The `--pair` mode also checks [homes.antt](homes.antt). The general
+theorem takes a flattened word and floating-point argument stream.
+`WellPaired` marks the first word of each two-word value, requiring a
+second word in range, no overlapping starts and no floating slot for
+either field. For a dense layout with eight-byte homes, reversing the
+two adjacent home indices makes the fields ascend in memory while
+successive locals descend. `order-twice` proves that applying this
+permutation twice restores the original index. `homes-apart` establishes
+byte disjointness even when the next store is at a higher address.
+
+`placed` proves by induction that each argument word survives all later
+spills, including any number of non-overlapping pairs. `place-above`
+preserves the frame record and incoming stack arguments. The generated
+`replay-homes` identifies the planned memory with the physical replay of
+`pair.o`. `all-pair-locals` reads back every one of its eight words.
+Negative tests include overlapping starts, a missing final word,
+moving the pair to the wrong index, incorrect field spacing and reuse
+of the first input slot.
+
+The proof assumes the flattened signature, sufficient aligned storage,
+and the dense local layout. It covers neither arbitrary padding and
+alignment choices nor the lifetime of compiler temporaries. Only the
+single-pair fixture is tied to an emitted object.

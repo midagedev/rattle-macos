@@ -98,6 +98,8 @@ with tempfile.TemporaryDirectory() as tmp:
         suite = pair
         name = "pair"
         projection = (here/"pair.antt").read_text()
+        if args.pair:
+            projection += "\n" + (here/"homes.antt").read_text()
         if args.address:
             import address
             suite = address
