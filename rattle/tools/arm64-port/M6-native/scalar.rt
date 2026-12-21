@@ -10,7 +10,16 @@ fn word(b: &[u8], i: usize) -> u32 {
 }
 
 pub fn select(old: &Code) -> Option<Code> {
-    let b = old.bytes();
+    // Baseline bodies can end with one zero word after RET for alignment.
+    // No other suffix is safe to discard.
+    let raw = old.bytes();
+    let b = match raw.len() {
+        96 | 104 => {
+            if word(raw, raw.len()/4 - 1) != 0 { return None; }
+            &raw[..raw.len()-4]
+        }
+        _ => raw,
+    };
     let single = match b.len() {
         100 => true,
         92 => false,
@@ -48,5 +57,6 @@ pub fn select(old: &Code) -> Option<Code> {
     bytes.extend_from_slice(&op.to_le_bytes());
     bytes.extend_from_slice(&word(b, i-7).to_le_bytes());
     bytes.extend_from_slice(&b[b.len()-16..]);
+    if bytes.len() % 8 != 0 { bytes.extend_from_slice(&0u32.to_le_bytes()); }
     Code::checked(&bytes, relocs.to_vec())
 }
