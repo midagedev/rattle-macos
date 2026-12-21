@@ -1,11 +1,12 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌, ◌/◌
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌, ◌/◌, bit_or
 from DarwinMemory use Bytes, load, store, roundtrip, load_before, load_after, before, after
 from DarwinFrameBytes use read_same
 from std.Path use ◌≡◌, refl, ◌∙◌
 from std.Logic use inl, inr, ◌⊎◌
 from native.Bool use ltb, eqb
-from std.Bool use cond
+from std.Bool use cond, Bool, true, false, ◌||◌
+from native.Bits use bit_or-mod-two-pow
 
 -- Six scalar words travel in X0..X5. The stack tail starts at SP.
 abbrev pub outgoing : ℕ → ℕ → ℕ

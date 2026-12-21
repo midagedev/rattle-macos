@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Follow the direct internal ABI call, not the external adapter thunk."""
+import ctypes
 import struct
+import subprocess
 from fixture import bodies
 
 
@@ -10,7 +12,7 @@ def read(path):
     if a[37] >> 26 != 0b100101 or not a[37] & (1 << 25):
         raise ValueError("expected backward BL")
     target = main + 37*4 + 4*((a[37] & 0x3ffffff) - 2**26)
-    mixed, b = body("mixed", 39, target)
+    mixed, b = body("mixed", 351, target)
     for sequence in (a, b):
         if (sequence[:2] != (0xA9BF7BFD, 0x910003FD) or
                 sequence[3:5] != (0xEB1B00DF, 0x5400004A) or
@@ -95,3 +97,31 @@ decoded-mixed sp parent link m room aligned limit =
 """
     bad.append(("15) ≡ 0x4030000000000000", "15) ≡ 0x4022000000000000", "decoded-mixed"))
     return proof, bad
+
+
+# FMOV D0,X6 through UBFX X6,X6,#0,#8. Guard before executing words.
+PREDICATE = (0x9E6700C0, 0x9E670061, 0x1E612000, 0xDA9F73F0, 0xD500405F,
+             0xBA000609, 0x1A9F07F1, 0xB3401E26, 0x1A9F77F1, 0xB3401E23,
+             0xAA0300C6, 0xEA0600DF, 0xD3401CC6)
+
+
+def native_predicate(root, body):
+    words = body[41:54]
+    if words != PREDICATE:
+        raise ValueError("review floating comparison sequence")
+    asm = [".text", ".globl _predicate", "_predicate:", "mov x6,x0", "mov x3,x1"]
+    asm.extend(f".long {w}" for w in words)
+    asm += ["mov x0,x6", "ret"]
+    (root/"predicate.s").write_text("\n".join(asm)+"\n")
+    subprocess.run(["clang", "-arch", "arm64", "-dynamiclib", "predicate.s",
+                    "-o", "predicate.dylib"], cwd=root, check=True)
+    lib = ctypes.CDLL(str(root/"predicate.dylib"))
+    lib.predicate.argtypes = [ctypes.c_uint64, ctypes.c_uint64]
+    lib.predicate.restype = ctypes.c_uint64
+    numbers = [0., -0., 1., -1., 2., 9., 16., float("inf"), float("-inf"), float("nan")]
+    inputs = [(x, struct.unpack("<Q", struct.pack("<d", x))[0]) for x in numbers]
+    for x, a in inputs:
+        for y, b in inputs:
+            if lib.predicate(a, b) != int(x != y):
+                raise ValueError((x, y))
+    print(f"Checked {len(inputs)**2} native comparisons including qNaN and signed zeros")

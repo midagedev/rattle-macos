@@ -117,3 +117,13 @@ and all sixteen local stores. AnTT projects the literal fields into
 D7, 9.0 in X0, 42 at SP and 16.0 at SP+8. Python supplies binary64 constant
 encodings. The formal mixed projection ends after the prologue. The mixed
 comparisons and return are exercised by the native test only.
+
+### Comparison flags
+
+`float-predicate` proves the low-byte result of the inequality idiom for
+all input words and FCMP equality/unordered flags. AXFLAG combines the two
+flags into Z. CSETM and RMIF save and restore unordered in V, so the OR of
+the NE and VS results also produces one for unordered comparisons. The
+model assumes the stated instruction flag effects. The native probe runs
+the actual thirteen words from FMOV through UBFX on 100 ordered pairs,
+including quiet NaN, both zeros and both infinities.

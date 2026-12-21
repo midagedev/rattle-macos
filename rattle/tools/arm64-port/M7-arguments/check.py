@@ -55,6 +55,8 @@ with tempfile.TemporaryDirectory() as tmp:
     model = (here/"src/Lib.antt").read_text()
     model += "\n" + (here/"mixed.antt").read_text()
     mutations = [
+        ("cond unordered (2 ^ 64 - 1) 0", "cond unordered 0 0", "float-predicate"),
+        ("(insert-bit y b) % 256 ≡ bit_or a b", "(insert-bit y b) % 256 ≡ bit_or a a", "low-or"),
         ("cond (ltb i 8) (floats i)", "cond (ltb i 9) (floats i)", "mixed-handoff"),
         ("vf gp current) (local (sp - 16) i)", "vf gp current) (local (sp - 16) 0)", "mixed-locals"),
         ("store 8 prev (fp - 96)", "store 8 prev (fp - 88)", "child-return"),
@@ -84,6 +86,8 @@ with tempfile.TemporaryDirectory() as tmp:
             reader = fixture.read
             proofs = [fixture.evidence, fixture.combined, fixture.comparisons, fixture.epilogues]
         object_words = reader(obj)
+        if args.mixed:
+            floating.native_predicate(root, object_words[3])
         run(obj, root)
         subprocess.run(["codesign", "--verify", root/"app"], check=True)
         if reader(root/"app") != object_words:

@@ -65,3 +65,28 @@ mixed-locals (suc n) k sp args vf gp m current count room align limit vec ints s
         let small : value < 256 ^ 8 = rw (actual, ← last) fits in
         rw last (roundtrip 8 prev (local fp n) value small ∙ actual)
     ]
+
+-- FCMP gives Z for ordered equality and V for unordered. AXFLAG makes
+-- Z = Z or V. CSETM VS before AXFLAG and RMIF #9 afterwards restore V.
+abbrev pub insert-bit : ℕ → ℕ → ℕ
+insert-bit x b = x / 256 * 256 + b
+
+abbrev pub float-ne : ℕ → ℕ → Bool → Bool → ℕ
+float-ne x y equal unordered =
+    let z = equal || unordered in
+    let v = cond unordered (2 ^ 64 - 1) 0 % 2 in
+    bit_or (insert-bit x (cond z 0 1)) (insert-bit y v) % 256
+
+pub low-or : (x y a b : ℕ) → a < 2 → b < 2 →
+    bit_or (insert-bit x a) (insert-bit y b) % 256 ≡ bit_or a b
+low-or x y a b small tiny =
+    let left : insert-bit x a % 256 ≡ a = omega in
+    let right : insert-bit y b % 256 ≡ b = omega in
+    bit_or-mod-two-pow 8 (insert-bit x a) (insert-bit y b) ∙ rw (left, right) refl
+
+pub float-predicate : (x y : ℕ) (equal unordered : Bool) →
+    float-ne x y equal unordered ≡ cond unordered 1 (cond equal 0 1)
+float-predicate x y true true = low-or x y 0 1 omega omega
+float-predicate x y true false = low-or x y 0 0 omega omega
+float-predicate x y false true = low-or x y 0 1 omega omega
+float-predicate x y false false = low-or x y 1 0 omega omega
