@@ -124,3 +124,35 @@ patch(backend / "build/objects/src/optimize.rt", "let rewrite = rewrite.ok_or", 
         compile_crate_noting(crates, &rewrite, true, &mut fallbacks, workers, pool)?
     };""")])
 runpy.run_path(str(here / "enable-imports.py"))["stage"](work)
+runpy.run_path(str(here / "enable-stride.py"))["stage"](work)
+
+# Reuse the merged object path for unproved native executable builds
+# with C crossings. Keep all version, item and foreign-ID checks.
+cli = root / "compiler/cli"
+app = cli / "rattle/src"
+patch(app/"build.rt", "steps::check_versions(&build.versions)?;", [
+    ("whole::write_executable(arguments, &build.bodies, pool)?;",
+     "whole::write_executable(arguments, build.bodies, pool)?;")])
+patch(app/"build/whole.rt", "pub fn write_executable(", [
+    ("bodies: &[Bodies],", "bodies: Vec<Bodies>,"),
+    ("for it in bodies {", "for it in &bodies {"),
+    ("hints: bodies,", "hints: &bodies,"),
+    ("Bodies::undefined(bodies, main)", "Bodies::undefined(&bodies, main)"),
+    ("    let program = Program {", """    if arguments.target == BuildTarget::Arm64Macos && arguments.writes_executable {
+        let mut roots = vec![main];
+        for it in &bodies {
+            driver::add_crossings(it.functions(), it.declarations(), &mut roots);
+        }
+        if !foreign.is_empty() || roots.len() > 1 {
+            let merged = Bodies::program(bodies, roots).map_err(
+                |name| format!("error: two items have the id of `{}`", name.as_str()),
+            )?;
+            let object = crate::bodies::compile(arguments, &[merged], pool)?;
+            return steps::link_hosted_mach_object(arguments, vec![object], pool);
+        }
+    }
+    let program = Program {""")])
+patch(app/"bodies.rt", "pub fn object(", [
+    ("\nfn compile(arguments:", "\npub(crate) fn compile(arguments:")])
+patch(cli/"src/steps.rt", "pub fn write_mach_executable(", [
+    ("\nfn link_hosted_mach_object(", "\npub fn link_hosted_mach_object(")])
