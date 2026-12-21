@@ -145,3 +145,9 @@ nine sp fp lr args regs m room aligned limit live ret parent =
 
 abbrev pub unsigned-offset : ℕ → ℕ
 unsigned-offset w = 8 * (w / 1024 % 4096)
+
+abbrev pub immediate : ℕ → ℕ
+immediate w = w / 1024 % 4096
+
+abbrev pub literal : ℕ → ℕ
+literal w = w / 32 % 65536

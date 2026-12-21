@@ -66,7 +66,7 @@ pub stack-{i} : ({store} ≡ 0xF90003E6 + {i-6} * 1024)
 stack-{i} = (refl, λ sp room. omega)
 """
             if i == 8:
-                mutations.append((f"sp + unsigned-offset {store}", f"sp + unsigned-offset {store-1024}", "stack-8"))
+                mutations.append((f"sp + unsigned-offset {store} ≡", f"sp + unsigned-offset {store-1024} ≡", "stack-8"))
         result += f"""
 pub transfer-{i} : ({arg} ≡ 0xD2800000 + {value} * 32 + {min(6,i)})
     × ({read} ≡ {src}) × ({save} % 4096 ≡ 0x3A6) × ({save} / 2 ^ 21 ≡ 0xF8000000 / 2 ^ 21)
@@ -78,3 +78,49 @@ transfer-{i} = (refl, refl, refl, refl, λ fp. omega)
         if i == 7:
             mutations.append((f"512 - {save} / 4096", f"512 - {save+32768} / 4096", "transfer-7"))
     return result, mutations
+
+
+def combined(main, nine, a, b):
+    reg = "0"
+    for i in reversed(range(6)):
+        reg = f"cond (ltb i {i+1}) (literal {a[11+i]}) ({reg})"
+    continuation = main + 24*4
+    target = b[24]
+    proof = f"""
+abbrev pub registers : ℕ → ℕ
+registers i = {reg}
+
+abbrev pub parameters : ℕ → ℕ
+parameters i = cond (ltb i 6) (registers i)
+    (cond (ltb i 7) (literal {a[17]}) (cond (ltb i 8) (literal {a[19]}) (literal {a[21]})))
+
+abbrev pub call-sp : ℕ → ℕ
+call-sp start = start - 16 - immediate {a[2]} - immediate {a[7]}
+
+pub linked-handoff : (start base : ℕ) (m : Bytes) →
+    448 ≤ start → start < 2 ^ 64 → start % 16 ≡ 0 → base + {continuation} < 2 ^ 64 →
+    let sp = call-sp start in
+    let fp = sp - 16 in
+    let lr = base + {continuation} in
+    let args = store 8 (store 8 (store 8 m (sp + unsigned-offset {a[18]}) (literal {a[17]}))
+                            (sp + unsigned-offset {a[20]}) (literal {a[19]}))
+                            (sp + unsigned-offset {a[22]}) (literal {a[21]}) in
+    let saved = save 9 fp registers (enter sp (start - 16) lr args) in
+    ((fp - immediate {b[2]}) % 16 ≡ 0)
+    × (sp + immediate {a[25]} ≡ start - 16 - immediate {a[2]})
+    × (load 8 saved (fp - (512 - {target} / 4096 % 512)) ≡ 42)
+    × (load 8 saved fp ≡ start - 16)
+    × (load 8 saved (fp + 8) ≡ lr)
+unfolding pack
+linked-handoff start base m room word aligned fits =
+    let sp = call-sp start in
+    let live : (i : ℕ) → i < 6 → registers i ≡ parameters i = λ i valid. grind in
+    let fact = nine sp (start - 16) (base + {continuation}) parameters registers m
+                    omega omega omega live fits omega in
+    let link : sp - 16 + 8 ≡ sp - 8 = omega in
+    (omega, omega, fact.0 8 omega omega, fact.1, rw link fact.2)
+"""
+    return proof, [
+        (f"load 8 saved (fp - (512 - {target} / 4096", f"load 8 saved (fp - (512 - {target+32768} / 4096", "linked-handoff"),
+        ("(load 8 saved (fp + 8) ≡ lr)", "(load 8 saved (fp + 8) ≡ lr + 4)", "linked-handoff"),
+    ]

@@ -50,3 +50,12 @@ This checks the extraction against the abstract plan. Python, Mach-O
 tooling, primitive instruction effects, control flow along the successful
 guards and transfer of input registers remain trusted. The program is
 built with --unproved and the native exit status is a regression test.
+
+The combined `linked-handoff` theorem uses the actual MOVZ fields, caller
+STR offsets, SUB/ADD immediates and ninth STUR displacement. For arbitrary
+initial bytes, an aligned SP with 448 bytes of space and a text base with
+representable continuation, it derives the child stack alignment and
+outgoing area cleanup equation. It reads 42 from the last local slot, the
+caller FP from the saved frame and the BL continuation from the LR slot
+after all nine spills. The conclusion is about bytes at prologue exit.
+It does not assume a caller may read a released frame.

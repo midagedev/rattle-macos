@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as tmp:
         ("load 8 result (sp - 8) ≡ lr", "load 8 result (sp - 16) ≡ lr", "nine"),
         ("(args (6 + k))\n\npub recover", "(args (5 + k))\n\npub recover", "recover"),
         ("fp + 16 + i * 8", "fp + 8 + i * 8", "addresses"),
-        ("cond (ltb i 6)", "cond (ltb i 7)", "handoff"),
+        ("cond (ltb i 6) (regs i)", "cond (ltb i 7) (regs i)", "handoff"),
         ("(incoming fp (i - 6))", "(incoming fp (i - 5))", "handoff"),
     ]
     if len(sys.argv) > 2:
@@ -71,6 +71,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if fixture.read(root/"app") != object_words:
             raise ValueError("object and executable disagree")
         extra, bad = fixture.evidence(*object_words)
+        combined, more = fixture.combined(*object_words)
+        extra += combined
+        bad += more
         model += extra
         mutations += bad
         print("Checked baseline object, executable and exit status 42")
