@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, suc, zero, bit_or, bit_and, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
-from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater, Mul, Imul
+from Rattle.assembler.specs.Instructions use Bits8, Bits16, Bits32, Bits64, Register, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi, R8, R9, R10, R11, R12, R13, R14, R15, ZeroExtend, SignExtend, Instruction, Reg, Mov, Imm, MovAbs, Alu, And, Or, Xor, Add, Sub, Cmp, Equal, Below, Less, Adc, Sbb, Condition, Set, Cmov, AboveOrEqual, NotEqual, BelowOrEqual, Above, GreaterOrEqual, LessOrEqual, Greater, Mul, Imul, Div
 from Rattle.assembler.specs.Machine use Core, execute, exchanged, unknown_flags, immediate_word, carried, compared, test, borrowed, bit, flip_sign, is_known
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc, ℤ
@@ -929,3 +929,18 @@ pub imul-ok : (d n : Register) (w : ℕ) →
     home d < 31 → home n < 31 →
     Refines (Imul d (Reg n)) (low-product w)
 imul-ok d n w enc a b s regs agree j = grind (agree d, agree n, agree j)
+
+-- For UDIV, q*y <= x, so the MSUB result never wraps.
+pub unsigned-msub : (x y : ℕ) → 0 < y →
+    ((x / y) * y ≤ x) × (x - (x / y) * y ≡ x % y)
+unsigned-msub x y positive =
+    let split = div-add-mod x y in
+    let swap = mul_comm (x / y) y in
+    (omega (split, swap), omega (split, swap))
+
+abbrev pub quotient-step : ℕ → ℕ → ℕ → (ℕ → ℕ) → ℕ → ℕ
+quotient-step div sub mv regs =
+    let q = regs (div / 32 % 32) / regs (div / 65536 % 32) in
+    let saved = put (div % 32) q regs in
+    let diff = saved (sub / 1024 % 32) - product sub saved in
+    move-step mv (put (sub % 32) diff saved)

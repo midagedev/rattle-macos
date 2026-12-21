@@ -315,3 +315,18 @@ On Apple Silicon the harness observes the low and high halves in separate
 calls, including squaring and multiplication by the old RDX. These tests
 assume hardware multiplication semantics and the host ABI. The model uses
 natural products of 64-bit input words and projects register results only.
+
+### Register division
+
+The byte comparison covers 32 signed and unsigned sequences, including SP
+and RDX. For unsigned Div, AnTT checks the UDIV, MSUB and MOV fields of
+all 14 ordinary, non-RDX sequences against the upstream register projection.
+RDX must start at zero and the divisor must be positive. Thus RDX itself
+cannot serve as a valid unsigned divisor. The natural-number MSUB model is
+justified by the proof that the product of quotient and divisor does not
+exceed the dividend. Inputs represent 64-bit words.
+
+Native probes check both quotient and remainder against integer truncation
+toward zero. They exclude zero divisors and signed MIN / -1 as required by
+the assembler contract. Signed division has byte and execution checks only.
+These checks do not verify that callers establish the preconditions.

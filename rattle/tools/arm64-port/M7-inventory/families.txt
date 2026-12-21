@@ -18,7 +18,7 @@ data | word | Page-relative address | adrp | pages
 data | word | Register logic | logic_reg | refinement
 data | word | Shifted register arithmetic | arith_reg | products refinement
 data | word | Extended or carry arithmetic | arith_ext carry | refinement
-data | word | One to three source operations | two_source one_source three_source mul | shifts
+data | word | One to three source operations | two_source one_source three_source mul | shifts refinement
 data | word | Conditional selection and comparison | select cset csetm cond_compare | refinement
 data | word | Register moves | mov_reg mov_sp | compose refinement
 data | word | Register comparison | cmp_reg | flags

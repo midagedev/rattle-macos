@@ -13,6 +13,7 @@ import constants
 import logic
 import selection
 import products
+import division
 
 here = Path(__file__).resolve().parent
 root = here.parents[2]
@@ -68,10 +69,12 @@ def emitted(tmp):
     rust += carry.harness(text, (asm / "flags.rt").read_text(), extract, names)
     rust += arithmetic.harness(text, extract, names)
     rust += products.harness(text, extract, names)
+    rust += division.harness(text, extract, names)
     rust += selection.harness(text, (asm / "instruction.rt").read_text(), extract, names)
     rust += logic.harness(text, (asm / "instruction.rt").read_text(), extract, names)
     rust += """
 fn main() {
+    if std::env::args().nth(1).as_deref() == Some("divisions") { return divisions(); }
     if std::env::args().nth(1).as_deref() == Some("products") { return products(); }
     if std::env::args().nth(1).as_deref() == Some("carry") { return chain_probes(); }
     if std::env::args().nth(1).as_deref() == Some("select") { return selections(); }
@@ -254,6 +257,7 @@ imm-{i} = {proof}
     model = arithmetic.run(tmp, model, names, seeds)
     model = selection.run(tmp, model, names)
     model = products.run(tmp, model, names)
+    model = division.run(tmp, model, names)
     model = carry.run(tmp, model, names, seeds)
     path = src / "Lib.antt"
     path.write_text(model)
@@ -322,6 +326,10 @@ imm-{i} = {proof}
         mutations.append((claim.group(), claim.group().replace(claim[1], str(int(claim[1]) ^ flip)), label))
     for label, idx, flip in [("mul-rax", 0, 65536), ("mul-rdx", 1, 1), ("mul-rdi", 2, 1), ("imul-rsi", 0, 32)]:
         claim = re.search(rf"^pub {label} : .*", model, re.M).group()
+        word = re.findall(r"[0-9]{9,}", claim)[idx]
+        mutations.append((claim, claim.replace(word, str(int(word) ^ flip)), label))
+    for label, idx, flip in [("div-rax", 0, 65536), ("div-rsi", 1, 1024), ("div-rdi", 2, 1)]:
+        claim = re.search(rf"^pub {label} : .*?quotient-step .*", model, re.M | re.S).group().split(" regs)")[0]
         word = re.findall(r"[0-9]{9,}", claim)[idx]
         mutations.append((claim, claim.replace(word, str(int(word) ^ flip)), label))
     first = re.search(r"^pub plan-0 : .*", model, re.M).group()
