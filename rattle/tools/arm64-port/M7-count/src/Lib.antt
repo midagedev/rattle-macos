@@ -1,4 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
+pub mod Pop
 from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
 from RattleLemmas.Words use swap_bytes
 from RattleLemmas.Proofs.Words use swap_bytes-lt

@@ -39,3 +39,34 @@ checks a similar pair using scratch register 9.
 The object reader assumes the M6-native prologue and first RET delimit the
 code. These checks concern the unary operation, not the moves, ABI, stack
 guard, branch targets or signed return conversion around that operation.
+
+## Population count through V16
+
+Run `ANTT=/path/to/antt python3 -B pop.py` for the population-count
+proofs and the 512 width and register combinations assembled by clang.
+To include the current M6-native oracle, pass `--object /path/to/native.o`
+or set `M6_NATIVE_OBJECT`. This reader expects app::pop32, app::pop64
+and app::pop_signed, using register 0 as input and 1 as output. Older
+artifacts without these helpers still work with the original check.py.
+
+[Pop.antt](src/Pop.antt) checks these four consecutive instructions.
+
+1. FMOV S16,Wn or FMOV D16,Xn copies the low input bits and clears the
+   rest of V16.
+2. CNT V16.8B,V16.8B counts the set bits in each of the low eight bytes.
+3. ADDV B16,V16.8B reduces the eight lane counts into a cleared scalar.
+4. FMOV Xd,D16 transfers the result to the integer destination.
+
+An induction using Rattle's `count_ones_parts` proves that the sum of
+byte counts is the count of the original word. The sum fits in one byte.
+The proof covers arbitrary initial integer and vector register maps,
+including aliases, and preserves all registers except Xd and V16.
+Twenty-one invalid witnesses exercise the register bounds, operand
+fields, transfer widths and fixed CNT and ADDV forms. The companion
+[M6-count](../M6-count) probe runs the selector and the actual instructions.
+
+The mapping of the four instructions to the local semantics is assumed.
+The model fuses the two vector operations, assumes ordinary enabled
+Advanced SIMD and relies on V16 being available as scratch. The object
+check covers the four-word window. Surrounding ABI conversions, control
+flow, the MIR lowering and the linker remain outside this theorem.

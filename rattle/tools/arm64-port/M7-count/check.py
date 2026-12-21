@@ -107,6 +107,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     (root/"antt-project.json").write_text(json.dumps(project))
     (root/"src").mkdir()
+    (root/"src/Pop.antt").write_bytes((here/"src/Pop.antt").read_bytes())
     path = root/"src/Lib.antt"
     words = emit(root)
     model = native(root, words, (here/"src/Lib.antt").read_text())

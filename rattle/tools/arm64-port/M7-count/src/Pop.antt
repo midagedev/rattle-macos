@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
+from RattleLemmas.Bits use count_ones
+from RattleLemmas.Proofs.Bits.Counting use count_ones_parts, count_ones-zero, count_ones-le
+from native.Nat use pow-suc
+from native.Bool use eqb
+from std.Bool use cond, false
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+
+-- CNT counts each low byte independently. Traverse lanes from low to
+-- high, accumulating the ADDV sum before reduction modulo 256.
+unfoldable pub lanes : ℕ → ℕ → ℕ
+lanes zero x = 0
+lanes (suc n) x = count_ones (x % 256) % 256 + lanes n (x / 256)
+
+pub sum : (n x : ℕ) → x < 256 ^ n → lanes n x ≡ count_ones x
+unfolding lanes
+sum zero x fits = let h : x ≡ 0 = omega in rw h (sym count_ones-zero)
+sum (suc n) x fits =
+    let lo = x % 256 in
+    let hi = x / 256 in
+    let parts : x ≡ hi * 2 ^ 8 + lo = omega in
+    let split : count_ones x ≡ count_ones hi + count_ones lo =
+        ap count_ones parts ∙ count_ones_parts 8 hi lo omega in
+    let rest = sum n hi (omega (pow-suc 256 n)) in
+    omega (count_ones-le 8 lo omega)
+
+pub addv : (x : ℕ) → x < 2 ^ 64 →
+    (lanes 8 x % 256) % (2 ^ 64) ≡ count_ones x
+addv x fits = omega (sum 8 x fits, count_ones-le 64 x fits)
+
+-- The move class fixes sf and ftype together. The architectural
+-- scalar writes clear high vector bits, including those above S16.
+abbrev pub front : ℕ → ℕ → ℕ
+front width n = cond (eqb width 32) 0x1e270000 0x9e670000 + n * 32 + 16
+
+abbrev pub back : ℕ → ℕ
+back d = 0x9e660000 + 16 * 32 + d
+
+pub fields : (n d : ℕ) → n < 16 → d < 16 →
+    (front 32 n / 1024 ≡ 0x1e270000 / 1024)
+    × (front 64 n / 1024 ≡ 0x9e670000 / 1024)
+    × (front 32 n / 32 % 32 ≡ n) × (front 64 n / 32 % 32 ≡ n)
+    × (front 32 n % 32 ≡ 16) × (front 64 n % 32 ≡ 16)
+    × (back d / 1024 ≡ 0x9e660000 / 1024)
+    × (back d / 32 % 32 ≡ 16) × (back d % 32 ≡ d)
+fields n d a b = (omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+abbrev pub Regs : Type 0
+Regs = ℕ → ℕ
+
+abbrev pub put : Regs → ℕ → ℕ → Regs
+put r n x i = cond (eqb i n) x (r i)
+
+-- CNT and ADDV must operate in place on the same V16. The model fuses
+-- the two lane operations and uses the actual move register fields.
+abbrev pub run : ℕ → ℕ → ℕ → Regs → Regs → Regs × Regs
+run width a z g v =
+    let x = g (a / 32 % 32) % 2 ^ width in
+    let after = put v (a % 32) (lanes 8 x % 256) in
+    (put g (z % 32) (after (z / 32 % 32) % 2 ^ 64), after)
+
+abbrev pub Site : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Site width n d a b c z =
+    (a ≡ front width n) × (b ≡ 0x0e205a10) × (c ≡ 0x0e31ba10) × (z ≡ back d)
+    × ((g v : Regs) →
+        let out = run width a z g v in
+        let result = count_ones (g n % 2 ^ width) in
+        (out.0 d ≡ result) × (out.1 16 ≡ result)
+        × ((i : ℕ) → eqb i d ≡ false → out.0 i ≡ g i)
+        × ((i : ℕ) → eqb i 16 ≡ false → out.1 i ≡ v i))
+
+pub certify : (width n d a b c z : ℕ) →
+    width ≡ cond (eqb width 32) 32 64 → 2 ^ width < 2 ^ 64 + 1 → n < 16 → d < 16 →
+    a ≡ front width n → a / 32 % 32 ≡ n → a % 32 ≡ 16 →
+    b ≡ 0x0e205a10 → c ≡ 0x0e31ba10 → z ≡ back d → Site width n d a b c z
+certify width n d a b c z valid bound rn rd f src dest cnt reduce last =
+    (f, cnt, reduce, last, λ g v.
+        let x = g n % 2 ^ width in
+        let ends = fields n d rn rd in
+        let fits : x < 2 ^ 64 = omega in
+        let exact = addv x fits in
+        let count : lanes 8 x % 256 ≡ count_ones x = omega in
+        (grind, grind, (λ i h. grind), (λ i h. grind)))
+
+pub all32 : (n d : ℕ) → n < 16 → d < 16 →
+    Site 32 n d (front 32 n) 0x0e205a10 0x0e31ba10 (back d)
+all32 n d a b =
+    let hw = fields n d a b in
+    certify 32 n d _ _ _ _ refl omega a b refl hw.2 hw.4 refl refl refl
+
+pub all64 : (n d : ℕ) → n < 16 → d < 16 →
+    Site 64 n d (front 64 n) 0x0e205a10 0x0e31ba10 (back d)
+all64 n d a b =
+    let hw = fields n d a b in
+    certify 64 n d _ _ _ _ refl omega a b refl hw.3 hw.5 refl refl refl
