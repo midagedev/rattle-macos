@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use Option, some, none
+from std.Path use refl, ◌≡◌
+from native.Bool use eqb, leb, ltb
+from native.List use take, drop, get_or, length
+from RattleLemmas.Widths use w8, w32, w64
+from RattleLemmas.Digits use read_le
+from Rattle.base.specs.Item use item_id, child_id
+from Rattle.encoding.specs.Format use Format as Decoder, return, fail, ◌>>=◌
+from Rattle.encoding.specs.Primitives use compact, little_endian, raw_bytes, list_of, repeat, short_byte_string, byte_string, text
+use Rattle.mir.specs.Internal.Parser
+use Rattle.mir.specs.Internal.Shape
+use Rattle.mir.specs.Internal.Shapes
+use Rattle.mir.specs.Internal.Sound
+
+VERDICT_INPUTS
+
+abbrev pub caller : List ℕ
+caller = body-of (drop 1 (first-unit envelope))
+
+abbrev pub callee : List ℕ
+callee = body-of (drop 1 (eighth-unit envelope))
+
+pub replayed : linked-items envelope app-file ≡ true
+unfolding child_id
+replayed = rw (companions-accepted.0, companions-accepted.1) refl
+
+abbrev pub select-items : Option (WirePrefix × List ℕ) → Option (List ℕ × List ℕ)
+select-items (some ((_, _, _, [ ([ (_, _, x) ], []), _, _, _, _, _, _, ([ (_, _, y) ], []) ]), _)) =
+    some (x, y)
+select-items _ = none
+
+abbrev pub selected : Option (List ℕ × List ℕ)
+selected = cond (linked-items envelope app-file) (select-items (wire-prefix.read window)) none
+
+pub selected-bodies : selected ≡ some (caller, callee)
+selected-bodies = rw (replayed, wire-checked.0) refl

@@ -39,46 +39,60 @@ def logic(cache, work):
 
 def probe(path):
     sys.path.insert(0, str(HERE.parent / 'M7-mir-step'))
+    text = (HERE / 'Probe.antt').read_text()
     if path:
         from boundary import verify
-        caller, callee = verify(path / 'mylib.mir', path / 'p.build/prove/p.mir')
-    else:
-        from test_boundary import APP, LIB
-        caller, callee = APP[22:], LIB[24:]
-    text = (HERE / 'Probe.antt').read_text()
-    for key, payload in [('CALLER', caller), ('CALLEE', callee)]:
-        text = text.replace(key + '_BYTES', '[ ' + ', '.join(map(str, payload)) + ' ]')
-    if path:
         from execution_source import program
-        return text.replace('EXECUTION', program(path))
+        # Keep the independent replay check, discard its record selections.
+        verify(path / 'mylib.mir', path / 'p.build/prove/p.mir')
+        imports = 'from Rattle.mir.specs.Verdict use caller, callee, selected, selected-bodies\n'
+        text = imports + text[:text.index('abbrev pub caller :')] + text[text.index('abbrev pub body-of :'):]
+        return text.replace('EXECUTION', program(path)) + '\n' + (HERE / 'Join.antt').read_text()
+    from test_boundary import APP, LIB
+    for key, payload in [('CALLER', APP[22:]), ('CALLEE', LIB[24:])]:
+        text = text.replace(key + '_BYTES', '[ ' + ', '.join(map(str, payload)) + ' ]')
     return text.split('EXECUTION')[0]
 
 
+def stage_modules(path, work, root, args):
+    modules = ''
+    if path:
+        from execution_source import verdict
+        (work / 'Verdict.antt').write_text(verdict(path))
+        args.extend(['--antt', f'Verdict.antt={work}/Verdict.antt'])
+        modules += 'pub mod Verdict\n'
+    (work / 'Lib.antt').write_text(root.read_text() + '\n' + modules + 'pub mod Probe\n')
+    args.extend(['--antt', f'Probe.antt={work}/Probe.antt'])
+
+
 def reject_changes(work, command):
-    source = work / 'Probe.antt'
-    original = source.read_text()
-    cases = [
-        ('IntTy.U8) 41', 'IntTy.U8) 42', ('call = refl', '`42` (expected)', '`41` (found)')),
-        ('3, 31, 0, 0, 0, 4', '3, 30, 0, 0, 0, 4',
-         ('boundaries =', '(function.run caller).1 ≡ []', 'length (body-of caller).bytes ≡ 31')),
-    ]
-    if 'pub typed-agreement :' in original:
-        cases.append(('32, 5, 128, 210', '64, 5, 128, 210',
-                      ('typed-agreement =', '`43` (expected)', '`42` (found)')))
-    try:
-        for old, new, expected in cases:
-            # The first occurrence is in the actual input, before Payload's prefixes.
+    probe_file = work / 'Probe.antt'
+    envelope = work / 'Verdict.antt'
+    cases = [(probe_file, 'IntTy.U8) 41', 'IntTy.U8) 42',
+              ('call = refl', '`42` (expected)', '`41` (found)'))]
+    if envelope.exists():
+        cases.extend([
+            (envelope, 'some (x, y)', 'some (y, x)', ('selected-bodies =',)),
+            (probe_file, '32, 5, 128, 210', '64, 5, 128, 210',
+             ('typed-agreement =', '`43` (expected)', '`42` (found)')),
+        ])
+    else:
+        cases.append((probe_file, '3, 31, 0, 0, 0, 4', '3, 30, 0, 0, 0, 4',
+                      ('boundaries =', '(function.run caller).1 ≡ []', 'length (body-of caller).bytes ≡ 31')))
+    for source, old, new, expected in cases:
+        original = source.read_text()
+        try:
             changed = original.replace(old, new, 1)
             if changed == original:
                 raise ValueError(f'missing mutation target {old}')
             source.write_text(changed)
             result = subprocess.run(command, cwd=work, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
-            if result.returncode <= 0 or not all(part in result.stdout for part in ('Probe.antt:', *expected)):
+            if result.returncode <= 0 or not all(part in result.stdout for part in (source.name + ':', *expected)):
                 raise RuntimeError('missing the expected proof failure\n' + result.stdout)
             print('Rejected mutation in', expected[0].split()[0], flush=True)
-    finally:
-        source.write_text(original)
+        finally:
+            source.write_text(original)
 
 
 def main():
@@ -127,18 +141,19 @@ def main():
                 key = str(path.relative_to(folder / sub))
                 if sub != 'proofs' or key == 'Impls.antt' or key.startswith('Impls/'):
                     if name == 'mir' and key == 'Lib.antt' and sub == 'specs':
-                        root = work / 'Lib.antt'
-                        root.write_text(path.read_text() + '\npub mod Probe\n')
-                        path = root
-                        args.extend(['--antt', f'Probe.antt={work}/Probe.antt'])
+                        stage_modules(a.artifacts, work, path, args)
+                        path = work / 'Lib.antt'
                     args.extend(['--antt', f'{prefix}{key}={path}'])
         run('contracts', name, work / f'{name}.contracts', *args, src)
         if name == 'mir' and a.mutation:
             reject_changes(work, [a.compiler, 'contracts', '--crate-name', name,
-                                         '--threads', '1', '--output', work / 'wrong.contracts',
-                                         *args, src])
+                                  '--threads', '1', '--output', work / 'wrong.contracts',
+                                  *args, src])
         roots[name] = work
-    for module in ('types', 'specs.Internal.Grammar', 'specs.Probe'):
+    modules = ['types', 'specs.Internal.Grammar', 'specs.Probe']
+    if a.artifacts:
+        modules.append('specs.Verdict')
+    for module in modules:
         path = work / 'mir.contracts.cache' / f'Rattle-mir-{module}.oantt'
         if path.stat().st_size == 0:
             raise ValueError(path)

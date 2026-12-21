@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0
+abbrev pub checked-evaluation : Option (Bytes × Bytes) → Option Value
+checked-evaluation (some (x, y)) = evaluate (typed-arg (first-statement x)) (typed-inc (first-statement y))
+checked-evaluation none = none
+
+pub verdict-agreement : checked-evaluation selected ≡ some (int u8 (pos done.acc))
+verdict-agreement = rw selected-bodies typed-agreement.6
