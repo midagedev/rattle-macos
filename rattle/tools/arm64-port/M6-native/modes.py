@@ -74,11 +74,13 @@ if __name__ == "__main__":
     parser.add_argument("--guarded", type=Path, help="optional compiler without either M6 O3 flag")
     parser.add_argument("--artifacts", action="store_true",
                         help="run cross-crate mode, object and signed-link checks on the native compiler")
+    parser.add_argument("--direct-o3", action="store_true",
+                        help="require staged native O3 --executable support, implies --artifacts")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         for compiler, experiment in [(args.native, True), (args.mir, True), (args.guarded, False)]:
             if compiler:
                 matrix(compiler.resolve(strict=True), experiment, Path(tmp))
-        if args.artifacts:
+        if args.artifacts or args.direct_o3:
             from mode_artifacts import artifacts
-            artifacts(args.native.resolve(strict=True), Path(tmp)/"modes")
+            artifacts(args.native.resolve(strict=True), Path(tmp)/"modes", args.direct_o3)

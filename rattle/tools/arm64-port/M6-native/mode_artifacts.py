@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import re
 import struct
+import runpy
 import subprocess
 
 RUNTIME = Path(__file__).resolve().parents[3]/'compiler/backend/runtime/darwin'
@@ -11,7 +12,7 @@ TARGET = ['--target', 'aarch64-macos']
 O3 = ['-O3', '--whole-program']
 
 
-def artifacts(compiler, work):
+def artifacts(compiler, work, require_direct):
     work.mkdir()
     (work/'lib.rt').write_text('''#[inline(never)]
 pub fn scale(x: u64) -> u64 { x * 16 }
@@ -72,6 +73,10 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
         run('cc', '-arch', 'arm64', obj, *shims, '-o', exe)
         execute(exe)
 
+    help_text = run(compiler, '--help')
+    direct = 'experimental build --unproved -O3 --whole-program' in help_text.stdout + help_text.stderr
+    if require_direct and not direct:
+        raise ValueError('compiler lacks native O3 direct executable staging')
     shims = ['shim.o', 'threads.o']
     for obj in shims:
         run('cc', '-arch', 'arm64', '-O2', '-c', RUNTIME/(obj[:-2]+'.c'), '-o', obj)
@@ -103,6 +108,38 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
         elif 'native-arm64' in log or 'experimental ARM64 O3' in log:
             raise ValueError(log)
         apple(obj)
+    if direct:
+        native = ['--executable', '--native-object', shims[0], '--native-object', shims[1]]
+        section = runpy.run_path(str(Path(__file__).resolve().parent.parent/'M7-writes/measure.py'))['section']
+        original = section((work/'native.o').read_bytes())
+        symbols = run('nm', '-n', 'native.o').stdout
+        name, = re.findall(r'^([0-9a-f]+) [Tt] helper::scale$', symbols, re.M)
+        offset = int(name, 16)
+        end = bytes(original).index(bytes.fromhex('c0035fd6'), offset, offset+256)+4
+        for name, crates in [('native', source), ('prebuilt', prebuilt)]:
+            out = name+'-direct'
+            log = step('build', 'app', out, *O3, '--notes', *native, *crates, target=name == 'native')
+            if 'native-arm64 selected helper::scale' not in log or 'native-arm64 mid helper::quotient' not in log:
+                raise ValueError(log)
+            execute(out)
+            # Rattle's executable writer can omit local symbols. Find the exact
+            # optimized body, including guard displacement, inside signed text.
+            final = bytes(section((work/out).read_bytes()))
+            if final.count(bytes(original[offset:end])) != 1:
+                raise ValueError('missing or duplicated selected leaf in native executable')
+            if (work/out).read_bytes() != (work/'native-direct').read_bytes():
+                raise ValueError('signed executable differs with prebuilt dependency')
+        for flags in ([], ['--baseline']):
+            step('build', 'app', 'blocked', '--executable', *flags, *source, reject='only `link`')
+        for shim in shims:
+            step('build', 'app', 'blocked', *O3, '--executable', '--native-object', shim, *source,
+                 reject='unresolved Rattle runtime symbol')
+        step('build', 'app', 'blocked', *O3, '--executable', '--native-object', 'absent.o',
+             *source, reject='absent.o')
+        step('build', 'app', 'blocked', *O3, '--executable', '--native-object', 'lib.rt',
+             *source, reject='lib.rt')
+        step('build', 'app', 'blocked', *O3, *native, '--profile', 'native.o', *source,
+             reject='native -O3 is unavailable')
     for suffix in ['rtb', 'rtc']:
         path = work/('helper.'+suffix)
         saved = work/('saved.'+suffix)
@@ -134,7 +171,8 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
     step('link', 'app', 'blocked', '--executable', 'native.o', reject='wrong kind of file')
     step('build', 'helper', 'blocked.o', *O3, source[0], reject='fn helper::main')
     for opts, message in [
-        (['--executable'], 'only `link`'), (['--native-object', shims[0]], 'only `link`'),
+        (['--executable'], 'needs Darwin shims' if direct else 'only `link`'),
+        (['--native-object', shims[0]], 'needs `--executable`' if direct else 'only `link`'),
         (['--tests'], "doesn't take `--tests`"), (['--sliced'], "doesn't take `--sliced`"),
         (['--image', 'native.o'], 'only `link` and `verdict`'),
         (['--no-fallback'], 'native -O3 is unavailable'),
