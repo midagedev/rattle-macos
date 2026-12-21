@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, store, load, roundtrip
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use cond
+from std.Path use refl, ◌≡◌, fun_ext
+
+-- Mask 0xfff07fe0 selects bits 31:20 and 14:5. With bit 22
+-- clear in STUR, XOR 0x00400000 is addition.
+abbrev pub delta : ℕ → ℕ
+delta w = 512 - w / 4096 % 512
+
+pub decode : (s l frame fp : ℕ) →
+    s / 1048576 ≡ 0xf81 → s / 32 % 1024 ≡ 29 →
+    (s + 0x400000) / 32 ≡ l / 32 →
+    delta s ≤ frame → frame ≤ fp → fp % 16 ≡ 0 →
+    (s / 2097152 ≡ 0x7c0) × (l / 2097152 ≡ 0x7c2)
+    × (s / 32 % 128 ≡ 29) × (l / 32 % 128 ≡ 29)
+    × (delta s ≡ delta l) × (8 ≤ delta s) × (delta s ≤ 256)
+    × ((fp - delta s) % 8 ≡ 0) × (fp - frame ≤ fp - delta s)
+    × (fp - delta s + 8 ≤ fp)
+decode s l frame fp hi lo pair inside valid aligned =
+    (omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+abbrev pub mov : ℕ → ℕ → ℕ
+mov src dst = 0xaa0003e0 + src * 65536 + dst
+
+pub mov_fields : (src dst : ℕ) → src < 18 → dst < 18 →
+    (mov src dst / 2097152 ≡ 0x550) × (mov src dst / 32 % 2048 ≡ 31)
+    × (mov src dst / 65536 % 32 ≡ src) × (mov src dst % 32 ≡ dst)
+mov_fields src dst low high = (omega, omega, omega, omega)
+
+abbrev pub Regs : Type 0
+Regs = ℕ → ℕ
+
+abbrev pub put : Regs → ℕ → ℕ → Regs
+put r dst value i = cond (eqb i dst) value (r i)
+
+pub identity_write : (r : Regs) (d : ℕ) → put r d (r d) ≡ r
+identity_write r d = fun_ext λ i. grind
+
+abbrev pub replacement : ℕ → ℕ → ℕ
+replacement src dst = cond (eqb src dst) 0xd503201f (mov src dst)
+
+abbrev pub execute : Regs → ℕ → Regs
+execute r w = cond (eqb w 0xd503201f) r (put r (w % 32) (r (w / 65536 % 32)))
+
+pub forwarded : (r : Regs) (src dst : ℕ) → src < 18 → dst < 18 →
+    execute r (replacement src dst) ≡ put r dst (r src)
+forwarded r src dst a b =
+    let fields = mov_fields src dst a b in
+    let different : mov src dst < 0xd503201f = omega in
+    fun_ext λ i. grind
+
+abbrev pub original : Bytes → Regs → ℕ → ℕ → Bytes × Regs
+original m r s l =
+    let saved = store 8 m (r 29 - delta s) (r (s % 32)) in
+    (saved, put r (l % 32) (load 8 saved (r 29 - delta l)))
+
+abbrev pub optimized : Bytes → Regs → ℕ → ℕ → Bytes × Regs
+optimized m r s l =
+    (store 8 m (r 29 - delta s) (r (s % 32)), execute r (replacement (s % 32) (l % 32)))
+
+pub equivalent : (m : Bytes) (r : Regs) (s l frame : ℕ) →
+    s / 1048576 ≡ 0xf81 → s / 32 % 1024 ≡ 29 →
+    (s + 0x400000) / 32 ≡ l / 32 →
+    delta s ≤ frame → frame ≤ r 29 → r 29 % 16 ≡ 0 →
+    s % 32 < 18 → l % 32 < 18 → r (s % 32) < 2 ^ 64 →
+    original m r s l ≡ optimized m r s l
+equivalent m r s l frame hi lo pair inside valid aligned a b fits =
+    let dec = decode s l frame (r 29) hi lo pair inside valid aligned in
+    let same : delta l ≡ delta s = omega in
+    let back = roundtrip 8 m (r 29 - delta s) (r (s % 32)) omega in
+    rw (same, back, forwarded r (s % 32) (l % 32) a b) refl
