@@ -1,0 +1,254 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌+◌, ◌*◌, ◌/◌, ◌%◌
+from native.Bool use eqb
+from std.Path use ◌≡◌, refl, ◌∙◌, sym
+from std.Bool use Bool, true, false, cond
+from std.Logic use ◌⊎◌, inl, inr
+from std.List use List, [], ◌∷◌
+
+abbrev pub Map : Type 0
+Map = ℕ → ℕ
+
+abbrev pub put : Map → ℕ → ℕ → Map
+put bank d v i = cond (eqb i d) v (bank i)
+
+abbrev pub Bound : Map → ℕ → Type 0
+Bound h i = (i < 64) × (h i < 16)
+
+-- No injectivity requirement: several virtual registers may read one X.
+abbrev pub Holds : Map → Map → Map → Type 0
+Holds h v x = (i : ℕ) → Bound h i → x (h i) ≡ v i
+
+abbrev pub Alone : Map → ℕ → ℕ → Type 0
+Alone h d r = (i : ℕ) → Bound h i → eqb i d ≡ false → eqb (h i) r ≡ false
+
+pub coalesce : (h v x : Map) (dst src : ℕ) →
+    Holds h v x → Bound h src → dst < 64 → h dst ≡ 16 →
+    Holds (put h dst (h src)) (put v dst (v src)) x
+coalesce h v x dst src prior valid range fresh i assigned =
+    let cases : (i ≡ dst) ⊎ (eqb i dst ≡ false) = grind in
+    elim cases [
+      | inl same ↦ grind (prior src valid)
+      | inr other ↦
+        let old : Bound h i = (assigned.0, grind (assigned.1)) in
+        grind (prior i old)
+    ]
+
+pub write : (h v x : Map) (dst reg value : ℕ) →
+    Holds h v x → dst < 64 → reg < 16 → Alone h dst reg →
+    Holds (put h dst reg) (put v dst value) (put x reg value)
+write h v x dst reg value prior range room unique i assigned =
+    let cases : (i ≡ dst) ⊎ (eqb i dst ≡ false) = grind in
+    elim cases [
+      | inl same ↦ grind
+      | inr other ↦
+        let old : Bound h i = (assigned.0, grind (assigned.1)) in
+        grind (prior i old, unique i old other)
+    ]
+
+-- Copying creates a persistent pair. Neither name can be overwritten
+-- under the unique-writer check until selection falls back.
+pub sharing : (h : Map) (dst src : ℕ) → Bound h src → dst < 64 → h dst ≡ 16 →
+    let both = put h dst (h src) in
+    (Alone both dst (h src) → true ≡ false) × (Alone both src (h src) → true ≡ false)
+sharing h dst src valid range fresh =
+    let both = put h dst (h src) in
+    let a : Bound both src = (valid.0, grind (valid.1)) in
+    let b : Bound both dst = (range, grind (valid.1)) in
+    ((λ on-dst. grind (on-dst src a (grind (valid.1)))),
+     λ on-src. grind (on-src dst b (grind (valid.1))))
+
+-- The source operation for regular writes can be any pure binary
+-- function. Unary, constant and immediate forms can ignore inputs.
+pub data Row : Type 0 where
+    copy : ℕ → ℕ → Row
+    calc : ℕ → ℕ → ℕ → (ℕ → ℕ → ℕ) → Row
+
+abbrev pub virtual : Map → List Row → ℕ → ℕ
+virtual v [] result = v result
+virtual v (copy d s ∷ tail) result = virtual (put v d (v s)) tail result
+virtual v (calc d a b f ∷ tail) result = virtual (put v d (f (v a) (v b))) tail result
+
+abbrev pub Free : ℕ → Map → Type 0
+Free next h = (i : ℕ) → Bound h i → h i < next
+
+pub fresh-copy : (h : Map) (next d s : ℕ) → Free next h → Bound h s →
+    Free next (put h d (h s))
+fresh-copy h next d s free valid i assigned =
+    let cases : (i ≡ d) ⊎ (eqb i d ≡ false) = grind in
+    elim cases [
+      | inl same ↦ grind (free s valid)
+      | inr other ↦ grind (free i (assigned.0, grind (assigned.1)))
+    ]
+
+abbrev pub target : ℕ → Map → ℕ → ℕ
+target next h d = cond (eqb (h d) 16) next (h d)
+
+abbrev pub advance : ℕ → Map → ℕ → ℕ
+advance next h d = cond (eqb (h d) 16) (next + 1) next
+
+pub fresh-write : (h : Map) (next d : ℕ) → Free next h →
+    Free (advance next h d) (put h d (target next h d))
+fresh-write h next d free i assigned =
+    let cases : (h d ≡ 16) ⊎ (eqb (h d) 16 ≡ false) = grind in
+    let which : (i ≡ d) ⊎ (eqb i d ≡ false) = grind in
+    elim which [
+      | inl same ↦ elim cases [
+          | inl new ↦ grind
+          | inr old ↦ grind (free i (assigned.0, grind (assigned.1)))
+        ]
+      | inr other ↦ grind (free i (assigned.0, grind (assigned.1)))
+    ]
+
+pub writable : (h : Map) (next d : ℕ) → Free next h →
+    (h d ≡ 16) ⊎ Alone h d (h d) → Alone h d (target next h d)
+writable h next d free guard i assigned other =
+    elim guard [
+      | inl new ↦ grind (free i assigned)
+      | inr old ↦ grind (free i assigned, old i assigned other)
+    ]
+
+abbrev pub Flags : Type 0
+Flags = ℕ → Bool
+
+abbrev pub mark : Flags → ℕ → Flags
+mark shared r p = cond (eqb p r) true (shared p)
+
+abbrev pub Safe : Map → Flags → Type 0
+Safe h shared = (d : ℕ) → Bound h d → shared (h d) ≡ false → Alone h d (h d)
+
+pub mark-copy : (h : Map) (shared : Flags) (d s : ℕ) → Safe h shared →
+    Safe (put h d (h s)) (mark shared (h s))
+mark-copy h shared d s safe i valid clear j assigned other =
+    let keep : eqb i d ≡ false = grind in
+    let owner = safe i (valid.0, grind (valid.1)) (grind) in
+    let cases : (j ≡ d) ⊎ (eqb j d ≡ false) = grind in
+    elim cases [
+      | inl same ↦ grind
+      | inr old ↦ grind (owner j (assigned.0, grind (assigned.1)) other)
+    ]
+
+pub mark-write : (h : Map) (shared : Flags) (d r : ℕ) →
+    Safe h shared → Alone h d r → Safe (put h d r) shared
+mark-write h shared d r safe unique i valid clear j assigned other =
+    let left : (i ≡ d) ⊎ (eqb i d ≡ false) = grind in
+    let right : (j ≡ d) ⊎ (eqb j d ≡ false) = grind in
+    elim left [
+      | inl first ↦
+        let different : eqb j d ≡ false = grind in
+        grind (unique j (assigned.0, grind (assigned.1)) different)
+      | inr old ↦
+        let bound : Bound h i = (valid.0, grind (valid.1)) in
+        let owner = safe i bound (grind) in
+        elim right [
+          | inl second ↦ grind (unique i bound old)
+          | inr stays ↦ grind (owner j (assigned.0, grind (assigned.1)) other)
+        ]
+    ]
+
+-- Each skipped fresh Move is a copy row. Every emitted instruction
+-- group is a calc, including a non-skipped move as projection.
+abbrev pub Ready : ℕ → Map → Flags → List Row → ℕ → Type 0
+Ready next h shared [] out = Bound h out
+Ready next h shared (copy d s ∷ tail) out =
+    (d < 64) × (h d ≡ 16) × Bound h s × Ready next (put h d (h s)) (mark shared (h s)) tail out
+Ready next h shared (calc d a b f ∷ tail) out =
+    (d < 64) × Bound h a × Bound h b ×
+    ((h d ≡ 16) ⊎ (Bound h d × (shared (h d) ≡ false))) × (target next h d < 16) ×
+    Ready (advance next h d) (put h d (target next h d)) shared tail out
+
+abbrev pub run : ℕ → Map → Map → List Row → ℕ → ℕ
+run next h x [] out = x (h out)
+run next h x (copy d s ∷ tail) out = run next (put h d (h s)) x tail out
+run next h x (calc d a b f ∷ tail) out =
+    let r = target next h d in
+    run (advance next h d) (put h d r) (put x r (f (x (h a)) (x (h b)))) tail out
+
+pub simulate : (next : ℕ) (h v x : Map) (shared : Flags) (rows : List Row) (out : ℕ) →
+    Holds h v x → Free next h → Safe h shared → Ready next h shared rows out →
+    run next h x rows out ≡ virtual v rows out
+simulate next h v x shared [] out holds free safe ready = holds out ready
+simulate next h v x shared (copy d s ∷ tail) out holds free safe (range, fresh, valid, rest) =
+    simulate next (put h d (h s)) (put v d (v s)) x (mark shared (h s)) tail out
+        (coalesce h v x d s holds valid range fresh)
+        (fresh-copy h next d s free valid) (mark-copy h shared d s safe) rest
+simulate next h v x shared (calc d a b f ∷ tail) out holds free safe (range, lhs, rhs, guard, room, rest) =
+    let r = target next h d in
+    let ok : (h d ≡ 16) ⊎ Alone h d (h d) =
+        elim guard [
+          | inl fresh ↦ inl fresh
+          | inr old ↦ inr (safe d old.0 old.1)
+        ] in
+    let unique = writable h next d free ok in
+    let value = f (v a) (v b) in
+    let exact : f (x (h a)) (x (h b)) ≡ value = grind (holds a lhs, holds b rhs) in
+    rw (exact) (simulate (advance next h d) (put h d r) (put v d value) (put x r value)
+        shared tail out (write h v x d r value holds range room unique)
+        (fresh-write h next d free) (mark-write h shared d r safe unique) rest)
+
+-- Expand skipped copies to ordinary full-width writes. Expansion can
+-- run out of physical homes, so its acceptance is a separate premise.
+abbrev pub expand : List Row → List Row
+expand [] = []
+expand (copy d s ∷ tail) = calc d s s (λ a b. a) ∷ expand tail
+expand (calc d a b f ∷ tail) = calc d a b f ∷ expand tail
+
+pub original : (v : Map) (rows : List Row) (out : ℕ) →
+    virtual v (expand rows) out ≡ virtual v rows out
+original v [] out = refl
+original v (copy d s ∷ tail) out = original (put v d (v s)) tail out
+original v (calc d a b f ∷ tail) out = original (put v d (f (v a) (v b))) tail out
+
+pub same-result : (next : ℕ) (h v x : Map) (rows : List Row) (out : ℕ) →
+    let empty = λ (i : ℕ). false in
+    Holds h v x → Free next h → Safe h empty →
+    Ready next h empty rows out → Ready next h empty (expand rows) out →
+    run next h x rows out ≡ run next h x (expand rows) out
+same-result next h v x rows out holds free safe trial normal =
+    simulate next h v x (λ _. false) rows out holds free safe trial ∙
+    sym (simulate next h v x (λ _. false) (expand rows) out holds free safe normal ∙
+        original v rows out)
+
+-- finish emits ORR X0, XZR, Xn unless n = 0, then RET.
+pub finish : (x : Map) (n : ℕ) → n < 16 →
+    let w = 0xAA0003E0 + 65536 * n in
+    (w / 65536 % 32 ≡ n) × (w / 32 % 32 ≡ 31) × (w % 32 ≡ 0) ×
+    (cond (eqb n 0) (x 0) (put x (w % 32) (x (w / 65536 % 32)) 0) ≡ x n)
+finish x n small =
+    let src : (0xAA0003E0 + 65536 * n) / 65536 % 32 ≡ n = omega in
+    let dst : (0xAA0003E0 + 65536 * n) % 32 ≡ 0 = omega in
+    (src, omega, dst, grind)
+
+-- Concrete unsound traces if writes to shared homes were allowed.
+abbrev pub initial : Map
+initial i = cond (eqb i 0) 0 16
+
+abbrev pub hazard : ℕ → List Row
+hazard d = copy 1 0 ∷ calc d 0 0 (λ a b. a + 1) ∷ []
+
+pub counterexamples :
+    let input : Map = λ (i : ℕ). 7 in
+    (run 1 initial input (hazard 0) 1 ≡ 8) × (virtual input (hazard 0) 1 ≡ 7) ×
+    (run 1 initial input (hazard 1) 0 ≡ 8) × (virtual input (hazard 1) 0 ≡ 7)
+counterexamples = (refl, refl, refl, refl)
+
+-- Two coalesced copies and a fresh result; a later unique rewrite reads
+-- and writes its own destination. Both trials must be admissible.
+abbrev pub chain : List Row
+chain = copy 1 0 ∷ copy 2 1 ∷ calc 3 0 2 (λ a b. a + b) ∷ calc 3 3 1 (λ a b. a + b) ∷ []
+
+pub fixture :
+    let empty = λ (i : ℕ). false in
+    let input : Map = λ (i : ℕ). 7 in
+    Ready 1 initial empty chain 3 × Ready 1 initial empty (expand chain) 3 ×
+    (run 1 initial input chain 3 ≡ 21) × (run 1 initial input (expand chain) 3 ≡ 21)
+fixture =
+    ((omega, refl, (omega, omega),
+      (omega, refl, (omega, omega),
+       (omega, (omega, omega), (omega, omega), inl refl, omega,
+        (omega, (omega, omega), (omega, omega), inr ((omega, omega), refl), omega, (omega, omega))))),
+     (omega, (omega, omega), (omega, omega), inl refl, omega,
+      (omega, (omega, omega), (omega, omega), inl refl, omega,
+       (omega, (omega, omega), (omega, omega), inl refl, omega,
+        (omega, (omega, omega), (omega, omega), inr ((omega, omega), refl), omega, (omega, omega))))),
+     refl, refl)
