@@ -4,6 +4,7 @@
 set -euo pipefail
 if [[ $# != 3 ]]; then
   echo "usage: $0 NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY" >&2
+  echo "       $0 --crates PATH/TO/library.crates NEW_OUTPUT_DIRECTORY" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)

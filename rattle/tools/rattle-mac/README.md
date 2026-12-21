@@ -203,13 +203,24 @@ consumers against one archive. It checks the arm64 architecture, concurrent
 initialization from C, process arguments, Rattle thread creation, a struct
 passed and returned by value and writes to a subslice with surrounding bytes.
 
-The wrapper takes one crate with std and exported C functions. It uses
+The single-crate form adds `std`. For multiple Rattle crates, list each as
+`NAME ROOT [DEPENDENCY...]` in dependency order. Use whitespace-separated
+fields, no spaces in source paths, and `#` for comments. Relative roots
+are resolved from the manifest. Declare standard library dependencies
+explicitly. The [two-crate example](../../tests/rattle-mac/library/multi/library.crates)
+exports functions from both crates, with `top` calling `base`.
+
+```sh
+tools/rattle-mac/library.sh --crates tests/rattle-mac/library/multi/library.crates ./multi-out
+```
+
+Use distinct exported C symbol names across all crates. Both modes use
 [rattle-build](../cargo/README.md) to generate a host, rename its Mach-O entry
 point and archive the Rattle object and Darwin runtime. A separate archive
 member provides startup for C. Use ordinary archive linking so Rust can
 provide its own startup from the generated bindings. Avoid `-all_load` and
 `-force_load`. This path is unproved and does not change the compiler's
-standalone `rattle link` mode. For multiple crates or a proof check before
+standalone `rattle link` mode. For a proof check before
 compilation use the Cargo integration. Neither path proves the host ABI.
 
 #### Foreign-call assumptions

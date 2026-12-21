@@ -52,3 +52,24 @@ clang -arch arm64 -Wall -Werror -I"$OUT_DIR" "$mac/library/count.c" "$lib" -o co
 test "$(./count 'one two  three')" = 3
 test "$(./count '')" = 0
 echo "count example passed"
+
+# A separate archive shares one runtime between two dependent Rattle crates.
+export OUT_DIR="$work/multi output"
+"$mac/library.sh" --crates "$testdir/multi/library.crates" "$OUT_DIR"
+multi_lib="$OUT_DIR/librattle_build_objects.a"
+lipo -verify_arch arm64 "$multi_lib"
+clang -arch arm64 -Wall -Werror -I"$OUT_DIR" "$testdir/multi/consumer.c" "$multi_lib" -o multi-c
+"${RUSTC:-rustc}" --edition 2021 "$testdir/multi/consumer.rs" -L "$OUT_DIR" \
+    -l static=rattle_build_objects -o multi-rust
+for consumer in multi-c multi-rust; do
+    perl -e 'alarm 30; exec @ARGV or die $!' "./$consumer"
+    echo "$consumer passed"
+done
+printf 'top %s std base\n' "$testdir/multi/top/src/lib.rt" >invalid.crates
+if "$mac/library.sh" --crates invalid.crates "$work/bad-deps" 2>bad-deps.log; then
+    echo "unknown dependency was accepted" >&2
+    exit 1
+fi
+grep -Fq 'top depends on base' bad-deps.log
+test ! -e "$work/bad-deps"
+echo "missing dependency rejected"

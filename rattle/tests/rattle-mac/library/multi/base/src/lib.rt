@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+#[unsafe(no_mangle)]
+pub extern "C" fn base_increment(x: u64) -> u64 {
+    x.wrapping_add(1)
+}

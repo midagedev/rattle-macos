@@ -14,6 +14,8 @@ on:
       - 'rattle/tools/release/install.sh'
       - 'rattle/tools/rattle-mac/**'
       - 'rattle/tests/rattle-mac/quick-c/**'
+      - 'rattle/tests/rattle-mac/library/**'
+      - 'rattle/tools/cargo/rattle-build/**'
       - 'rattle/compiler/cli/rattle/src/build/whole.rt'
       - 'rattle/compiler/backend/arm64/**'
       - 'rattle/compiler/backend/codegen/quick/**'
@@ -69,6 +71,10 @@ jobs:
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tools/arm64-port/M6-narrow/check.py
           python3 -B rattle/tools/arm64-port/M6-o3/check.py
+      - name: Link C and Rust against single- and multi-crate Rattle archives
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          /opt/homebrew/bin/bash rattle/tests/rattle-mac/library/check.sh
       - name: Install Quick and compare a Rattle program calling C
         run: |
           prefix="$RUNNER_TEMP/quick-install"

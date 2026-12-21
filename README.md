@@ -70,7 +70,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   with AnTT and test register preservation and stack alignment.
 - [x] **Libraries and FFI**. Build an [ARM64 static library](rattle/tools/rattle-mac/README.md#standalone-arm64-static-library-for-c-and-rust)
   with `library.sh`, test external C and Rust consumers and document foreign-call assumptions.
-  The wrapper supports one crate with `std`. Direct library output from `rattle link` remains open.
+  The wrapper supports [multiple Rattle crates](rattle/tests/rattle-mac/library/multi/library.crates)
+  in one archive. Direct library output from `rattle link` remains open.
 - [ ] **M6**. Extend optimized ARM64 code generation and compare results with
   baseline before enabling it by default.
   - [x] Test [660 wrapping products](rattle/tools/arm64-port/M6-boundary/README.md) and
@@ -113,7 +114,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 - [ ] **Everyday development**. Test clean, incremental and watch builds after edits
   to dependencies, contracts and compiler versions. Check diagnostics and rejected proofs.
 - [ ] **Darwin and FFI**. Run the proved and unproved comparisons in CI. Cover process
-  exit, socket data transfer and thread cleanup. Extend library output to multiple crates.
+  exit, socket data transfer and thread cleanup. Check both consumers of a multi-crate archive in CI.
 - [ ] **Compatibility**. Check the oldest supported macOS and M1 hardware, plus current
   SDKs. Verify architecture, deployment target, linked libraries and code signatures.
 - [ ] **Releases**. Reproduce the compiler from a clean bootstrap. Test the exact release

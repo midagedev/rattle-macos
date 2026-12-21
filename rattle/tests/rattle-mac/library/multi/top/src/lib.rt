@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+#[unsafe(no_mangle)]
+pub extern "C" fn top_twice(x: u64) -> u64 {
+    base::base_increment(base::base_increment(x))
+}
