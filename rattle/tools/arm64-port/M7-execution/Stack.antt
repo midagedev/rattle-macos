@@ -25,7 +25,7 @@ first-guard z s k f l a b g m space room low top =
 pub enter-call : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → 208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s →
     run-at z k (entry-at z s f l a b g m) (take 8 child) ≡
-    leaf-entry z (s - 16 - 80) (s - 16) (0x100004094 + z) 41 (s - 16 - 80) true (outer s f l m)
+    leaf-entry z (s - 16 - 80) (s - 16) (0x100004094 + z) fixture-arg (s - 16 - 80) true (outer s f l m)
 enter-call z s k f l a b g m space room low fits =
     let yes : leb (k + 96) s ≡ true = grind in
     let lr = 0x100004080 + z + 4 + 4 + 4 + 4 + 4 in
@@ -57,10 +57,10 @@ pub inner-trap : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
     let u = s - 16 - 80 - 16 in
     run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 15 child) ≡
-    cpu 1 u u (0x100004094 + z) 41 (u - 96) false (inner z s f l m)
+    cpu 1 u u (0x100004094 + z) fixture-arg (u - 96) false (inner z s f l m)
 inner-trap z s k f l a b g m space room low fits short =
     ap (λ t. run-at z k t (take 7 child)) (enter-call z s k f l a b g m space room low fits) ∙
-    leaf-trap z (s - 16 - 80) k (s - 16) (0x100004094 + z) 41 (s - 16 - 80) true
+    leaf-trap z (s - 16 - 80) k (s - 16) (0x100004094 + z) fixture-arg (s - 16 - 80) true
         (outer s f l m) space omega omega omega omega
 
 abbrev pub return-for : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
@@ -105,7 +105,7 @@ finish z s k f l x m space room safe =
 
 
 abbrev pub final-map : ℕ → ℕ → ℕ → ℕ → Store → Store
-final-map z s f l m = final-for z s f l 41 m
+final-map z s f l m = final-for z s f l fixture-arg m
 
 -- Supply one encoded MOVZ at the caller's literal site. All remaining
 -- instructions, including BL and the restored return, use the linked image.
@@ -141,14 +141,14 @@ pub linked-return : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
     s < 2 ^ 63 → k + 208 ≤ s →
     run-at z k (cpu (0x100004070 + z) s f l a b g m) (take 30 child) ≡
-    cpu l s f l 41 42 true (final-map z s f l m)
+    cpu l s f l fixture-arg fixture-result true (final-map z s f l m)
 linked-return z s k f l a b g m space low fits =
     ap (λ t. run-at z k t (take 22 child))
         (enter-call z s k f l a b g m space omega low omega) ∙
     ap (λ t. run-at z k t (take 6 child))
-        (leaf-return z (s - 16 - 80) k (s - 16) (0x100004094 + z) 41 (s - 16 - 80)
+        (leaf-return z (s - 16 - 80) k (s - 16) (0x100004094 + z) fixture-arg (s - 16 - 80)
             true (outer s f l m) space omega omega omega) ∙
-    finish z s k f l 41 m space omega omega
+    finish z s k f l fixture-arg m space omega omega
 
 pub linked-mir : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
@@ -158,7 +158,7 @@ pub linked-mir : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
 linked-mir z s k f l a b g m space low fits =
     subst⁻¹ (λ (t : Cpu). evaluate (argument caller) (increment callee) ≡ some (int u8 (pos t.acc)))
         (linked-return z s k f l a b g m space low fits)
-        (decoded-add caller callee 41 1 0xB10004C6 refl refl omega encoding)
+        (decoded-add caller callee fixture-arg 1 0xB10004C6 refl refl omega encoding)
 
 -- Word addresses are relative to entry SP. No caller word at or above
 -- entry SP changes, even when the callee fails its stack check.

@@ -94,9 +94,6 @@ from A64Branches use holds
 payload = imports + (mir/"Payload.antt").read_text()
 core = "\n".join((here/name).read_text() for name in ("AddFlags.antt", "Run.antt", "Slide.antt", "Leaf.antt", "Stack.antt", "Literal.antt", "Envelope.antt"))
 machine = "\n".join((core, (here/"Bytes.antt").read_text(), (here/"Pointer.antt").read_text()))
-if family:
-    from family import specialize
-    machine = specialize(here, literal)
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp)
     (root/"antt-project.json").write_text(json.dumps(config))
@@ -107,6 +104,12 @@ with tempfile.TemporaryDirectory() as temp:
     shutil.copyfile(mir/"Lib.antt", src/"Increment.antt")
     shutil.copyfile(here.parent/"M7-flags/src/Lib.antt", src/"Flags.antt")
     inputs = "".join(f"\nabbrev pub {k} : List ℕ\n{k} = [ {', '.join(map(str,v))} ]\n" for k,v in image.items())
+    inputs += f"""
+abbrev pub fixture-arg : ℕ
+fixture-arg = {literal}
+abbrev pub fixture-result : ℕ
+fixture-result = fixture-arg + 1
+"""
     (src/"Lib.antt").write_text(payload + inputs + machine)
     cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", src]
     subprocess.run(cmd, check=True, timeout=900)
@@ -149,26 +152,22 @@ with tempfile.TemporaryDirectory() as temp:
         print("Rejected", *mutants, flush=True)
         mutants.clear()
 
-    if family:
-        add_mutant("literal-linked", f"with-literal z k t {literal}",
-                   f"with-literal z k t {literal+1}")
-        add_mutant("verdict-literal", f"a b {literal} g m", f"a b {literal+1} g m")
-        check_mutants(machine)
-        print(f"Checked verdict and 30 mapped fetches for {literal} -> {literal+1}")
-        sys.exit(0)
-
     for theorem, before, after in [
         ("literal-entry", "take 6 child", "take 5 child"),
         ("literal-call", "x < 255", "x ≤ 255"),
         ("literal-call", "take 23 child", "take 22 child"),
         ("literal-mir", "argument body ≡ some x", "argument body ≡ some (x + 1)"),
-        ("literal-linked", "with-literal z k t 41", "with-literal z k t 40"),
+        ("literal-linked", "with-literal z k t fixture-arg", "with-literal z k t (fixture-arg + 1)"),
+        ("verdict-literal", "a b fixture-arg g m", "a b (fixture-arg + 1) g m"),
         ("mov-arg-step", "v < 65536", "v ≤ 65536"),
         ("mov-arg-step", "t.lr v t.acc", "t.lr (v + 1) t.acc"),
         ("mov-arg-guards", "0xD2800001 ≡ false", "0xD2800001 ≡ true"),
         ("mov-arg-guards", "0xD2A00000 ≡ false", "0xD2A00000 ≡ true"),
         ("add-byte-flag", "x < 256", "x < 2 ^ 64"),
         ("add-boundaries", "plus-ge (2 ^ 63) ≡ false", "plus-ge (2 ^ 63) ≡ true"),
+        ("indirect-verdict", "cpu l s f l", "cpu f s f l"),
+        ("indirect-verdict", "s ≤ x → out.mem", "s - 8 ≤ x → out.mem"),
+        ("indirect-verdict", "pos out.acc", "pos (out.acc + 1)"),
         ("indirect-first", "take 7 child", "take 6 child"),
         ("indirect-second", "take 15 child", "take 14 child"),
         ("indirect-child", "0x100028000", "0x100028010"),
@@ -218,7 +217,7 @@ with tempfile.TemporaryDirectory() as temp:
         if field == "envelope" and bit is None:
             altered = duplicate
         elif bit is None:
-            # Reuse the child's STUR/LDUR pair at -32. The result is still 42.
+            # Reuse the child's STUR/LDUR pair at -32. The result is unchanged.
             altered[offset:offset+8] = image["child"][48:56]
         elif bit:
             altered[offset] ^= bit

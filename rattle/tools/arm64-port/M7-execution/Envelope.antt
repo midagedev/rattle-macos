@@ -111,3 +111,13 @@ leaf-mir z s k f l x b g m space low room safe =
 pub leaf-overflow :
     evaluate (some 255) (increment (body-of (drop 1 (eighth-unit envelope)))) ≡ none
 leaf-overflow = refl
+
+pub verdict-literal : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
+    text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
+    let out = run-at z k (entry-at z s f l a b g m) (take 30 child) in
+    verdict-result envelope ≡ some (int u8 (pos out.acc))
+verdict-literal z s k f l a b g m space low fits =
+    result-agrees ∙
+    subst⁻¹ (λ (t : Cpu). evaluate (argument caller) (increment callee) ≡ some (int u8 (pos t.acc)))
+        (literal-linked z s k f l a b g m space low fits)
+        (literal-mir caller z s k f l a b fixture-arg g m space low fits refl omega)

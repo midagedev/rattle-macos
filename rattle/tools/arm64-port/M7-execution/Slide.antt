@@ -62,18 +62,18 @@ abbrev pub slid-pair : ℕ → ℕ → ℕ → Store → Store
 slid-pair z f l m = write (write (saved-parent f l m) 3984 4080) 3992 (0x100004094 + z)
 
 abbrev pub slid-map : ℕ → ℕ → ℕ → Store → Store
-slid-map z f l m = write (write (write (slid-pair z f l m) 3960 41) 3952 42) 4056 42
+slid-map z f l m = write (write (write (slid-pair z f l m) 3960 fixture-arg) 3952 fixture-result) 4056 fixture-result
 
 pub slid-return : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
     run-at z 3888 (entry-at z 4096 f l a b g m) route ≡
-        cpu l 4096 f l 41 42 true (slid-map z f l m)
+        cpu l 4096 f l fixture-arg fixture-result true (slid-map z f l m)
 unfolding std.Bool.xor
 slid-return z f l a b g m fits =
     let lr : 0x100004070 + z + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 ≡ 0x100004094 + z = omega in
     slid-call z f l a b g m fits ∙
-    ap (λ v. cpu l 4096 f l 41 42 true
-        (write (write (write (write (write (saved-parent f l m) 3984 4080) 3992 v) 3960 41) 3952 42) 4056 42)) lr
+    ap (λ v. cpu l 4096 f l fixture-arg fixture-result true
+        (write (write (write (write (write (saved-parent f l m) 3984 4080) 3992 v) 3960 fixture-arg) 3952 fixture-result) 4056 fixture-result)) lr
 
 pub slid-mir : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 →
@@ -82,7 +82,7 @@ pub slid-mir : (z f l a b : ℕ) → (g : Bool) → (m : Store) →
 slid-mir z f l a b g m fits =
     subst⁻¹ (λ (t : Cpu). evaluate (argument caller) (increment callee) ≡ some (int u8 (pos t.acc)))
         (slid-return z f l a b g m fits)
-        (decoded-add caller callee 41 1 0xB10004C6 refl refl omega encoding)
+        (decoded-add caller callee fixture-arg 1 0xB10004C6 refl refl omega encoding)
 
 abbrev pub short-parent : List ℕ
 short-parent = [ 0x100004070, 0x100004074, 0x100004078, 0x10000407C,

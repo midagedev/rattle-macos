@@ -32,11 +32,11 @@ literal-mir body z s k f l a b x g m space low fits arg safe =
         (decoded-add body callee x 1 0xB10004C6 arg refl omega encoding ∙
          ap (λ n. some (int u8 (pos n))) exact)
 
--- The specialization at 41 is the original run, with all 30 fetches.
+-- Match the selected argument against the actual seventh fetch.
 pub literal-linked : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → s < 2 ^ 63 → k + 208 ≤ s →
     let t = entry-at z s f l a b g m in
-    run-at z k t (take 30 child) ≡ with-literal z k t 41
+    run-at z k t (take 30 child) ≡ with-literal z k t fixture-arg
 literal-linked z s k f l a b g m space low fits =
     let t = run-at z k (entry-at z s f l a b g m) (take 6 child) in
     let pc : t.pc ≡ 0x10000408C + z =

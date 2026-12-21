@@ -82,8 +82,8 @@ evaluation with the linked callee agrees with the returned X6. The
 callee's source contract can further restrict that range. The proof
 fetches six instructions from the linked image, supplies the seventh
 word from the literal, then fetches the remaining 23 instructions.
-`literal-linked` proves that specializing to 41 gives exactly the run
-with all 30 fetches from the original executable.
+`literal-linked` checks the supplied word against the actual seventh
+fetch. The resulting execution uses all 30 fetches from the signed file.
 
 To check another argument, run the following from this directory with
 the [native path prerequisites](../M7-path/).
@@ -96,11 +96,10 @@ This builds a separate signed program with `--prove`, replays all nine
 crates, and compares the interpreter and native exit code. The fixture
 matcher permits only the argument byte to change in the caller body.
 AnTT receives the unmodified verdict prefix and linked bytes. It checks
-all 30 fetches for the successful return, then rejects an adjacent fetch,
-a different MOVZ value and a different MIR argument. The original
-41 test still runs the additional trap and byte-level stack checks.
-The source contract permits 0 through 41. Each run covers one build
-with this layout, not arbitrary compilations of the same source.
+the same return, trap and byte-level stack theorems for each argument.
+The negative checks include an adjacent fetch, a different MOVZ value
+and a different MIR argument. The source contract permits 0 through 41.
+Each run covers one build with this layout. Examples below use 41.
 
 ## Execution
 
@@ -219,3 +218,15 @@ These are two entry scenarios. The call inside the caller still uses BL.
 The proof assumes private, accessible stack storage separate from the image.
 It models all 382 rebases in order and assumes the remaining loader work
 is correct. Negative checks swap the two slot addresses independently.
+
+
+### From the verdict to the return state
+
+`indirect-verdict` starts at the caller address read from the rebased
+pointer slot. For one execution with at least 208 bytes available, it
+relates the result decoded from the verdict prefix to X6, proves the
+return PC and LR equal the incoming LR, restores SP and FP, and gives
+the final modeled register and word state. It also checks any aligned
+eight-byte read of the returned stack image and preserves each word at
+or above the incoming SP. The register model covers only the registers
+used in this trace. The remaining verdict units are checked by Python.

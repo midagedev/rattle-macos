@@ -44,7 +44,7 @@ nested-agree z s f l m aligned =
 
 abbrev pub returned-bytes : ℕ → ℕ → ℕ → ℕ → Store → Store
 returned-bytes z s f l m =
-    put-eight (put-eight (put-eight (nested-bytes z s f l m) (s - 136) 41) (s - 144) 42) (s - 40) 42
+    put-eight (put-eight (put-eight (nested-bytes z s f l m) (s - 136) fixture-arg) (s - 144) fixture-result) (s - 40) fixture-result
 
 pub final-agree : (z s f l : ℕ) → (m : Store) → s % 16 ≡ 0 → 208 ≤ s →
     Mirrors (final-map z s f l m) (returned-bytes z s f l m)
@@ -55,11 +55,11 @@ final-agree z s f l m aligned room =
     let c : slot (s - 16) 24 ≡ s - 40 = omega in
     let w = inner z s f l m in
     let u = nested-bytes z s f l m in
-    let first = aligned-write w u (s - 136) 41 omega (nested-agree z s f l m aligned) in
-    let second = aligned-write (write w (s - 136) 41) (put-eight u (s - 136) 41)
-        (s - 144) 42 omega first in
-    rw (a, b, c) (aligned-write (write (write w (s - 136) 41) (s - 144) 42)
-        (put-eight (put-eight u (s - 136) 41) (s - 144) 42) (s - 40) 42 omega second)
+    let first = aligned-write w u (s - 136) fixture-arg omega (nested-agree z s f l m aligned) in
+    let second = aligned-write (write w (s - 136) fixture-arg) (put-eight u (s - 136) fixture-arg)
+        (s - 144) fixture-result omega first in
+    rw (a, b, c) (aligned-write (write (write w (s - 136) fixture-arg) (s - 144) fixture-result)
+        (put-eight (put-eight u (s - 136) fixture-arg) (s - 144) fixture-result) (s - 40) fixture-result omega second)
 
 pub return-bytes : (z s k f l a b : ℕ) → (g : Bool) → (m : Store) →
     text-end + z ≤ 2 ^ 64 → s % 16 ≡ 0 → s < 2 ^ 63 → k + 208 ≤ s →
