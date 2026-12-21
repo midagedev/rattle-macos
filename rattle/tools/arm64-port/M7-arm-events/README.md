@@ -1,6 +1,6 @@
 # M7.4 · From Quick instructions to memory events
 
-Run `ANTT=/path/to/antt python3 -B check.py` for the model and 70
+Run `ANTT=/path/to/antt python3 -B check.py` for the model and 75
 negative checks. Append an unstripped arm64 `quick.o` from the
 [M5 atomic fixture](../M5-quick/atomic.rt) for the object check and 69
 more negative checks. Object mode also runs a native pthread check.
@@ -8,7 +8,7 @@ It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-twelve additional negative checks (151 total). This mode reads the two
+fifteen additional negative checks (159 total). This mode reads the two
 Mach-O files without executing them.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
@@ -81,6 +81,50 @@ negative run must reject exactly the named theorems.
   joins it and checks the returned pointer. It substitutes its own
   descriptor, worker, stack storage and epilogues. It omits VM setup,
   detach, TLS initialization and the switch to a Rattle stack.
+
+### What publishes the Job and the table?
+
+The linked check follows both try_start paths to the generated `_spawn`.
+It reads LC_SYMTAB, LC_DYSYMTAB and the `__stubs` indirect-symbol indices
+to check each pthread call. These addresses come from the retained
+executable before any process slide.
+
+| Address | Action | Visibility boundary |
+| --- | --- | --- |
+| 0x10000782c | LDAR from the starter shortcut | The shortcut is distinct from the worker ready slot |
+| 0x1000078d0–0x1000078f4 | Six ordinary Job stores | Before either launch attempt |
+| 0x1000235d0–0x1000235d8 | Three ordinary header stores | Before thread creation |
+| 0x1000235f0 | BL to the `_pthread_create` stub at 0x100030088 | Successful creation supplies the synchronization contract |
+| 0x100023674 | Callback entry | Calls pthread_self, pthread_detach and pthread_setspecific before dispatch |
+| 0x100023798–0x1000237a4 | Load X7 and X0 from the header, LDUR X6 from X7−8, BLR X6 | Ordinary descriptor and Job reads |
+| 0x10000f008 | LDUR X1 from X6−16 after MOV X6,X7 | Tests the ready slot without an acquire |
+
+The successful generated launch and callback path has no explicit
+DMB or lock around the header handoff. No ordering is inferred from
+detach, TLS setup, or the separate starter shortcut. The public contract
+is [POSIX.1-2024 §4.15.2](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html#tag_04_15_02),
+which includes successful pthread_create among memory synchronization
+operations. The linked `_spawn` uses null pthread attributes and detaches
+in the child. The C implementation in the Darwin runtime uses a
+different path and is outside this instruction check.
+
+`CreateEdge` represents successful creation by an abstract release and
+acquire pair in the event graph. The ABI argument and status assumptions
+remain in `Created`. `at_entry` applies the Arm ordered-before theorem to
+each same-location read. If initialization precedes creation, the read
+follows entry, and the initialized word is the final write in the prefix
+through consumption, an older read would produce a forbidden cycle.
+`created_worker` uses that result for all three header and six Job words.
+The graph prefix ends before deallocation or subsequent mutation.
+
+For a fresh private root, `linked_fresh` applies the same argument to
+two parent-initialized zero slots. It proves fallthrough of B.NE at
+0x10000f010 and supplies the cold interpreter proof. This does not
+cover a different thread publishing that root after creation. In that
+case the last-writer premise can fail. `ordinary_ready` rules out treating
+the LDUR as an acquire in the current model. Cross-thread reuse needs a
+separate synchronization argument or a proof that the competing path
+cannot occur. This observation alone does not establish a runtime bug.
 
 ## Selecting the generic worker
 

@@ -12,6 +12,7 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     if (magic, cpu, kind) != (0xfeedfacf, 0x100000c, 2):
         raise ValueError("expected a thin ARM64 Mach-O executable")
     loaded = {}
+    symtab = indirect = stubs = None
     pos = 32
     for _ in range(count):
         cmd, size = get("II", pos)
@@ -22,6 +23,12 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
                 if key in loaded:
                     raise ValueError("ambiguous executable section")
                 loaded[key] = addr, length, off
+                if key == (b"__TEXT", b"__stubs"):
+                    stubs = get("II", pos + 72 + i * 80 + 68)
+        elif cmd == 2:
+            symtab = get("4I", pos+8)
+        elif cmd == 11:
+            indirect = get("II", pos+56)
         pos += size
     text, length, offset = loaded[b"__TEXT", b"__text"]
     const, const_size, c_off = loaded[b"__TEXT", b"__const"]
@@ -84,6 +91,50 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
         emit(name, f"({word} / 67108864 ≡ 5) × (branch_pc {text+pc} 67108864 "
              f"({word} % 67108864) ≡ {text+target})", "(refl, refl)")
 
+    # Bind call destinations to the linked image's indirect symbol names.
+    if not (stubs and symtab and indirect):
+        raise ValueError("missing Mach-O stub metadata")
+    stub_addr, stub_bytes, _ = loaded[b"__TEXT", b"__stubs"]
+    symbols, nsym, strings, nstr = symtab
+    first_stub, stride = stubs
+    if stride != 12 or stub_bytes % stride or first_stub + stub_bytes // stride > indirect[1]:
+        raise ValueError("invalid ARM64 stub extent")
+
+    def external(name, pc, callee):
+        word, = get("I", offset+pc)
+        target = text + pc + (word % (1 << 26)) * 4
+        relative = target - stub_addr
+        if not 0 <= relative < stub_bytes or relative % stride:
+            raise ValueError("BL misses the ARM64 stub section")
+        i, = get("I", indirect[0] + 4 * (first_stub + relative // stride))
+        if i >= nsym:
+            raise ValueError("bad indirect symbol")
+        location, kind = get("IB", symbols + 16*i)
+        if (kind & 0x0f != 1 or location >= nstr or
+                exe[strings+location:strings+nstr].split(b"\0", 1)[0] != callee.encode()):
+            raise ValueError(f"expected undefined symbol {callee}")
+        emit(name, f"Calls {text+pc} {word} {target}", "(refl, omega, refl)")
+
+    spawn = symbol("_spawn")
+    for name, pc in (("direct", start+0x13c), ("retry", start+0x18c)):
+        emit("launch_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+spawn}",
+             "(refl, omega, refl)")
+    for name, delta in (("create", 0xf0), ("self", 0x19c), ("detach", 0x1a8),
+                        ("setspecific", 0x280)):
+        external("pthread_" + name, spawn+delta, "_pthread_" + name)
+    keep, req, cb, inv = ("[ " + ", ".join(map(str, code(spawn+off, n))) + " ]" for off, n in
+                          ((0x24, 2), (0xd0, 8), (0x174, 10), (0x298, 4)))
+    emit("linked_bootstrap", f"Bootstrap {text+spawn+0xe4} {text+spawn+0x174} "
+         f"{keep} {req} {cb} {inv}", "(refl, refl, refl, refl, refl)")
+    block("linked_job_stores", start+0xfc, """F94007E8 F9000268 F9400BE8 F9000668
+          F9400FE8 F9000A68 F94013E8 F9000E68 F9001274 D2800030 F9001670""")
+    block("linked_ready", worker+36, "AA0703E6 F85F00C1 F100003F 540000C1 D503201F AA0603E1")
+    read, _, cond = code(worker+40, 3)
+    emit("linked_guard", f"""(memory_op {read} ≡ scalar_op true 8 6 1 1008)
+        × (bt {text+worker+48} {cond} ≡ {text+worker+72})
+        × ((g : Graph) (r : ℕ) → g.opcode r ≡ {read} → ¬ A g r)""",
+         "(refl, refl, ordinary_ready)")
+
     block("loaded_entry", entry, """A9BF7BFD 910003FD D10023BD D14007FF D10043FF F11643BD
           F81F03A0 F81E83A1 F81E03A2 F81D83A3 AA1D03E8 D2800002 D10023BD 10000087 D503201F F90003A7""")
     branch("dispatch_builder", entry+64, top)
@@ -132,4 +183,4 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     block("builtin_math", reader+0x17c, "F85E83A1 D28000D1 9B117C21 B1001421 D2800111 9B117C21 AB010063")
     sizes = [get("Q", c_off + 48*i + 32)[0] for i in range(4)]
     exact("builtin_sizes", sizes, "0, 1, 8, 8")
-    return const + 40, sizes[0]
+    return const + 40, sizes[0], text + worker + 48

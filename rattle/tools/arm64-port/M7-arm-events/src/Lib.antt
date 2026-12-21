@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-from ArmOB use Graph, External, Payload, Rf, stlr_ldar, visible, A, L, Pair, W
+from ArmOB use Graph, External, Payload, Rf, stlr_ldar, visible, A, L, Pair, W, Po, Ext, unique
 from A64Atomic use publish, observe, bits
 from FetchAdd use atomic
 from Prim.Native.Nat use ℕ, zero, suc, ◌≤◌, ◌<◌, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
@@ -3098,3 +3098,97 @@ from_runner units m ram root fp unit_addr answers locals reached initial fit obs
     let given = rw requests at results in
     (ptr, histories.0, histories.1, refl, arg0,
         given.0, given.1, given.2, given.3, given.4, given.5, given.6)
+
+-- Successful creation is an external synchronization contract. Release
+-- and acquire events are abstract markers at the call and child entry,
+-- not instructions attributed to the generated callback.
+abbrev pub CreateEdge : Graph → ℕ → ℕ → Type 0
+CreateEdge g spawn entry = L g spawn × Rf g spawn entry × Ext g spawn entry × A g entry
+
+abbrev pub Transferred : Graph → ℕ → ℕ → Regs → ℕ → ℕ → ℕ → Type 0
+Transferred g spawn entry values addr prior later =
+    (p q : ℕ) × Po g p spawn × Po g entry q × Payload g p q
+    × (g.location p ≡ addr)
+    × ((x : ℕ) → W g x → g.location x ≡ g.location q → g.version p ≤ g.version x → x ≡ p)
+    × (values p ≡ prior) × (values (g.source q) ≡ later)
+
+pub at_entry : (g : Graph) (spawn entry : ℕ) (values : Regs) (addr prior later : ℕ) →
+    External g → CreateEdge g spawn entry →
+    Transferred g spawn entry values addr prior later → later ≡ prior
+at_entry g spawn entry values addr prior later ok (release, source, cross, acquire)
+    (p, q, before, after, payload, location, last, sent, received) =
+    let read = unique g p spawn [] entry q ok
+        (before, release, (source, cross), acquire, after) payload last in
+    sym received ∙ ap values read ∙ sent
+
+abbrev pub OwnedRange : Graph → ℕ → ℕ → Regs → Regions → Regions → ℕ → ℕ → Type 0
+OwnedRange g spawn entry values before after base count =
+    (i : ℕ) → i < count → Transferred g spawn entry values (base + 8 * i)
+        (before base (8 * i)) (after base (8 * i))
+
+pub created_range : (g : Graph) (spawn entry : ℕ) (values : Regs) (before after : Regions)
+    (a n : ℕ) → External g → CreateEdge g spawn entry →
+    OwnedRange g spawn entry values before after a n → Published before after a n
+created_range g spawn entry values before after a n ok sync owned i bound =
+    at_entry g spawn entry values (a + 8 * i) (before a (8 * i)) (after a (8 * i))
+        ok sync (owned i bound)
+
+-- The cold test is ordinary, with no acquire bit. An external writer
+-- after thread creation would violate the per-word final-writer premise.
+pub ordinary_ready : (g : Graph) (r : ℕ) → g.opcode r ≡ 0xF85F00C1 → ¬ A g r
+ordinary_ready g r opcode (_, inl ld) = omega
+ordinary_ready g r opcode (_, inr (inl rmw)) = omega
+ordinary_ready g r opcode (_, inr (inr rmw)) = omega
+
+pub fresh_root : (g : Graph) (spawn entry : ℕ) (values : Regs) (m : Bytes) (root : ℕ) →
+    External g → CreateEdge g spawn entry → 56 ≤ root →
+    Transferred g spawn entry values (root - 16) 0 (load 8 m (root - 16)) →
+    Transferred g spawn entry values (root - 24) 0 (load 8 m (root - 24)) →
+    InitialRunner m root
+fresh_root g spawn entry values m root ok sync valid task job =
+    (valid, at_entry g spawn entry values (root - 16) 0 (load 8 m (root - 16)) ok sync task,
+     at_entry g spawn entry values (root - 24) 0 (load 8 m (root - 24)) ok sync job)
+
+pub created_worker : (g : Graph) (spawn entry : ℕ) (values : Regs) (pc sp status target caller_sp : ℕ)
+    (mem caller callee heap regs temp prepared child running worker : Regs)
+    (before after : Regions) →
+    let arg = mov temp 0xAA1303E1 in
+    let p = temp 19 in
+    let h = prepared 19 in
+    let contents_in = packed caller_sp mem caller callee heap regs temp in
+    let prior = install before p contents_in in
+    let shared = install prior h (header (prior h) prepared) in
+    let out = invoke after running in
+    let capture = unpack (after (out 0)) worker in
+    let reader = args caller_sp regs in
+    ¬ (p ≡ h) →
+    prepared 20 ≡ retained_args arg 20 → prepared 28 ≡ retained_args arg 28 →
+    Created status target (request pc sp prepared) child →
+    External g → CreateEdge g spawn entry →
+    OwnedRange g spawn entry values shared after h 3 →
+    OwnedRange g spawn entry values shared after p 6 →
+    running 19 ≡ mov child 0xAA0003F3 19 →
+    (out 0 ≡ p) × (out 7 ≡ temp 0)
+    × ((i : ℕ) → i < 6 → after (out 0) (8 * i) ≡ contents_in (8 * i))
+    × (capture 0 ≡ reader 3) × (capture 1 ≡ reader 2)
+created_worker g spawn entry values pc sp status target caller_sp mem caller callee heap
+    regs temp prepared child running worker before after apart k0 k1 created ok sync head job saved =
+    let contents = packed caller_sp mem caller callee heap regs temp in
+    let prior = install before (temp 19) contents in
+    let shared = install prior (prepared 19) (header (prior (prepared 19)) prepared) in
+    callback_job pc sp status target caller_sp mem caller callee heap regs temp prepared child
+        running worker before after apart k0 k1 created
+        (created_range g spawn entry values shared after (prepared 19) 3 ok sync head)
+        (created_range g spawn entry values shared after (temp 19) 6 ok sync job) saved
+
+abbrev pub ready_branch : ℕ → ℕ → ℕ → ℕ
+ready_branch pc branch loaded = cond (eqb loaded 0) (pc + 4) (bt pc branch)
+
+pub cold_branch : (g : Graph) (spawn entry : ℕ) (values : Regs) (m : Bytes) (root pc : ℕ) →
+    External g → CreateEdge g spawn entry → 56 ≤ root →
+    Transferred g spawn entry values (root - 16) 0 (load 8 m (root - 16)) →
+    Transferred g spawn entry values (root - 24) 0 (load 8 m (root - 24)) →
+    (ready_branch pc 0x540000C1 (load 8 m (root - 16)) ≡ pc + 4) × InitialRunner m root
+cold_branch g spawn entry values m root pc ok sync valid task job =
+    let initial = fresh_root g spawn entry values m root ok sync valid task job in
+    (rw initial.1 refl, initial)

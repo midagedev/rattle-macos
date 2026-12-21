@@ -220,6 +220,11 @@ def main():
         if args.obj and not args.no_probe:
             probe(root, *slices)
         mutations = [
+            ("Po g p spawn", "Po g spawn p", "at_entry"),
+            ("Po g entry q", "Po g q entry", "at_entry"),
+            ("g.version p ≤ g.version x", "g.version p < g.version x", "at_entry"),
+            ("g.opcode r ≡ 0xF85F00C1", "g.opcode r ≡ observe", "ordinary_ready"),
+            ("shared after p 6", "shared after p 5", "created_worker"),
             ("root - 24) ≡ 0", "root - 32) ≡ 0", "runner_histories"),
             ("answers 8, load 8 ram (root + 32)", "answers 8, load 8 ram (root + 24)",
              "layout_requests"),
@@ -404,6 +409,9 @@ def main():
                 lo = re.search(rf"pub {name} : LinkedPair \d+ \d+ (\d+)", source).group(1)
                 mutations.append((f" {lo} ", f" {int(lo)^1024} ", name))
             for name, old, new in (
+                    ("linked_bootstrap", 0x10000482, 0x100004A2),
+                    ("linked_ready", 0xF85F00C1, 0xF85E80C1),
+                    ("linked_job_stores", 0xF9001670, 0xF9001270),
                     ("loaded_entry", 0xF81F03A0, 0xF81F03A1),
                     ("nonplain_target", 0xC8F0FE20, 0xC8F0FC20),
                     ("linked_fill", 0xC8F0FE20, 0xC8F07E20),
@@ -419,6 +427,7 @@ def main():
         # the definitions between the edit and the affected theorem.
         # The unmutated clones must first pass with the identical names.
         dependencies = {
+            "at_entry": ["Transferred"],
             "run_ready": ["runner_program"],
             "runner_histories": ["InitialRunner"],
             "publish_slot": ["fill_once"],

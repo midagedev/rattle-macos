@@ -628,7 +628,7 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
                 (final_table_size m post.ram fp size input domain unchanged view))""")
     if linked:
         from linked import linked_tables
-        unit, unit_size = linked_tables(
+        unit, unit_size, guard = linked_tables(
             linked.read_bytes(), raw, sections, defined, starter, recipe, run, worker, table,
             [(recipe, 84), (run, 122), (witness, 62), (capture, 40), (job, 70), (child, 40),
              (task, 54), (claim, 96), (arc, 34), (option, 40)], emit, exact)
@@ -637,23 +637,38 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
             ColdSlots m fp root j t f ({unit} + slide) → table_view m fp ≡ measured_layout""",
              f"""λ m fp root j t f slide jf tf const filled.
             installed_view m fp root j t f ({unit} + slide) jf tf const filled ∙ sym layout_values""")
-        emit("linked_chain", f"""(cpu : CopyCPU) (root slide : ℕ) (initial : Bytes) (answers locals : Regs) → {frozen}
-            let done = execute_runner runner_program root answers locals initial in
-            FrameInput fp size → TableDomain m fp size → answers 16 < 2 ^ 64 → answers 8 < 2 ^ 64 →
-            load 8 m ({unit} + slide - 8) ≡ {unit_size} → InitialRunner initial root →
-            RootReads done.ram m root → load 8 m (fp - 8) ≡ root →
+        outcome = f"""            RootReads done.ram m root → load 8 m (fp - 8) ≡ root →
             load 8 m (root + 24) ≡ {unit} + slide → LayoutReturns m done.requested →
             s + 48 < 2 ^ 64 → load 8 m (s + 32) < 2 ^ 64 → load 8 m (s + 40) < 2 ^ 64 →
             (pair : {pair}) × (work : {work_result}) ×
             ((post : CopyCPU) → let call = free_input copy_image_words work.0 in
                 FreeReturns call post (work_sp fp) → FinalTableStable m post.ram fp →
                 FinalResult copy_image_words call post {final_pc} fp s (work_sp fp) (final_sp fp size)
-                    {deallocator} m)""",
+                    {deallocator} m)"""
+        emit("linked_chain", f"""(cpu : CopyCPU) (root slide : ℕ) (initial : Bytes) (answers locals : Regs) → {frozen}
+            let done = execute_runner runner_program root answers locals initial in
+            FrameInput fp size → TableDomain m fp size → answers 16 < 2 ^ 64 → answers 8 < 2 ^ 64 →
+            load 8 m ({unit} + slide - 8) ≡ {unit_size} → InitialRunner initial root →
+            {outcome}""",
              f"""λ cpu root slide initial answers locals. {frozen}
             λ input domain jf tf const fresh seen ptr arg layouts.
             let filled = from_runner runner_program initial m root fp ({unit} + slide)
                 answers locals run_ready fresh jf seen ptr arg layouts in
             recipe_chain cpu input domain (linked_snapshot m fp root (answers 16) (answers 8)
                 (load 8 m (root + 32)) slide jf tf const filled)""")
+        emit("linked_fresh", f"""(cpu : CopyCPU) (root slide : ℕ) (initial : Bytes) (answers locals : Regs)
+            (g : Graph) (spawn entry : ℕ) (values : Regs) → {frozen}
+            let done = execute_runner runner_program root answers locals initial in
+            FrameInput fp size → TableDomain m fp size → answers 16 < 2 ^ 64 → answers 8 < 2 ^ 64 →
+            load 8 m ({unit} + slide - 8) ≡ {unit_size} →
+            External g → CreateEdge g spawn entry → 56 ≤ root →
+            Transferred g spawn entry values (root - 16) 0 (load 8 initial (root - 16)) →
+            Transferred g spawn entry values (root - 24) 0 (load 8 initial (root - 24)) →
+            (ready_branch ({guard} + slide) 0x540000C1 (load 8 initial (root - 16)) ≡ {guard} + slide + 4)
+            × ({outcome})""",
+             f"""λ cpu root slide initial answers locals g spawn entry values input domain jf tf const
+                ok sync valid task job.
+            let cold = cold_branch g spawn entry values initial root ({guard} + slide) ok sync valid task job in
+            (cold.0, linked_chain cpu root slide initial answers locals input domain jf tf const cold.1)""")
     check_copy(words)
     return "".join(output)
