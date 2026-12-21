@@ -5,7 +5,7 @@ from Rattle.assembler.specs.Machine use Core, execute
 from A64Bitfield use step, decode, raw, prefix, signed-step
 from RattleIntegers.Integer use pos, negsuc
 from native.Bool use eqb, ltb
-from std.Bool use true, false, cond, ◌||◌
+from std.Bool use Bool, true, false, cond, ◌||◌
 from std.Path use ◌≡◌, refl
 
 abbrev pub home : Register → ℕ
@@ -177,3 +177,89 @@ seed-z lane x valid small = grind
 pub seed-n : (lane x : ℕ) → lane < 4 → x < 65536 →
     patch (2 ^ 64 - 1) lane x ≡ 2 ^ 64 - 1 - (65535 - x) * 2 ^ (16 * lane)
 seed-n lane x valid small = grind
+
+abbrev pub lane-at : ℕ → ℕ → ℕ
+lane-at v i = v / 2 ^ (16 * i) % 65536
+
+abbrev pub matches-lane : ℕ → ℕ → ℕ → ℕ
+matches-lane v i x = cond (eqb (lane-at v i) x) 1 0
+
+abbrev pub hits : ℕ → ℕ → ℕ
+hits v x = matches-lane v 0 x + matches-lane v 1 x + matches-lane v 2 x + matches-lane v 3 x
+
+abbrev pub inverted : ℕ → Bool
+inverted v = ltb (hits v 0) (hits v 65535)
+
+abbrev pub fill-value : Bool → ℕ
+fill-value inv = cond inv (2 ^ 64 - 1) 0
+
+-- Nothing emitted yet means a conceptual MOVZ/MOVN #0. The first
+-- non-skipped lane replaces that seed, subsequent lanes use MOVK.
+abbrev pub advance : Bool → ℕ → ℕ → (ℕ × ℕ) → ℕ × ℕ
+advance inv i x state =
+    let p = 2 ^ (16 * i) in
+    let initial-value = cond inv (2 ^ 64 - 1 - (65535 - x) * p) (x * p) in
+    cond (eqb x (cond inv 65535 0)) state
+        (state.0 + 1, cond (eqb state.0 0) initial-value (patch state.1 i x))
+
+abbrev pub Good : Bool → ℕ → (ℕ × ℕ) → Type 0
+Good inv i state = (state.0 ≡ 0 → state.1 ≡ fill-value inv)
+    × (state.1 / 2 ^ (16 * i) ≡ fill-value inv / 2 ^ (16 * i))
+
+pub advance-ok : (inv : Bool) (i x : ℕ) (s : ℕ × ℕ) →
+    i < 4 → x < 65536 → Good inv i s →
+    let t = advance inv i x s in
+    (t.1 ≡ patch s.1 i x) × Good inv (i + 1) t
+advance-ok true i x s valid small h =
+    (grind (h.0, h.1, seed-n i x valid small, skip-same s.1 i valid),
+     (λ zero. grind (h.0, h.1), grind (h.0, h.1)))
+advance-ok false i x s valid small h =
+    (grind (h.0, h.1, seed-z i x valid small, skip-same s.1 i valid),
+     (λ zero. grind (h.0, h.1), grind (h.0, h.1)))
+
+abbrev pub plan : Bool → ℕ → ℕ × ℕ
+plan inv v =
+    let a = advance inv 0 (lane-at v 0) (0, fill-value inv) in
+    let b = advance inv 1 (lane-at v 1) a in
+    let c = advance inv 2 (lane-at v 2) b in
+    advance inv 3 (lane-at v 3) c
+
+pub show-bound : (inv : Bool) → fill-value inv < 2 ^ 64
+show-bound true = omega
+show-bound false = omega
+
+pub planned : (inv : Bool) (v : ℕ) → v < 2 ^ 64 → (plan inv v).1 ≡ v
+planned inv v bound =
+    let s : ℕ × ℕ = (0, fill-value inv) in
+    let a = advance inv 0 (lane-at v 0) s in
+    let b = advance inv 1 (lane-at v 1) a in
+    let c = advance inv 2 (lane-at v 2) b in
+    let x = advance-ok inv 0 (lane-at v 0) s omega omega (λ zero. refl, refl) in
+    let y = advance-ok inv 1 (lane-at v 1) a omega omega x.1 in
+    let z = advance-ok inv 2 (lane-at v 2) b omega omega y.1 in
+    let t = advance-ok inv 3 (lane-at v 3) c omega omega z.1 in
+    rw (t.0, z.0, y.0, x.0) (omega (show-bound inv))
+
+abbrev pub cost : Bool → ℕ → ℕ
+cost inv v =
+    let n = (plan inv v).0 in cond (eqb n 0) 1 n
+
+pub size-choice : (v : ℕ) →
+    let n = cost (inverted v) v in
+    (1 ≤ n) × (n ≤ 4) × (n ≤ cost true v) × (n ≤ cost false v)
+size-choice v = (grind, grind, grind, grind)
+
+-- The logical-immediate recognizer supplies either no word or an ORR
+-- whose decoded mask is v. Its soundness is an explicit premise.
+abbrev pub selected : ℕ → Bool → ℕ → ℕ
+selected v found w =
+    cond (ltb 1 (cost (inverted v) v)) (cond found (logical w) (plan (inverted v) v).1)
+        (plan (inverted v) v).1
+
+pub selection : (r : Register) (v : ℕ) (found : Bool) (w : ℕ) →
+    v < 2 ^ 64 → (found ≡ true → logical w ≡ v) →
+    Refines (MovAbs r v) (put (home r) (selected v found w))
+selection r v true w valid mask-ok = absolute r _ v
+    (rw (planned (inverted v) v valid, mask-ok refl) grind)
+selection r v false w valid mask-ok = absolute r _ v
+    (rw (planned (inverted v) v valid) grind)

@@ -59,12 +59,31 @@ from the 64-bit theorem. Each proves register correspondence to MovAbs
 for ordinary destinations. The architectural meaning of the mask and
 wide-immediate operations is assumed.
 
+The selection model follows the four iterations of `wide_moves`.
+`advance-ok` proves that skipping a halfword, starting with MOVZ or MOVN,
+or continuing with MOVK has the same value effect as an unconditional
+replacement. The invariant tracks both the initial empty plan and the
+untouched high lanes. The all-skipped case represents MOVZ or MOVN with
+immediate zero and costs one instruction. `planned` proves the final value
+for either initial fill. `size-choice` proves that comparing the counts
+of zero and all-one lanes chooses the shorter wide plan, allowing ties,
+with length one through four. This compares just the two wide plans.
+
+`selection` uses ORR only for a plan longer than one word and an available
+mask. Its register result agrees with MovAbs provided a successful
+recognizer returns a mask decoding to the requested value. It does not
+require a successful match whenever one is possible. Soundness of the
+Rust recognizer on arbitrary inputs remains an assumption.
+
 The test independently constructs all 5,334 distinct logical immediates
 by placing individual bits. It also tests every four-lane combination of
 0, 65535, 0x1234 and 0x89AB. After deduplication this gives 5,576 inputs
 to the extracted `set_constant` path for Rdi (X0). The checker requires
-the exact ORR word or independently decodes a MOVZ/MOVN and up to three
-MOVKs. It generates additional AnTT claims for one representative per
+exact agreement for the raw wide plan, logical-immediate recognizer
+and selected words, including tie breaking. It also decodes MOVZ/MOVN
+and up to three MOVKs independently. One concrete representative for each
+of the 81 four-lane combinations (zero, all ones, other) checks the
+symbolic model against the emitted choice, length and result in AnTT. It generates additional AnTT claims for one representative per
 observed instruction shape and length. On arm64 macOS, Apple clang builds
 a temporary library from the validated instructions and each result is
 checked on the CPU. Other hosts explicitly skip native execution.
@@ -94,9 +113,10 @@ register operands. Slot 31 denotes SP for these copies. X16 is scratch
 and outside the correspondence. This does not establish alignment, stack
 validity, or that a particular program may safely change SP.
 
-Sixteen negative claims run together in a second uncached check. Each must
+Eighteen negative claims run together in a second uncached check. Each must
 fail in the expected declaration. They change the destination, width,
 encoding, signedness, identity bound and source of the final SP copy.
+Two mutations change the seed selection and a concrete plan claim.
 Three MovAbs mutations change rotation, MOVN inversion and the high lane.
 Three immediate mutations change a MOVK payload, inversion bit and halfword.
 The four register move mutations change the ORR zero operand, ORR source, ADD

@@ -65,7 +65,13 @@ fn main() {
     if std::env::args().nth(1).is_some() {
         for line in std::io::stdin().lines() {
             let mut out = Vec::new();
-            set_constant(&mut out, Register::Rdi, line.unwrap().parse().unwrap());
+            let v = line.unwrap().parse().unwrap();
+            let plan = imm::wide_moves(v, Size::X);
+            for m in &plan.moves[..plan.count] {
+                print!("{} ", data::move_wide(Size::X, m.op, 0, m.hw, m.imm16));
+            }
+            print!("|{}|", imm::bitmask(v, Size::X).unwrap_or(u32::MAX));
+            set_constant(&mut out, Register::Rdi, v);
             assert_eq!(out.len() % 4, 0);
             for bytes in out.chunks_exact(4) {
                 print!("{} ", u32::from_le_bytes(bytes.try_into().unwrap()));
@@ -224,6 +230,8 @@ imm-{i} = {proof}
     subprocess.run(cmd, check=True)
     # One additional dependency check for several independent broken claims.
     mutations = [
+        ("ltb (hits v 0) (hits v 65535)", "ltb (hits v 65535) (hits v 0)", "size-choice"),
+
         ("0xB24003E0 + rotation * 65536", "0xB24003E0 + rotation * 32768", "logical-64"),
         ("(65535 - x) * 2 ^ (16 * lane)", "(65534 - x) * 2 ^ (16 * lane)", "seed-n"),
         ("patch c 3 (v / 2 ^ 48 % 65536)))", "patch c 3 (v / 2 ^ 32 % 65536)))", "movabs-overlay"),
@@ -246,6 +254,8 @@ imm-{i} = {proof}
         claim = re.search(rf"^pub mov-{i} : .*\nmov-{i} = .*", model, re.M).group()
         code, = words[128+i]
         mutations.append((claim, claim.replace(str(code), str(code ^ flip)), f"mov-{i}"))
+    first = re.search(r"^pub plan-0 : .*", model, re.M).group()
+    mutations.append((first, first.replace("≡ false", "≡ true"), "plan-0"))
     for old, new, _ in mutations:
         if model.count(old) != 1:
             raise ValueError(old)

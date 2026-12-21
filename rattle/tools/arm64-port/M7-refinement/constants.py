@@ -49,6 +49,35 @@ def wide(code, value, dest):
     return expr
 
 
+def compare_selection(value, line, logical):
+    raw, recognized, emitted = line.split("|")
+    plan = list(map(int, raw.split()))
+    field = logical[value][0] if value in logical else 0xFFFFFFFF
+    if int(recognized) != field:
+        raise ValueError(("logical immediate", value, field, recognized))
+    halves = [(value >> i) & 65535 for i in (0, 16, 32, 48)]
+    inv = halves.count(65535) > halves.count(0)
+    skip = 65535 if inv else 0
+    changed = [(i, v) for i, v in enumerate(halves) if v != skip] or [(0, skip)]
+    expected = []
+    for i, v in changed:
+        base = 0x92800000 if inv else 0xD2800000
+        if expected:
+            base = 0xF2800000
+        elif inv:
+            v ^= 65535
+        expected.append(base | (i << 21) | (v << 5))
+    if plan != expected:
+        raise ValueError(("wide_moves", value, expected, plan))
+    code = list(map(int, emitted.split()))
+    if len(plan) > 1 and value in logical:
+        expected = [0xB20003E0 | (field << 10)]
+    if code != expected:
+        raise ValueError(("materialize", value, code, expected))
+    shape = tuple(v if v in (0, 65535) else 1 for v in halves)
+    return code, shape, plan
+
+
 def run(tmp, model):
     logical = masks()
     values = dict.fromkeys(logical)
@@ -59,11 +88,13 @@ def run(tmp, model):
     if len(rows) != len(values):
         raise ValueError("unexpected MovAbs output count")
     examples = {}
+    shapes = {}
     assembly = [".text", ".globl _probe", "_probe:"]
     count = 0
     # Rdi maps to X0. Only MOV-wide or ORR-immediate X0,XZR are allowed.
     for value, line in zip(values, rows):
-        code = list(map(int, line.split()))
+        code, shape, plan = compare_selection(value, line, logical)
+        shapes.setdefault(shape, (value, plan, code))
         if len(code) == 1 and code[0] >> 23 == 0xB2000000 >> 23:
             field, size = logical[value]
             if code != [0xB20003E0 | (field << 10)]:
@@ -90,6 +121,16 @@ def run(tmp, model):
         print(f"Ran {len(values)} native MovAbs cases with {count} ORR instructions", flush=True)
     else:
         print("Native MovAbs execution skipped outside Apple Silicon macOS", flush=True)
+    if len(shapes) != 81:
+        raise ValueError("incomplete halfword classes")
+    for i, (v, plan, code) in enumerate(shapes.values()):
+        inv = str(plan[0] >> 23 == 0x92800000 >> 23).lower()
+        use_mask = str(v in logical and len(plan) > 1).lower()
+        model += f"""
+pub plan-{i} : (inverted {v} ≡ {inv}) × (cost {inv} {v} ≡ {len(plan)})
+    × (selected {v} {use_mask} {code[0]} ≡ {v})
+plan-{i} = (refl, refl, refl)
+"""
     for i, (v, expr) in enumerate(examples.values()):
         model += f"""
 pub actual-{i} : Refines (MovAbs Rdi {v}) (put (home Rdi) {expr})
