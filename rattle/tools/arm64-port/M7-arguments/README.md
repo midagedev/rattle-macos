@@ -115,8 +115,7 @@ The checker verifies MOVZ, FMOV, general register moves, stack transfers
 and all sixteen local stores. AnTT projects the literal fields into
 `decoded-mixed` and recovers four boundary values in byte memory: 8.0 in
 D7, 9.0 in X0, 42 at SP and 16.0 at SP+8. Python supplies binary64 constant
-encodings. The formal mixed projection ends after the prologue. The mixed
-comparisons and return are exercised by the native test only.
+encodings. The mixed proof continues from these local slots.
 
 ### Comparison flags
 
@@ -127,3 +126,20 @@ the NE and VS results also produces one for unordered comparisons. The
 model assumes the stated instruction flag effects. The native probe runs
 the actual thirteen words from FMOV through UBFX on 100 ordered pairs,
 including quiet NaN, both zeros and both infinities.
+
+
+### All fifteen conditions
+
+The comparison checker proves each constant equals the input loaded from
+its assigned slot. It also proves each floating literal has a positive
+normal binary64 encoding. For these finite identical encodings it assumes
+FCMP reports ordered equality. The model is not a numeric equality
+algorithm for arbitrary encodings such as opposite signed zeros.
+
+The predicate stores start at FP−160. The first thirteen use unscaled
+immediate offsets. The last two use MOVN to place −264 and −272 in X17
+before register-offset stores and loads. The reader guards the instruction
+idioms and AnTT checks the actual offset fields and taken branch distances.
+An induction follows the current byte image through all fifteen stores,
+proving every reloaded predicate is zero while the argument slots and saved
+frame bytes remain unchanged.

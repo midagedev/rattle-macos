@@ -90,3 +90,95 @@ float-predicate x y true true = low-or x y 0 1 omega omega
 float-predicate x y true false = low-or x y 0 0 omega omega
 float-predicate x y false true = low-or x y 0 1 omega omega
 float-predicate x y false false = low-or x y 1 0 omega omega
+
+-- Check inputs 0..13 and 15. Input 14 is the result.
+abbrev pub index-of : ℕ → ℕ
+index-of i = cond (ltb i 14) i 15
+
+abbrev pub spill-test : ℕ → ℕ → ℕ
+spill-test fp i = fp - (160 + 8 * i)
+
+-- For this call only, equal bit patterns are positive finite normals.
+-- Require that premise, rather than treating arbitrary NaNs as reflexive.
+abbrev pub TestInput : (ℕ → ℕ) → (ℕ → ℕ) → ℕ → Type 0
+TestInput args expected i =
+    let x = args (index-of i) in
+    (x ≡ expected i) × (x < 2 ^ 64)
+    × (i < 9 → (2 ^ 52 ≤ x) × (x < 2047 * 2 ^ 52))
+    × (i ≡ 14 → (2 ^ 52 ≤ x) × (x < 2047 * 2 ^ 52))
+
+abbrev pub Inputs : ℕ → (ℕ → ℕ) → (ℕ → ℕ) → Type 0
+Inputs zero args expected = 0 < 1
+Inputs (suc n) args expected = Inputs n args expected × TestInput args expected n
+
+abbrev pub compare-at : ℕ → ℕ → ℕ → ℕ
+compare-at i x y =
+    let unordered = (ltb (2047 * 2 ^ 52) (x % 2 ^ 63)) || (ltb (2047 * 2 ^ 52) (y % 2 ^ 63)) in
+    let fp-result = float-ne x y (eqb x y) unordered in
+    cond (ltb i 9) fp-result (cond (eqb i 14) fp-result (different x y))
+
+pub equal-data : (i x : ℕ) (args expected : ℕ → ℕ) → x ≡ args (index-of i) →
+    TestInput args expected i → compare-at i x (expected i) ≡ 0
+equal-data i x args expected found valid =
+    let y = expected i in
+    let same = found ∙ valid.0 in
+    let nan = (ltb (2047 * 2 ^ 52) (x % 2 ^ 63)) || (ltb (2047 * 2 ^ 52) (y % 2 ^ 63)) in
+    let clean : x < 2047 * 2 ^ 52 → nan ≡ false = λ fits. grind in
+    let early : i < 9 → nan ≡ false = λ low. clean (omega (valid.2 low).1) in
+    let last : i ≡ 14 → nan ≡ false = λ high. clean (omega (valid.3 high).1) in
+    grind (early, last, float-predicate x y (eqb x y) nan, (matches x y).1 same)
+
+unfoldable pub body : ℕ → ℕ → (ℕ → ℕ) → Bytes → Bytes
+body zero fp expected m = m
+body (suc n) fp expected m =
+    let prev = body n fp expected m in
+    let value = load 8 prev (local fp (index-of n)) in
+    store 8 prev (spill-test fp n) (compare-at n value (expected n))
+
+pub untouched : (n fp : ℕ) (expected : ℕ → ℕ) (m : Bytes) → 272 ≤ fp → n ≤ 15 →
+    (i : ℕ) → fp - 152 ≤ i → body n fp expected m i ≡ m i
+unfolding body
+untouched zero fp expected m space count i high = refl
+untouched (suc n) fp expected m space count i high =
+    let prev = body n fp expected m in
+    let value = load 8 prev (local fp (index-of n)) in
+    after 8 prev (spill-test fp n) (compare-at n value (expected n)) i omega
+      ∙ untouched n fp expected m space omega i high
+
+abbrev pub Passed : ℕ → ℕ → (ℕ → ℕ) → Bytes → Type 0
+Passed zero fp expected m = 0 < 1
+Passed (suc n) fp expected m = Passed n fp expected m
+    × (load 8 (body (suc n) fp expected m) (spill-test fp n) ≡ 0)
+
+pub checks : (n fp : ℕ) (args expected : ℕ → ℕ) (m : Bytes) → 272 ≤ fp → n ≤ 15 →
+    Inputs n args expected →
+    ((i : ℕ) → i < 16 → args i < 2 ^ 64 → load 8 m (local fp i) ≡ args i) →
+    Passed n fp expected m
+unfolding body
+checks zero fp args expected m space count ok values = omega
+checks (suc n) fp args expected m space count ok values =
+    let i = index-of n in
+    let prev = body n fp expected m in
+    let value = load 8 prev (local fp i) in
+    let idx : i < 16 = grind in
+    let got = read_same 8 m prev (local fp i)
+        (λ j low high. untouched n fp expected m space omega j omega)
+        ∙ values i idx ok.1.1 in
+    let pass = equal-data n value args expected got ok.1 in
+    (checks n fp args expected m space omega ok.0 values,
+     roundtrip 8 prev (spill-test fp n) (compare-at n value (expected n)) (omega pass) ∙ pass)
+
+abbrev pub mixed-entry : ℕ → ℕ → ℕ → (ℕ → ℕ) → Bytes → Bytes
+mixed-entry sp parent link args m =
+    let stack = pack 2 sp (tail-args args) m in
+    save-mixed 16 (sp - 16) args (tail-args args) (enter sp parent link stack)
+
+pub entry-values : (sp parent link : ℕ) (args : ℕ → ℕ) (m : Bytes) →
+    352 ≤ sp → sp % 16 ≡ 0 → outgoing sp 2 ≤ 2 ^ 64 →
+    (i : ℕ) → i < 16 → args i < 2 ^ 64 →
+    load 8 (mixed-entry sp parent link args m) (local (sp - 16) i) ≡ args i
+entry-values sp parent link args m room align limit =
+    let stack = pack 2 sp (tail-args args) m in
+    mixed-locals 16 2 sp args args (tail-args args) m (enter sp parent link stack)
+        omega omega align limit (λ i valid. refl) (λ i valid. refl)
+        (λ p low high. intact sp parent link stack omega p low)

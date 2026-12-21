@@ -125,3 +125,83 @@ def native_predicate(root, body):
             if lib.predicate(a, b) != int(x != y):
                 raise ValueError((x, y))
     print(f"Checked {len(inputs)**2} native comparisons including qNaN and signed zeros")
+
+
+def comparisons(main, mixed, a, b):
+    starts = [39+23*i for i in range(8)] + [226] + [249+13*i for i in range(5)] + [319, 345]
+    proof = ""
+    bad = []
+    literals = []
+    chain = "omega"
+    for i, (start, end) in enumerate(zip(starts, starts[1:])):
+        fp = i < 9 or i == 14
+        middle = PREDICATE if fp else (0x1A9F07F1, 0xB3401E26, 0xD3401CC6)
+        if b[start+2:start+2+len(middle)] != middle:
+            raise ValueError(("predicate", i))
+        mov = b[start+1]
+        if fp:
+            if mov & 0xFFE0001F != 0xD2E00003:
+                raise ValueError(("MOVZ", i))
+            literals.append(f"(literal {mov} * 2 ^ 48)")
+        else:
+            if mov & 0xFFC003FF != 0xF10000DF:
+                raise ValueError(("CMP", i))
+            literals.append(f"(immediate {mov})")
+        at = start+2+len(middle)
+        depth = 160+8*i
+        if i < 13:
+            store, load = b[at:at+2]
+            left = f"{store} ≡ 0xF80003A6 + (512 - {depth}) * 4096"
+            right = f"{load} ≡ 0xF84003A6 + (512 - {depth}) * 4096"
+            at += 2
+        else:
+            first, store, last, load = b[at:at+4]
+            if (store, load) != (0xF8316BA6, 0xF8716BA6):
+                raise ValueError(("register offset", i))
+            left = f"{first} ≡ 0x92800011 + ({depth} - 1) * 32"
+            right = f"{last} ≡ 0x92800011 + ({depth} - 1) * 32"
+            at += 4
+        branch = b[at+1]
+        if b[at] != 0xF10000DF or branch not in (0x54000060, 0x540000C0):
+            raise ValueError(("CMP/BEQ", i))
+        target = at+1+((branch >> 5) & 0x7ffff)
+        if i == 14:
+            jump = "0"
+        else:
+            if b[target] >> 26 != 5 or b[target] & (1 << 25):
+                raise ValueError(("expected forward branch", i))
+            jump = f"({b[target]} % 2 ^ 26)"
+        depth_arg = 24+8*(i if i < 14 else 15)
+        proof += f"""
+pub mixed-site-{i} : ({b[start]} ≡ 0xF84003A6 + (512 - {depth_arg}) * 4096)
+    × ({left}) × ({right})
+    × ({at+1} + ({branch} / 32 % 524288) + {jump} ≡ {end})
+mixed-site-{i} = (refl, refl, refl, refl)
+"""
+        if i == 13:
+            bad.append((f"({left}) × ({right})", f"({left}) × ({right.replace(str(last), str(last+32))})",
+                        "mixed-site-13"))
+        if i == 14:
+            bad.append((f"{at+1} + ({branch} / 32", f"{at+1} + ({branch-32} / 32", "mixed-site-14"))
+        # The positive finite premises for floats are proved on the actual literals.
+        early = "(omega, omega)" if i < 9 else "absurd omega"
+        final = "(omega, omega)" if i == 14 else "absurd omega"
+        chain = f"({chain}, (refl, omega, λ h. {early}, λ h. {final}))"
+    expression = "0"
+    for i in reversed(range(15)):
+        expression = f"cond (ltb i {i+1}) {literals[i]} ({expression})"
+    proof += f"""
+abbrev pub expected : ℕ → ℕ
+expected i = {expression}
+
+pub agreed : Inputs 15 inputs expected
+agreed = {chain}
+
+pub mixed-branches : (sp parent link : ℕ) (m : Bytes) →
+    352 ≤ sp → sp % 16 ≡ 0 → outgoing sp 2 ≤ 2 ^ 64 →
+    Passed 15 (sp - 16) expected (mixed-entry sp parent link inputs m)
+mixed-branches sp parent link m room align limit =
+    checks 15 (sp - 16) inputs expected (mixed-entry sp parent link inputs m)
+        omega omega agreed (entry-values sp parent link inputs m room align limit)
+"""
+    return proof, bad
