@@ -19,3 +19,12 @@ offset zero, including the 8- and 16-bit updates in assembler/src/machine.rt.
 Other BFXIL source offsets are outside this suite. Ten sampled encoder words
 are also checked directly in AnTT. Five mutations must fail in the expected
 proofs, covering rotation, width, source, preserved bits and the upper bound.
+
+The [assembler comparison](../M6-lookup/#finding-field-insertion-in-the-original-assembler)
+exercises three additional BFI words. AnTT checks their exact encoding.
+For a base below 32, `insert-or` proves that inserting the low five
+source bits at bit 5 produces the same value as OR with the shifted
+field. `insert-or-pair` also inserts a second field at bit 16. These
+lemmas cover the register fields before combining them with the fixed
+opcode. Three additional negative checks change the bound, insertion
+position or source register. No compiler rewrite is enabled by this test.

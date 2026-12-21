@@ -1,4 +1,6 @@
 -- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use bit_or
+from native.Bits use bit_and-eq-zero, bit_or-eq-add
 from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌, ◌<◌
 from native.Bits use two-pow-pos
 from native.Nat use mod-lt, mod-eq_of_lt, div-eq_of_lt, mul-add-mod_self_left, mul-add-div
@@ -81,3 +83,37 @@ fits old value low width b small room =
         rw (← split y, (slices old value low width).2, split old) (div-eq_of_lt small) in
     let bound : y < 1 * 2 ^ b = (div-lt_iff_lt-mul (two-pow-pos b)).0 omega in
     omega (one-mul (2 ^ b))
+
+-- Field packing observed in the assembler reference. The low input
+-- must already fit below the insertion. No high bits can be discarded.
+pub pack-five : (base source : ℕ) → base < 32 →
+    merge base source 5 5 ≡ base + 32 * (source % 32)
+pack-five base source room = omega
+
+pub pack-three : (rd rn rm : ℕ) →
+    let both = merge (rd % 32) rn 5 5 in
+    merge both rm 16 5 ≡ rd % 32 + 32 * (rn % 32) + 65536 * (rm % 32)
+pack-three rd rn rm = omega
+
+pub observed-fields :
+    (word false 5 5 0 8 ≡ 0x331B1008) ×
+    (word false 5 5 1 8 ≡ 0x331B1028) ×
+    (word false 16 5 2 8 ≡ 0x33101048)
+observed-fields = (refl, refl, refl)
+
+pub insert-or : (base source : ℕ) → base < 32 →
+    merge base source 5 5 ≡ bit_or (32 * (source % 32)) base
+insert-or base source room =
+    let high = 32 * (source % 32) in
+    rw (bit_or-eq-add high base (bit_and-eq-zero 5 high base omega room)) omega
+
+pub insert-or-pair : (rd rn rm : ℕ) →
+    let both = merge (rd % 32) rn 5 5 in
+    merge both rm 16 5 ≡
+        bit_or (65536 * (rm % 32)) (bit_or (32 * (rn % 32)) (rd % 32))
+insert-or-pair rd rn rm =
+    let high = 65536 * (rm % 32) in
+    let mid = 32 * (rn % 32) in
+    let low = rd % 32 in
+    rw (bit_or-eq-add mid low (bit_and-eq-zero 5 mid low omega omega),
+        bit_or-eq-add high (mid + low) (bit_and-eq-zero 16 high (mid + low) omega omega)) omega

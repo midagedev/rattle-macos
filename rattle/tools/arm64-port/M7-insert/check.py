@@ -86,6 +86,9 @@ native-{i} = refl
         ("(regs ins.3)", "(regs ins.4)", "execute"),
         ("value % b) + old % a", "value % b) + value % a", "slices"),
         ("low + width ≤ b →", "low + width ≤ b + 1 →", "fits"),
+        ("base < 32 →\n    merge base source 5 5 ≡ base", "base < 33 →\n    merge base source 5 5 ≡ base", "pack-five"),
+        ("merge both rm 16 5 ≡ rd", "merge both rm 15 5 ≡ rd", "pack-three"),
+        ("0x331B1008", "0x331B1028", "observed-fields"),
     ]:
         if model.count(old) != 1:
             raise ValueError(old)
