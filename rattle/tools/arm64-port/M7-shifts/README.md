@@ -47,7 +47,16 @@ inputs. The direct cases write register 0 and the chained cases write
 register 2. Two more negative checks change an opcode and a destination
 in the extracted equality claims.
 
+The expanded object must include four more leaves from
+[M6-o3/source.rt](../M6-o3/source.rt). For leaves 53–54 and 62–63 the
+checker verifies the surrounding MOV and RET bytes. AnTT composes the
+decoded shift with both return moves and the two input W moves for the
+32-bit functions. The resulting X0 immediately before RET must equal the
+masked shift for arbitrary inputs. Two mutations copy X1 to X0 instead of
+the result. For counts beyond the operand width this proves the machine
+formula, without assigning semantics to out-of-range source operations.
+
 This relies on the fixture's operation order, zero-based text section,
-Python extraction, nm and otool. It proves only the first instruction's
-register result. The tail, link and execution are covered by comparisons,
-not by this theorem. M6-o3 has no variable rotate fixture.
+Python extraction, nm and otool. For the original twelve leaves only the
+first instruction's register result is proved. RET control flow, linking,
+source translation and execution remain outside these proofs. M6-o3 has no variable rotate fixture.

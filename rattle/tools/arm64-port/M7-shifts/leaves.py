@@ -24,21 +24,36 @@ def claims(obj):
     if (not re.search(r"Relocation information \(__TEXT,__text\) 1 entries", reloc)
             or [int(x, 16) for x in entries] != [offsets["main"]]):
         raise ValueError("expected just the entry branch relocation")
-    model = ""
+    model = """
+-- MOV Wd,Wm clears high bits. MOV Xd,Xm copies the result.
+abbrev pub mov-reg : ℕ → (ℕ → ℕ) → ℕ → ℕ
+mov-reg w regs j =
+    let v = regs (w / 65536 % 32) in
+    cond (eqb j (w % 32)) (cond (eqb (w / 2147483648) 1) v (v % 2 ^ 32)) (regs j)
+"""
     mutations = []
-    for i in (*range(12, 18), *range(30, 36)):
+    sources = {53: (64, 8), 54: (64, 9), 62: (32, 8), 63: (32, 9)}
+    for i in (*range(12, 18), *range(30, 36), *sources):
         at = offsets[f"leaf{i}"]
         d = 2 if i % 2 else 0
         tail = (0xCB010041, 0xAA0103E0, 0xD65F03C0) if d else (0xD65F03C0,)
-        end = at + 4 * (1 + len(tail))
+        bits = 64 if i >= 30 else 32
+        op = 8 + (i % 18 - 12) // 2
+        prefix = ()
+        if i in sources:
+            bits, op = sources[i]
+            d = 2
+            prefix = (0x2A0003E0, 0x2A0103E1) if bits == 32 else ()
+            tail = (0xAA0203E3, 0xAA0303E0, 0xD65F03C0)
+        site = at + 4*len(prefix)
+        end = site + 4*(1 + len(tail))
         if (at % 4 or end > len(code)
                 or any(at <= addr < end for name, addr in offsets.items() if name != f"leaf{i}")
-                or bytes(code[at+4:end]) != struct.pack(f"<{len(tail)}I", *tail)):
+                or bytes(code[at:site]) != struct.pack(f"<{len(prefix)}I", *prefix)
+                or bytes(code[site+4:end]) != struct.pack(f"<{len(tail)}I", *tail)):
             raise ValueError(f"unexpected layout of leaf{i}")
-        w, = struct.unpack_from("<I", code, at)
-        wide = "true" if i >= 30 else "false"
-        op = 8 + (i % 18 - 12) // 2
-        bits = 64 if i >= 30 else 32
+        w, = struct.unpack_from("<I", code, site)
+        wide = "true" if bits == 64 else "false"
         name = f"object-{i}"
         model += f"""
 pub {name} : {w} ≡ word {wide} {op} 1 0 {d}
@@ -49,6 +64,17 @@ pub leaf-{i} : (regs : ℕ → ℕ) →
 leaf-{i} regs = ap (λ ins. step (decode ins) regs {d}) {name} ∙
     (execute {wide} {op} 1 0 {d} 1 regs omega omega omega omega omega).0
 """
+        if i in sources:
+            inputs = f"(mov-reg {prefix[1]} (mov-reg {prefix[0]} regs))" if prefix else "regs"
+            model += f"""
+pub return-{i} : (regs : ℕ → ℕ) →
+    mov-reg {tail[1]} (mov-reg {tail[0]} (step (decode {w}) {inputs})) 0
+    ≡ shift {bits} {op} (regs 0 % 2 ^ {bits}) (regs 1 % {bits})
+return-{i} regs = leaf-{i} {inputs} ∙ grind
+"""
+            if i in (54, 62):
+                old = f"mov-reg {tail[1]} (mov-reg {tail[0]} (step (decode {w})"
+                mutations.append((old, old.replace(str(tail[1]), str(tail[1] ^ 131072)), f"return-{i}"))
         if i in (12, 35):
             flip = 1024 if i == 12 else 1
             mutations.append((f"{name} : {w}", f"{name} : {w ^ flip}", name))
