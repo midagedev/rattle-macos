@@ -11,7 +11,7 @@ use pool::Pool;
 #[unconfined]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let [_, core, before, comment, after] = args.as_slice() else { panic!("expected core and three sources"); };
+    let core = args.get(1).expect("core source");
     let pool = Pool::new(1);
     let mut library = Session::new(Mode::OneShot, "core", CompilationConfig::default(),
         EffortConfig::default(), Vec::new(), &[]);
@@ -19,17 +19,29 @@ fn main() {
     let interface = library.interface(&pool).expect("core checked");
     let layouts = library.codegen_interface(&pool).expect("core layouts");
     let mut session = Session::new(Mode::Incremental, "sample", CompilationConfig::default(),
-        EffortConfig::default(), vec![interface], &[layouts]);
+        EffortConfig::default(), vec![interface.clone()], std::slice::from_ref(&layouts));
     let mut files = Memory::new();
-    for path in [before, before, comment, after, before] {
+    for path in args.iter().skip(2) {
+        if path.as_str() == "--" {
+            println!("next");
+            session = Session::new(Mode::Incremental, "sample", CompilationConfig::default(),
+                EffortConfig::default(), vec![interface.clone()], std::slice::from_ref(&layouts));
+            continue;
+        }
         files.insert("lib.rt", std::fs::read(path.as_str()).expect("fixture source"));
         assert!(session.load(&files, "lib.rt", &pool).is_ok());
         let edited = session.is_edited();
-        session.check(&pool).expect("fixture checked");
+        let result = session.check(&pool);
         println!("revision {}", edited);
+        if let Err(errors) = result {
+            assert!(!errors.is_empty());
+            for error in errors {
+                println!("error {} {:?}", error.span().start(), error.error());
+            }
+        }
         for key in session.executed() {
             if let Key::Mir(batch) = *key {
-                print!("mir");
+                print!("mir {}", batch.to_bits());
                 for function in session.mir(batch).expect("checked batch").functions() {
                     print!(" {}", function.name().as_str());
                 }

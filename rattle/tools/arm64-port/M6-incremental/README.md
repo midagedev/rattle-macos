@@ -45,3 +45,25 @@ instead of pinning item hashes. Changes to batch placement may require
 choosing another target if f512 becomes a singleton. The mutation test
 rejects missing functions, stale edit flags, lost history, unexpected
 comment work, incorrect owners, missed edits and whole-crate rechecks.
+
+## Dependency invalidation
+
+One native process builds the core interface once and shares it across the
+three independent incremental sessions. The third session starts with a
+callee, a caller and an unrelated function in three singleton batches.
+The probe records the numeric batch ID even if a failed query emits no MIR.
+The checker learns the IDs from the cold build and checks all five revisions.
+
+| Revision | Executed MIR batches | Observed outcome |
+| --- | --- | --- |
+| Initial | All three | All accepted |
+| Change XOR literal in callee | Callee | Caller reused |
+| Change callee parameter from u64 to u32 | Callee and caller | Caller rejected with a type mismatch at its argument, no caller MIR |
+| Change caller parameter to u32 | Caller | Repaired caller accepted |
+| Restore initial source | Callee and caller | Both accepted |
+
+No edit rechecked the unrelated function. Negative controls reject a missing
+or mislocated diagnostic, stale MIR, missing invalidation, unnecessary
+rechecks and failed recovery. This exercises an ordinary direct call inside
+one crate. Generic specializations, inlining and cross-crate invalidation
+require separate tests.
