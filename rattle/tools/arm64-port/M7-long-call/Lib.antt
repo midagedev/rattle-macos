@@ -1,0 +1,44 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub mod Pages
+from LongCall.Pages use Pair, page-pair
+from A64Branches use adrp-imm
+from A64Steps use State, at, indirect, resume
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌^◌
+from std.Path use ◌≡◌, refl
+from std.Option use some
+from native.Bool use eqb
+from std.Bool use cond
+
+abbrev pub target : ℕ → ℕ → ℕ → ℕ
+target pc hi lo =
+    let i = adrp-imm hi in
+    pc / 4096 * 4096 + 4096 * i + lo / 1024 % 4096 - 8589934592 * (i / 1048576)
+
+abbrev pub Long : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Long pc dst hi lo call =
+    Pair pc dst 16 hi lo ×
+    ((s : State ℕ) (slide : ℕ) → slide % 4096 ≡ 0 → s.pc ≡ pc + slide →
+     dst + slide < 2 ^ 64 → s.pc + 12 < 2 ^ 64 →
+     let x16 = target s.pc hi lo in
+     let t : State ℕ = record { pc = s.pc + 8; lr = s.lr; rest = x16 } in
+     let read = λ (x r : ℕ). cond (eqb r 16) x 0 in
+     let entered = at t (dst + slide) (s.pc + 12) in
+     (x16 ≡ dst + slide)
+     × (indirect t read call ≡ some entered)
+     × (indirect t read 0xD61F0200 ≡ some (at t (dst + slide) s.lr))
+     × (resume entered 0xD65F03C0 ≡ some (at t (s.pc + 12) (s.pc + 12))))
+
+pub long-call : (pc dst hi lo : ℕ) → Pair pc dst 16 hi lo →
+    Long pc dst hi lo 0xD63F0200
+long-call pc dst hi lo pair =
+    (pair, λ s slide aligned base fits back.
+        let address : target s.pc hi lo ≡ dst + slide = omega (pair.7 slide aligned) in
+        let lr : (s.pc + 8 + 4) % 2 ^ 64 ≡ s.pc + 12 = omega in
+        (address, rw (address, lr) refl, rw address refl, refl))
+
+-- A direct BL cannot reach either target.
+pub forward : Long 0 134217728 0x90040010 0x91000210 0xD63F0200
+forward = long-call 0 134217728 0x90040010 0x91000210 (page-pair 0 134217728 16 omega omega omega)
+
+pub backward : Long 134217732 0 0x90FC0010 0x91000210 0xD63F0200
+backward = long-call 134217732 0 0x90FC0010 0x91000210 (page-pair 134217732 0 16 omega omega omega)
