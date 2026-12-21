@@ -81,4 +81,29 @@ fn main() {
             }
         }
     }
+    for (op, size, lhs, rhs) in [
+        (BinOp::Mul, Size::S64, 257u64, 255u64),
+        (BinOp::Add, Size::S32, 0xffffffff, 3),
+        (BinOp::Shl, Size::S64, 1, 72),
+        (BinOp::Sar, Size::S32, 0x80000000, 31),
+        (BinOp::Xor, Size::S64, 0x0123456789abcdef, 0xffffffffffffffff),
+    ] {
+        fixture::make(f, op, size, true);
+        let first = f.blocks[0].insts.first as usize;
+        let Inst::Bin { dst, .. } = f.insts[first] else { panic!(); };
+        f.insts[first] = Inst::Bin { op, s: size, dst,
+            lhs: Operand::Imm { bits: lhs }, rhs: Operand::Imm { bits: rhs } };
+        for folds in [false, true] {
+            let words = select::with_folding(f, folds).unwrap();
+            print!("words");
+            for w in words { print!(" {}", w); }
+            println!();
+            for x in inputs {
+                for y in inputs {
+                    let z = baseline(op, size, lhs, rhs).wrapping_sub(y);
+                    println!("{} {} {}", x, y, z);
+                }
+            }
+        }
+    }
 }

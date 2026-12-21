@@ -5,4 +5,5 @@ wide_limits ../../../compiler/limits/optimizing/src/lib.rt core std
 mid ../../../compiler/backend/codegen/optimizing/ir/mid/src/lib.rt core ids machine wide_limits std
 support ../../../compiler/backend/codegen/optimizing/support/src/lib.rt core std ids machine
 mid_func ../../../compiler/backend/codegen/optimizing/ir/mid_func/src/lib.rt core std ids mid support machine
-probe main.rt core std mid machine arm64_encode ids mid_func
+o3_eval ../../../compiler/backend/codegen/optimizing/passes/simplify/src/values/eval.rt core std machine mid support
+probe main.rt o3_eval core std mid machine arm64_encode ids mid_func

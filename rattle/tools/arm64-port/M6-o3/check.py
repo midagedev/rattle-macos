@@ -14,10 +14,14 @@ with tempfile.TemporaryDirectory() as tmp:
     lines = iter(subprocess.check_output([host], text=True).splitlines())
     asm = [".text", ".p2align 2"]
     declarations, names, cases = [], [], []
-    for i in range(36):
+    lengths = [2, 4] * 18 + [6, 4, 7, 4, 6, 4, 7, 5, 12, 7]
+    for i, length in enumerate(lengths):
         tag, *words = next(lines).split()
-        if tag != "words" or len(words) != (4 if i % 2 else 2):
+        if tag != "words" or len(words) != length:
             raise ValueError(f"unexpected leaf {i}")
+        if i >= 36 and i % 2:
+            op = ["Mul64", "Add32", "Shl64", "Sar32", "Xor64"][(i - 36) // 2]
+            print(f"{op} before {lengths[i - 1]} words, folded {length} words")
         name = f"leaf{i}"
         declarations.append(f"extern U {name}(U, U);")
         names.append(name)
@@ -34,4 +38,4 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(["clang", "-Wall", "-Werror", "-arch", "arm64", "-I.", here / "oracle.c",
                     "words.s", "-o", "native"], cwd=root, check=True)
     subprocess.run([root / "native"], input="".join(cases), text=True, check=True)
-    print("O3 Mid to ARM64 passed 36 Mach-O leaves, 3600 baseline comparisons, 17 refusals")
+    print("O3 Mid to ARM64 passed 46 Mach-O leaves, 4600 baseline comparisons, 17 refusals")
