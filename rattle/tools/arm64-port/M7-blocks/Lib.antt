@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+from MirEdge.Wide use Match, cmp-flags, transfer
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌<◌, ◌^◌
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use BinaryOp, IntTy, i64, u64, lt, ge
+from RattleLanguage.Value use bool, to_bits
+from RattleIntegers.Integer use ℤ, difference, pos, negsuc
+from RattleMiniA64.A64.Instructions use BCond, Condition, Lt, Hs
+from RattleMiniA64.Code use bytes_of, emit, number_in
+from A64Steps use State, at, Near, first
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some
+from std.Path use ◌≡◌, refl
+
+pub record Block : Type 0 where
+  pub site : ℕ
+  pub dst : ℕ
+  pub ty : IntTy
+  pub x : ℤ
+  pub y : ℤ
+  pub op : BinaryOp
+  pub cc : Condition
+  pub taken : Bool
+
+abbrev pub successor : Block → ℕ
+successor b = cond b.taken b.dst ((b.site + 4) % 2 ^ 64)
+
+abbrev pub Path : ℕ → ℕ → List Block → Type 0
+Path pc end [] = pc ≡ end
+Path pc end (b ∷ bs) =
+    (pc ≡ b.site) × Match b.ty b.x b.y b.op b.cc
+    × (int_binary b.op b.ty b.x b.y ≡ some (bool b.taken))
+    × (b.dst < 2 ^ 64) × Near pc b.dst × Path (successor b) end bs
+
+abbrev pub run : {A : Type 0} → State A → List Block → Option (State A)
+run s [] = some s
+run s (b ∷ bs) =
+    let flags = cmp-flags (to_bits b.ty b.x) (to_bits b.ty b.y) in
+    let word = number_in (bytes_of (emit (BCond b.cc (difference b.dst s.pc)))) in
+    bind (first s flags word) λ t. run t bs
+
+pub simulate : {A : Type 0} (s : State A) (end : ℕ) (bs : List Block) →
+    Path s.pc end bs → run s bs ≡ some (at s end s.lr)
+simulate s end [] done = rw (← done) refl
+simulate s end (b ∷ bs) path =
+    let step = transfer s b.dst b.ty b.x b.y b.op b.cc path.1 path.3 path.4 in
+    let same : step.0 ≡ b.taken = grind (step.1, path.2) in
+    let dest : cond step.0 b.dst ((s.pc + 4) % 2 ^ 64) ≡ successor b =
+        rw (same, path.0) refl in
+    rw (step.2, dest) (simulate (at s (successor b) s.lr) end bs path.5)
+
+-- The same conditional sites can recur with fresh comparison inputs.
+abbrev pub forward : Block
+forward = record { site = 256; dst = 288; ty = i64; x = negsuc 0; y = pos 1;
+                   op = lt; cc = Lt; taken = true }
+
+abbrev pub loop : ℤ → Bool → Block
+loop x taken = record { site = 288; dst = 256; ty = u64; x = x; y = pos 1;
+                        op = ge; cc = Hs; taken = taken }
+
+abbrev pub sample : List Block
+sample = forward ∷ loop (pos 1) true ∷ forward ∷ loop (pos 0) false ∷ []
+
+pub witness : Path 256 292 sample
+unfolding std.Bool.xor
+witness =
+    (refl, refl, refl, omega, (omega, omega, refl),
+     (refl, refl, refl, omega, (omega, omega, refl),
+      (refl, refl, refl, omega, (omega, omega, refl),
+       (refl, refl, refl, omega, (omega, omega, refl), refl))))
+
+pub four-edges : {A : Type 0} (s : State A) →
+    run (at s 256 s.lr) sample ≡ some (at s 292 s.lr)
+four-edges s = simulate (at s 256 s.lr) 292 sample witness
