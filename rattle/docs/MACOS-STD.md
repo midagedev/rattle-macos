@@ -101,6 +101,15 @@ has no `signalfd4`: use `std::signal`. P5.3's README lists the calls with their 
 
 ## Testing a change
 
+The runtime tests exercise real UDP peeks and consuming reads of Unix socket
+descriptors on macOS 15 and 26. CI also peeks at queued `SCM_RIGHTS` on macOS 26.
+That last case is open on macOS 15. Its runners stopped reporting in multiple
+runs with the case enabled. The cause has not been established. CI sets
+`RATTLE_TEST_CONSUME_ONLY=1` on 15 to skip those two live descriptor peeks.
+Both versions separately check 15 synthetic replies with zero descriptor
+placeholders, including the effects on file descriptor 0. This tests the
+shim's conversion logic independently of what a given kernel returns.
+
     tools/arm64-port/P5.3/tools/probes.sh TREE STORE OUT          # the module probes, with shim counts
     tools/arm64-port/P5.3/tools/matrix.sh TREE STORE WORK         # 324 ladder programs, by module
     tools/arm64-port/P5.3/examples/*/test.sh EXE                  # the four end-to-end programs

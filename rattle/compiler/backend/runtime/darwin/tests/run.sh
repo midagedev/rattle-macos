@@ -16,6 +16,9 @@ test -s "$out/calls.inc"
 
 echo "# compiling Darwin shim"
 flags=(-arch arm64 -Wall -Werror -O2 -g)
+echo "# checking placeholder conversion with a synthetic Darwin reply"
+clang "${flags[@]}" "$here/test_peek.c" -o "$out/test_peek"
+"$out/test_peek" </dev/null
 clang "${flags[@]}" -c "$here/../shim.c" -o "$out/shim.o"
 echo "# linking Darwin shim tests"
 clang "${flags[@]}" -I"$out" "$here/test_shim.c" "$out/shim.o" -o "$out/test_shim"

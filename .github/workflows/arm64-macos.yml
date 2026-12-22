@@ -7,6 +7,11 @@ on:
   push:
     branches: [main, arm64-macos]
   workflow_dispatch:
+    inputs:
+      c_only:
+        description: Run just the native Darwin runtime checks
+        type: boolean
+        default: false
 
 concurrency:
   group: arm64-macos-${{ github.ref }}
@@ -24,14 +29,21 @@ jobs:
       - uses: actions/checkout@v4
       - name: Link and run both bootstrap entry points against the Darwin shim
         run: bash rattle/tools/a64-harness/m1/check-start.sh
-      - name: Check descriptor truncation with a smaller control buffer
-        if: matrix.os == 'macos-15'
+      - name: Check descriptor truncation with a smaller batch
         timeout-minutes: 4
         env:
           RATTLE_TEST_RIGHTS_BATCH: '64'
-        run: bash rattle/compiler/backend/runtime/darwin/tests/run.sh "$RUNNER_TEMP/shim-small"
-      - name: Shim tests
+          RATTLE_TEST_CONSUME_ONLY: ${{ matrix.os == 'macos-15' && '1' || '0' }}
+        run: |
+          set -eo pipefail
+          bash rattle/compiler/backend/runtime/darwin/tests/run.sh "$RUNNER_TEMP/shim-small" 2>&1 | tee "$RUNNER_TEMP/shim-small.log"
+      # macOS 15 runners stopped reporting during runs with SCM_RIGHTS
+      # peeks enabled. Keep live receiving and UDP peeking on both releases.
+      # All runners exercise placeholder conversion with synthetic replies.
+      - name: Shim tests (live SCM_RIGHTS peeks on macOS 26 only)
         timeout-minutes: 6
+        env:
+          RATTLE_TEST_CONSUME_ONLY: ${{ matrix.os == 'macos-15' && '1' || '0' }}
         shell: bash
         run: |
           set -eo pipefail
@@ -41,7 +53,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: shim-log-${{ matrix.os }}
-          path: ${{ runner.temp }}/shim.log
+          path: ${{ runner.temp }}/shim*.log
           if-no-files-found: warn
       - name: Diagnostics
         if: failure()
@@ -50,6 +62,7 @@ jobs:
         run: bash rattle/compiler/backend/runtime/darwin/tests/run_threads.sh "$RUNNER_TEMP/threads"
 
   antt-and-ladder:
+    if: github.event_name != 'workflow_dispatch' || !inputs.c_only
     runs-on: macos-15
     timeout-minutes: 300
     env:
