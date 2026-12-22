@@ -162,3 +162,51 @@ Returns = ReturnsAt groups
 """
     return lib.replace(marker, imports + marker) + decls + "".join(
         _call(*args, False) for args in _calls(report, manifest))
+
+
+def _fn(f):
+    """Exact normal form on the right of parsed-i.1 in VTyped."""
+    ty = f"u{_nat(f['bits'])}"
+    if f["literal"] is not None:
+        head = "fn" if ty == "u8" else f"wide-fn {ty}"
+        return f"({head} {_bool(f['minus'])} {_nat(f['literal'])})"
+    for key, convert in (("logical", _nat), ("compare", _nat), ("select", _bool)):
+        if key in f:
+            return f"({key}-fn {ty} {convert(f[key])})"
+    return f"(pair-fn {ty} {_bool(f['minus'])})"
+
+
+def render_enter(report, manifest):
+    """VSequenceAdmit bridges the parser results to the four entry checks."""
+    calls = list(_calls(report, manifest))
+    refs = list(dict.fromkeys(i for _, i, *_ in calls))
+    parsed = ", ".join(f"parsed-{i}" for i in refs)
+    tests = ", ".join(f"test-{j}" for j, *_ in calls)
+    header = f"""-- SPDX-License-Identifier: Apache-2.0
+from std.Path use refl
+from std.Bool use true, false
+from RattleLanguage.Syntax use u8, u16, u32, u64
+from Rattle.mir.specs.Leaves use fn
+from Rattle.mir.specs.Wide use fn as wide-fn
+from Rattle.mir.specs.Binary use fn as pair-fn
+from Rattle.mir.specs.Logical use fn as logical-fn
+from Rattle.mir.specs.Compare use fn as compare-fn
+from Rattle.mir.specs.Select use fn as select-fn
+from Rattle.mir.specs.Probe use decoded
+from Rattle.mir.specs.VTyped use {parsed}
+from Rattle.mir.specs.VSequenceMir use All, tests, {tests}
+from Rattle.mir.specs.VSequenceEnter use Admitted, admit
+"""
+    items = []
+    for j, i, f, *_ in calls:
+        items.append(f"""
+pub enterable-{j} : Admitted decoded test-{j}
+enterable-{j} p = rw (parsed-{i}.1) (admit p test-{j} {_fn(f)} refl refl refl refl)
+""")
+    proofs = "tt"
+    for j, *_ in reversed(calls):
+        proofs = f"(enterable-{j}, {proofs})"
+    return header + "".join(items) + f"""
+pub enterable : All (Admitted decoded) tests
+enterable = {proofs}
+"""

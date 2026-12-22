@@ -25,3 +25,10 @@ byte aliasing, stack availability in the host, or the surrounding caller.
 
 Cases.antt targets the 78-call fixture. Nine required rejections cover
 target, input, output, unary arity, overflow, underflow, lane, row and name.
+
+For the MIR call boundary, stage VSequenceAdmit with
+sequence_leaf.render_enter(report, manifest) after VTyped, VSequenceMir
+and VSequenceEnter. The generated enterable theorem rewrites each decoded
+function with parsed-i.1, then discharges the table, context, continuation
+and result checks by reduction. Resolving the function ID in the program
+is a distinct obligation.
