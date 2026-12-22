@@ -46,3 +46,29 @@ interference. Darwin entry and process exit are outside this caller.
 The eight rejection tests alter operand bits, target, link, reload offset,
 condition, conditional branch, failure path and expected success. They
 operate on copies of the word list or expectation in the proof.
+
+## Execute the composed proof
+
+Add `--execute-proof` to discharge the generic return assumptions with
+M7-sequence-leaf's six interpreter families, using the selected functions
+from the signed build. This checks the exact packed entry and call table
+via SequenceProof. The portable `exact` declaration binds the operation,
+arity, item offset and name of each call witness. The typed MIR meaning
+proof remains a separate step in the native validator.
+
+SequenceArmRun invokes the appropriate leaf at each BL using the prepared
+arguments, decoded continuation, caller FP and call SP. Its induction
+permits arbitrary incoming scratch values and an arbitrary initial store.
+It uses the callee's actual returned CPU and memory for the two adjacent
+spill/reload pairs. Passing the branch transfers the updated memory to
+the next call. The final value also goes through a spill. LDP/RET recover
+the saved FP and LR. `executed` proves PC and LR equal the incoming LR,
+SP and FP are restored, X6 equals the success byte, and the word store
+is unchanged above or at the incoming SP and below SP − frame − 80.
+This range includes the caller's 16-byte save, its locals, and up to
+64 bytes touched by the callee. The only live registers modeled at
+caller exit are PC, SP, FP, LR and X6.
+
+Stage `run_source(names)` as SequenceArmRun after Oracle and SequenceARM.
+For native validation `run_join(count)` supplies VSequenceReturn after
+VSequenceLeaf. Use the number of call occurrences, including repetitions.

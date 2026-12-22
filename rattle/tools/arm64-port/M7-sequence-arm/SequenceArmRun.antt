@@ -1,0 +1,193 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌*◌, ◌<◌, ◌≤◌
+from native.List use drop, length
+from native.Bool use eqb, eqb-eq-false_iff
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌, refl, ◌∙◌, ap, subst, sym
+from ValidateLeaf use Store, Cpu, cpu, write, saved, same
+from Validate.Oracle use ReturnsAt, invoke, Frame, Op, imm8, imm, arith, logic, compare, pick
+from Validate.Directory use Groups
+from Validate.Machine use vm, vm-size
+from Validate.ManyLayout use Layout, ROOT_BATCH as root
+from Validate.SequenceMir use Test, tests, success
+from Validate.SequenceARM use All, test-returns, Trace, Execution, validated, frame, code,
+    Block, step, matches, within, modulus, flag, mismatch, finish, load, spill
+
+-- Model the projection to word cells. A call may trash any of its own
+-- slots; no restoration of its private bytes is assumed.
+abbrev pub Outside : ℕ → ℕ → Store → Store → Type 0
+Outside fp n m out = ((a : ℕ) → fp ≤ a → out a ≡ m a) ×
+    ((a : ℕ) → a < fp - n - 64 → out a ≡ m a)
+
+pub store-slot : (fp n d v : ℕ) (m old : Store) → n ≤ fp → within n d ≡ true →
+    Outside fp n old m → Outside fp n old (write m (fp - d) v)
+store-slot fp n d v m old room ok before =
+    let lo : 8 ≤ d = grind in
+    let hi : d ≤ n = grind in
+    (λ a h. rw ((eqb-eq-false_iff (fp - d) a).1 omega) (before.0 a h),
+     λ a h. rw ((eqb-eq-false_iff (fp - d) a).1 omega) (before.1 a h))
+
+abbrev pub values : Block → Test → Cpu → Store
+values b t r = write r.mem (r.fp - b.result-slot) (r.acc % modulus t)
+
+abbrev pub flags : Block → Test → Cpu → Store
+flags b t r =
+    let m = values b t r in
+    write m (r.fp - b.flag-slot) (flag (m (r.fp - b.result-slot)) b.constant)
+
+abbrev pub continues : ℕ → ℕ → Block → Cpu → Test → Bool
+continues fp n b r t =
+    eqb r.pc b.lr && eqb r.lr b.lr && eqb r.fp fp && eqb r.sp (fp - n) &&
+    eqb (flags b t r (r.fp - b.flag-slot)) 0
+
+pub passed : (fp n : ℕ) (b : Block) (r : Cpu) (t : Test) (m : Store) →
+    n ≤ fp → matches n b t ≡ true → Frame (fp - n) fp b.lr m b.constant r →
+    (continues fp n b r t ≡ true) × Outside fp n m (flags b t r)
+passed fp n b r t m room ok result =
+    let d : within n b.result-slot ≡ true = grind in
+    let e : within n b.flag-slot ≡ true = grind in
+    let small : b.constant % modulus t ≡ b.constant = grind in
+    let before : Outside fp n m r.mem = (λ a h. result.5 a omega, result.6) in
+    let v : Outside fp n m (values b t r) =
+        rw result.2 (store-slot fp n b.result-slot (r.acc % modulus t) r.mem m room d before) in
+    let exact : values b t r (r.fp - b.result-slot) ≡ b.constant =
+        same r.mem (r.fp - b.result-slot) _ ∙ ap (λ x. x % modulus t) result.4 ∙ small in
+    let yes : eqb b.constant b.constant ≡ true = grind in
+    let bit : flag (values b t r (r.fp - b.result-slot)) b.constant ≡ 0 =
+        rw exact (mismatch b.constant b.constant ∙ ap (λ q. cond q 0 1) yes) in
+    let written : flags b t r ≡ write (values b t r) (fp - b.flag-slot) 0 =
+        ap (write (values b t r) (r.fp - b.flag-slot)) bit ∙
+        ap (λ f. write (values b t r) (f - b.flag-slot) 0) result.2 in
+    let zero : flags b t r (r.fp - b.flag-slot) ≡ 0 =
+        same (values b t r) (r.fp - b.flag-slot) _ ∙ bit in
+    (grind (zero, result.0, result.1, result.2, result.3),
+     subst (Outside fp n m) (sym written) (store-slot fp n b.flag-slot 0 (values b t r) m room e v))
+
+-- Track the exact PC, SP, FP, LR and X6. Scratch registers and NZCV
+-- on exit are deliberately not part of the observation.
+abbrev pub restore : ℕ → Store → ℕ → Cpu
+restore fp m v = cpu (m (fp + 8)) (fp + 16) (m fp) (m (fp + 8)) 0 v false m
+
+abbrev pub Complete : ℕ → ℕ → Store → ℕ → Cpu → Type 0
+Complete fp n m v r =
+    (r.pc ≡ m (fp + 8)) × (r.sp ≡ fp + 16) × (r.fp ≡ m fp) ×
+    (r.lr ≡ m (fp + 8)) × (r.acc ≡ v) × Outside fp n m r.mem
+
+abbrev pub tail : List ℕ → ℕ → ℕ → Store → Cpu
+tail xs fp n m =
+    let v = load xs 0 6 in
+    let d = (spill xs v.0 n).1 in
+    let out = write m (fp - d) v.1 in
+    restore fp out (out (fp - d))
+
+pub last : (xs : List ℕ) (fp n exit : ℕ) (m : Store) →
+    n ≤ fp → finish xs n exit ≡ true → Complete fp n m exit (tail xs fp n m)
+last xs fp n exit m room ok =
+    let v = load xs 0 6 in
+    let d = (spill xs v.0 n).1 in
+    let fit : within n d ≡ true = grind in
+    let ret : v.1 ≡ exit = grind in
+    let safe = store-slot fp n d v.1 m m room fit (λ a h. refl, λ a h. refl) in
+    (safe.0 _ omega, refl, safe.0 fp omega, safe.0 _ omega, same m (fp - d) v.1 ∙ ret, safe)
+
+-- X6, scratch and incoming flags at each call are arbitrary. No later
+-- dispatch depends on scratch state which the previous callee can destroy.
+abbrev pub Noise : Type 0
+Noise = ℕ → ℕ × ℕ × Bool
+
+abbrev pub send : (gs : Groups) (fp n k : ℕ) (m : Store) (noise : Noise) (b : Block) →
+    ReturnsAt gs b.target b.x b.y b.constant → Cpu
+send gs fp n k m noise b contract =
+    let scratch = noise b.lr in
+    invoke contract.op b.target k (cpu 0 (fp - n) fp b.lr b.x scratch.0 scratch.2 m)
+        b.y scratch.1
+
+abbrev pub exec : (gs : Groups) (xs : List ℕ) (pc n : ℕ) (ts : List Test) (exit : ℕ) →
+    Trace (ReturnsAt gs) xs pc n ts exit → ℕ → ℕ → Store → Noise → Cpu
+exec gs xs pc n [] exit path fp k m noise = tail xs fp n m
+exec gs xs pc n (t ∷ ts) exit path fp k m noise =
+    let b = step xs pc n t in
+    let r = send gs fp n k m noise b path.1 in
+    let out = flags b t r in
+    cond (continues fp n b r t)
+        (exec gs (drop b.next xs) (pc + 4 * b.next) n ts exit path.2 fp k out noise)
+        (restore fp out t.error)
+
+pub prior : (fp n v : ℕ) (before after : Store) (out : Cpu) →
+    Outside fp n before after → Complete fp n after v out → Complete fp n before v out
+prior fp n v before after out keep done =
+    (done.0 ∙ keep.0 _ omega, done.1, done.2 ∙ keep.0 fp omega, done.3 ∙ keep.0 _ omega, done.4,
+     (λ a h. done.5.0 a h ∙ keep.0 a h, λ a h. done.5.1 a h ∙ keep.1 a h))
+
+pub completes : (gs : Groups) (xs : List ℕ) (pc n : ℕ) (ts : List Test) (exit : ℕ)
+    (path : Trace (ReturnsAt gs) xs pc n ts exit) (fp k : ℕ) (m : Store) (noise : Noise) →
+    n ≤ fp → fp - n < 2 ^ 63 → k + 128 ≤ fp - n →
+    Complete fp n m exit (exec gs xs pc n ts exit path fp k m noise)
+completes gs xs pc n [] exit path fp k m noise room low guard = last xs fp n exit m room path
+completes gs xs pc n (t ∷ ts) exit path fp k m noise room low guard =
+    let b = step xs pc n t in
+    let r = send gs fp n k m noise b path.1 in
+    let ret = path.1.returns (fp - n) k fp b.lr (noise b.lr).0 (noise b.lr).1
+        (noise b.lr).2 m low guard in
+    let good = passed fp n b r t m room path.0 ret in
+    let out = flags b t r in
+    let rest = completes gs (drop b.next xs) (pc + 4 * b.next) n ts exit path.2 fp k out noise
+        room low guard in
+    rw good.0 (prior fp n exit m out (exec gs (drop b.next xs) (pc + 4 * b.next) n ts exit path.2 fp k out noise) good.1 rest)
+
+abbrev pub Restored : ℕ → ℕ → ℕ → ℕ → Store → ℕ → Cpu → Type 0
+Restored s n f l m v out =
+    (out.pc ≡ l) × (out.sp ≡ s) × (out.fp ≡ f) × (out.lr ≡ l) × (out.acc ≡ v) ×
+    Outside s (n + 16) m out.mem
+
+pub restore-frame : (s n f l : ℕ) (m : Store) (v : ℕ) (out : Cpu) →
+    n + 16 ≤ s → Complete (s - 16) n (saved s f l m) v out → Restored s n f l m v out
+restore-frame s n f l m v out room done =
+    let addr : s - 16 + 8 ≡ s - 8 = omega in
+    let link : saved s f l m (s - 16 + 8) ≡ l =
+        rw addr (same (write m (s - 16) f) (s - 8) l) in
+    let prev : saved s f l m (s - 16) ≡ f =
+        rw ((eqb-eq-false_iff (s - 8) (s - 16)).1 omega) (same m (s - 16) f) in
+    let above : (i : ℕ) → s ≤ i → out.mem i ≡ m i = λ i h.
+        done.5.0 i omega ∙
+        (rw ((eqb-eq-false_iff (s - 8) i).1 omega, (eqb-eq-false_iff (s - 16) i).1 omega) refl) in
+    let below : (i : ℕ) → i < s - (n + 16) - 64 → out.mem i ≡ m i = λ i h.
+        done.5.1 i omega ∙
+        (rw ((eqb-eq-false_iff (s - 8) i).1 omega, (eqb-eq-false_iff (s - 16) i).1 omega) refl) in
+    (done.0 ∙ link, done.1 ∙ (omega), done.2 ∙ prev, done.3 ∙ link, done.4, (above, below))
+
+abbrev pub run-root : (gs : Groups) (z s k f l : ℕ) (m : Store) (noise : Noise) →
+    Execution (ReturnsAt gs) z s k → Cpu
+run-root gs z s k f l m noise cert =
+    exec gs (drop 7 code) (root.pc + 28) frame tests success cert.7 (s - 16) k (saved s f l m) noise
+
+pub completed : (gs : Groups) (rs : All (test-returns (ReturnsAt gs)) tests)
+    (z s k f l : ℕ) (m : Store) (noise : Noise) (align : z % 4 ≡ 0)
+    (fits : vm + vm-size + z ≤ 2 ^ 64) (low : s < 2 ^ 63)
+    (room : k + frame + 144 ≤ s) (stack : s % 16 ≡ 0) →
+    let ok = validated (ReturnsAt gs) rs z s k align fits low room stack in
+    Layout × Execution (ReturnsAt gs) z s k ×
+        Restored s frame f l m success (run-root gs z s k f l m noise ok.1)
+completed gs rs z s k f l m noise align fits low room stack =
+    let ok = validated (ReturnsAt gs) rs z s k align fits low room stack in
+    let result = completes gs (drop 7 code) (root.pc + 28) frame tests success ok.1.7
+        (s - 16) k (saved s f l m) noise (omega only (room)) ok.1.4 ok.1.5 in
+    (ok.0, ok.1, restore-frame s frame f l m success (run-root gs z s k f l m noise ok.1)
+        (omega only (room)) result)
+
+-- The unary interpreter ignores X1. Binary interpreters must receive a
+-- second MOV even for zero. Tie each operation witness back to its test.
+abbrev pub arity : Op → ℕ
+arity (imm8 sub c) = 1
+arity (imm lane sub c) = 1
+arity (arith lane sub) = 2
+arity (logic lane op) = 2
+arity (compare lane op) = 2
+arity (pick lane high) = 2
+
+abbrev pub Exact : (gs : Groups) (ts : List Test) → All (test-returns (ReturnsAt gs)) ts → Type 0
+Exact gs [] rs = true ≡ true
+Exact gs (t ∷ rest) rs =
+    ((rs.0.path ≡ t.name) × (rs.0.pos ≡ t.pos) × (arity rs.0.op ≡ length t.args)) ×
+    Exact gs rest rs.1

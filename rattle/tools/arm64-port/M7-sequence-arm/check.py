@@ -22,6 +22,12 @@ def render(names, functions, manifest):
             .replace('TRAP', str(trap)).replace('ROOT_SLOT', '.1'*root+'.0')}
 
 
+def run_source(names):
+    if len(names) < 2:
+        raise ValueError('expected at least a leaf and a root')
+    return (HERE/'SequenceArmRun.antt').read_text().replace('ROOT_BATCH', f'batch{len(names)-1}')
+
+
 def controls(names, binary, pc):
     """Negative checks against the first ordinary conditional call."""
     import struct
@@ -63,7 +69,84 @@ reject-success = refl
 """
 
 
-def stage(exe, work, mutations):
+def use_leaves(src, names, functions, proposal, mutations):
+    """Link the portable machine contracts into the concrete run proof."""
+    leaf = runpy.run_path(str(PORT/'M7-sequence-leaf/sequence_leaf.py'))
+    lib = src/'Lib.antt'
+    text = lib.read_text()
+    text = text.replace('abbrev pub groups :', f'''from Validate.SequenceProof use entry-pos, exact-entry, references
+from Validate.ManyLayout use batch{len(names)-1} as root-batch
+
+abbrev pub groups :''')
+    # Oracle quantifies over all operation families, including unused ones.
+    for module, packed in [('Wide', 'Wide'), ('Pair', 'Binary'), ('Logical', 'Logical'),
+                           ('Compare', 'Compare'), ('Select', 'Select')]:
+        if not (src/(module+'.antt')).exists():
+            template = (PORT/'M7-validate'/(module+'.antt')).read_text()
+            source = (PORT/'M7-denotation'/(packed+'Packed.antt')).read_text()
+            (src/(module+'.antt')).write_text(template.replace(packed.upper()+'_PACKED', source))
+            text = f'pub mod {module}\n'+text
+    text = leaf['stage'](src, text, {'functions': functions}, proposal)
+    (src/'SequenceArmRun.antt').write_text(run_source(names))
+    imports = """pub mod SequenceArmRun
+from Prim.Native.Nat use ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Validate.Machine use vm, vm-size
+from Validate.ManyLayout use Layout
+from Validate.SequenceMir use tests, success
+from Validate.SequenceARM use All, test-returns, validated, frame, Execution
+from Validate.SequenceArmRun use Exact, completed, Noise, Restored, run-root
+from ValidateLeaf use Store
+"""
+    if mutations:
+        imports += 'from Validate.SequenceControls use reject-success\n'
+    text = text.replace('abbrev pub groups :', imports+'abbrev pub groups :')
+    cert = 'refl'
+    for j in reversed(range(len(proposal['calls']))):
+        cert = f'(machine-{j}, {cert})'
+    lib.write_text(text+f"""
+pub same-entry : root-batch.at ≡ entry-pos
+same-entry = refl
+
+abbrev pub machines : All (test-returns Returns) tests
+machines = {cert}
+""" + join_body(len(proposal['calls'])))
+
+
+def join_body(count):
+    if type(count) is not int or count < 1:
+        raise ValueError('expected positive call count')
+    exact = '((refl, refl, refl), '*count + 'refl' + ')'*count
+    return f"""
+pub exact : Exact groups tests machines
+exact = {exact}
+
+pub executed : (z s k f l : ℕ) (m : Store) (noise : Noise) (align : z % 4 ≡ 0)
+    (fits : vm + vm-size + z ≤ 2 ^ 64) (low : s < 2 ^ 63)
+    (room : k + frame + 144 ≤ s) (stack : s % 16 ≡ 0) →
+    let ok = validated Returns machines z s k align fits low room stack in
+    Layout × Execution Returns z s k ×
+        Restored s frame f l m success (run-root groups z s k f l m noise ok.1)
+executed = completed groups machines
+"""
+
+
+def run_join(count):
+    """Native VSequenceReturn, staged after VSequenceLeaf and VSequenceArmRun."""
+    return """-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, refl
+from Rattle.mir.specs.VMachine use vm, vm-size
+from Rattle.mir.specs.VManyLayout use Layout
+from Rattle.mir.specs.VSequenceMir use tests, success
+from Rattle.mir.specs.VSequenceARM use validated, frame, Execution
+from Rattle.mir.specs.VSequenceArmRun use Exact, completed, Noise, Restored, run-root
+from Rattle.mir.specs.VLeaf use Store
+from Rattle.mir.specs.VLib use groups
+from Rattle.mir.specs.VSequenceLeaf use Returns, machines
+""" + join_body(count)
+
+
+def stage(exe, work, mutations, execute=False):
     base = runpy.run_path(str(PORT/'M7-validate/check.py'))
     many = runpy.run_path(str(PORT/'M7-rto-many/check.py'))
     mir = runpy.run_path(str(PORT/'M7-sequence-mir/sequence_mir.py'))
@@ -90,6 +173,8 @@ def stage(exe, work, mutations):
         (src/(k+'.antt')).write_text(v)
     lib = src/'Lib.antt'
     lib.write_text(''.join(f'pub mod {k}\n' for k in modules) + lib.read_text())
+    if execute:
+        use_leaves(src, names, functions, proposal, mutations)
     print(f"{len(functions)} distinct functions, {len(proposal['calls'])} BLs, success {proposal['success']}", flush=True)
 
 
@@ -103,11 +188,12 @@ def main():
     parser.add_argument('exe', type=Path)
     parser.add_argument('--work', type=Path)
     parser.add_argument('--mutations', action='store_true')
+    parser.add_argument('--execute-proof', action='store_true')
     args = parser.parse_args()
     with TemporaryDirectory(suffix='.noindex') as directory:
         work = (args.work or Path(directory)).resolve()
-        stage(args.exe.resolve(), work, args.mutations)
-        goal = 'SequenceControls' if args.mutations else 'SequenceARM'
+        stage(args.exe.resolve(), work, args.mutations, args.execute_proof)
+        goal = 'Lib' if args.execute_proof else 'SequenceControls' if args.mutations else 'SequenceARM'
         subprocess.run([os.getenv('ANTT', 'antt'), 'check', '-j', '1', '--no-advice',
                         '--no-cache', f'src/{goal}.antt'], cwd=work, check=True)
 
