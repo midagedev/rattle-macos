@@ -4,11 +4,13 @@
 
     RATTLE=... ANTT=... wrong.py OUT [NAME...]     (or `alarms`)
 
-OUT is where ../../check.sh has passed. The changes are made in its tree, and taken back."""
+OUT is where ../../check.sh has passed. The changes are made in its tree, and taken back. Each line ends with the
+first error, for a reader to see that the change was refused for what it says."""
 import os, re, sys
 sys.dont_write_bytecode = True
 crate = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.dirname(crate))
+names = sys.argv[2:]; del sys.argv[2:]  # prove.py takes no names
 import prove
 S, D, M = "specs/System.antt", "specs/Dyld.antt", "specs/MachO.antt"
 W, LC, LF = "specs/Writing.antt", "lemmas/Commands.antt", "lemmas/Fixups.antt"
@@ -97,7 +99,7 @@ wrong = {
     # The program whose contract states its status.
     "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
     "a process that ends with 56": (LH, "→ EndsWith SumCode.compiled 55", "→ EndsWith SumCode.compiled 56", "sum_ends_with_55"),
-    "a status after MIR's": (LH, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code + 1))))", "ends_with"),
+    "a status after MIR's": (LH, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code % 55))))", "ends_with"),
     "a loop from 9": (LQ, "(constant (int u8) 10)", "(constant (int u8) 9)", "computes"),
     "a loop that is cut short": (LQ, "value 200 (main_call 0) []", "value 100 (main_call 0) []", "computes"),
     "a call of a function that isn't there": (LV, "has_callee = true", "has_callee = false", "is_of_the_sum"),
@@ -143,13 +145,19 @@ for name, (path, old, *_) in {**wrong, **controls}.items():
     for file in path.split():
         if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
 bad = 0
-for name in [n for n in sys.argv[2:] if n != "alarms"] or [*controls, *(wrong if not sys.argv[2:] else [])]:
+for name in [n for n in names if n != "alarms"] or [*controls, *(wrong if not names else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
     code, said, found = check({file: read(file).replace(old, new) for file in path.split()})
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
-    else: good = code != 0 and step[0] in found; text = f"refused in {', '.join(found)}" if code else "ACCEPTED"
+    else:
+        # A change that can't even be read shows nothing, as where it names what no `use` line brings in.
+        errors = re.findall(r"(?m)^error: (.*)", said)
+        unread = [e for e in errors if re.search("not in scope|operand is missing|still open|starts at column|does not have", e)]
+        good = code != 0 and step[0] in found and errors and not unread
+        text = f"refused in {', '.join(found)}: {(unread or errors or [said])[0][:120]}" if code else "ACCEPTED"
+        if unread: text = "NOT READ, " + text
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
-if not sys.argv[2:] or "alarms" in sys.argv[2:]:
+if not names or "alarms" in names:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
     # It must be `grind` that gives up at each, and nothing else that is refused.
     errors = re.split(r"(?m)^error: ", said)[1:]
