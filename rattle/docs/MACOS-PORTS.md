@@ -19,7 +19,7 @@ Source builds can include features absent from downloadable releases.
 | Native ARM64 `-O3` | Partial, opt-in integer functions | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
 | Mac library output | Static, C and Rust consumers | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
 | MIR verification | ✓ | ✓ | ✓ | ✓ |
-| Baseline ARM64 correctness | Partial, instruction families and one linked example | — | General under model and layout assumptions | — |
+| Baseline ARM64 correctness | Partial, [typed MIR to signed image](../tools/arm64-port/M7-grammar/) for one example | — | General under model and layout assumptions | — |
 | Full proof through macOS execution | Open | — | — | — |
 
 ## Evidence by project
@@ -30,6 +30,7 @@ Neither label indicates that we reproduced a build or reran another port’s pro
 
 | Reviewed | Revision | Evidence and limit |
 | --- | --- | --- |
+| 2026-12-22 | [e1e5304](https://github.com/punnerud/rattle-macos/commit/e1e530499) | **Run** · [AnTT read the full MIR and signed Mach-O](../tools/arm64-port/M7-grammar/) for one baseline example. The proof checks 33 instruction words and the result after 30 steps. Changes to execute permission, section offset and a literal each broke the proof. Python still supplies file contents, checksums and selected replay records. |
 | 2026-12-21 | [Local run started at 3c6b630](https://github.com/punnerud/rattle-macos/commit/3c6b630be) | **Run** · [Native M7 suite](../tools/arm64-port/M7/check.sh) with `--native` during development. Interpreter and signed executable returned 42. Invalid stack configuration trapped. This checks one linked example. |
 | 2026-12-21 | [eugenebokhan 09ab083](https://github.com/eugenebokhan/rattle/blob/09ab083bb67819a8f246792980554bd56ec854e5/rattle/compiler/backend/refinement/darwin/README.md#what-is-proved) | **Reported** · [Upstream PR #3](https://github.com/anthropics/rattle/pull/3) describes a Darwin process model and six checked runs of one typed program. The authors list remaining work on memory, runtime calls and scheduling. |
 | 2026-12-21 | [xymoxy 56851a6](https://github.com/xymoxy/rattle/blob/56851a6e2a8ea85f0f665974ccb8fa28019a349d/rattle/compiler/cli/rattle/src/proved.rt#L133-L156) | **Source** · Executables can fall back to original MIR. Library builds skip the passes or reject strict mode. **Reported** · Identical full compiler binaries. |

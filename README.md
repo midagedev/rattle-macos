@@ -31,8 +31,10 @@ programs. Both are experimental source-build options on macOS.
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
-**What’s verified?** On macOS, Rattle checks proofs against the program’s intermediate representation (MIR).
-The ARM64 code generator, linker and runtime are still trusted.
+**What’s verified?** The Mac compiler checks proofs against the program’s intermediate representation (MIR).
+For [one baseline program](rattle/tools/arm64-port/M7-grammar/), a separate AnTT check reads the full MIR and signed Mach-O files,
+follows a call and proves that ARM64 execution in the model returns the MIR result.
+Ordinary builds still trust the ARM64 code generator, linker and runtime.
 
 **[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
 the old one serves requests, migrate sessions one at a time and roll back. This experimental
@@ -127,10 +129,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   covers all inputs from 0 through 41 for the same instruction layout.
   The [stack proof](rattle/tools/arm64-port/M7-execution/#writable-stack-and-early-faults)
   gives the writable reserve needed for both frame saves in that example.
-  For this example, [AnTT checks the complete MIR file](rattle/tools/arm64-port/M7-grammar/),
-  including 340 distinct item IDs. It locates the Lease declaration, selects
-  the caller and callee and checks the result in X6 after 30 ARM64 steps.
-  Python still handles file checksums, replay filtering and Mach-O text extraction.
+  The [typed execution check](rattle/tools/arm64-port/M7-grammar/) reads both
+  complete files in AnTT. It checks 340 distinct MIR item IDs, decodes the two
+  function bodies and checks 33 instruction words in executable memory.
+  The return in X6 agrees with MIR after 30 steps. Changing the permission,
+  section offset or literal made the proof fail. Python supplies file bytes,
+  checksums, symbol locations and filtered replay records.
   All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
