@@ -192,6 +192,18 @@ before the verdict and other crates are outside this coverage. To exercise
 all six sample libraries with one signed program, run
 `python3 -B "$example/matrix.py" --work "$work/matrix" --typed`.
 
+## A sequence of calls
+
+`native.py --validate-sequence` checks a `main` that consists of direct calls
+to validated functions, each compared with a literal, and a final literal
+return. The [ARM64 proof](../M7-sequence-arm/) follows every spill, branch and
+call at the loaded addresses. The [MIR proof](../M7-sequence-mir/) follows the
+same calls in the retained verdict. [Result.antt](../M7-sequence/Result.antt)
+joins them. With enough stack, the value in W0 after the return equals every
+successful MIR result, and it satisfies each postcondition that the verdict
+proves for `main`. Every call has to match its literal. A `main` that takes a
+failure branch is refused.
+
 ## Named functions
 
 To check individual functions in a larger program, name them explicitly.

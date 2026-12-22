@@ -36,6 +36,9 @@ echo "::endgroup::"
 echo "::group::M7-validate-leaf"
 (cd M7-validate-leaf; "$ANTT" check -j 1 --no-cache src)
 echo "::endgroup::"
+echo "::group::M7-straightline"
+(cd M7-straightline; "$ANTT" check -j 1 --no-cache src)
+echo "::endgroup::"
 echo "::group::M7-field-pack"
 python3 -B M7-field-pack/check.py
 echo "::endgroup::"

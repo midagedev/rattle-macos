@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Relate the register after the signed main returns to a successful MIR
+-- execution, every successful MIR outcome and the upstream contract.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, sym, subst
+from std.List use []
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use main_call, IsCorrect, Claim
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use int
+from RattleIntegers.Integer use pos
+from RattleMachine.Machine use MayEnd, returned
+from Rattle.mir.specs.VUniqueResults use Unique
+from Rattle.mir.specs.VMachine use vm, vm-size
+from Rattle.mir.specs.VBundle use linked
+from Rattle.mir.specs.Probe use decoded
+from Rattle.mir.specs.VSequenceProof use key
+from Rattle.mir.specs.VSequenceMir use success
+from Rattle.mir.specs.VSequenceARM use validated, frame
+from Rattle.mir.specs.VSequenceArmRun use Noise, Restored
+from Rattle.mir.specs.VSequenceArmMapped use run-root
+from Rattle.mir.specs.VSequenceMappedReturn use mapped-execution
+from Rattle.mir.specs.VSequenceJoin use linked-return, linked-post
+from Rattle.mir.specs.VLeaf use Store, Cpu
+from Rattle.mir.specs.VLib use groups
+from Rattle.mir.specs.VSequenceLeaf use Returns, machines
+
+abbrev pub Agrees : Program → ℕ → Type 0
+Agrees p n = MayEnd p (main_call (key 4)) (returned (int u8 (pos n))) [] ×
+    Unique p (key 4) (int u8 (pos n))
+
+mod _ (z s k f l : ℕ) (m : Store) (noise : Noise) (align : z % 4 ≡ 0)
+    (fits : vm + vm-size + z ≤ 2 ^ 64) (low : s < 2 ^ 63)
+    (room : k + frame + 144 ≤ s) (stack : s % 16 ≡ 0) where
+  abbrev obtained : Cpu
+  obtained =
+      let ok = validated Returns machines z s k align fits low room stack in
+      run-root groups z s k f l m noise ok.1
+
+  pub restored : Restored s frame f l m success obtained
+  restored = (mapped-execution z s k f l m noise align fits low room stack).4
+
+  pub agreement : Agrees (linked decoded) obtained.acc
+  agreement = subst (Agrees (linked decoded)) (sym restored.4) linked-return
+
+  pub ensures {κ μ} : (c : Claim {κ, μ}) → IsCorrect (linked decoded) (key 4) c →
+      ∥ c.ensures obtained.acc [] ∥₁
+  ensures c ok = subst (λ n. ∥ c.ensures n [] ∥₁) (sym restored.4) (linked-post c ok)

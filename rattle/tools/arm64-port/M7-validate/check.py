@@ -184,7 +184,7 @@ agreement-{i} = (verified-sum, {sound} groups {path} {args} evidence-{i})
 """
 
 
-def stage(work, data, binary, groups, selected, top=None, *, diagnostic=False):
+def stage(work, data, binary, groups, selected, top=None, *, diagnostic=False, all_families=False):
     # Use the two checked-in base modules directly. No pre-existing mounts
     # or compiler-specific generated types are needed for the external check.
     base = work / "base/src"
@@ -262,7 +262,7 @@ pub trap-site : Named overflowName {selected[0]["trap"]}
 trap-site = certify overflowName {selected[0]["trap"]} {selected[0]["trap_row"]} refl
 """
     two_inputs = any(s["literal"] is None for s in selected)
-    if two_inputs or any(s["bits"] != 8 for s in selected):
+    if all_families or two_inputs or any(s["bits"] != 8 for s in selected):
         packed = (steps / "WidePacked.antt").read_text()
         (src / "Wide.antt").write_text((HERE / "Wide.antt").read_text().replace("WIDE_PACKED", packed))
         lib = lib.replace("pub mod Bridge", """pub mod Bridge
@@ -270,8 +270,9 @@ pub mod Wide
 from Validate.Wide use byteLane, half, single, full, Evidence as WideEvidence, Agreement as WideAgreement, sound as wide-sound""")
     for name in ("Pair", "Logical", "Compare", "Select"):
         key = name.lower()
-        if not any(s["literal"] is None and (key in s or (key == "pair" and s["minus"] is not None))
-                   for s in selected):
+        if not all_families and not any(
+                s["literal"] is None and (key in s or (key == "pair" and s["minus"] is not None))
+                for s in selected):
             continue
         source = "Binary" if name == "Pair" else name
         packed = (steps / f"{source}Packed.antt").read_text()
@@ -288,9 +289,9 @@ from Validate.{name} use Evidence as {name}Evidence, Agreement as {name}Agreemen
     return src
 
 
-def check(work, exe, names, negative, proof_dir=None, validate_entry=False):
+def check(work, exe, names, negative, proof_dir=None, validate_entry=False, *, all_families=False):
     data, binary, groups, selected, top = inputs(exe, names, proof_dir, validate_entry)
-    src = stage(work, data, binary, groups, selected, top)
+    src = stage(work, data, binary, groups, selected, top, all_families=all_families)
     compiler = os.environ.get("ANTT", str(PORT.parents[1]/"build/cargo-mac/release/antt"))
     cmd = [compiler, "check", "--no-cache", "-j", "1", src]
     output = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

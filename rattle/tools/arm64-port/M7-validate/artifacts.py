@@ -67,16 +67,43 @@ def expected(report):
         required["VManyLayout"] = {"indexed", "evidence", "layout-ok", "loaded"}
         required["VManySelected"] = {"selected"} | {f"selected-{i}" for i in range(len(report["functions"]))}
         required["VFetchSlide"] = {"sameFetch", "span"}
+    if "sequence" in report:
+        calls = report["sequence"]["calls"]
+        if not calls or "VManySelected" not in required or "entry" in report:
+            raise ValueError("missing sequence or ambiguous validation mode")
+        required.update(
+            VLoad={"loaded"}, VBundle={"same", "initialized"},
+            VExitClaim={"schedule", "possible", "initialized", "ensures", "verified-exit"},
+            VUniqueResults={"unique", "classify"}, VUniqueInitial={"initial-clean"},
+            VSequenceProof={"entry-index", "entry-site", "grouped", "exact-entry", "bound-calls", "references"},
+            VSequenceRun={"slots", "returns", "walk", "execute"},
+            VSequenceDecoded={"parsed", "entry-decoded", "execute-entry"},
+            VSequenceEnter={"admit", "main", "locate", "found", "child"},
+            VSequencePath={"follow", "path", "linked"}, VSequenceClaim={"certify", "realized", "post"},
+            VSequenceJoin={"with-directory", "any-base", "any-post", "loaded-return",
+                           "linked-check", "linked-return", "linked-post"},
+            VOracle={"run-ok", "initial-writes", "finish", "pair-end", "select-end"},
+            VOracleMapped={"interval", "exact", "same-run", "mapped"},
+            VSequenceARM={"checked", "target", "guarded", "validated"},
+            VSequenceArmRun={"passed", "completes", "restore-frame", "completed"},
+            VSequenceArmMapped={"indexed", "all-sites", "relocated", "dispatched", "completes", "completed"},
+            VSequenceReturn={"exact", "executed"}, VSequenceMappedReturn={"mapped-execution"},
+            VSequenceResult={"restored", "agreement", "ensures"},
+            VSequenceLeaf={"meanings", "certified-machines"}, VSequenceAdmit={"enterable"})
+        for i in range(len(calls)):
+            required["VSequenceLeaf"].update((f"allowed-{i}", f"meaning-{i}"))
+            required["VSequenceAdmit"].add(f"enterable-{i}")
     if "entry" in report:
         lib.update(("entry-evidence", "entry-agreement", "entry-outcomes", "through-wrapper",
                     "laid-out", "through-launch", "sample-launch"))
         typed.update(("parsed-entry", "typed-entry", "program-outcomes", "checked-start",
-                      "known-result", "unique-run", "only-result",
+                      "path-run", "can-return", "known-result", "unique-run", "only-result",
                       "entry-value", "concrete-start", "signed-exit", "checked-launch", "example-launch"))
         required.update(VLoad={"loaded"}, VBundle={"same", "initialized"}, VStartup={"startup"},
                         VObjectCall={"objects", "resolved"}, VObjectIndex={"indexed"},
                         VObjectChecks={"checks"},
                         VUniqueInitial={"initial-clean"}, VUniqueResults={"unique", "classify"},
+                        VExitClaim={"schedule", "possible", "initialized", "ensures", "verified-exit"},
                         VStartupData={"layout"}, VStartupMemory={"mapped", "prepared"},
                         VPreserve={"finish", "trace", "edges-checked", "frameSaved"})
         if report["entry"].get("twice"):
@@ -124,10 +151,11 @@ def expected(report):
             required["VStartupRegisters"] = {"registers", "via", "valid", "single"}
             required["VBoundWorld"] = {"bound-world", "sample-bound", "ready-valid", "above-frame",
                                        "bound-pointers", "bound-got", "post-bindings"}
-            required["VFinal"] = {"same-return", "validated", "sample-launch"}
+            required["VFinal"] = {"same-return", "validated", "sample-launch", "status-ensures", "upstream-ensures"}
         if report["entry"].get("quoted_verdict"):
             required["VVerdictLink"] = {"installed-entry", "installed-leaf", "quoted-outcome",
-                                        "relink-functions", "same-bodies", "upstream-lookup", "upstream-result"}
+                                        "relink-functions", "same-bodies", "upstream-lookup", "upstream-result",
+                                        "upstream-path", "consume-claim", "consume-verified"}
     return required
 
 

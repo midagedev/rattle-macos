@@ -3,13 +3,15 @@
 from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌
 from Prim.Native.String use String
 from std.Bool use Bool, false
-from std.List use List
+from std.List use List, []
 from std.Option use Option
 from std.Path use ◌≡◌, subst, sym
 from RattleLanguage.Value use int
 from RattleLanguage.Syntax use u8, Static
 from RattleIntegers.Integer use pos
 from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use IsCorrect, Claim
 from Rattle.mir.specs.VDarwinMemory use Bytes
 from Rattle.mir.specs.VCall use identifier
 from Rattle.mir.specs.VStartup use Bank
@@ -22,7 +24,7 @@ from Rattle.mir.specs.VBoundWorld use Lower, bound-plan, bound-world, Pointers, 
     bound-pointers, bound-got, post-bindings, sample-lower
 from Rattle.mir.specs.VLib use status, live-image, save-lower-post
 from Rattle.mir.specs.VTyped use CheckedSaves, checked-saves
-from Rattle.mir.specs.VVerdictLink use upstream, upstream-result
+from Rattle.mir.specs.VVerdictLink use upstream, upstream-result, upstream-lookup, Installed, consume-claim
 from Rattle.mir.specs.VUniqueResults use Unique
 
 -- The selected functions execute without system calls. This projection
@@ -81,3 +83,21 @@ sample-launch f fits =
     let q = bound-plan sample f in
     validated sample f sample.r (λ _. sample.r) false (raw (pushed q))
         sample-world sample-lower clear-sample fits (exact q)
+
+-- This is conditional on correctness of the same program. The native
+-- proof does not import a cached program theorem as an axiom.
+mod _ (p : Plan) (f : Resolver) (other : Bank) (values : ℕ → Bank)
+    (g : Bool) (bytes : Bytes) (r : Result p f other values g bytes) where
+  pub status-ensures {κ μ} : (q : Program) (c : Claim {κ, μ}) →
+      IsCorrect q (identifier 4) c → Installed q →
+      ∥ c.ensures (observed (bound-plan p f) other values g bytes) [] ∥₁
+  status-ensures q c ok installed =
+      subst (λ k. ∥ c.ensures k [] ∥₁) (sym r.run.0.result)
+          (consume-claim q c ok installed)
+
+  pub upstream-ensures {κ μ} : (table : String → Option SystemCall) (extra : List Static)
+      (c : Claim {κ, μ}) → IsCorrect (upstream table extra) (identifier 4) c →
+      ∥ c.ensures (observed (bound-plan p f) other values g bytes) [] ∥₁
+  upstream-ensures table extra c ok =
+      let lookups = upstream-lookup table extra in
+      status-ensures (upstream table extra) c ok (lookups.1, lookups.2)

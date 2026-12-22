@@ -274,7 +274,8 @@ def render(verdict, report, checker, *, units=None):
 from Prim.Native.Nat use ℕ
 from RattleDenotation.Platform use SystemCall
 from RattleGuarantees.Crates use CrateCode, link
-from RattleGuarantees.Verified use with_statics
+from RattleGuarantees.Verified use with_statics, IsVerified, Loader, StartsWith, loaded
+from RattleGuarantees.Guarantee use IsCorrect, Claim
 from RattleLanguage.Limits use CompilationConfig
 from RattleLanguage.Syntax use Static
 from RattleLanguage.Target use Target, x86_64
@@ -287,7 +288,8 @@ from Rattle.mir.specs.VLib use groups, verified-index, entry-evidence
 from Rattle.mir.specs.VLoad use program, model
 from Rattle.mir.specs.VBundle use same, function-units
 from Rattle.mir.specs.VLookup use resolved
-from Rattle.mir.specs.VTyped use selected-program, parsed-entry, parsed-{i}, only-result, known-result
+from Rattle.mir.specs.VTyped use selected-program, parsed-entry, parsed-{i}, only-result, known-result, can-return
+from Rattle.mir.specs.VExitClaim use CanReturn, ensures, verified-exit
 from Rattle.mir.specs.VUniqueResults use Unique
 from Rattle.mir.specs.Probe use decoded
 from RattleDenotation.Program use Program
@@ -336,4 +338,36 @@ pub upstream-result : (calls : String → Option SystemCall) (extra : List Stati
 upstream-result calls extra =
     let pair = upstream-lookup calls extra in
     known-result (upstream calls extra) pair.1 pair.2
+
+pub upstream-path : (calls : String → Option SystemCall) (extra : List Static) →
+    CanReturn (upstream calls extra) {out['entry'][0]} {top['result']}
+upstream-path calls extra =
+    let pair = upstream-lookup calls extra in
+    can-return (upstream calls extra) pair.1 pair.2
+
+-- Apply a claim only at the same program and entry. The two quoted
+-- function lookups suffice even when other crate contents differ.
+abbrev pub Installed : Program → Type 0
+Installed p = (p.functions {out['entry'][0]} ≡ some quoted-entry) ×
+    (p.functions {out['leaf'][0]} ≡ some quoted-leaf)
+
+pub consume-claim {{κ μ}} : (p : Program) (claim : Claim {{κ, μ}}) →
+    IsCorrect p {out['entry'][0]} claim → Installed p →
+    ∥ claim.ensures {top['result']} [] ∥₁
+consume-claim p claim ok both =
+    ensures p {out['entry'][0]} claim ok {top['result']} (can-return p both.0 both.1)
+
+pub consume-verified {{κ μ}} : (target : Target) (config : CompilationConfig)
+    (calls : String → Option SystemCall) {{Input : Type 0}} (loader : Loader Input)
+    (units : List CrateCode) (claim : Input → Claim {{κ, μ}}) →
+    IsVerified target config calls loader units {out['entry'][0]} claim →
+    (i : Input) →
+    let base = link target config calls units in
+    StartsWith loader base {out['entry'][0]} i →
+    Installed (loaded loader base {out['entry'][0]} i) →
+    ∥ (claim i).ensures {top['result']} [] ∥₁
+consume-verified target config calls loader units claim ver i starts both =
+    let p = loaded loader (link target config calls units) {out['entry'][0]} i in
+    verified-exit target config calls loader units {out['entry'][0]} claim ver i starts
+        {top['result']} (can-return p both.0 both.1)
 """

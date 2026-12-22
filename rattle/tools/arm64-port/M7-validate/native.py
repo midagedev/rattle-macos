@@ -76,6 +76,8 @@ def sources(directory, families):
 
 
 def families(report):
+    if "sequence" in report:
+        return ("Logical", "Compare", "Select")
     selected = {key for item in report["functions"] for key in item}
     if "select" in selected:
         selected.add("compare")  # the branch proof imports the comparison model
@@ -98,18 +100,24 @@ def certificate(work, report, root, args, data, proof, units, exe, checker):
     groups, _ = directory(data)
     for name in replay.stage(replay_dir, proof, data, groups, units=units):
         modules["V" + name] = imports((replay_dir / f"{name}.antt").read_text())
-    if "entry" in report:
+    if "entry" in report or "sequence" in report:
         resolve = PORT / "M7-resolve"
+        if "sequence" in report:
+            modules["VResolve"] = imports((resolve / "src/Lib.antt").read_text())
+            modules["VLookup"] = imports((resolve / "Lookup.antt").read_text())
         render = runpy.run_path(str(resolve / "native_statics.py"))["render"]
         modules["VStatics"] = render(data, directory)
         modules["VLoad"] = (resolve / "NativeLoad.antt").read_text()
         modules["VLinkOrder"] = (resolve / "LinkOrder.antt").read_text()
         modules["VPlatform"] = (resolve / "NativePlatform.antt").read_text()
         modules["VBundle"] = (resolve / "NativeBundle.antt").read_text()
-        top = report["entry"]
-        child = next(s for s in report["functions"] if s["name"] == top["callee"])
+        top = report.get("entry", {})
         unique = runpy.run_path(str(PORT / "M7-unique-return/unique.py"))["modules"]
         modules.update(unique(imports, twice=top.get("twice", False), pair="second" in top))
+        modules["VExitClaim"] = imports((PORT / "M7-exit-claim/src/Lib.antt").read_text().replace(
+            "from A64UniqueReturn.", "from Rattle.mir.specs.VUnique"))
+    if "entry" in report:
+        child = next(s for s in report["functions"] if s["name"] == top["callee"])
         render = runpy.run_path(str(PORT / "M7-rto-call/check.py"))["render_checked"]
         objects = render(proof, top, child)
         layout = runpy.run_path(str(PORT / "M7-rto-layout/check.py"))
@@ -149,6 +157,9 @@ def certificate(work, report, root, args, data, proof, units, exe, checker):
     report["framed_functions"] = sum(1 for _ in parse_all.positions(data))
     report["framed_declarations"] = sum(1 for _ in parse_all.declarations(data))
     modules["VTyped"] = typed(report)
+    if "sequence" in report:
+        seq = runpy.run_path(str(PORT / "M7-sequence/sequence.py"))
+        modules.update(seq["stage"](data, report, imports))
     verdict = proof / (exe.name + ".mir")
     report["verdict_modules"] = artifacts.verdict_modules(verdict, report.get("entry"), units)
     if "entry" in report:
@@ -265,7 +276,7 @@ def entry(top, items):
         acc = "out.acc"
         params = f'{arg} {str(child["minus"]).lower()} {child["literal"]}'
         leaf = f'fn {str(child["minus"]).lower()} {child["literal"]}'
-        unique = f"""unique-twice p a id {params} {top["intermediate"]} out.acc main-at leaf-at
+        path = f"""twice-path p a id {params} {top["intermediate"]} out.acc main-at leaf-at
             calls.2 calls.3 calls.4 calls.5 calls.6"""
     elif "second" in top:
         values = f"{arg} {top['second']}"
@@ -277,7 +288,7 @@ def entry(top, items):
         call = "OneCallPair"
         acc = "out.base.acc"
         leaf = "operation " + top["operation"]
-        unique = f"""unique-pair p a id {values} ({leaf}) (int u8 (pos out.base.acc))
+        path = f"""pair-path p a id {values} ({leaf}) (int u8 (pos out.base.acc))
             main-at (open-child p id {values}{op} leaf-at) (calls (context p) (context p))"""
     else:
         values = str(arg)
@@ -288,8 +299,9 @@ def entry(top, items):
         call = "OneCall"
         acc = "out.acc"
         leaf = f'fn {str(child["minus"]).lower()} {child["literal"]}'
-        unique = f"""unique-one p a id {arg} {str(child["minus"]).lower()} {child["literal"]}
+        path = f"""one-path p a id {arg} {str(child["minus"]).lower()} {child["literal"]}
             (int u8 (pos out.acc)) main-at leaf-at (calls (context p) (context p))"""
+    fuel = 10 if top.get("twice") else 7
     initial = "256 " + "0 " * (len(state_args.split()) - 1) + "false (λ _. 0) omega omega"
     lookups = f"""(p : Program) →
     p.functions (identifier 4) ≡ some ({fn}) →
@@ -344,15 +356,29 @@ concrete-start = (proved-replay,
 
 -- Only these two lookups are needed. Other functions, statics and the
 -- external call table do not participate in this return path.
-pub unique-run : {lookups}
+pub path-run : {lookups}
     {domain}
-    Unique p (identifier 4) (int u8 (pos {acc}))
-unique-run p main-at leaf-at {state_args} g m low room =
+    Finishes p (int u8 (pos {acc})) {fuel} (new_thread (start-call (identifier 4)))
+path-run p main-at leaf-at {state_args} g m low room =
     let a = identifier 4 in
     let id = identifier {dest} in
     let out = {machine} in
     let calls = entry-agreement.1.8 {state_args} g m low room in
-    {unique}
+    {path}
+
+pub unique-run : {lookups}
+    {domain}
+    Unique p (identifier 4) (int u8 (pos {acc}))
+unique-run p main-at leaf-at {state_args} g m low room =
+    let out = {machine} in
+    unique p (identifier 4) {fuel} (int u8 (pos {acc}))
+        (path-run p main-at leaf-at {state_args} g m low room)
+
+pub can-return : {lookups}
+    CanReturn p (identifier 4) {answer}
+can-return p main-at leaf-at =
+    subst (CanReturn p (identifier 4)) (entry-value {initial})
+        (possible p (identifier 4) _ {fuel} (path-run p main-at leaf-at {initial}))
 
 -- All successful runs return this byte with an empty trace. The theorem
 -- permits both nontermination and failure to reserve a stack frame.
@@ -410,11 +436,14 @@ from Rattle.mir.specs.VParsed use Every, positions, AllDeclarations, declaration
 from Prim.Native.Nat use ◌-◌
 from native.Bool use eqb as starts-equal
 from Rattle.mir.specs.VLoad use program, loaded
-from Rattle.mir.specs.VResolve use Endings, context
+from Rattle.mir.specs.VResolve use Endings, context, start-call
 from Rattle.mir.specs.VLookup use bundle, resolved as lookup-at
-from Rattle.mir.specs.VUniqueResults use Unique
+from Rattle.mir.specs.VUniqueInvariant use Finishes
+from Rattle.mir.specs.VUniqueResults use Unique, unique
+from Rattle.mir.specs.VExitClaim use CanReturn, possible
 from RattleDenotation.Program use Program
 from RattleMachine.Machine use returned
+from RattleMachine.Thread use new_thread
 from std.Path use subst, sym, refl
 from std.Option use some
 """
@@ -443,7 +472,7 @@ from Rattle.mir.specs.VDarwinMemory use Bytes as BytesAtLoad, load as read-at
 """
         if report["entry"].get("twice"):
             text += """from Rattle.mir.specs.VProgramTwice use Outcomes
-from Rattle.mir.specs.VUniqueTwice use twice as unique-twice
+from Rattle.mir.specs.VUniqueTwice use twice-path
 from Rattle.mir.specs.VTwice use Consecutive
 from Rattle.mir.specs.VTwo use runCall as runTwice
 from Rattle.mir.specs.VTwoCalls use caller as main-twice
@@ -451,7 +480,7 @@ from Rattle.mir.specs.Probe use parse-main-twice
 """
         elif "CallPair" in families(report):
             text += f"""from Rattle.mir.specs.VProgramPair use Outcomes, open-child
-from Rattle.mir.specs.VUniquePair use pair as unique-pair
+from Rattle.mir.specs.VUniquePair use pair-path
 from Rattle.mir.specs.VPaired use operation
 from Rattle.mir.specs.Probe use parse-main-pair
 from Rattle.mir.specs.CallPair use OneCall as OneCallPair, caller as main-pair
@@ -459,7 +488,7 @@ from Rattle.mir.specs.VLeaf{report["entry"]["runner"]} use runCall as runCallPai
 """
         else:
             text += """from Rattle.mir.specs.VProgram use Outcomes
-from Rattle.mir.specs.VUniqueOne use one as unique-one
+from Rattle.mir.specs.VUniqueOne use one-path
 """
     if "Logical" in families(report):
         text += """from Rattle.mir.specs.Logical use fn as logical-fn
@@ -505,7 +534,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("compiler", "work", "logic", "std", "inputs"):
         parser.add_argument("--" + name, required=name in ("compiler", "work"), type=lambda p: Path(p).resolve())
-    parser.add_argument("--validate-entry", action="store_true")
+    entry_mode = parser.add_mutually_exclusive_group()
+    entry_mode.add_argument("--validate-entry", action="store_true")
+    entry_mode.add_argument("--validate-sequence", action="store_true",
+                            help="check a sequence of direct calls and comparisons in main")
     parser.add_argument("--validate-crate", action="append", default=[], metavar="NAME",
                         help="require every function of a retained library in this verdict")
     parser.add_argument("--mutation", action="store_true")
@@ -535,9 +567,18 @@ def main():
     data = (proof / (exe.name + ".mir")).read_bytes()
     units = replay.load(proof)
     names, scope = crates.select(a.validate_crate, data, units, a.functions)
+    if a.validate_sequence:
+        tests = runpy.run_path(str(PORT / "M7-sequence-mir/sequence_mir.py"))["manifest"](data)
+        targets = list(dict.fromkeys(t["name"] for t in tests["calls"]))
+        if not names:
+            names = targets
+        if not set(targets).issubset(names):
+            raise ValueError("sequence includes a call outside the validation scope")
     compiler_sha = hashlib.sha256(a.compiler.read_bytes()).hexdigest()
-    check(base, exe, names, False, a.proof_dir, a.validate_entry)
+    check(base, exe, names, False, a.proof_dir, a.validate_entry, all_families=a.validate_sequence)
     report = json.loads((base/"report.json").read_text())
+    if a.validate_sequence:
+        report["sequence"] = tests
     if scope:
         report["crates"] = scope
     probe = denotation.probe(None, families(report))
@@ -618,6 +659,8 @@ def main():
     print("Reproduced the complete signed image with freshly compiled Darwin objects")
     for crate in scope:
         print(f"Validated all {len(crate['positions'])} surviving functions in {crate['name']}")
+    if a.validate_sequence:
+        print(f"Checked {len(tests['calls'])} calls in main and its return byte {tests['success']}")
     print(f"Native MIR grammar and signed ARM64 execution agree for {len(report['functions'])} selected function(s)"
           + (" and the entry call" if a.validate_entry else ""))
 
