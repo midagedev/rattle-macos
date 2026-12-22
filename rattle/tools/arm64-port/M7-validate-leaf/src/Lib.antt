@@ -3,6 +3,7 @@ pub mod Wide
 pub mod Pair
 pub mod Caller
 pub mod CallerPair
+pub mod CallerValue
 pub mod Bytes
 pub mod Slide
 pub mod Logical
