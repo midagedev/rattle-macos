@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+abbrev pub args : Inputs
+args = [ (8192, 3), (8200, 1) ]
+
+abbrev pub env : Inputs
+env = [ (8300, 8) ]
+
+abbrev pub bank : Bank
+bank i = cond (eqb i 0) 2 (2 ^ 46)
+
+pub good-count : measured 2 4096 args env ≡ (32, 56)
+good-count = refl
+
+pub good-empty : measured 0 0 [] [] ≡ (8, 17)
+good-empty = refl
+
+pub good-bank : InputOK bank args env
+good-bank = record {
+    argc = refl; signed = omega;
+    argv = (omega, omega, (omega, omega, tt)); envp = (omega, omega, tt);
+    argv-live = λ bad. omega;
+    env-live = λ bad. grind;
+    argv-space = omega; env-space = omega; space = omega
+}
+
+pub good-shift : Fits 16384
+good-shift = (refl, omega, omega)
+
+pub good-code : PrefixCode 16384
+good-code = image 16384 good-shift
+
+pub good-frame : HelperFrame 16384 bank (frame 16384 bank).slots
+good-frame = (omega, refl, λ i lo hi. refl)
+
+pub good-region : map-next 16384 ≡ 0xdc
+good-region = refl
+
+pub good-map : EarlyError 2 0xffffffffffffffff 0x144
+good-map = input-map 2 refl
+
+pub good-sign : EarlyError 0x80000000 0 0x138
+good-sign = negative-argc 0x80000000 0 refl
+
+pub good-x23 :
+    (closing (frame 16384 bank) (λ _. 0) (frame 16384 bank).slots 0 0).regs 23 ≡
+    (head 16384 bank).regs 4
+good-x23 = (back 16384 bank (λ _. 0) (frame 16384 bank).slots 0 0 good-shift good-frame).2
+
+-- Negative controls
+pub bad-terminators : measured 2 4096 args env ≡ (32, 53)
+bad-terminators = refl
+
+pub bad-null-list : measured 0 0 [] [] ≡ (8, 9)
+bad-null-list = refl
+
+pub bad-wrap : measured 1 0 [ (8192, 0xffffffffffffffff) ] [] ≡ (16, 0x10000000000000019)
+bad-wrap = refl
+
+pub bad-sign : EarlyError 0x7fffffff 0 0x138
+bad-sign = negative-argc 0x7fffffff 0 refl
+
+pub bad-map : map-next 0xffffffffffffffff ≡ 0xdc
+bad-map = refl
+
+pub bad-branch : target 54 ≡ 0x138
+bad-branch = refl
+
+pub bad-frame : (opening 0 bank).regs 31 ≡ 2 ^ 46 - 144
+bad-frame = refl
+
+pub bad-restore : (closing (opening 0 bank) bank (λ _. 0) 0 0).regs 23 ≡ 2 ^ 46
+bad-restore = refl
+
+pub bad-limit : (closing (opening 0 bank) bank (opening 0 bank).slots 1234 5678).regs 1 ≡ 1234
+bad-limit = refl

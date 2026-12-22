@@ -1,0 +1,358 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Specialized to the linked Apple Silicon helper checked by StartupHelper.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from native.Nat use add-zero, zero-add
+from native.List use get_or, drop, take
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, sym, ap, ◌∙◌
+from std.Option use some, Option
+from Validate.FetchSlide use shifted, sameFetch, span
+from Validate.Startup use State, Bank, head, arguments, entry, put, run, Fits, block, resumed
+from Validate.StartupHelper use helper, suffix, epilogue, Code, Block, code, failure, mov, result, Mapping, SizeOK, returned, stack, Stack, top, limit
+from ValidateLeaf use branch
+
+abbrev pub prefix : List ℕ
+prefix = [
+    0xd10283ff, 0xa9046ffc, 0xa90567fa, 0xa9065ff8, 0xa90757f6, 0xa9084ff4, 0xa9097bfd, 0x910243fd,
+    0x37f808c0, 0xaa0603fc, 0xaa0403fb, 0xaa0303f6, 0xaa0203f7, 0xaa0103f8, 0xaa0003fa, 0xf9000fe5,
+    0xb40001e2, 0xf94002e0, 0xb40001a0, 0xd2800015, 0xd2800019, 0x910022f4, 0x91000733, 0x940003c6,
+    0x8b0002a8, 0x91000515, 0xf8797a80, 0xaa1303f9, 0xb5ffff40, 0x350000ba, 0x1400000c, 0xd2800015,
+    0xd2800013, 0x3400013a, 0x2a1a03f4, 0xaa1803f9, 0xf8408720, 0x940003b8, 0x8b0002a8, 0x91000515,
+    0xf1000694, 0x54ffff61, 0x11000759, 0x8b190268, 0xd37df114, 0x8b150288, 0x91002501, 0xd2800000,
+    0x52800062, 0x52820043, 0x12800004, 0xd2800005, 0x9400030a, 0xb100041f, 0x54000360, 0xaa0003f5,
+    0xa900e7fb, 0x8b140008, 0x9100211b, 0xf90002db ]
+
+abbrev pub errors : List ℕ
+errors = [
+    0x90000033, 0x91234273, 0x14000003, 0x90000033, 0x91238273, 0xf0000001, 0x912fa021,
+    0x52800040, 0x528001c2, 0x940003bf, 0xaa1303e0, 0x94000384, 0xaa0003e2, 0x52800040,
+    0xaa1303e1, 0x940003b9, 0x90000021, 0x9123e421, 0x52800040, 0x52800022, 0x940003b4 ]
+
+abbrev pub PrefixCode : ℕ → Type 0
+PrefixCode z = Block z 0 60 prefix × Block z 0x138 21 errors × Code z
+
+pub image : (z : ℕ) → Fits z → PrefixCode z
+image z fit =
+    let even : z % 4 ≡ 0 = omega (fit.0) in
+    ((span (helper + 0) 60 z omega omega refl even fit.1, sameFetch (helper + 0) 60 z even ∙ refl),
+     (span (helper + 0x138) 21 z omega omega refl even fit.1, sameFetch (helper + 0x138) 21 z even ∙ refl),
+     code z fit)
+
+abbrev pub at : ℕ → ℕ
+at i = get_or prefix i 0
+
+abbrev pub imm : ℕ → ℕ
+imm i = at i / 1024 % 4096
+
+-- CBZ, CBNZ and conditional branches use signed imm19. TBNZ uses imm14.
+abbrev pub target : ℕ → ℕ
+target i = (4 * i + at i / 32 % 524288 * 4) % 2097152
+
+pub paths :
+    (32 + at 8 / 32 % 16384 * 4 ≡ 0x138) × (at 8 / 524288 % 32 ≡ 31) ×
+    (target 16 ≡ 0x7c) × (target 18 ≡ 0x7c) × (target 28 ≡ 0x58) ×
+    (target 29 ≡ 0x88) × (branch 0 0x78 (at 30) ≡ 0xa8) × (target 33 ≡ 0xa8) ×
+    (target 41 ≡ 0x90) × (target 54 ≡ 0x144) ×
+    (branch 0 0x140 (get_or errors 2 0) ≡ 0x14c)
+paths = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Identify common targets, without claiming what dyld binds them to.
+pub external : (z : ℕ) → Fits z →
+    let base = helper + z in
+    (branch base 0x5c (at 23) ≡ branch base 0x94 (at 37)) ×
+    (branch base 0x5c (at 23) ≡ branch base 0x164 (get_or errors 11 0)) ×
+    (branch base 0xd0 (at 52) ≡ branch (base + 0x390) 52 (get_or suffix 13 0))
+external z fit = (omega, omega, omega)
+
+-- Each input pair contains a non-null pointer and the result of strlen.
+-- Lists abstract the accessible, stable pointer loads. The environment
+-- has a trailing null pointer, and the argument count is checked below.
+abbrev pub Inputs : Type 0
+Inputs = List (ℕ × ℕ)
+
+abbrev pub count : Inputs → ℕ
+count [] = 0
+count (_ ∷ tail) = 1 + count tail
+
+abbrev pub strings : Inputs → ℕ
+strings [] = 0
+strings (a ∷ xs) = a.1 + 1 + strings xs
+
+abbrev pub valid : Inputs → Type 0
+valid [] = Unit {0}
+valid (a ∷ xs) = (0 < a.0) × (a.0 + a.1 < 2 ^ 64) × valid xs
+
+-- X25/X19 count environment pointers. X21 counts all string bytes
+-- including the terminators. A zero pointer takes the early exit.
+abbrev pub scan-env : Inputs → ℕ → ℕ → ℕ × ℕ
+scan-env [] n b = (n, b)
+scan-env (a ∷ xs) n b =
+    cond (eqb a.0 0) (n, b)
+        (scan-env xs ((n + imm 22) % (2 ^ 64)) (((b + a.1) % (2 ^ 64) + imm 25) % (2 ^ 64)))
+
+pub env-ok : (xs : Inputs) (n b : ℕ) → valid xs →
+    n + count xs < 2 ^ 64 → b + strings xs < 2 ^ 64 →
+    scan-env xs n b ≡ (n + count xs, b + strings xs)
+env-ok [] n b ok hn hb = rw (add-zero n, add-zero b) refl
+env-ok (a ∷ xs) n b ok hn hb =
+    let live : eqb a.0 0 ≡ false = grind (ok.0) in
+    let add : (n + imm 22) % (2 ^ 64) ≡ n + 1 = omega in
+    let step : ((b + a.1) % (2 ^ 64) + imm 25) % (2 ^ 64) ≡ b + a.1 + 1 = omega in
+    let tail = env-ok xs (n + 1) (b + a.1 + 1) ok.2 omega omega in
+    let total : b + a.1 + 1 + strings xs ≡ b + strings (a ∷ xs) = omega in
+    let size : n + 1 + count xs ≡ n + count (a ∷ xs) = omega in
+    rw (live, add, step, tail, size, total) refl
+
+-- X20 is the decreasing argument counter. Reject a premature stop by
+-- proving X20=0 and the full string sum together.
+abbrev pub scan-args : Inputs → ℕ → ℕ → ℕ × ℕ
+scan-args [] n b = (n, b)
+scan-args (a ∷ xs) n b =
+    cond (eqb n 0) (n, b)
+        (scan-args xs (n - imm 40) (((b + a.1) % (2 ^ 64) + imm 39) % (2 ^ 64)))
+
+pub args-ok : (xs : Inputs) (b : ℕ) → b + strings xs < 2 ^ 64 →
+    scan-args xs (count xs) b ≡ (0, b + strings xs)
+args-ok [] b len = rw (add-zero b) refl
+args-ok (a ∷ xs) b len =
+    let more : eqb (count (a ∷ xs)) 0 ≡ false = grind in
+    let dec : count (a ∷ xs) - imm 40 ≡ count xs = omega in
+    let step : ((b + a.1) % (2 ^ 64) + imm 39) % (2 ^ 64) ≡ b + a.1 + 1 = omega in
+    let total : b + a.1 + 1 + strings xs ≡ b + strings (a ∷ xs) = omega in
+    rw (more, dec, step, args-ok xs (b + a.1 + 1) omega, total) refl
+
+abbrev pub pointers : Inputs → Inputs → ℕ
+pointers args env = 8 * (count args + 1 + count env + 1)
+
+abbrev pub required : Inputs → Inputs → ℕ
+required args env = pointers args env + strings args + strings env + 1
+
+pub record InputOK (r : Bank) (args env : Inputs) : Type 0 where
+    pub argc : r 0 % (2 ^ 32) ≡ count args
+    pub signed : count args < 2 ^ 31
+    pub argv : valid args
+    pub envp : valid env
+    pub argv-live : r 1 ≡ 0 → count args ≡ 0
+    pub env-live : r 2 ≡ 0 → env ≡ []
+    pub argv-space : r 1 + 8 * count args ≤ 2 ^ 64
+    pub env-space : r 2 + 8 * (count env + 1) ≤ 2 ^ 64
+    pub space : required args env < 2 ^ 64
+
+-- X20 omits the final null slot. ADD X1,X8,#9 accounts for its
+-- eight bytes plus the extra byte in rattle_inputs' mmap request.
+abbrev pub measured : ℕ → ℕ → Inputs → Inputs → ℕ × ℕ
+measured w0 x2 args env =
+    let count-a = w0 % (2 ^ 32) in
+    let empty : ℕ × ℕ = (0, 0) in
+    let e = cond (eqb x2 0) empty (scan-env env 0 0) in
+    let b = scan-args args count-a e.1 in
+    let x25 = (count-a + imm 42) % (2 ^ 32) in
+    let x20 = ((e.0 + x25) * 8) % (2 ^ 64) in
+    let x1 = ((x20 + b.1) % (2 ^ 64) + imm 46) % (2 ^ 64) in
+    (x20, x1)
+
+pub environment : (x2 : ℕ) (env : Inputs) → valid env → (x2 ≡ 0 → env ≡ []) →
+    count env < 2 ^ 64 → strings env < 2 ^ 64 →
+    let empty : ℕ × ℕ = (0, 0) in
+    cond (eqb x2 0) empty (scan-env env 0 0) ≡ (count env, strings env)
+environment x2 env ok live hn hb =
+    let nonempty : eqb x2 0 ≡ false →
+            cond (eqb x2 0) (0, 0) (scan-env env 0 0) ≡ (count env, strings env) =
+        λ no.
+            let scanned = env-ok env 0 0 ok omega omega in
+            rw (no, scanned, zero-add (count env), zero-add (strings env)) refl in
+    let empty : x2 ≡ 0 →
+            cond (eqb x2 0) (0, 0) (scan-env env 0 0) ≡ (count env, strings env) =
+        λ yes. rw (yes, live yes) refl in
+    grind (nonempty, empty)
+
+pub measured-ok : (r : Bank) (args env : Inputs) → InputOK r args env →
+    let regs = measured (r 0) (r 2) args env in
+    (regs.0 + imm 58 ≡ pointers args env) × (regs.1 ≡ required args env)
+measured-ok r args env ok =
+    let e = environment (r 2) env ok.envp ok.env-live (omega (ok.space)) (omega (ok.space)) in
+    let a = args-ok args (strings env) (omega (ok.space)) in
+    let index : (count args + imm 42) % (2 ^ 32) ≡ count args + 1 = omega (ok.signed) in
+    let exact : ((count env + (count args + 1)) * 8) % (2 ^ 64) ≡
+        (count env + (count args + 1)) * 8 = omega (ok.space) in
+    rw (ok.argc, e, a, index, exact) (omega, omega (ok.space))
+
+abbrev pub negative : ℕ → Bool
+negative x = eqb (x / (2 ^ (at 8 / 524288 % 32)) % 2) 1
+
+pub request : (z : ℕ) (r : Bank) (args env : Inputs) → Fits z → InputOK r args env →
+    let h = head z r in
+    let fields = measured (h.regs 0) (h.regs 2) args env in
+    PrefixCode z × (h.pc ≡ helper + z) × (negative (h.regs 0) ≡ false) ×
+    (fields.1 ≡ required args env) × (fields.0 + imm 58 ≡ pointers args env) ×
+    (mov (at 47) ≡ 0) × (mov (at 48) ≡ 3) × (mov (at 49) ≡ 0x1002) ×
+    (at 50 ≡ 0x12800004) × (mov (at 51) ≡ 0) × (h.regs 6 ≡ 102400)
+request z r args env fit ok =
+    let h = arguments z r fit.0 (omega (fit.2)) in
+    let no : negative (r 0) ≡ false = grind (ok.argc, ok.signed) in
+    let m = measured-ok r args env ok in
+    (image z fit, h.0, rw h.3 no, rw (h.3, h.5) m.1, rw (h.3, h.5) m.0,
+     refl, refl, refl, refl, refl, h.10)
+
+-- CMN X0,#1 / B.EQ, then MOV X21,X0, ADDs and STR X27,[X22].
+abbrev pub map-next : ℕ → ℕ
+map-next base = cond (eqb ((base + imm 53) % (2 ^ 64)) 0) (target 54) 0xdc
+
+pub region : (r : Bank) (args env : Inputs) (base : ℕ) → InputOK r args env →
+    base + required args env ≤ 2 ^ 64 →
+    let fields = measured (r 0) (r 2) args env in
+    let x27 = ((base + fields.0) % (2 ^ 64) + imm 58) % (2 ^ 64) in
+    (map-next base ≡ 0xdc) × (x27 ≡ base + pointers args env) ×
+    (x27 + strings args + strings env < base + fields.1)
+region r args env base ok fits =
+    let m = measured-ok r args env ok in
+    let live : eqb ((base + imm 53) % (2 ^ 64)) 0 ≡ false = grind in
+    (rw live refl, omega (m.0), omega (m.0, m.1))
+
+-- Run the six STPs and six LDPs with the same semantics as LC_MAIN.
+-- Slots here are relative to the helper frame, not the outer 96 bytes.
+abbrev pub opening : ℕ → Bank → State
+opening pc regs =
+    let s : State = record {
+        pc = pc + 4; regs = put regs 31 (regs 31 - imm 0);
+        slots = λ _. 0; settings = λ _. 0; equal = false
+    } in
+    run (take 7 (drop 1 prefix)) s
+
+abbrev pub closing : State → Bank → Bank → ℕ → ℕ → State
+closing opened other slots x0 x1 =
+    let regs = put (put (put other 31 (opened.regs 31)) 0 x0) 1 x1 in
+    run (drop 2 epilogue) (record opened { pc = opened.pc + 0x174; regs = regs; slots = slots })
+
+abbrev pub Kept : State → Bank → Type 0
+Kept s slots = (i : ℕ) → 64 ≤ i → i < 160 → slots i ≡ s.slots i
+
+pub restore : (pc : ℕ) (r other slots : Bank) (x0 x1 : ℕ) → 160 ≤ r 31 → r 31 % 16 ≡ 0 →
+    let saved = opening pc r in
+    Kept saved slots →
+    let out = closing saved other slots x0 x1 in
+    (saved.regs 31 ≡ r 31 - 160) × (saved.regs 31 % 16 ≡ 0) × (saved.regs 29 ≡ r 31 - 16) ×
+    (out.pc ≡ r 30) × (out.regs 31 ≡ r 31) × (out.regs 0 ≡ x0) × (out.regs 1 ≡ x1) ×
+    (out.regs 19 ≡ r 19) × (out.regs 20 ≡ r 20) × (out.regs 21 ≡ r 21) ×
+    (out.regs 22 ≡ r 22) × (out.regs 23 ≡ r 23) × (out.regs 24 ≡ r 24) ×
+    (out.regs 25 ≡ r 25) × (out.regs 26 ≡ r 26) × (out.regs 27 ≡ r 27) ×
+    (out.regs 28 ≡ r 28) × (out.regs 29 ≡ r 29) × (out.regs 30 ≡ r 30)
+restore pc r other slots x0 x1 room aligned kept =
+    rw (kept 64 omega omega, kept 72 omega omega, kept 80 omega omega, kept 88 omega omega,
+        kept 96 omega omega, kept 104 omega omega, kept 112 omega omega, kept 120 omega omega,
+        kept 128 omega omega, kept 136 omega omega, kept 144 omega omega, kept 152 omega omega)
+       (refl, omega, omega, refl, omega, refl, refl, refl, refl, refl, refl, refl, refl, refl,
+        refl, refl, refl, refl, refl)
+
+-- Positive argc path: TBNZ falls through. Six MOVs copy the wrapper
+-- arguments into the registers used across the external calls.
+abbrev pub copies : State → State
+copies saved = run (take 6 (drop 9 prefix)) (record saved { pc = saved.pc + 4 })
+
+pub preserved-inputs : (z : ℕ) (r : Bank) → Fits z →
+    let h = head z r in
+    let s = copies (opening h.pc h.regs) in
+    (s.pc ≡ helper + z + 60) × (s.regs 28 ≡ 102400) × (s.regs 27 ≡ h.regs 4) ×
+    (s.regs 22 ≡ h.regs 3) × (s.regs 23 ≡ r 2) × (s.regs 24 ≡ r 1) × (s.regs 26 ≡ r 0)
+preserved-inputs z r fit =
+    let h = arguments z r fit.0 (omega (fit.2)) in
+    (omega (h.0), h.10, refl, refl, h.5, h.4, h.3)
+
+abbrev pub frame : ℕ → Bank → State
+frame z r = opening (head z r).pc (head z r).regs
+
+-- The body returns to the exact 160-byte helper frame. Its temporary
+-- slots and volatile registers are arbitrary. The wrapper's saved area
+-- is above this frame, requiring an independent survival assumption.
+abbrev pub HelperFrame : ℕ → Bank → Bank → Type 0
+HelperFrame z r slots = (256 ≤ r 31) × (r 31 % 16 ≡ 0) × Kept (frame z r) slots
+
+abbrev pub Returns : ℕ → Bank → State → ℕ → ℕ → Type 0
+Returns z r out x0 x1 =
+    (out.pc ≡ entry + z + 84) × (out.regs 31 ≡ r 31 - 96) ×
+    (out.regs 23 ≡ (head z r).regs 4) × (out.regs 0 ≡ x0) × (out.regs 1 ≡ x1)
+
+pub back : (z : ℕ) (r other slots : Bank) (a b : ℕ) → Fits z → HelperFrame z r slots →
+    Returns z r (closing (frame z r) other slots a b) a b
+back z r other slots a b fit safe =
+    let h = head z r in
+    let args = arguments z r fit.0 (omega (fit.2)) in
+    let saved = restore h.pc h.regs other slots a b (omega (args.2, safe.0))
+        (omega (args.2, safe.1)) safe.2 in
+    (saved.3 ∙ args.1, saved.4 ∙ args.2, saved.11 ∙ args.8 ∙ sym args.7, saved.5, saved.6)
+
+-- The prefix, copies and stack policy in between are not all modeled.
+-- This theorem begins at the suffix with X21=x and X28=102400. X20 is
+-- the eventual stack mapping and rc is the mprotect return register.
+pub suffix-return : (z : ℕ) (r other slots : Bank) (x base rc : ℕ) →
+    Fits z → HelperFrame z r slots → SizeOK x → Mapping x base → rc % (2 ^ 32) ≡ 0 →
+    let pair = result x base rc in
+    let exit = closing (frame z r) other slots pair.0 pair.1 in
+    PrefixCode z × Stack x base × Returns z r exit (top x base) (limit base)
+suffix-return z r other slots x base rc fit safe size map ok =
+    (image z fit, stack x base size map,
+     rw (returned x base rc map ok) (back z r other slots (top x base) (limit base) fit safe))
+
+-- Negative argc and input mmap failure take distinct message paths before
+-- merging at +0x14c. BL diagnostics must return to the next instruction.
+pub data EarlyError : ℕ → ℕ → ℕ → Type 0 where
+    negative-argc : (argc base : ℕ) → negative argc ≡ true → EarlyError argc base 0x138
+    input-map : (argc : ℕ) → negative argc ≡ false → EarlyError argc 0xffffffffffffffff 0x144
+
+abbrev pub error-pc : ℕ → ℕ → ℕ
+error-pc argc base = cond (negative argc) (32 + at 8 / 32 % 16384 * 4) (map-next base)
+
+pub error-link : (argc base off : ℕ) → EarlyError argc base off → error-pc argc base ≡ off
+error-link _ _ _ (negative-argc argc base bad) = rw bad refl
+error-link _ _ _ (input-map argc live) = rw live refl
+
+pub error-return : (z : ℕ) (r other slots : Bank) (base off : ℕ) →
+    Fits z → HelperFrame z r slots → EarlyError (r 0) base off →
+    let exit = closing (frame z r) other slots (mov (get_or epilogue 0 0)) (mov (get_or epilogue 1 0)) in
+    let halt = block z 84 2 (resumed z r exit.regs (exit.regs 0) (exit.regs 1)) in
+    PrefixCode z × (error-pc ((head z r).regs 0) base ≡ off) ×
+    Returns z r exit 0 0 × (shifted z halt.pc ≡ some 0xd4200000)
+error-return z r other slots base off fit safe reason =
+    let h = arguments z r fit.0 (omega (fit.2)) in
+    let exit = closing (frame z r) other slots 0 0 in
+    let done = back z r other slots 0 0 fit safe in
+    let trap = (failure z r exit.regs fit).3 in
+    let at-trap : ℕ → ℕ → Option ℕ = λ a b. shifted z (block z 84 2 (resumed z r exit.regs a b)).pc in
+    (image z fit, ap (λ n. error-pc n base) h.3 ∙ error-link (r 0) base off reason, done,
+     ap (λ a. at-trap a (exit.regs 1)) done.3 ∙ ap (at-trap 0) done.4 ∙ trap)
+
+-- Memory addresses of the post-indexed argv loads and the indexed
+-- environment lookahead. X20 is envp+8. The final lookahead reads the
+-- trailing null pointer. Stability of the actual contents is external.
+pub accesses : (r : Bank) (args env : Inputs) → InputOK r args env →
+    ((i : ℕ) → i < count args →
+        let a = (r 1 + i * (at 36 / 4096 % 512)) % (2 ^ 64) in
+        (0 < a) × (a ≡ r 1 + 8 * i) × (a + 8 ≤ 2 ^ 64)) ×
+    ((i : ℕ) → i < count env →
+        let a = ((r 2 + imm 21) % (2 ^ 64) + 8 * i) % (2 ^ 64) in
+        (0 < r 2) × (a ≡ r 2 + 8 * (i + 1)) × (a + 8 ≤ 2 ^ 64))
+accesses r args env ok =
+    let arg : (i : ℕ) → i < count args → 0 < r 1 = λ i bound. grind (ok.argv-live) in
+    let empty : r 2 ≡ 0 → count env ≡ 0 = λ nil. rw (ok.env-live nil) refl in
+    let live : (i : ℕ) → i < count env → 0 < r 2 = λ i bound. grind (empty) in
+    (λ i bound. (omega (ok.argv-space, arg i bound), omega (ok.argv-space), omega (ok.argv-space)),
+     λ i bound. (live i bound, omega (ok.env-space), omega (ok.env-space)))
+
+-- LC_MAIN's C save area starts exactly where the helper frame ends.
+-- Its last 96 bytes are the six disjoint STP/LDP pairs. The spill of
+-- the default stack size at SP+24 stays in the temporary prefix.
+pub frames : (z : ℕ) (r : Bank) → Fits z → 256 ≤ r 31 → r 31 % 16 ≡ 0 →
+    let s = (frame z r).regs 31 in
+    (s + 160 ≡ r 31 - 96) × (s % 16 ≡ 0) × (s + imm 15 * 8 + 8 ≤ s + 64) ×
+    ((i : ℕ) → i < 6 →
+        let lo = s + at (1 + i) / 32768 % 128 * 8 in
+        (lo ≡ s + 64 + 16 * i) × (lo + 16 ≤ r 31 - 96))
+frames z r fit room aligned =
+    let h = arguments z r fit.0 (omega (fit.2)) in
+    let s = (frame z r).regs 31 in
+    let high : s + 160 ≡ r 31 - 96 = omega (h.2) in
+    let offsets : (i : ℕ) → i < 6 → at (1 + i) / 32768 % 128 * 8 ≡ 64 + 16 * i =
+        λ i valid. grind in
+    (high, omega, omega, λ i valid. (omega (offsets i valid), omega (offsets i valid)))
