@@ -1,0 +1,133 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The native linker uses PAGEZERO, TEXT, DATA_CONST, DATA, LINKEDIT in that
+-- order. __bss is the fourth DATA section (section 12 across the image).
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb
+from std.Bool use Bool, true, false, ◌&&◌, cond
+from std.Path use ◌≡◌, refl
+from Validate.Machine use word, wide, vm, vm-size, address, text-size, segment, file-size, file-bytes
+from Validate.Symbols use next, link
+from Validate.Startup use Bank, head, Fits, arguments
+
+abbrev pub constants : ℕ
+constants = next segment
+
+abbrev pub rw-segment : ℕ
+rw-segment = next constants
+
+abbrev pub bss : ℕ
+bss = rw-segment + 72 + 3 * 80
+
+abbrev pub start : ℕ
+start = wide (rw-segment + 24)
+
+abbrev pub stop : ℕ
+stop = start + wide (rw-segment + 32)
+
+abbrev pub base : ℕ
+base = wide (bss + 32)
+
+abbrev pub end-bss : ℕ
+end-bss = base + wide (bss + 40)
+
+abbrev pub settings : ℕ
+settings = (head 0 (λ _. 0)).regs 4
+
+abbrev pub bounds : ℕ
+bounds = (head 0 (λ _. 0)).regs 3
+
+abbrev pub settings-size : ℕ
+settings-size = 128 + 268435456
+
+abbrev pub bounds-size : ℕ
+bounds-size = 6 * 8
+
+-- Require exactly five segment commands. Machine.valid-image also checks
+-- the bounds of the entire command chain and the first two commands.
+abbrev pub after-link : ℕ → ℕ → Bool
+after-link zero p = true
+after-link (suc n) p = cond (eqb (word p) 0x19) false (after-link n (next p))
+
+abbrev pub placed : ℕ → ℕ → ℕ → Bool
+placed p lower upper =
+    leb lower (wide (p + 32)) && leb (wide (p + 32) + wide (p + 40)) upper
+
+-- Independent field checks for RW, non-executable, ordinary zero-fill.
+abbrev pub permissions : ℕ → ℕ → ℕ → ℕ → ℕ → Bool
+permissions maximum initial flags kind offset =
+    eqb maximum 3 && eqb initial 3 && eqb flags 0 && eqb kind 1 && eqb offset 0
+
+abbrev pub metadata : Bool
+metadata =
+    let p = rw-segment in
+    let file = wide (p + 40) in
+    let bytes = wide (p + 48) in
+    let const-base = wide (constants + 24) in
+    let const-size = wide (constants + 32) in
+    let const-off = wide (constants + 40) in
+    let const-bytes = wide (constants + 48) in
+    eqb (word 16) 14 && eqb (word (segment + 64)) 6 &&
+    eqb (word constants) 0x19 && eqb (word (constants + 4)) 232 &&
+    eqb (wide (constants + 8)) 0x435f415441445f5f && eqb (wide (constants + 16)) 0x54534e4f &&
+    eqb (word (constants + 64)) 2 &&
+    leb (vm + vm-size) const-base && leb (const-base + const-size) start &&
+    leb file-bytes const-off && leb const-bytes const-size && leb (const-off + const-bytes) file &&
+    eqb (word p) 0x19 && eqb (word (p + 4)) 552 && eqb (word (p + 64)) 6 &&
+    eqb (wide (p + 8)) 0x415441445f5f && eqb (wide (p + 16)) 0 &&
+    eqb (start % 16384) 0 && eqb (stop % 16384) 0 && eqb (file % 16384) 0 &&
+    leb (file + bytes) file-size && leb (file + bytes) (wide (link + 40)) &&
+    eqb (word link) 0x19 && leb stop (wide (link + 24)) && after-link 9 (next link) &&
+    eqb (wide bss) 0x7373625f5f && eqb (wide (bss + 8)) 0 &&
+    eqb (wide (bss + 16)) 0x415441445f5f && eqb (wide (bss + 24)) 0 &&
+    eqb (word (bss + 52)) 14 && eqb (base % 16384) 0 &&
+    permissions (word (p + 56)) (word (p + 60)) (word (p + 68))
+        (word (bss + 64)) (word (bss + 48)) &&
+    leb (start + bytes) base && placed bss start stop &&
+    placed (p + 72) start base && placed (p + 152) start base && placed (p + 232) start base &&
+    placed (bss + 80) end-bss stop && placed (bss + 160) end-bss stop
+
+pub checked-layout : metadata ≡ true
+checked-layout = refl
+
+-- Writability here means a byte belongs to the non-file-backed tail of
+-- the declared RW segment. A conforming mapping by the loader is assumed.
+abbrev pub Writable : ℕ → ℕ → ℕ → Type 0
+Writable z at size =
+    ((at + z) % 8 ≡ 0) × (base + z ≤ at + z) × (at + z + size ≤ end-bss + z) ×
+    ((i : ℕ) → i < size →
+        let a = at + z + i in
+        (address + text-size + z ≤ a) × (start + z + wide (rw-segment + 48) ≤ a) ×
+        (a < stop + z) × (a < 2 ^ 64))
+
+pub record DataLayout (z : ℕ) : Type 0 where
+    pub checked : metadata ≡ true
+    pub maximum : word (rw-segment + 56) ≡ 3
+    pub initial : word (rw-segment + 60) ≡ 3
+    pub separate : vm + vm-size + z ≤ start + z
+    pub no-wrap : end-bss + z ≤ 2 ^ 64
+    pub configuration : Writable z settings settings-size
+    pub inputs : Writable z bounds bounds-size
+    pub apart : settings + z + settings-size ≤ bounds + z
+    pub helper : (r : Bank) →
+        ((head z r).regs 3 ≡ bounds + z) × ((head z r).regs 4 ≡ settings + z) ×
+        ((head z r).regs 23 ≡ settings + z)
+
+pub writable : (z at size : ℕ) → Fits z → at % 8 ≡ 0 →
+    base ≤ at → at + size ≤ end-bss → Writable z at size
+writable z at size fit aligned lo hi =
+    (omega (fit.0), omega, omega, λ i valid. (omega, omega, omega, omega (fit.2)))
+
+pub layout : (z : ℕ) → Fits z → DataLayout z
+layout z fit = record {
+    checked = checked-layout;
+    maximum = refl;
+    initial = refl;
+    separate = omega;
+    no-wrap = omega (fit.2);
+    configuration = writable z settings settings-size fit refl omega omega;
+    inputs = writable z bounds bounds-size fit refl omega omega;
+    apart = omega;
+    helper = λ r.
+        let h = arguments z r fit.0 (omega (fit.2)) in
+        (h.6, h.7, h.8)
+}
