@@ -1,0 +1,8 @@
+[Up, Right, Left, Up] Right
+[Last, Byte(7), Two(8, 9), Word(70000), Empty]
+1000 -300
+(Bytes { a: 1, b: 2, c: 3 }, 4, (5, 6), [7, 8, 9])
+[None, Some(Up), Some(Left)] [None, Some(None), Some(Some(true))] [Err(9), Ok(8), Err(0)]
+[[Some(1), None], [], [Some(0), Some(255)]] [None, Some(77)]
+(Up, Byte(200)) (Right, Last)
+true

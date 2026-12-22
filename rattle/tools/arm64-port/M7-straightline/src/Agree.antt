@@ -4,16 +4,15 @@
 -- to use the same operation on operands that agree.
 from Prim.Native.Nat use ℕ, zero, suc, ◌/◌, ◌%◌, ◌^◌, ◌<◌
 from native.Bool use eqb, ltb
-from native.Bits use
-    test_bit, test_bit_def, eq_of_test_bit-eq_of_lt, test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor,
-    test_bit-bit_not, test_bit-mod-two-pow, bit_and_comm, bit_or_comm, bit_xor_comm
+from native.Bits use test_bit, test_bit_def, eq_of_test_bit-eq_of_lt, test_bit-bit_and, test_bit-bit_or,
+    test_bit-bit_xor, test_bit-bit_not, test_bit-mod-two-pow, bit_and_comm, bit_or_comm, bit_xor_comm
 from std.Bool use Bool, beq, cond, true, false, not, ◌&&◌, ◌||◌
 from native.Nat use mod-eq_of_lt
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
-from A64Straight.Term use
-    Op, and, or, xor as eor, bic, orn, add, sub, mul, shl, shr, Term, input, lit, low, node, Regs, size,
-    alu, value, literals, bounded, alu-bound
+from A64Straight.Term use Op, and, or, xor as eor, bic, orn, add, sub, mul, shl, shr, div, asr, sdiv, ext,
+    slt, sle, eq, ne, lt, le, Term, input, lit, low, node, Regs, size, alu, value, literals, bounded,
+    alu-bound
 
 abbrev pub same-op : Op → Op → Bool
 same-op and and = true
@@ -26,6 +25,16 @@ same-op sub sub = true
 same-op mul mul = true
 same-op shl shl = true
 same-op shr shr = true
+same-op div div = true
+same-op asr asr = true
+same-op sdiv sdiv = true
+same-op ext ext = true
+same-op slt slt = true
+same-op sle sle = true
+same-op eq eq = true
+same-op ne ne = true
+same-op lt lt = true
+same-op le le = true
 same-op _ _ = false
 
 abbrev pub bitwise : Op → Bool
@@ -34,6 +43,16 @@ bitwise sub = false
 bitwise mul = false
 bitwise shl = false
 bitwise shr = false
+bitwise div = false
+bitwise asr = false
+bitwise sdiv = false
+bitwise ext = false
+bitwise slt = false
+bitwise sle = false
+bitwise eq = false
+bitwise ne = false
+bitwise lt = false
+bitwise le = false
 bitwise _ = true
 
 abbrev pub logical : Term → Bool
@@ -78,6 +97,16 @@ digit-alu w sub a b i h = absurd grind
 digit-alu w mul a b i h = absurd grind
 digit-alu w shl a b i h = absurd grind
 digit-alu w shr a b i h = absurd grind
+digit-alu w div a b i h = absurd grind
+digit-alu w asr a b i h = absurd grind
+digit-alu w sdiv a b i h = absurd grind
+digit-alu w ext a b i h = absurd grind
+digit-alu w slt a b i h = absurd grind
+digit-alu w sle a b i h = absurd grind
+digit-alu w eq a b i h = absurd grind
+digit-alu w ne a b i h = absurd grind
+digit-alu w lt a b i h = absurd grind
+digit-alu w le a b i h = absurd grind
 
 pub bit-value : (regs : Regs) (i : ℕ) (t : Term) → logical t ≡ true →
     test_bit (value regs t) i ≡ bit i (λ j. test_bit (regs j) i) t
@@ -185,11 +214,13 @@ table-sound n t u h regs ok =
 -- An operand of a W operation can drop its own truncation.
 abbrev pub strip : Bool → Term → Term
 strip false (low t) = t
+strip false (node true ext t (lit n)) = cond (eqb n 32) t (node true ext t (lit n))
 strip _ t = t
 
 abbrev pub cut : Term → Term
 cut (low t) = low t
 cut (node false op a b) = node false op a b
+cut (node true ext t (lit n)) = cond (eqb n 32) (low t) (low (node true ext t (lit n)))
 cut t = low t
 
 abbrev pub simplify : Term → Term
@@ -198,19 +229,77 @@ simplify (lit n) = lit n
 simplify (low t) = cut (simplify t)
 simplify (node wide op a b) = node wide op (strip wide (simplify a)) (strip wide (simplify b))
 
+pub low-extend : (v : ℕ) → v % 2 ^ 32 ≡ alu 64 ext (v % 2 ^ 64) (32 % 2 ^ 64) % 2 ^ 32
+low-extend v = grind
+
 pub strip-value : (regs : Regs) (wide : Bool) (t : Term) →
     value regs (strip wide t) % 2 ^ size wide ≡ value regs t % 2 ^ size wide
 strip-value regs true t = refl
 strip-value regs false (input j) = refl
 strip-value regs false (lit n) = refl
 strip-value regs false (low t) = omega
-strip-value regs false (node wide op a b) = refl
+strip-value regs false (node false op a b) = refl
+strip-value regs false (node true and a b) = refl
+strip-value regs false (node true or a b) = refl
+strip-value regs false (node true eor a b) = refl
+strip-value regs false (node true bic a b) = refl
+strip-value regs false (node true orn a b) = refl
+strip-value regs false (node true add a b) = refl
+strip-value regs false (node true sub a b) = refl
+strip-value regs false (node true mul a b) = refl
+strip-value regs false (node true shl a b) = refl
+strip-value regs false (node true shr a b) = refl
+strip-value regs false (node true div a b) = refl
+strip-value regs false (node true asr a b) = refl
+strip-value regs false (node true sdiv a b) = refl
+strip-value regs false (node true slt a b) = refl
+strip-value regs false (node true sle a b) = refl
+strip-value regs false (node true eq a b) = refl
+strip-value regs false (node true ne a b) = refl
+strip-value regs false (node true lt a b) = refl
+strip-value regs false (node true le a b) = refl
+strip-value regs false (node true ext a (input j)) = refl
+strip-value regs false (node true ext a (low t)) = refl
+strip-value regs false (node true ext a (node w p t u)) = refl
+strip-value regs false (node true ext a (lit n)) = go (eqb n 32) refl
+  where
+    go : (b : Bool) → eqb n 32 ≡ b → value regs (cond b a (node true ext a (lit n))) % 2 ^ 32
+        ≡ value regs (node true ext a (lit n)) % 2 ^ 32
+    go true e = let same : n ≡ 32 = grind in rw same (low-extend (value regs a))
+    go false e = refl
 
 pub cut-value : (regs : Regs) (t : Term) → value regs (cut t) ≡ value regs t % 2 ^ 32
 cut-value regs (input j) = refl
 cut-value regs (lit n) = refl
 cut-value regs (low t) = omega
-cut-value regs (node true op a b) = refl
+cut-value regs (node true and a b) = refl
+cut-value regs (node true or a b) = refl
+cut-value regs (node true eor a b) = refl
+cut-value regs (node true bic a b) = refl
+cut-value regs (node true orn a b) = refl
+cut-value regs (node true add a b) = refl
+cut-value regs (node true sub a b) = refl
+cut-value regs (node true mul a b) = refl
+cut-value regs (node true shl a b) = refl
+cut-value regs (node true shr a b) = refl
+cut-value regs (node true div a b) = refl
+cut-value regs (node true asr a b) = refl
+cut-value regs (node true sdiv a b) = refl
+cut-value regs (node true slt a b) = refl
+cut-value regs (node true sle a b) = refl
+cut-value regs (node true eq a b) = refl
+cut-value regs (node true ne a b) = refl
+cut-value regs (node true lt a b) = refl
+cut-value regs (node true le a b) = refl
+cut-value regs (node true ext a (input j)) = refl
+cut-value regs (node true ext a (low t)) = refl
+cut-value regs (node true ext a (node w p t u)) = refl
+cut-value regs (node true ext a (lit n)) = go (eqb n 32) refl
+  where
+    go : (b : Bool) → eqb n 32 ≡ b → value regs (cond b (low a) (low (node true ext a (lit n))))
+        ≡ value regs (node true ext a (lit n)) % 2 ^ 32
+    go true e = let same : n ≡ 32 = grind in rw same (low-extend (value regs a))
+    go false e = refl
 cut-value regs (node false op a b) =
     let small = alu-bound false op (value regs a % 2 ^ 32) (value regs b % 2 ^ 32) omega omega in
     sym (mod-eq_of_lt small)
@@ -230,6 +319,16 @@ commutes orn = false
 commutes sub = false
 commutes shl = false
 commutes shr = false
+commutes div = false
+commutes asr = false
+commutes sdiv = false
+commutes ext = false
+commutes slt = false
+commutes sle = false
+commutes eq = false
+commutes ne = false
+commutes lt = false
+commutes le = false
 commutes _ = true
 
 pub alu-comm : (w : ℕ) (op : Op) (a b : ℕ) → commutes op ≡ true → alu w op a b ≡ alu w op b a
@@ -242,6 +341,16 @@ alu-comm w add a b h = ap (λ v. v % 2 ^ w) omega
 alu-comm w sub a b h = absurd grind
 alu-comm w shl a b h = absurd grind
 alu-comm w shr a b h = absurd grind
+alu-comm w div a b h = absurd grind
+alu-comm w asr a b h = absurd grind
+alu-comm w sdiv a b h = absurd grind
+alu-comm w ext a b h = absurd grind
+alu-comm w slt a b h = absurd grind
+alu-comm w sle a b h = absurd grind
+alu-comm w eq a b h = absurd grind
+alu-comm w ne a b h = absurd grind
+alu-comm w lt a b h = absurd grind
+alu-comm w le a b h = absurd grind
 alu-comm w mul a b h = ap (λ v. v % 2 ^ w) omega
 
 pub op-sound : (w : ℕ) (op p : Op) (a b : ℕ) → same-op op p ≡ true → alu w op a b ≡ alu w p a b

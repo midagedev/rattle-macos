@@ -27,7 +27,7 @@ Everything was done on an Apple M3 Pro (11 cores), on 19 December 2026, under a 
 | Native arm64 | The six study programs all pass at O0 and O2: exit 42, arithmetic, a loop, a panic (SIGILL with Rattle's message), a Vec/String through std, and `println!` through std. |
 | x86_64-linux | All six pass on Modal (Debian 12, gcc 12.2 link, gVisor kernel). Their objects come from this Mac. |
 | x86_64-windows-msvc | COFF objects are built and a workflow is written. **Not run**: the rules forbid pushing. |
-| M1 ladder | **136 of 156 pass.** 17 are blocked by run-time tables and type-depth stress tests, and 3 are wrong results, which are prototype bugs. |
+| M1 ladder | **139 of 156 pass.** The other 17 are blocked by run-time tables and type-depth stress tests. No program that builds and runs to its end gives a wrong result. |
 | Speed | On three programs, LLVM -O2 and -O3 take 2.6x to 140x less CPU time than the baseline arm64 code (table in Phase 5). |
 | Rust interop | Both directions work over the C ABI. Cross-language LTO **does inline across the boundary**: Rust into Rattle, and Rattle back into Rust. |
 | Rust dialect under rustc | 88 of 118 dialect test programs pass rustc's checks, after two mechanical edits and a two-line `main` shim. 85 of those 88 run the same as under Rattle. |
@@ -121,7 +121,7 @@ tools/rattle-mac/build.sh app.crates -o app --check-with-rustc   # also build ea
 - **Out of scope:** the LLVM backend, Windows, proofs, and the Rust dialect's own gaps.
 - **After it:**
   1. M-RUSTFB-2: variant B's `extern "Rust"` adapters (`kind 1` records), so that `--backend llvm` gives the same programs a fast unproved build. About 2 to 3 days.
-  2. The variant B packages of Phase 3, starting with the table runtime. The ladder says it blocks 17 of 20 failures.
+  2. The variant B packages of Phase 3, starting with the table runtime. The ladder says it blocks all 17 failures.
 
 ## Phase 1: MIR access
 
@@ -319,20 +319,23 @@ Off, because MIR's semantics doesn't promise them:
 
 Four shards share the slot `.buildlock-j`, under nice 10.
 
-**Result: 136 of 156 pass** (m1.1 120 of 138, m1.2 14 of 16, m1.4 2 of 2; m1.3 is empty). Each pass matched its expected status and stdout. A build took 24 s on average, most of it waiting on the loaded machine. The rows are in `ladder-m1-results.tsv`.
+**Result: 139 of 156 pass** (m1.1 122 of 138, m1.2 15 of 16, m1.4 2 of 2; m1.3 is empty). Each pass matched its expected status and stdout. The rows are in `ladder-m1-results.tsv`.
 
-The run was in two parts. A serial run did the first 28 programs. It was stopped as too slow, and 27 of its rows were kept. Order 16 was redone, after a fix to the hook: the compiler wants a `--codegen-output` ending in `.rtc`. Then `run-ladder.sh ... 4 ladder-skip.tsv` did the other 129 in 3,743 s.
+The rows are of 22 December 2026, after the fix below, except those of the five type-depth stress tests, which are of the first run and weren't run again. The first run, on 19 December, passed 136.
 
-| What blocks the other 20 | Programs | Count |
+The first run was in two parts. A serial run did the first 28 programs. It was stopped as too slow, and 27 of its rows were kept. Order 16 was redone, after a fix to the hook: the compiler wants a `--codegen-output` ending in `.rtc`. Then `run-ladder.sh ... 4 ladder-skip.tsv` did the other 129 in 3,743 s.
+
+| What blocks the other 17 | Programs | Count |
 |---|---|---|
 | **Tables at run time.** The program hits a trapping stub: `generic argument from a table` (a `dyn`'s generic method, `TypeId` and `Any`) or `constant Table`. | `closures`, `tables`, `type_ids`, `copy_brings_drop`, `exposed`, `exposed.o3`, `in_static`, `dyn_methods`, `instances`, `returned/app`, `deep_part`, `derefs` | 12 FAIL (status 133) |
 | **Types nested to `max_type_depth`.** These are the tables' stress tests. Monomorphizing them blows up in Python: `RecursionError`, or more than the 1,800 s build limit. | `tables_fit`, `tables_overflow`, `abi/tables/tests/{deep,too_deep,too_nested}` | 2 BUILD-FAIL, 3 BUILD-TIMEOUT |
-| **Wrong results: bugs in the prototype's lowering.** Not investigated. | `tags/discriminants/proved` (1, wanted 0), `dialect/projected_members` (3, wanted 0), `language/constants` (0, wanted 42) | 3 FAIL |
+
+The first run also had 3 wrong results: `tags/discriminants/proved` (1, wanted 0), `dialect/projected_members` (3, wanted 0) and `language/constants` (0, wanted 42). They had one cause. MIR writes a constant with no fields, or whose fields are all `u8`, as bytes, and the lowering took these for the whole value. So an enum's variant with no fields got no tag, and `Side::Right` in a static or a promoted constant read as `Side::Left`. Now only an array's bytes are its value, and other types get their fields' offsets and their tag. `tests/rattle-mac/llvm-constants.sh WORK` compares these three, and a program of such constants, with the baseline.
 
 The ladder supports two conclusions:
 
-- **The table runtime is the main missing piece**, as Phase 3 says. It accounts for 17 of the 20.
-- **The lowering is not yet trustworthy** even as tested code: 3 programs build and give the wrong answer. A real package must start by fixing those 3 and adding them to its tests.
+- **The table runtime is the main missing piece**, as Phase 3 says. It accounts for all 17 that still fail.
+- **The lowering is still only tested code.** The first run found 3 programs that built and gave the wrong answer. They are fixed, and no wrong result is known now, but nothing shows that there are no others.
 
 ## Phase 5: speed, recommendation and claim
 

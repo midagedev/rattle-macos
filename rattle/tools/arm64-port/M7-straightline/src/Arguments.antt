@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The first argument registers, as Rattle values and as symbolic terms.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use get_elem?, length
+from std.Bool use true, false
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, subst, fun_ext
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context, have_types
+from A64Straight.Mir use Cell, Kind, holds, unset
+from A64Straight.Sorts use quad
+from A64Straight.Scalars use Scalar, natural, Within, Wide, mask, mask-value, seen, type-in, typed-in,
+    value-in
+from A64Straight.Term use Regs, Term, input, value
+
+abbrev pub parameters : List Scalar → List Ty
+parameters [] = []
+parameters (s ∷ rest) = type-in s ∷ parameters rest
+
+-- The arguments from register k on.
+abbrev pub arguments : List Scalar → Regs → ℕ → List Value
+arguments [] regs k = []
+arguments (s ∷ rest) regs k = value-in s (seen s (regs k)) ∷ arguments rest regs (k + 1)
+
+-- The low bits of each register hold a value of its type. That only says
+-- something about Booleans, whose byte has to be 0 or 1.
+abbrev pub Passed : List Scalar → Regs → ℕ → Type 0
+Passed [] regs k = Unit {0}
+Passed (s ∷ rest) regs k = Within s (seen s (regs k)) × Passed rest regs (k + 1)
+
+pub argument-types : (takes : List Scalar) (c : Context) (regs : Regs) (k : ℕ) → Wide c → Passed takes regs k →
+    have_types c (arguments takes regs k) (parameters takes) ≡ true
+argument-types [] c regs k wide h = refl
+argument-types (s ∷ rest) c regs k wide h =
+    rw (typed-in s c (seen s (regs k)) wide h.0, argument-types rest c regs (k + 1) wide h.1) refl
+
+abbrev pub sort-at : List Scalar → ℕ → Scalar
+sort-at [] j = natural false quad
+sort-at (s ∷ rest) zero = s
+sort-at (s ∷ rest) (suc j) = sort-at rest j
+
+abbrev pub given : List Scalar → ℕ → Kind
+given [] j = unset
+given (s ∷ rest) zero = holds s
+given (s ∷ rest) (suc j) = given rest j
+
+abbrev pub passed : List Scalar → Regs → Regs
+passed takes regs j = seen (sort-at takes j) (regs j)
+
+pub argument-cell : (takes : List Scalar) (regs : Regs) (k j : ℕ) → Passed takes regs k →
+    Cell (given takes j) (get_elem? (arguments takes regs k) j) (seen (sort-at takes j) (regs (k + j)))
+argument-cell [] regs k j h = tt
+argument-cell (s ∷ rest) regs k zero h =
+    let same : k ≡ k + 0 = omega in
+    subst (λ i. Cell (holds s) (some (value-in s (seen s (regs k)))) (seen s (regs i))) same (refl, h.0)
+argument-cell (s ∷ rest) regs k (suc j) h =
+    let same : k + 1 + j ≡ k + suc j = omega in
+    subst (λ i. Cell (given rest j) (get_elem? (arguments rest regs (k + 1)) j) (seen (sort-at rest j) (regs i)))
+        same (argument-cell rest regs (k + 1) j h.1)
+
+abbrev pub arrive : List Scalar → ℕ → Term
+arrive takes j = mask (sort-at takes j) (input j)
+
+pub arrived : (takes : List Scalar) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
+    ◌≡◌ {A = Regs} (λ j. value regs (arrive takes j)) (passed takes regs)
+arrived takes regs ok = fun_ext λ j. mask-value (sort-at takes j) regs (input j) (ok j)
+
+-- Two register files that agree on the arguments.
+pub same-arguments : (takes : List Scalar) (a b : Regs) (k : ℕ) → k + length takes ≤ 6 →
+    ((j : ℕ) → j < 6 → a j ≡ b j) → arguments takes a k ≡ arguments takes b k
+same-arguments [] a b k h same = refl
+same-arguments (s ∷ rest) a b k h same =
+    rw (same k grind, same-arguments rest a b (k + 1) grind same) refl
+
+pub same-passed : (takes : List Scalar) (a b : Regs) (k : ℕ) → k + length takes ≤ 6 →
+    ((j : ℕ) → j < 6 → a j ≡ b j) → Passed takes a k → Passed takes b k
+same-passed [] a b k h same p = tt
+same-passed (s ∷ rest) a b k h same p =
+    (subst (λ v. Within s (seen s v)) (same k grind) p.0, same-passed rest a b (k + 1) grind same p.1)

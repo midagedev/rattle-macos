@@ -1,0 +1,284 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One theorem for leaves with comparisons, branches, loops and returns,
+-- including the stack guard and the frame around them.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst
+from RattleLanguage.Syntax use Ty, Function, Generics, local_types
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context, have_types, has_type
+from RattleDenotation.Denotation use run_function, run_body, returning, or_fault, returned_value, Flow
+from RattleTrees.Tree use ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Absorb.Adapter use control, saved, restore
+from A64Absorb.Entry use cmp-test
+from A64Steps use execute as step-word, resume, at as cpu, first, dest19, target26
+from DarwinMemory use Bytes, Valid, pair_words, store, store_valid, before, after as after-store
+from A64Straight.Agree use both
+from A64Straight.Actions use actions
+from A64Straight.Arguments use parameters, arguments, argument-types, argument-cell, arrive, arrived, given,
+    Passed, passed, sort-at, same-arguments, same-passed
+from A64Straight.Control use Action, act, jump, branch, leave, halt, Tree, stuck, at, choose, execute,
+    explore, one
+from A64Straight.Cut use Heads, Linked, Leads, matches, explored, plan-good
+from A64Straight.Slots use Machine, Small, load-same, operate, operates, owned, scratch, tame, tame-at,
+    view, view-small
+from A64Straight.Frame use area, Framed, Entry, entered, entered-bound, argument-entered, decision,
+    candidate
+from A64Straight.Mir use Cell, Cells, Lift
+from A64Straight.Scalars use Scalar, Within, Wide, seen, seen-quad, type-in, typed-in, value-in
+from A64Straight.Plan use Env, plan
+from A64Straight.Source use Code, body, eval, gave, scan, Targets, Typed, State, ended, Result, Ends, Flows,
+    ends-bind, runs
+from A64Straight.Term use Assign, Regs, input, literals, run, value
+
+abbrev pub leaf : List Scalar → Scalar → Generics → List Ty → Code → Function
+leaf takes back g vars code = record {
+    generics = g; parameters = parameters takes; result = type-in back;
+    variables = vars; body = body back code }
+
+abbrev pub is-ended : State → Bool
+is-ended ended = true
+is-ended _ = false
+
+abbrev pub outside : Targets
+outside d = []
+
+abbrev pub Shape : List Scalar → Scalar → List Ty → Code → Type 0
+Shape takes back vars code =
+    (is-ended (scan back outside code (given takes)) ≡ true) × Typed (parameters takes ++ vars) code
+
+pub function-ends : (c : Context) (f : Function) (args : List Value) (x : Value) →
+    have_types c args f.parameters ≡ true →
+    Ends (run_body c (local_types f) f.body (get_elem? args)) (returning x) →
+    has_type c x f.result ≡ true → Ends (run_function c f args) x
+function-ends c f args x params body-ok result =
+    let finish = λ (flow : Flow). or_fault (returned_value c f.result flow) in
+    let tail = ends-bind (run_body c (local_types f) f.body (get_elem? args)) (returning x) finish x body-ok
+        (0, rw result refl) in
+    (tail.0, rw params (pure-bind (get_elem? args)
+        (λ locals. run_body c (local_types f) f.body locals >>= finish)) ∙ tail.1)
+
+-- `eval` gives r if the strict arithmetic on the path doesn't overflow and
+-- `fuel` iterations are enough for each loop. Then Rattle's semantics
+-- returns r too, after a silent step for each iteration.
+pub mir-result : (lift : Lift) (takes : List Scalar) (back : Scalar) (vars : List Ty) (code : Code) →
+    Shape takes back vars code → (c : Context) (g : Generics) (regs : Regs) (fuel r : ℕ) → Wide c → Passed takes regs 0 →
+    eval lift fuel code (passed takes regs) ≡ gave r →
+    Ends (run_function c (leaf takes back g vars code) (arguments takes regs 0)) (value-in back r)
+    × Within back r
+mir-result lift takes back vars code shape c g regs fuel r wide here gives-r =
+    let args = arguments takes regs 0 in
+    let cells : Cells (given takes) (passed takes regs) (get_elem? args) = λ j. cell j in
+    let ran = runs lift back fuel c (parameters takes ++ vars) outside code (given takes) (passed takes regs)
+        (get_elem? args) wide cells shape.1 in
+    let done = finish (scan back outside code (given takes)) shape.0
+        (subst (λ o. Result back outside (scan back outside code (given takes)) o
+            (run_body c (parameters takes ++ vars) (body back code) (get_elem? args))) gives-r ran) in
+    (function-ends c (leaf takes back g vars code) args (value-in back r)
+        (argument-types takes c regs 0 wide here) done.0 (typed-in back c r wide done.1), done.1)
+  where
+    cell : (j : ℕ) → Cell (given takes j) (get_elem? (arguments takes regs 0) j) (passed takes regs j)
+    cell j =
+        let same : 0 + j ≡ j = omega in
+        subst (λ i. Cell (given takes j) (get_elem? (arguments takes regs 0) j) (seen (sort-at takes j) (regs i)))
+            same (argument-cell takes regs 0 j here)
+    finish : {tree : Flows} (s : State) → is-ended s ≡ true → Result back outside s (gave r) tree →
+        Ends tree (returning (value-in back r)) × Within back r
+    finish ended h done = done
+    finish State.bad h done = absurd grind
+    finish (State.on k) h done = absurd grind
+
+abbrev pub Middle : ℕ → Type 0
+Middle j = (18 ≤ j) × (j < 32)
+
+pub scratch-keeps : (n : ℕ) (code : List Assign) (regs : Regs) (j : ℕ) → scratch n code ≡ true →
+    Middle j → run code regs j ≡ regs j
+scratch-keeps n [] regs j h m = refl
+scratch-keeps n (s ∷ rest) regs j h m =
+    let parts = both (owned n s.target && literals s.term) (scratch n rest) h in
+    let mine : owned n s.target ≡ true = (both _ _ parts.0).0 in
+    let other : eqb j s.target ≡ false = grind in
+    scratch-keeps n rest (A64Straight.Term.put regs s.target (value regs s.term)) j parts.1 m ∙ rw other refl
+
+pub keeps : (n fuel : ℕ) (code : List Action) (pc : ℕ) (regs final : Regs) (j : ℕ) →
+    tame n code ≡ true → Middle j → execute fuel code pc regs ≡ some final → final j ≡ regs j
+keeps n zero code pc regs final j h m e = absurd grind
+keeps n (suc fuel) code pc regs final j h m e =
+    go (λ p rs. keeps n fuel code p rs final j h m) (get_elem? code pc) refl e
+  where
+    Later : Type 0
+    Later = (p : ℕ) (rs : Regs) → execute fuel code p rs ≡ some final → final j ≡ rs j
+    pick : Later → (t : ℕ) (z : Bool) (v : ℕ) →
+        choose z v (execute fuel code t regs) (execute fuel code (pc + 1) regs) ≡ some final →
+        final j ≡ regs j
+    pick more t true v e = split (eqb v 0) e
+      where
+        split : (b : Bool) →
+            cond b (execute fuel code (pc + 1) regs) (execute fuel code t regs) ≡ some final → final j ≡ regs j
+        split true e = more (pc + 1) regs e
+        split false e = more t regs e
+    pick more t false v e = split (eqb v 0) e
+      where
+        split : (b : Bool) →
+            cond b (execute fuel code t regs) (execute fuel code (pc + 1) regs) ≡ some final → final j ≡ regs j
+        split true e = more t regs e
+        split false e = more (pc + 1) regs e
+    go : Later → (a : Option Action) → get_elem? code pc ≡ a →
+        one a (execute fuel code) pc regs ≡ some final → final j ≡ regs j
+    go more (some (act add)) found e =
+        more (pc + 1) (run add regs) e ∙
+        scratch-keeps n add regs j (tame-at n code pc (act add) h found) m
+    go more (some (jump t)) found e = more t regs e
+    go more (some (branch nonzero u t)) found e = pick more t nonzero (value regs u) e
+    go more (some leave) found e = grind
+    go more (some halt) found e = absurd grind
+    go more none found e = absurd grind
+
+abbrev pub nothing-after : Env → Tree
+nothing-after env = stuck
+
+abbrev pub Linked-all : Lift → (back : Scalar) → Heads → (slots : ℕ) → List ℕ → List Action → Code → Type 0
+Linked-all lift back heads slots stops machine code =
+    Linked lift back heads slots (length machine + 1) stops machine code nothing-after (λ d. nothing-after)
+
+-- What a certificate consists of. `slots` is how many 8-byte stack slots
+-- the frame has below X29, and `stops` has the word where each loop begins.
+abbrev pub Accepted : Lift → (takes : List Scalar) → (back : Scalar) → Heads → (slots : ℕ) → List ℕ → Code →
+    List Action → Type 0
+Accepted lift takes back heads slots stops code machine =
+    (tame slots machine ≡ true)
+    × (matches back heads (length takes) (explore (length machine + 1) stops machine 0 input)
+        (plan lift back code (arrive takes) nothing-after (λ d. nothing-after)) ≡ true)
+    × Linked-all lift back heads slots stops machine code
+
+abbrev pub Certified : Lift → (takes : List Scalar) → (back : Scalar) → (slots : ℕ) → List Ty → Code →
+    List Action → Type 0
+Certified lift takes back slots vars code machine =
+    (tame slots machine ≡ true) ×
+    ((c : Context) (g : Generics) (regs : Regs) (fuel r : ℕ) → Wide c → Small regs → Passed takes regs 0 →
+        eval lift fuel code (passed takes regs) ≡ gave r →
+        Ends (run_function c (leaf takes back g vars code) (arguments takes regs 0)) (value-in back r)
+        × Within back r
+        × (steps : ℕ) × (final : Regs) × (execute steps machine 0 regs ≡ some final)
+        × (seen back (final 6) ≡ r)
+        × ((j : ℕ) → Middle j → final j ≡ regs j))
+
+pub certify : (lift : Lift) (takes : List Scalar) (back : Scalar) (heads : Heads) (slots : ℕ) (vars : List Ty)
+    (code : Code) (stops words : List ℕ) (machine : List Action) →
+    actions words ≡ some machine → Shape takes back vars code →
+    Accepted lift takes back heads slots stops code machine → Certified lift takes back slots vars code machine
+certify lift takes back heads slots vars code stops words machine decoded shape good =
+    (good.0, λ c g regs fuel r wide ok here gives-r.
+        let mir = mir-result lift takes back vars code shape c g regs fuel r wide here gives-r in
+        let limit = length machine + 1 in
+        let fits = mir.1 in
+        let started = arrived takes regs ok in
+        let small : Small (at regs (arrive takes)) = subst Small (sym started)
+            (λ j. seen-quad (sort-at takes j) (regs j) (ok j)) in
+        let leads : Leads lift back heads slots limit stops machine r fits nothing-after (λ d. nothing-after)
+                (eval lift fuel code (at regs (arrive takes))) =
+            subst (λ o. Leads lift back heads slots limit stops machine r fits nothing-after (λ d. nothing-after) o)
+                (sym (ap (eval lift fuel code) started ∙ gives-r)) refl in
+        let lands = plan-good lift back heads slots limit stops machine r fits good.0 fuel code nothing-after
+            (λ d. nothing-after) good.2 (length takes) regs (arrive takes) ok small leads
+            (explore limit stops machine 0 input) good.1 in
+        let ran = explored back slots limit machine stops r regs good.0 0 input ok lands in
+        (mir.0, mir.1, ran.0, ran.1, ran.2, ran.3,
+         λ j m. keeps slots ran.0 machine 0 regs ran.1 j good.0 m ran.2))
+
+pub cell : (slots : ℕ) (m : Machine) (j : ℕ) → ltb j 64 ≡ true → view slots m j ≡ m.regs j
+cell slots m j h = rw h refl
+
+-- With the frame of Frame.antt around it. The code runs on registers and
+-- on the bytes of its own frame, and changes no byte outside it.
+abbrev pub Complete : Lift → (takes : List Scalar) → (back : Scalar) → (slots : ℕ) → List Ty → Code →
+    (entry handler sub branch jump count : ℕ) → List Action → Type 0
+Complete lift takes back slots vars code entry handler sub test-word jump-word count machine =
+    (c : Context) (g : Generics) (regs : Regs) (m : Bytes) (slide sp : ℕ) → Wide c →
+    ((j : ℕ) → regs j < 2 ^ 64) → Valid m → Entry entry handler slide count sp (regs 27) →
+    let pc = entry + slide in
+    let after = entered (area sub) regs sp in
+    let mem = saved m (sp - 16) (regs 29) (regs 30) in
+    let start : Machine = record { regs = after; mem = mem } in
+    let s = control after (pc + 16) in
+    let test = cmp-test (after 6) (after 27) in
+    (regs 27 + 16 + area sub ≤ sp →
+        (first s test test-word ≡ some (cpu s (pc + 24) s.lr))
+        × (after 6 + area sub + 16 ≡ sp) × (after 6 % 16 ≡ 0)
+        × ((fuel r : ℕ) → Passed takes regs 0 → eval lift fuel code (passed takes (view slots start)) ≡ gave r →
+            (steps : ℕ) × (exit : Machine) × (operate slots steps machine 0 start ≡ some exit) ×
+            (let out = restore exit.regs exit.mem in
+            Ends (run_function c (leaf takes back g vars code) (arguments takes regs 0))
+                (value-in back (seen back (out 6)))
+            × (seen back (out 6) ≡ r) × Within back r
+            × (exit.regs 29 + 16 ≡ sp) × (out 29 ≡ regs 29) × (out 30 ≡ regs 30)
+            × ((at-ret : ℕ) → resume (control out at-ret) 0xd65f03c0 ≡ some (control out (regs 30)))
+            × ((j : ℕ) → 18 ≤ j → j < 29 → out j ≡ regs j)
+            × ((a : ℕ) → a + 16 + area sub < sp → exit.mem a ≡ m a)
+            × ((a : ℕ) → sp ≤ a → exit.mem a ≡ m a))))
+    × (sp < regs 27 + 16 + area sub →
+        (first s test test-word ≡ some (cpu s (pc + 20) s.lr))
+        × (step-word (cpu s (pc + 20) s.lr) jump-word ≡ some (cpu s (handler + slide) s.lr)))
+
+pub complete : (lift : Lift) (takes : List Scalar) (back : Scalar) (slots : ℕ) (vars : List Ty) (code : Code)
+    (entry handler push fp sub compare test-word jump-word install trap count : ℕ)
+    (machine : List Action) → length takes ≤ 6 → 8 * slots ≤ area sub →
+    Framed entry handler push fp sub compare test-word jump-word install trap →
+    Certified lift takes back slots vars code machine →
+    Complete lift takes back slots vars code entry handler sub test-word jump-word count machine
+complete lift takes back slots vars code entry handler push fp sub compare test-word jump-word install trap
+    count machine six inside frame body c g regs m z sp wide ok valid h =
+    let f = area sub in
+    let pc = entry + z in
+    let after = entered f regs sp in
+    let mem = saved m (sp - 16) (regs 29) (regs 30) in
+    let start : Machine = record { regs = after; mem = mem } in
+    let fits : f < 4096 = omega in
+    let test = decision f sp (regs 27) fits h.4 h.5 h.6 in
+    let target : dest19 (pc + 16) 0x5400004a ≡ pc + 24 = omega (h.1) in
+    let next : (pc + 16 + 4) % 2 ^ 64 ≡ pc + 20 = omega (h.1) in
+    let fail : target26 (pc + 20) jump-word ≡ handler + z = omega (h.2, frame.7) in
+    (λ space.
+        let taken : cmp-test (candidate f sp) (regs 27) 10 ≡ true = test ∙ grind in
+        (rw (frame.5, taken, target) refl, omega, omega (h.3, frame.3), λ fuel r here gives-r.
+            let bytes : Valid mem = store_valid 8 (store 8 m (sp - 16) (regs 29)) (sp - 16 + 8) (regs 30)
+                (store_valid 8 m (sp - 16) (regs 29) valid) in
+            let small = view-small slots start (entered-bound f regs sp h.5 ok) bytes in
+            let same = λ (j : ℕ) (l : j < 6). let near : ltb j 64 ≡ true = grind in
+                cell slots start j near ∙ argument-entered f regs sp j l in
+            let deep : 8 * slots ≤ sp - 16 = omega in
+            let result = body.1 c g (view slots start) fuel r wide small (same-passed takes regs (view slots start) 0 (omega six) (λ j l. sym (same j l)) here) gives-r in
+            let final = result.3 in
+            let ran = operates slots result.2 machine 0 start final body.0 deep small result.4 in
+            let exit = ran.0 in
+            let out = restore exit.regs exit.mem in
+            let low = λ (j : ℕ) (l : j < 64). let here : ltb j 64 ≡ true = grind in
+                sym (cell slots exit j here) ∙ ap (λ (r : Regs). r j) ran.2 in
+            let pair = pair_words m (sp - 16) (regs 29) (regs 30) (ok 29) (ok 30) in
+            let base : exit.regs 29 ≡ sp - 16 = ran.3.0 in
+            let old-fp : out 29 ≡ regs 29 =
+                rw base (load-same 8 exit.mem mem (sp - 16) (sp - 16) omega ran.3.2 ∙ pair.0) in
+            let old-lr : out 30 ≡ regs 30 =
+                rw base (load-same 8 exit.mem mem (sp - 16 + 8) (sp - 16) omega ran.3.2 ∙ pair.1) in
+            let x6 : seen back (exit.regs 6) ≡ r = ap (seen back) (low 6 omega) ∙ result.5 in
+            let same-args = same-arguments takes (view slots start) regs 0 (omega six) same in
+            (result.2, exit, ran.1, (
+             subst (λ v. Ends (run_function c (leaf takes back g vars code) (arguments takes regs 0))
+                (value-in back v)) (sym x6)
+                (subst (λ xs. Ends (run_function c (leaf takes back g vars code) xs) (value-in back r))
+                    same-args result.0),
+             x6, result.1, rw base omega, old-fp, old-lr,
+             λ q. rw old-lr refl,
+             λ j lo hi. grind (low j (omega), result.6 j (lo, omega), cell slots start j grind),
+             λ a l. ran.3.1 a omega ∙ before 8 (store 8 m (sp - 16) (regs 29)) (sp - 16 + 8) (regs 30) a omega
+                ∙ before 8 m (sp - 16) (regs 29) a omega,
+             λ a l. ran.3.2 a omega ∙ after-store 8 (store 8 m (sp - 16) (regs 29)) (sp - 16 + 8) (regs 30) a omega
+                ∙ after-store 8 m (sp - 16) (regs 29) a omega)))
+     , λ short.
+        let no-room : cmp-test (candidate f sp) (regs 27) 10 ≡ false = test ∙ grind in
+        (rw (frame.5, no-room, next) refl, rw (frame.6, fail) refl))

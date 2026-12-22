@@ -88,8 +88,8 @@ def shorten(work, leaves, source=None):
     return out
 
 
-def compare(work, before, after):
-    """Return the first leaf that differs, or None. X0 to X17 start random."""
+def compare(work, before, after, small=False):
+    """Return the first leaf that differs, or None. X0 to X17 start random, and below 32 if small."""
     asm = [".text", ".p2align 2"]
     for i, pair in enumerate(zip(before, after)):
         for tag, ws in zip("ab", pair):
@@ -111,13 +111,13 @@ int main(void) {
     srandom(7);
     for (int i = 0; i < %d; i++) for (int k = 0; k < 200; k++) {
         uint64_t r[18];
-        for (int j = 0; j < 18; j++) r[j] = random() %% 3 == 0 ? edge[random() %% 7]
+        for (int j = 0; j < 18; j++) r[j] = %d ? random() %% 32 : random() %% 3 == 0 ? edge[random() %% 7]
             : (uint64_t)random() << 42 ^ (uint64_t)random() << 21 ^ random();
         if (enter(as[i], r) != enter(bs[i], r)) { printf("%%d\\n", i); return 1; }
     }
     return 0;
 }
-""" % len(before))
+""" % (len(before), small))
     subprocess.run(["cc", "-arch", "arm64", "-O1", "run.c", "code.s", "-o", "run"], cwd=work, check=True)
     done = subprocess.run([work/"run"], text=True, capture_output=True, timeout=60)
     if done.returncode not in (0, 1):

@@ -1,0 +1,432 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Loops are cut at their heads. At a head, the i-th variable is the content
+-- of the i-th seat, a register or stack slot, and each local that matters
+-- is a term over these variables. Everything else is an unknown of its own,
+-- so no accepted comparison depends on it. If each segment between cuts
+-- matches the MIR and every arrival restores the description of the head,
+-- the code returns what the MIR returns, after any number of iterations.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst as transport, fun_ext
+from A64Straight.Agree use both, scoped
+from A64Straight.Control use Action, act, jump, branch as test, leave, halt, Tree, leaf, fork, again, stuck,
+    at, execute, explore, grow, one, segment, stop-at, unless
+from A64Straight.Match use settled, settled-sound, tests, tests-sound
+from A64Straight.Mir use meant, target, succeeds, term-of, Lift
+from A64Straight.Scalars use Scalar, Within, mask, mask-value, seen, seen-within, within-quad
+from A64Straight.Plan use Env, plan, under
+from A64Straight.Slots use Small, owned, put-small, scratch, tame, tame-at
+from A64Straight.Source use Code, done, step, branch, block, loop, exit, ret, eval, spin, turn, thereafter,
+    unblock, Outcome, fell, left, gave, spent, proper
+from A64Straight.Term use Assign, Regs, Term, input, lit, low, node, bounded, literals, put, put-value, run,
+    run-symbolic, subst, symbolic, value, value-subst
+
+pub record Hold : Type 0 where
+  pub local : ℕ
+  pub term : Term
+
+pub record Head : Type 0 where
+  pub seats : List ℕ
+  pub holds : List Hold
+
+abbrev pub nowhere : Head
+nowhere = record { seats = []; holds = [] }
+
+abbrev pub seat : List ℕ → ℕ → ℕ
+seat seats i = get_or seats i 0
+
+-- The registers and the locals at a head, as terms.
+abbrev pub registers : List ℕ → ℕ → ℕ → Term
+registers [] r i = input (1024 + 2 * r)
+registers (s ∷ rest) r i = cond (eqb s r) (input i) (registers rest r (i + 1))
+
+abbrev pub locals-at : List Hold → ℕ → Term
+locals-at [] j = input (1025 + 2 * j)
+locals-at (x ∷ rest) j = cond (eqb x.local j) x.term (locals-at rest j)
+
+abbrev pub carries : ℕ → List ℕ → (machine mir : Env) → List Hold → Bool
+carries n seats e f [] = true
+carries n seats e f (x ∷ rest) =
+    (scoped (length seats) x.term
+        && settled n (subst (λ i. e (seat seats i)) x.term) (f x.local))
+    && carries n seats e f rest
+
+abbrev pub Heads : Type 0
+Heads = ℕ → Head
+
+abbrev pub matches : Scalar → Heads → ℕ → Tree → Tree → Bool
+matches back heads n (leaf e) (leaf f) = settled n (mask back (e 6)) (f 6)
+matches back heads n (fork t a b) (fork u c d) =
+    tests n t u && (matches back heads n a c && matches back heads n b d)
+matches back heads n (again h e) (again g f) =
+    eqb h g && carries n (heads h).seats e f (heads h).holds
+matches back heads n _ _ = false
+
+abbrev pub Returns : Scalar → List Action → ℕ → Regs → ℕ → Type 0
+Returns back code pc regs r =
+    (fuel : ℕ) × (final : Regs) × (execute fuel code pc regs ≡ some final) × (seen back (final 6) ≡ r)
+
+abbrev pub Lands : Scalar → List Action → List ℕ → ℕ → Tree → Regs → Type 0
+Lands back code stops r (leaf e) regs = value regs (mask back (e 6)) ≡ r
+Lands back code stops r (fork t a b) regs =
+    cond (eqb (value regs t) 0) (Lands back code stops r b regs) (Lands back code stops r a regs)
+Lands back code stops r (again h e) regs = Small (at regs e) → Returns back code (seat stops h) (at regs e) r
+Lands back code stops r stuck regs = ⊥
+
+pub stop-found : (stops : List ℕ) (pc i label : ℕ) → stop-at stops pc i ≡ some label →
+    (k : ℕ) × (label ≡ i + k) × (seat stops k ≡ pc)
+stop-found [] pc i label h = absurd grind
+stop-found (s ∷ rest) pc i label h = go (eqb s pc) refl h (stop-found rest pc (i + 1) label)
+  where
+    go : (b : Bool) → eqb s pc ≡ b → cond b (some i) (stop-at rest pc (i + 1)) ≡ some label →
+        (stop-at rest pc (i + 1) ≡ some label →
+            (k : ℕ) × (label ≡ i + 1 + k) × (seat rest k ≡ pc)) →
+        (k : ℕ) × (label ≡ i + k) × (seat (s ∷ rest) k ≡ pc)
+    go true e h more = (0, grind, grind)
+    go false e h more = let r = more h in (suc r.0, omega (r.1), r.2)
+
+pub run-small : (n : ℕ) (code : List Assign) (regs : Regs) → scratch n code ≡ true → Small regs →
+    Small (run code regs)
+run-small n [] regs h ok = ok
+run-small n (s ∷ rest) regs h ok =
+    let parts = both (owned n s.target && literals s.term) (scratch n rest) h in
+    let head = both (owned n s.target) (literals s.term) parts.0 in
+    run-small n rest (put regs s.target (value regs s.term)) parts.1
+        (put-small regs s.target (value regs s.term) ok (bounded regs ok s.term head.1))
+
+pub grown : (back : Scalar) (n : ℕ) (code : List Action) (stops : List ℕ) (r : ℕ) (next : ℕ → Env → Tree) (regs : Regs) →
+    tame n code ≡ true →
+    ((pc : ℕ) (env : Env) → Small (at regs env) → Lands back code stops r (next pc env) regs →
+        Returns back code pc (at regs env) r) →
+    (pc : ℕ) (env : Env) → Small (at regs env) →
+    Lands back code stops r (grow (get_elem? code pc) next pc env) regs → Returns back code pc (at regs env) r
+grown back n code stops r next regs mildly more pc env ok h = go (get_elem? code pc) refl h
+  where
+    later : (a : Action) → get_elem? code pc ≡ some a → (p : ℕ) (rs : Regs) → Returns back code p rs r →
+        ((fuel : ℕ) → one (some a) (execute fuel code) pc (at regs env) ≡ execute fuel code p rs) →
+        Returns back code pc (at regs env) r
+    later a found p rs x same = (suc x.0, x.1, rw found (same x.0 ∙ x.2), x.3)
+    jumped : (nonzero : Bool) (u : Term) (t : ℕ) (z : Bool) → eqb (value (at regs env) u) 0 ≡ z →
+        get_elem? code pc ≡ some (test nonzero u t) →
+        cond z (Lands back code stops r (cond nonzero (next (pc + 1) env) (next t env)) regs)
+            (Lands back code stops r (cond nonzero (next t env) (next (pc + 1) env)) regs) →
+        Returns back code pc (at regs env) r
+    jumped true u t true e found l =
+        later _ found (pc + 1) (at regs env) (more (pc + 1) env ok l) (λ fuel. rw e refl)
+    jumped true u t false e found l =
+        later _ found t (at regs env) (more t env ok l) (λ fuel. rw e refl)
+    jumped false u t true e found l =
+        later _ found t (at regs env) (more t env ok l) (λ fuel. rw e refl)
+    jumped false u t false e found l =
+        later _ found (pc + 1) (at regs env) (more (pc + 1) env ok l) (λ fuel. rw e refl)
+    go : (a : Option Action) → get_elem? code pc ≡ a → Lands back code stops r (grow a next pc env) regs →
+        Returns back code pc (at regs env) r
+    go (some (act add)) found l =
+        let same : run add (at regs env) ≡ at regs (symbolic add env) = fun_ext λ j. run-symbolic add regs env j in
+        let small : Small (at regs (symbolic add env)) =
+            transport Small same (run-small n add (at regs env) (tame-at n code pc (act add) mildly found) ok) in
+        later (act add) found (pc + 1) (at regs (symbolic add env)) (more (pc + 1) (symbolic add env) small l)
+            (λ fuel. ap (execute fuel code (pc + 1)) same)
+    go (some (jump t)) found l = later (jump t) found t (at regs env) (more t env ok l) (λ fuel. refl)
+    go (some (test nonzero u t)) found l =
+        jumped nonzero u t (eqb (value (at regs env) u) 0) refl found
+            (transport (λ v. cond (eqb v 0)
+                (Lands back code stops r (cond nonzero (next (pc + 1) env) (next t env)) regs)
+                (Lands back code stops r (cond nonzero (next t env) (next (pc + 1) env)) regs))
+                (value-subst regs env u) l)
+    go (some leave) found l = (1, at regs env, rw found refl, sym (mask-value back regs (env 6) (ok 6)) ∙ l)
+    go (some halt) found l = absurd l
+    go none found l = absurd l
+
+pub explored : (back : Scalar) (n fuel : ℕ) (code : List Action) (stops : List ℕ) (r : ℕ) (regs : Regs) →
+    tame n code ≡ true → (pc : ℕ) (env : Env) → Small (at regs env) →
+    Lands back code stops r (explore fuel stops code pc env) regs → Returns back code pc (at regs env) r
+explored back n zero code stops r regs mildly pc env ok h = absurd h
+explored back n (suc fuel) code stops r regs mildly pc env ok h =
+    go (stop-at stops pc 0) refl h
+        (grown back n code stops r (explore fuel stops code) regs mildly
+            (explored back n fuel code stops r regs mildly) pc env ok)
+  where
+    go : (o : Option ℕ) → stop-at stops pc 0 ≡ o →
+        Lands back code stops r (unless o env (grow (get_elem? code pc) (explore fuel stops code) pc env)) regs →
+        (Lands back code stops r (grow (get_elem? code pc) (explore fuel stops code) pc env) regs →
+            Returns back code pc (at regs env) r) →
+        Returns back code pc (at regs env) r
+    go (some label) e l more =
+        let found = stop-found stops pc 0 label e in
+        let same : label ≡ found.0 = omega (found.1) in
+        let here : seat stops label ≡ pc = rw same found.2 in
+        transport (λ p. Returns back code p (at regs env) r) here (l ok)
+    go none e l more = more l
+
+-- The variables after an arrival: the seats, then the unknowns.
+abbrev pub renew : List ℕ → Regs → Regs → Regs
+renew seats regs vals i =
+    cond (ltb i 1024) (regs (seat seats i))
+        (cond (eqb (i % 2) 0) (regs ((i - 1024) / 2)) (vals ((i - 1024) / 2)))
+
+pub renew-small : (seats : List ℕ) (regs vals : Regs) → Small regs → Small vals → Small (renew seats regs vals)
+renew-small seats regs vals p q i = go (ltb i 1024) (eqb (i % 2) 0)
+  where
+    go : (a b : Bool) →
+        cond a (regs (seat seats i)) (cond b (regs ((i - 1024) / 2)) (vals ((i - 1024) / 2))) < 2 ^ 64
+    go true b = p (seat seats i)
+    go false true = p ((i - 1024) / 2)
+    go false false = q ((i - 1024) / 2)
+
+pub renew-registers : (seats : List ℕ) (regs vals : Regs) → ltb (length seats) 1025 ≡ true →
+    at (renew seats regs vals) (λ r. registers seats r 0) ≡ regs
+renew-registers seats regs vals h = fun_ext λ r. go seats 0 (λ k. ap (seat seats) omega) grind r
+  where
+    go : (rest : List ℕ) (i : ℕ) → ((k : ℕ) → seat seats (i + k) ≡ seat rest k) → i + length rest ≤ 1024 →
+        (r : ℕ) → value (renew seats regs vals) (registers rest r i) ≡ regs r
+    go [] i same room r =
+        let far : ltb (1024 + 2 * r) 1024 ≡ false = grind in
+        let kind : eqb ((1024 + 2 * r) % 2) 0 ≡ true = grind in
+        let which : (1024 + 2 * r - 1024) / 2 ≡ r = omega in
+        rw (far, kind, which) refl
+    go (s ∷ rest) i same room r =
+        split (eqb s r) refl
+            (go rest (i + 1) (λ k. ap (seat seats) omega ∙ same (suc k)) omega r)
+      where
+        split : (b : Bool) → eqb s r ≡ b →
+            value (renew seats regs vals) (registers rest r (i + 1)) ≡ regs r →
+            value (renew seats regs vals) (cond b (input i) (registers rest r (i + 1))) ≡ regs r
+        split true e more =
+            let near : ltb i 1024 ≡ true = grind in
+            let zeroth : seat seats i ≡ s = ap (seat seats) omega ∙ same 0 in
+            rw (near, zeroth) (ap regs grind)
+        split false e more = more
+
+-- Terms only read the variables they are scoped to.
+pub value-scoped : (n : ℕ) (a b : Regs) (t : Term) → scoped n t ≡ true →
+    ((i : ℕ) → i < n → a i ≡ b i) → value a t ≡ value b t
+value-scoped n a b (input j) h same = same j grind
+value-scoped n a b (lit m) h same = refl
+value-scoped n a b (low t) h same = ap (λ v. v % 2 ^ 32) (value-scoped n a b t h same)
+value-scoped n a b (node wide op t u) h same =
+    let parts = both (scoped n t) (scoped n u) h in
+    rw (value-scoped n a b t parts.0 same, value-scoped n a b u parts.1 same) refl
+
+pub renew-locals : (n : ℕ) (seats : List ℕ) (e f : Env) (regs : Regs) (holds : List Hold) →
+    ltb (length seats) 1025 ≡ true → Small regs → carries n seats e f holds ≡ true →
+    at (renew seats (at regs e) (at regs f)) (locals-at holds) ≡ at regs f
+renew-locals n seats e f regs holds h ok fine = fun_ext λ j. go holds fine j
+  where
+    next : Regs
+    next = renew seats (at regs e) (at regs f)
+    go : (rest : List Hold) → carries n seats e f rest ≡ true → (j : ℕ) →
+        value next (locals-at rest j) ≡ value regs (f j)
+    go [] c j =
+        let far : ltb (1025 + 2 * j) 1024 ≡ false = grind in
+        let kind : eqb ((1025 + 2 * j) % 2) 0 ≡ false = grind in
+        let which : (1025 + 2 * j - 1024) / 2 ≡ j = omega in
+        rw (far, kind, which) refl
+    go (x ∷ rest) c j =
+        let parts = both (scoped (length seats) x.term && settled n (subst (λ i. e (seat seats i)) x.term) (f x.local))
+            (carries n seats e f rest) c in
+        let here = both (scoped (length seats) x.term)
+            (settled n (subst (λ i. e (seat seats i)) x.term) (f x.local)) parts.0 in
+        let held : value next x.term ≡ value regs (f x.local) =
+            value-scoped (length seats) next (λ i. value regs (e (seat seats i))) x.term here.0
+                (λ i l. let near : ltb i 1024 ≡ true = grind in rw near refl) ∙
+            sym (value-subst regs (λ i. e (seat seats i)) x.term) ∙
+            settled-sound n (subst (λ i. e (seat seats i)) x.term) (f x.local) here.1 regs ok in
+        split (eqb x.local j) refl held (go rest parts.1 j)
+      where
+        split : (b : Bool) → eqb x.local j ≡ b → value next x.term ≡ value regs (f x.local) →
+            value next (locals-at rest j) ≡ value regs (f j) →
+            value next (cond b x.term (locals-at rest j)) ≡ value regs (f j)
+        split true e held more = held ∙ ap (λ q. value regs (f q)) grind
+        split false e held more = more
+
+mod _ (lift : Lift) (back : Scalar) (heads : Heads) (slots fuel : ℕ) (stops : List ℕ) (code : List Action) where
+  -- The segment from every head matches the MIR from there.
+  abbrev pub Linked : Code → (Env → Tree) → (ℕ → Env → Tree) → Type 0
+  Linked done next exits = Unit {0}
+  Linked (step s rest) next exits = Linked rest next exits
+  Linked (branch c one two rest) next exits =
+      let later = λ (e : Env). plan lift back rest e next exits in
+      Linked one later exits × Linked two later exits × Linked rest next exits
+  Linked (block after inside rest) next exits =
+      let later = λ (e : Env). plan lift back rest e next exits in
+      Linked inside later (under later exits) × Linked rest next exits
+  Linked (loop h head inside) next exits =
+      let here = heads h in
+      (ltb (length here.seats) 1025 ≡ true)
+      × (matches back heads (length here.seats)
+          (segment fuel stops code (seat stops h) (λ q. registers here.seats q 0))
+          (plan lift back inside (locals-at here.holds) (again h) (under (again h) exits)) ≡ true)
+      × Linked inside (again h) (under (again h) exits)
+  Linked (exit d) next exits = Unit {0}
+  Linked (ret a) next exits = Unit {0}
+
+  mod _ (r : ℕ) (fits : Within back r) where
+    -- Machine code that matches the tree returns r.
+    abbrev pub Good : ℕ → Tree → Regs → Type 0
+    Good n spec regs = (tree : Tree) → matches back heads n tree spec ≡ true → Lands back code stops r tree regs
+
+    abbrev pub Reach : (Env → Tree) → Regs → Type 0
+    Reach next vals = (n : ℕ) (regs : Regs) (env : Env) → at regs env ≡ vals → Small regs → Small vals →
+        Good n (next env) regs
+
+    abbrev pub Leads : (Env → Tree) → (ℕ → Env → Tree) → Outcome → Type 0
+    Leads next exits (fell v) = Reach next v
+    Leads next exits (left d v) = Reach (exits d) v
+    Leads next exits (gave x) = x ≡ r
+    Leads next exits spent = ⊥
+
+    pub leads-after : (next : Env → Tree) (exits : ℕ → Env → Tree) (rest : Regs → Outcome) (later : Env → Tree) →
+        ((v : Regs) → Leads next exits (rest v) → Reach later v) → (o : Outcome) →
+        Leads next exits (thereafter o rest) → Leads later exits o
+    leads-after next exits rest later more (fell v) l = more v l
+    leads-after next exits rest later more (left d v) l = l
+    leads-after next exits rest later more (gave x) l = l
+    leads-after next exits rest later more spent l = l
+
+    pub leads-block : (next : Env → Tree) (exits : ℕ → Env → Tree) (rest : Regs → Outcome) (later : Env → Tree) →
+        ((v : Regs) → Leads next exits (rest v) → Reach later v) → (o : Outcome) →
+        Leads next exits (thereafter (unblock o) rest) → Leads later (under later exits) o
+    leads-block next exits rest later more (fell v) l = more v l
+    leads-block next exits rest later more (left zero v) l = more v l
+    leads-block next exits rest later more (left (suc d) v) l = l
+    leads-block next exits rest later more (gave x) l = l
+    leads-block next exits rest later more spent l = l
+
+    pub good-fork : (n : ℕ) (u : Term) (a b : Tree) (regs : Regs) → Small regs →
+        cond (eqb (value regs u) 0) (Good n b regs) (Good n a regs) → Good n (fork u a b) regs
+    good-fork n u a b regs ok g (leaf e) h = absurd grind
+    good-fork n u a b regs ok g (again k e) h = absurd grind
+    good-fork n u a b regs ok g stuck h = absurd grind
+    good-fork n u a b regs ok g (fork t c d) h =
+        let head = both (tests n t u) (matches back heads n c a && matches back heads n d b) h in
+        let tail = both (matches back heads n c a) (matches back heads n d b) head.1 in
+        let same = tests-sound n t u regs head.0 ok in
+        transport (λ z. cond z (Lands back code stops r d regs) (Lands back code stops r c regs)) (sym same)
+            (go (eqb (value regs u) 0) g tail.0 tail.1)
+      where
+        go : (z : Bool) → cond z (Good n b regs) (Good n a regs) → matches back heads n c a ≡ true →
+            matches back heads n d b ≡ true → cond z (Lands back code stops r d regs) (Lands back code stops r c regs)
+        go true g p q = g d q
+        go false g p q = g c p
+
+    pub good-leaf : (n : ℕ) (t : Term) (regs : Regs) → Small regs → value regs t ≡ r →
+        Good n (leaf (λ _. mask back t)) regs
+    good-leaf n t regs ok e (leaf f) h =
+        let small : value regs t < 2 ^ 64 = transport (λ v. v < 2 ^ 64) (sym e) (within-quad back r fits) in
+        settled-sound n (mask back (f 6)) (mask back t) h regs ok ∙ mask-value back regs t small
+            ∙ ap (seen back) e ∙ seen-within back r fits
+    good-leaf n t regs ok e (fork u a b) h = absurd grind
+    good-leaf n t regs ok e (again k f) h = absurd grind
+    good-leaf n t regs ok e stuck h = absurd grind
+
+    mod _ (mildly : tame slots code ≡ true) where
+      -- `inside` is one iteration, and `body-ok` what its proof gives.
+      pub spins : (h : ℕ) (inside : Code) (next : Env → Tree) (exits : ℕ → Env → Tree) (f : Regs → Outcome) →
+          ltb (length (heads h).seats) 1025 ≡ true →
+          matches back heads (length (heads h).seats)
+              (segment fuel stops code (seat stops h) (λ q. registers (heads h).seats q 0))
+              (plan lift back inside (locals-at (heads h).holds) (again h) (under (again h) exits)) ≡ true →
+          ((n : ℕ) (regs : Regs) (env : Env) → Small regs → Small (at regs env) →
+              Leads (again h) (under (again h) exits) (f (at regs env)) →
+              Good n (plan lift back inside env (again h) (under (again h) exits)) regs) →
+          (k : ℕ) (v : Regs) → Leads next exits (spin k f v) → Reach (again h) v
+      spins h inside next exits f few seg body-ok zero v l n regs env same ok small tree m = absurd l
+      spins h inside next exits f few seg body-ok (suc k) v l n regs env same ok small (leaf e) m = absurd grind
+      spins h inside next exits f few seg body-ok (suc k) v l n regs env same ok small (fork t a b) m = absurd grind
+      spins h inside next exits f few seg body-ok (suc k) v l n regs env same ok small stuck m = absurd grind
+      spins h inside next exits f few seg body-ok (suc k) v l n regs env same ok small (again g e) m = λ here.
+          let parts = both (eqb g h) (carries n (heads g).seats e env (heads g).holds) m in
+          let label : g ≡ h = grind in
+          let carried : carries n (heads h).seats e env (heads h).holds ≡ true =
+              transport (λ q. carries n (heads q).seats e env (heads q).holds ≡ true) label parts.1 in
+          let seats = (heads h).seats in
+          let vars = renew seats (at regs e) (at regs env) in
+          let small2 : Small (at regs env) = transport Small (sym same) small in
+          let vars-ok = renew-small seats (at regs e) (at regs env) here small2 in
+          let regs-same = renew-registers seats (at regs e) (at regs env) few in
+          let vals-same = renew-locals n seats e env regs (heads h).holds few ok carried ∙ same in
+          let inner = body-ok (length seats) vars (locals-at (heads h).holds) vars-ok
+              (transport Small (sym vals-same) small)
+              (transport (λ w. Leads (again h) (under (again h) exits) (f w)) (sym vals-same)
+                  (turned (f v) (λ w. spins h inside next exits f few seg body-ok k w) l)) in
+          let lands = inner (segment fuel stops code (seat stops h) (λ q. registers seats q 0)) seg in
+          let result = grown back slots code stops r (explore fuel stops code) vars mildly
+              (explored back slots fuel code stops r vars mildly) (seat stops h) (λ q. registers seats q 0)
+              (transport Small (sym regs-same) here) lands in
+          transport (λ q. Returns back code (seat stops q) (at regs e) r) (sym label)
+              (transport (λ w. Returns back code (seat stops h) w r) regs-same result)
+        where
+          turned : (o : Outcome) → ((w : Regs) → Leads next exits (spin k f w) → Reach (again h) w) →
+              Leads next exits (turn o (spin k f)) → Leads (again h) (under (again h) exits) o
+          turned (fell w) more l = more w l
+          turned (left zero w) more l = more w l
+          turned (left (suc d) w) more l = l
+          turned (gave x) more l = l
+          turned spent more l = l
+
+      pub plan-good : (mir-fuel : ℕ) (mir : Code) (next : Env → Tree) (exits : ℕ → Env → Tree) →
+          Linked mir next exits → (n : ℕ) (regs : Regs) (env : Env) → Small regs → Small (at regs env) →
+          Leads next exits (eval lift mir-fuel mir (at regs env)) →
+          Good n (plan lift back mir env next exits) regs
+      plan-good q done next exits linked n regs env ok small l = l n regs env refl ok small
+      plan-good q (step s rest) next exits linked n regs env ok small l =
+          let t = meant lift s in
+          let v = value (at regs env) t in
+          let stored : at regs (put env (target s) (subst env t)) ≡ put (at regs env) (target s) v =
+              put-value regs env (target s) (subst env t) ∙
+              ap (put (at regs env) (target s)) (value-subst regs env t) in
+          go (proper lift s (at regs env)) refl l λ good more.
+              let literal = (both (succeeds s (at regs env)) (literals t) good).1 in
+              let fine : v < 2 ^ 64 = bounded (at regs env) small t literal in
+              plan-good q rest next exits linked n regs (put env (target s) (subst env t)) ok
+                  (transport Small (sym stored) (put-small (at regs env) (target s) v small fine))
+                  (transport (λ w. Leads next exits (eval lift q rest w)) (sym stored) more)
+        where
+          go : {T : Type 0} (b : Bool) → proper lift s (at regs env) ≡ b →
+              let after = put (at regs env) (target s) (value (at regs env) (meant lift s)) in
+              Leads next exits (cond b (eval lift q rest after) spent) →
+              (proper lift s (at regs env) ≡ true → Leads next exits (eval lift q rest after) → T) → T
+          go true e l f = f e l
+          go false e l f = absurd l
+      plan-good q (branch c one two rest) next exits linked n regs env ok small l =
+          let v = at regs env in
+          let later = λ (e : Env). plan lift back rest e next exits in
+          let more = λ (w : Regs) (k : Leads next exits (eval lift q rest w)) (m : ℕ) (rs : Regs) (e : Env)
+                  (same : at rs e ≡ w) (p : Small rs) (s : Small w).
+              plan-good q rest next exits linked.2 m rs e p (transport Small (sym same) s)
+                  (transport (λ x. Leads next exits (eval lift q rest x)) (sym same) k) in
+          good-fork n (env c) (plan lift back one env later exits) (plan lift back two env later exits) regs ok
+              (go (eqb (value regs (env c)) 0)
+                  (leads-after next exits (eval lift q rest) later more _ l)
+                  (plan-good q one later exits linked.0 n regs env ok small)
+                  (plan-good q two later exits linked.1 n regs env ok small))
+        where
+          go : (z : Bool) →
+              let v = at regs env in
+              let later = λ (e : Env). plan lift back rest e next exits in
+              Leads later exits (cond z (eval lift q two v) (eval lift q one v)) →
+              (Leads later exits (eval lift q one v) → Good n (plan lift back one env later exits) regs) →
+              (Leads later exits (eval lift q two v) → Good n (plan lift back two env later exits) regs) →
+              cond z (Good n (plan lift back two env later exits) regs) (Good n (plan lift back one env later exits) regs)
+          go true l f g = g l
+          go false l f g = f l
+      plan-good q (block after inside rest) next exits linked n regs env ok small l =
+          let later = λ (e : Env). plan lift back rest e next exits in
+          let more = λ (w : Regs) (k : Leads next exits (eval lift q rest w)) (m : ℕ) (rs : Regs) (e : Env)
+                  (same : at rs e ≡ w) (p : Small rs) (s : Small w).
+              plan-good q rest next exits linked.1 m rs e p (transport Small (sym same) s)
+                  (transport (λ x. Leads next exits (eval lift q rest x)) (sym same) k) in
+          plan-good q inside later (under later exits) linked.0 n regs env ok small
+              (leads-block next exits (eval lift q rest) later more (eval lift q inside (at regs env)) l)
+      plan-good q (loop h head inside) next exits linked n regs env ok small l =
+          spins h inside next exits (eval lift q inside) linked.0 linked.1
+              (λ m rs e p s k. plan-good q inside (again h) (under (again h) exits) linked.2 m rs e p s k)
+              q (at regs env) l n regs env refl ok small
+      plan-good q (exit d) next exits linked n regs env ok small l = l n regs env refl ok small
+      plan-good q (ret a) next exits linked n regs env ok small l =
+          good-leaf n (subst env (term-of a)) regs ok (value-subst regs env (term-of a) ∙ l)

@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Code with forward or backward branches, and the decision tree that it
+-- computes between its stops, which are the heads of the loops.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
+from native.Bool use eqb
+from native.List use get_elem?
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from A64Straight.Term use Assign, Regs, Term, run, subst, symbolic, value
+
+pub data Action : Type 0 where
+  act : List Assign → Action
+  jump : (target : ℕ) → Action
+  -- Go to the target if the term isn't zero, or if it is.
+  branch : (nonzero : Bool) → Term → (target : ℕ) → Action
+  -- MOV SP X29, LDP and RET. A jump into the middle of them halts.
+  leave halt : Action
+
+abbrev pub Next : Type 0
+Next = ℕ → Regs → Option Regs
+
+abbrev pub choose : {A : Type 0} → (nonzero : Bool) → ℕ → A → A → A
+choose nonzero n go stay = cond (eqb n 0) (cond nonzero stay go) (cond nonzero go stay)
+
+abbrev pub one : Option Action → Next → ℕ → Regs → Option Regs
+one (some (act code)) next pc regs = next (pc + 1) (run code regs)
+one (some (jump t)) next pc regs = next t regs
+one (some (branch nonzero u t)) next pc regs =
+    choose nonzero (value regs u) (next t regs) (next (pc + 1) regs)
+one (some leave) next pc regs = some regs
+one (some halt) next pc regs = none
+one none next pc regs = none
+
+-- Run until an epilogue. PC counts words.
+abbrev pub execute : ℕ → List Action → ℕ → Regs → Option Regs
+execute zero code pc regs = none
+execute (suc fuel) code pc regs =
+    one (get_elem? code pc) (execute fuel code) pc regs
+
+-- `again` arrives at the head of a loop.
+pub data Tree : Type 0 where
+  leaf : (ℕ → Term) → Tree
+  fork : Term → (nonzero zero : Tree) → Tree
+  again : (label : ℕ) → (ℕ → Term) → Tree
+  stuck : Tree
+
+abbrev pub grow : Option Action → (ℕ → (ℕ → Term) → Tree) → ℕ → (ℕ → Term) → Tree
+grow (some (act code)) next pc env = next (pc + 1) (symbolic code env)
+grow (some (jump t)) next pc env = next t env
+grow (some (branch nonzero u t)) next pc env =
+    let go = next t env in
+    let stay = next (pc + 1) env in
+    fork (subst env u) (cond nonzero go stay) (cond nonzero stay go)
+grow (some leave) next pc env = leaf env
+grow (some halt) next pc env = stuck
+grow none next pc env = stuck
+
+abbrev pub stop-at : List ℕ → (pc label : ℕ) → Option ℕ
+stop-at [] pc label = none
+stop-at (s ∷ rest) pc label = cond (eqb s pc) (some label) (stop-at rest pc (label + 1))
+
+abbrev pub unless : Option ℕ → (ℕ → Term) → Tree → Tree
+unless (some label) env tree = again label env
+unless none env tree = tree
+
+-- Walk every path up to a return or one of the stops. Label i is the
+-- i-th stop. `segment` takes its first step even from a stop.
+abbrev pub explore : ℕ → List ℕ → List Action → ℕ → (ℕ → Term) → Tree
+explore zero stops code pc env = stuck
+explore (suc fuel) stops code pc env =
+    unless (stop-at stops pc 0) env (grow (get_elem? code pc) (explore fuel stops code) pc env)
+
+abbrev pub segment : ℕ → List ℕ → List Action → ℕ → (ℕ → Term) → Tree
+segment fuel stops code pc env = grow (get_elem? code pc) (explore fuel stops code) pc env
+
+abbrev pub at : Regs → (ℕ → Term) → Regs
+at regs env j = value regs (env j)

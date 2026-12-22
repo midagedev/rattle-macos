@@ -151,7 +151,7 @@ build stops and names the item. Write that binding by hand from the `ffi` module
 ## Limits
 
 - arm64 macOS only (`TARGET` and `HOST` `aarch64-apple-darwin`), and only for executables: the object needs
-  `__mh_execute_header`, so a `cdylib` or `dylib` can't hold Rattle crates. `cargo test` binaries are fine.
+  `__mh_execute_header`, so Cargo's `cdylib` and `dylib` can't hold Rattle crates. `library.sh --dynamic` can make a dylib. `cargo test` binaries are fine.
 - The Rattle code is built by the baseline arm64 generator, which is tested, not proved (see below).
 - `extern "Rust"` imports in the Rattle crates are not wired up (build.sh does that for Rattle programs).
 - The proofs of the crates outside the library are redone in each OUT_DIR (a new profile, a new copy).

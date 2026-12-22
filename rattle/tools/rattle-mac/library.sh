@@ -1,10 +1,12 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# library.sh NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY
+# library.sh [--dynamic] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY
 set -euo pipefail
+dynamic=
+if [[ ${1:-} = --dynamic ]]; then dynamic=1; shift; fi
 if [[ $# != 3 ]]; then
-  echo "usage: $0 NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY" >&2
-  echo "       $0 --crates PATH/TO/library.crates NEW_OUTPUT_DIRECTORY" >&2
+  echo "usage: $0 [--dynamic] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY" >&2
+  echo "       $0 [--dynamic] --crates PATH/TO/library.crates NEW_OUTPUT_DIRECTORY" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
@@ -31,7 +33,20 @@ if grep -Ex '_rattle_(library_init|build_park)' "$tmp/exports" >&2; then
 fi
 clang -arch arm64 -Wall -Werror -O2 -c "$here/library/start.c" -o "$tmp/start.o"
 ar rcs "$tmp/librattle_build_objects.a" "$tmp/start.o"
+if [[ $dynamic ]]; then
+  name=$1
+  # The last crate of a manifest names the library.
+  if [[ $1 = --crates ]]; then name=$(awk '{ sub(/#.*/, "") } NF { n = $1 } END { print n }' "$2"); fi
+  { nm -gUj "$tmp/librattle_build_objects.a" | awk '/:$/ { own = $0 ~ /rattle\.o\)?:$/; next } own && NF' |
+      grep -v '^_rattle_build_'; echo _rattle_library_init; } >"$tmp/public"
+  clang -arch arm64 -Wall -Werror -O2 -c "$here/library/pin.c" -o "$tmp/pin.o"
+  # The code finds its own start by the header, whose symbol has another name in a dylib.
+  clang -arch arm64 -dynamiclib -Wl,-all_load "$tmp/librattle_build_objects.a" "$tmp/pin.o" \
+    -Wl,-alias,__mh_dylib_header,__mh_execute_header -Wl,-exported_symbols_list,"$tmp/public" \
+    -install_name "@rpath/lib$name.dylib" -o "$tmp/lib$name.dylib"
+fi
 mkdir -- "$3"
 out=$(cd -- "$3" && pwd)
 cp "$tmp/build.log" "$tmp/rattle_bindings.rs" "$here/library/rattle.h" "$out/"
 cp "$tmp/librattle_build_objects.a" "$out/"
+if [[ $dynamic ]]; then cp "$tmp/lib$name.dylib" "$out/"; fi

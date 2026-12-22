@@ -84,6 +84,7 @@ tools/rattle-mac/build.sh app.crates -o app --check-with-rustc # also build the 
 tools/rattle-mac/build.sh app.crates -o app --self-link        # P5.1's own Mach-O writer instead of cc (see below)
 tools/rattle-mac/build.sh app.crates -o app --prove            # prove, and build what was proved (see below)
 tools/rattle-mac/build.sh app.crates -o app --o3              # prove, then optimize the verdict MIR with LLVM O3
+tools/rattle-mac/build.sh app.crates -o app --unproved-o3    # LLVM O3 with C crates, and no proof (see below)
 tests/rattle-mac/run.sh /tmp/rattle-mac-tests                  # the examples, with expected outputs
 ```
 
@@ -114,6 +115,17 @@ route does not currently link additional Rust or C crates, use `--self-link`, or
 `--link-option` arguments. Other LLVM prototype limitations are in [Variant B's README](../variant-b-llvm/README.md).
 The LLVM translator, optimizer and machine code are unproved and trusted, as is the ARM64 baseline
 machine-code generator. The checked theorem and verdict cover the MIR.
+
+**`--unproved-o3`** sends the MIR of every Rattle crate through the same LLVM backend without a proof, and
+links `c:` crates and libSystem with it. It is for programs that can't have a verdict on macOS, since they
+call C. No verdict covers the result, and LLVM is told none of the facts that `--o3` takes from one:
+arithmetic wraps and unreachable code traps. Only numbers, `bool`, `char` and pointers may cross
+`extern "C"`, and structs around one of these. Other structs, slices, enums and an `Option` of a pointer
+fail the build. So does code that needs type tables at run time, and the error names the function: a call of
+a `dyn`'s method does, and in std `thread::spawn`, files and `lock().unwrap()` do. Rust crates,
+`--quick`, `--prove`, `--self-link`, `--axiom` and `--link-option` are refused.
+[The LLVM backend](../variant-b-llvm/README.md) is a tested prototype: compare the program's results with a
+baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that calls C.
 
 **`--self-link`** links with Rattle's own Mach-O writer (P5.1) instead of `cc`: no cc, ld or codesign runs. If
 your `rattle` has `link --executable`, build.sh uses it; the release of 2026-12-19 predates P5.1 and does not,
@@ -154,6 +166,9 @@ not given to the driver.
   and build.sh exits 5 and says so. Rust or C that the Rattle crates don't call (constructors, for example)
   can be linked to a proved program; `tests/rattle-mac/prove.sh`'s case `c` does that.
 - `tests/rattle-mac/prove.sh` checks that `--prove`'s OUT is the proved build.
+- `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
+  `extern "C"` and of constants with the baseline.
+- `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
   array constant, rejects a corrupted verdict MIR, and verifies that an invalid contract fails before a
   reused output is optimized.
@@ -237,9 +252,31 @@ provide its own startup from the generated bindings. Avoid `-all_load` and
 standalone `rattle link` mode. For a proof check before
 compilation use the Cargo integration. Neither path proves the host ABI.
 
+#### Dynamic library
+
+Put `--dynamic` first to get `libNAME.dylib` as well as the archive. With
+`--crates`, the last crate in the manifest names it.
+
+```sh
+tools/rattle-mac/library.sh --dynamic kit tools/cargo/tests/boundary/rattle/kit/src/lib.rt ./kit-dynamic
+clang -arch arm64 -Ikit-dynamic tests/rattle-mac/library/consumer.c kit-dynamic/libkit.dylib \
+  -Wl,-rpath,"$PWD/kit-dynamic" -o c-test
+```
+
+It exports the crates' C functions and `rattle_library_init`, which has to
+return zero before any other call. Anything that can load a C library can use
+it. Rust programs should use the archive, since the generated bindings start
+the runtime themselves.
+
+Each dylib has its own runtime and its own parked thread. Two of them work in
+one process, but don't free a handle through the other one. `dlclose` leaves
+the code in memory, because the runtime's threads never end. The linker signs
+the file ad hoc, so sign it again before you distribute it. The assumptions
+below apply here too.
+
 #### Foreign-call assumptions
 
-- Use one archive and one startup implementation per process. For C, include
+- Use one archive and one startup implementation per executable or dylib. For C, include
   `rattle.h` and require zero from `rattle_library_init()` before calling any
   export. Startup is shared across threads. Do not cancel threads during
   initialization or change argv or the environment concurrently. For Rust,

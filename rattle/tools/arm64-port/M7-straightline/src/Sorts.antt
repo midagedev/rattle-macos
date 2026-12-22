@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The scalar types that a certificate can speak about. Each value is a
+-- number, and a Boolean is 0 or 1.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌, ◌<◌
+from native.Bits use bit_and-two-pow-sub-one
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, true, false, not
+from std.Path use ◌≡◌, refl, ◌∙◌, sym
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use IntTy, Ty, u8, u16, u32, u64
+from RattleLanguage.Value use Value, bool, fits
+from RattleDenotation.Context use Context, has_type
+from A64Absorb use val
+from A64Straight.Term use and, lit, low, node, Regs, Term, value
+
+pub data Sort : Type 0 where
+  flag byte half long quad : Sort
+
+abbrev pub int-of : Sort → IntTy
+int-of flag = u8
+int-of byte = u8
+int-of half = u16
+int-of long = u32
+int-of quad = u64
+
+abbrev pub type-of : Sort → Ty
+type-of flag = Ty.bool
+type-of byte = Ty.int u8
+type-of half = Ty.int u16
+type-of long = Ty.int u32
+type-of quad = Ty.int u64
+
+abbrev pub value-of : Sort → ℕ → Value
+value-of flag n = bool (not (eqb n 0))
+value-of byte n = val u8 n
+value-of half n = val u16 n
+value-of long n = val u32 n
+value-of quad n = val u64 n
+
+abbrev pub bits : Sort → ℕ
+bits flag = 1
+bits byte = 8
+bits half = 16
+bits long = 32
+bits quad = 64
+
+-- The part of a register that holds a value. The rest can be junk. All
+-- eight bits of a Boolean's byte count.
+abbrev pub room : Sort → ℕ
+room flag = 8
+room byte = 8
+room half = 16
+room long = 32
+room quad = 64
+
+abbrev pub is-word : Sort → Bool
+is-word flag = false
+is-word _ = true
+
+abbrev pub is-quad : Sort → Bool
+is-quad quad = true
+is-quad _ = false
+
+abbrev pub same-sort : Sort → Sort → Bool
+same-sort flag flag = true
+same-sort byte byte = true
+same-sort half half = true
+same-sort long long = true
+same-sort quad quad = true
+same-sort _ _ = false
+
+pub same-sound : (s t : Sort) → same-sort s t ≡ true → s ≡ t
+same-sound flag flag h = refl
+same-sound byte byte h = refl
+same-sound half half h = refl
+same-sound long long h = refl
+same-sound quad quad h = refl
+same-sound flag byte h = absurd grind
+same-sound flag half h = absurd grind
+same-sound flag long h = absurd grind
+same-sound flag quad h = absurd grind
+same-sound byte flag h = absurd grind
+same-sound byte half h = absurd grind
+same-sound byte long h = absurd grind
+same-sound byte quad h = absurd grind
+same-sound half flag h = absurd grind
+same-sound half byte h = absurd grind
+same-sound half long h = absurd grind
+same-sound half quad h = absurd grind
+same-sound long flag h = absurd grind
+same-sound long byte h = absurd grind
+same-sound long half h = absurd grind
+same-sound long quad h = absurd grind
+same-sound quad flag h = absurd grind
+same-sound quad byte h = absurd grind
+same-sound quad half h = absurd grind
+same-sound quad long h = absurd grind
+
+pub typed : (s : Sort) (c : Context) (x : ℕ) → x < 2 ^ bits s → has_type c (value-of s x) (type-of s) ≡ true
+typed flag c x h = refl
+typed byte c x h = let ok : fits u8 (pos x) ≡ true = grind in rw ok refl
+typed half c x h = let ok : fits u16 (pos x) ≡ true = grind in rw ok refl
+typed long c x h = let ok : fits u32 (pos x) ≡ true = grind in rw ok refl
+typed quad c x h = let ok : fits u64 (pos x) ≡ true = grind in rw ok refl
+
+pub bits-room : (s : Sort) (x : ℕ) → x < 2 ^ bits s → x < 2 ^ room s
+bits-room flag x h = omega
+bits-room byte x h = h
+bits-room half x h = h
+bits-room long x h = h
+bits-room quad x h = h
+
+pub room-quad : (s : Sort) (x : ℕ) → x < 2 ^ room s → x < 2 ^ 64
+room-quad flag x h = omega
+room-quad byte x h = omega
+room-quad half x h = omega
+room-quad long x h = omega
+room-quad quad x h = h
+
+pub in-room : (s : Sort) (x : ℕ) → x % 2 ^ room s < 2 ^ room s
+in-room flag x = omega
+in-room byte x = omega
+in-room half x = omega
+in-room long x = omega
+in-room quad x = omega
+
+-- Only that part of a term.
+abbrev pub cover : Sort → Term → Term
+cover flag t = node true and t (lit 255)
+cover byte t = node true and t (lit 255)
+cover half t = node true and t (lit 65535)
+cover long t = low t
+cover quad t = t
+
+pub cover-value : (s : Sort) (regs : Regs) (t : Term) → value regs t < 2 ^ 64 →
+    value regs (cover s t) ≡ value regs t % 2 ^ room s
+cover-value flag regs t h = bit_and-two-pow-sub-one 8 (value regs t % 2 ^ 64) ∙ omega
+cover-value byte regs t h = bit_and-two-pow-sub-one 8 (value regs t % 2 ^ 64) ∙ omega
+cover-value half regs t h = bit_and-two-pow-sub-one 16 (value regs t % 2 ^ 64) ∙ omega
+cover-value long regs t h = refl
+cover-value quad regs t h = sym (mod-eq_of_lt h)

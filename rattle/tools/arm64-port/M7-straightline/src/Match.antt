@@ -1,0 +1,612 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Compare terms after dropping what a compiler adds around a comparison.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and
+from native.Bool use eqb, leb
+from native.Nat use mod-eq_of_lt, mod-mod
+from native.Bits use bit_and-mod-two-pow, bit_and-two-pow-sub-one
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst
+from A64Straight.Signed use Width, w8, w16, w32, w64, wide-bits, half-of, inside, inside-quad, combined,
+    zero-fits, is-64
+from A64Straight.Agree use both, either, check, check-sound, Same
+from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, div, asr, sdiv, ext, slt,
+    sle, eq, ne, lt, le, Term, input, lit, low, node, Regs, size, alu, value, literals, bounded
+
+-- Terms that are always 0 or 1.
+
+abbrev pub logic : Op → Bool
+logic eq = true
+logic ne = true
+logic lt = true
+logic le = true
+logic slt = true
+logic sle = true
+logic _ = false
+
+abbrev pub unsigned : Op → Bool
+unsigned slt = false
+unsigned sle = false
+unsigned op = logic op
+
+abbrev pub tiny : Term → Bool
+tiny (node wide op a b) = logic op
+tiny _ = false
+
+pub tiny-bound : (regs : Regs) (t : Term) → tiny t ≡ true → value regs t ≤ 1
+tiny-bound regs (input j) h = absurd grind
+tiny-bound regs (lit n) h = absurd grind
+tiny-bound regs (low t) h = absurd grind
+tiny-bound regs (node wide op a b) h =
+    go op h (value regs a % 2 ^ size wide) (value regs b % 2 ^ size wide)
+  where
+    go : (o : Op) → logic o ≡ true → (x y : ℕ) → alu (size wide) o x y ≤ 1
+    go eq h x y = grind
+    go ne h x y = grind
+    go lt h x y = grind
+    go le h x y = grind
+    go and h x y = absurd grind
+    go or h x y = absurd grind
+    go xor h x y = absurd grind
+    go bic h x y = absurd grind
+    go orn h x y = absurd grind
+    go add h x y = absurd grind
+    go sub h x y = absurd grind
+    go mul h x y = absurd grind
+    go shl h x y = absurd grind
+    go shr h x y = absurd grind
+    go div h x y = absurd grind
+    go asr h x y = absurd grind
+    go sdiv h x y = absurd grind
+    go ext h x y = absurd grind
+    go slt h x y = grind
+    go sle h x y = grind
+
+-- A comparison of W registers is one of X registers with cleared tops.
+abbrev pub widen : Bool → Op → Term → Term → Term
+widen false slt t u = node true slt (node true ext t (lit 32)) (node true ext u (lit 32))
+widen false sle t u = node true sle (node true ext t (lit 32)) (node true ext u (lit 32))
+widen false op t u = cond (unsigned op) (node true op (low t) (low u)) (node false op t u)
+widen true op t u = node true op t u
+
+pub signed-less : (x y : ℕ) →
+    alu 64 slt (alu 64 ext (x % 2 ^ 64) (32 % 2 ^ 64) % 2 ^ 64) (alu 64 ext (y % 2 ^ 64) (32 % 2 ^ 64) % 2 ^ 64)
+        ≡ alu 32 slt (x % 2 ^ 32) (y % 2 ^ 32)
+signed-less x y = grind
+pub signed-most : (x y : ℕ) →
+    alu 64 sle (alu 64 ext (x % 2 ^ 64) (32 % 2 ^ 64) % 2 ^ 64) (alu 64 ext (y % 2 ^ 64) (32 % 2 ^ 64) % 2 ^ 64)
+        ≡ alu 32 sle (x % 2 ^ 32) (y % 2 ^ 32)
+signed-most x y = grind
+
+pub widen-value : (regs : Regs) (wide : Bool) (op : Op) (t u : Term) →
+    value regs (widen wide op t u) ≡ value regs (node wide op t u)
+widen-value regs true op t u = refl
+widen-value regs false slt t u = signed-less (value regs t) (value regs u)
+widen-value regs false sle t u = signed-most (value regs t) (value regs u)
+widen-value regs false op t u =
+    let x = value regs t in
+    let y = value regs u in
+    let p : x % 2 ^ 32 % 2 ^ 64 ≡ x % 2 ^ 32 = omega in
+    let q : y % 2 ^ 32 % 2 ^ 64 ≡ y % 2 ^ 32 = omega in
+    go op p q
+  where
+    go : (o : Op) →
+        let x = value regs t in
+        let y = value regs u in
+        x % 2 ^ 32 % 2 ^ 64 ≡ x % 2 ^ 32 → y % 2 ^ 32 % 2 ^ 64 ≡ y % 2 ^ 32 →
+        value regs (cond (unsigned o) (node true o (low t) (low u)) (node false o t u))
+            ≡ value regs (node false o t u)
+    go eq p q = rw (p, q) refl
+    go ne p q = rw (p, q) refl
+    go lt p q = rw (p, q) refl
+    go le p q = rw (p, q) refl
+    go and p q = refl
+    go or p q = refl
+    go xor p q = refl
+    go bic p q = refl
+    go orn p q = refl
+    go add p q = refl
+    go sub p q = refl
+    go mul p q = refl
+    go shl p q = refl
+    go shr p q = refl
+    go div p q = refl
+    go asr p q = refl
+    go sdiv p q = refl
+    go ext p q = refl
+    go slt p q = refl
+    go sle p q = refl
+
+-- A compiler tests a comparison result as a byte that isn't zero.
+abbrev pub drop-test : Bool → Op → Term → Term → Term
+drop-test wide ne t (lit n) = cond (tiny t && eqb n 0) t (widen wide ne t (lit n))
+drop-test wide and t (lit n) = cond (tiny t && eqb n 255) t (node wide and t (lit n))
+drop-test wide op t u = widen wide op t u
+
+-- The same when the byte was inserted into a register with old bits.
+abbrev pub drop-insert : Bool → Op → Term → Term → Term
+drop-insert true and (node true or (node true bic a (lit m)) t) (lit n) =
+    cond (tiny t && (eqb m 255 && eqb n 255)) t
+        (node true and (node true or (node true bic a (lit m)) t) (lit n))
+drop-insert wide op t u = drop-test wide op t u
+
+-- Sign extensions. A term is steady at a width when extending it from
+-- there changes nothing.
+abbrev pub steady : Width → Term → Bool
+steady z (lit n) = inside (half-of z) n
+steady z (node true ext t (lit n)) = (eqb n 8 || eqb n 16 || eqb n 32) && leb n (wide-bits z)
+steady z (node true and t u) = steady z t && steady z u
+steady z (node true or t u) = steady z t && steady z u
+steady z (node true xor t u) = steady z t && steady z u
+steady z t = tiny t
+
+pub extended-inside : (z : Width) (v n : ℕ) → ((eqb n 8 || eqb n 16 || eqb n 32) && leb n (wide-bits z)) ≡ true →
+    inside (half-of z) (alu 64 ext (v % 2 ^ 64) (n % 2 ^ 64)) ≡ true
+extended-inside z v n h =
+    let p = both (eqb n 8 || eqb n 16 || eqb n 32) (leb n (wide-bits z)) h in
+    elim (either (eqb n 8 || eqb n 16) (eqb n 32) p.0) [
+      | inr e ↦ let same : n ≡ 32 = grind in rw same (thirty z (subst (λ k. leb k (wide-bits z) ≡ true) same p.1))
+      | inl r ↦ elim (either (eqb n 8) (eqb n 16) r) [
+        | inl e ↦ let same : n ≡ 8 = grind in rw same (eight z)
+        | inr e ↦ let same : n ≡ 16 = grind in rw same (sixteen z (subst (λ k. leb k (wide-bits z) ≡ true) same p.1)) ] ]
+  where
+    eight : (k : Width) → inside (half-of k) (alu 64 ext (v % 2 ^ 64) (8 % 2 ^ 64)) ≡ true
+    eight w8 = grind
+    eight w16 = grind
+    eight w32 = grind
+    eight w64 = grind
+    sixteen : (k : Width) → leb 16 (wide-bits k) ≡ true → inside (half-of k) (alu 64 ext (v % 2 ^ 64) (16 % 2 ^ 64)) ≡ true
+    sixteen w8 l = absurd grind
+    sixteen w16 l = grind
+    sixteen w32 l = grind
+    sixteen w64 l = grind
+    thirty : (k : Width) → leb 32 (wide-bits k) ≡ true → inside (half-of k) (alu 64 ext (v % 2 ^ 64) (32 % 2 ^ 64)) ≡ true
+    thirty w8 l = absurd grind
+    thirty w16 l = absurd grind
+    thirty w32 l = grind
+    thirty w64 l = grind
+
+pub one-inside : (z : Width) (v : ℕ) → v ≤ 1 → inside (half-of z) v ≡ true
+one-inside w8 v h = grind
+one-inside w16 v h = grind
+one-inside w32 v h = grind
+one-inside w64 v h = grind
+
+pub steady-sound : (z : Width) (t : Term) (regs : Regs) → steady z t ≡ true → inside (half-of z) (value regs t) ≡ true
+steady-sound z (input j) regs h = absurd grind
+steady-sound z (lit n) regs h = h
+steady-sound z (low t) regs h = absurd grind
+steady-sound z (node false op t u) regs h = one-inside z _ (tiny-bound regs (node false op t u) h)
+steady-sound z (node true ext t (lit n)) regs h = extended-inside z (value regs t) n h
+steady-sound z (node true ext t (input j)) regs h = absurd grind
+steady-sound z (node true ext t (low u)) regs h = absurd grind
+steady-sound z (node true ext t (node w p a b)) regs h = absurd grind
+steady-sound z (node true and t u) regs h =
+    let p = both (steady z t) (steady z u) h in
+    let a = steady-sound z t regs p.0 in
+    let b = steady-sound z u regs p.1 in
+    rw (mod-eq_of_lt (inside-quad z (value regs t) a), mod-eq_of_lt (inside-quad z (value regs u) b))
+        (combined z and (value regs t) (value regs u) refl a b (zero-fits z)).1
+steady-sound z (node true or t u) regs h =
+    let p = both (steady z t) (steady z u) h in
+    let a = steady-sound z t regs p.0 in
+    let b = steady-sound z u regs p.1 in
+    rw (mod-eq_of_lt (inside-quad z (value regs t) a), mod-eq_of_lt (inside-quad z (value regs u) b))
+        (combined z or (value regs t) (value regs u) refl a b (zero-fits z)).1
+steady-sound z (node true xor t u) regs h =
+    let p = both (steady z t) (steady z u) h in
+    let a = steady-sound z t regs p.0 in
+    let b = steady-sound z u regs p.1 in
+    rw (mod-eq_of_lt (inside-quad z (value regs t) a), mod-eq_of_lt (inside-quad z (value regs u) b))
+        (combined z xor (value regs t) (value regs u) refl a b (zero-fits z)).1
+steady-sound z (node true bic t u) regs h = one-inside z _ (tiny-bound regs (node true bic t u) h)
+steady-sound z (node true orn t u) regs h = one-inside z _ (tiny-bound regs (node true orn t u) h)
+steady-sound z (node true add t u) regs h = one-inside z _ (tiny-bound regs (node true add t u) h)
+steady-sound z (node true sub t u) regs h = one-inside z _ (tiny-bound regs (node true sub t u) h)
+steady-sound z (node true mul t u) regs h = one-inside z _ (tiny-bound regs (node true mul t u) h)
+steady-sound z (node true shl t u) regs h = one-inside z _ (tiny-bound regs (node true shl t u) h)
+steady-sound z (node true shr t u) regs h = one-inside z _ (tiny-bound regs (node true shr t u) h)
+steady-sound z (node true div t u) regs h = one-inside z _ (tiny-bound regs (node true div t u) h)
+steady-sound z (node true asr t u) regs h = one-inside z _ (tiny-bound regs (node true asr t u) h)
+steady-sound z (node true sdiv t u) regs h = one-inside z _ (tiny-bound regs (node true sdiv t u) h)
+steady-sound z (node true slt t u) regs h = one-inside z _ (tiny-bound regs (node true slt t u) h)
+steady-sound z (node true sle t u) regs h = one-inside z _ (tiny-bound regs (node true sle t u) h)
+steady-sound z (node true eq t u) regs h = one-inside z _ (tiny-bound regs (node true eq t u) h)
+steady-sound z (node true ne t u) regs h = one-inside z _ (tiny-bound regs (node true ne t u) h)
+steady-sound z (node true lt t u) regs h = one-inside z _ (tiny-bound regs (node true lt t u) h)
+steady-sound z (node true le t u) regs h = one-inside z _ (tiny-bound regs (node true le t u) h)
+
+-- What an extension from the lowest n bits doesn't need.
+abbrev pub bare : ℕ → Term → Term
+bare n (low t) = cond (leb n 32) t (low t)
+bare n (node true and t (lit m)) = cond (eqb (m % 2 ^ n) (2 ^ n - 1) && leb n 64) t (node true and t (lit m))
+bare n (node true ext t (lit m)) = cond (eqb n m) t (node true ext t (lit m))
+bare n t = t
+
+abbrev pub trimmed : Width → Term → Term
+trimmed z t = cond (steady z t) t (node true ext (bare (wide-bits z) t) (lit (wide-bits z)))
+
+abbrev pub extend : Term → ℕ → Term
+extend t n = cond (eqb n 8) (trimmed w8 t) (cond (eqb n 16) (trimmed w16 t)
+    (cond (eqb n 32) (trimmed w32 t) (node true ext t (lit n))))
+
+pub bit-byte : (v : ℕ) → v ≤ 1 → bit_and v 255 ≡ v
+bit-byte zero h = refl
+bit-byte (suc zero) h = refl
+bit-byte (suc (suc n)) h = absurd omega
+
+pub bit-test : (v : ℕ) → v ≤ 1 → cond (eqb v 0) 0 1 ≡ v
+bit-test zero h = refl
+bit-test (suc zero) h = refl
+bit-test (suc (suc n)) h = absurd omega
+
+pub short : (wide : Bool) (v : ℕ) → v ≤ 1 → v % 2 ^ size wide ≡ v
+short true v h = omega
+short false v h = omega
+
+pub drop-ne : (regs : Regs) (wide : Bool) (t : Term) (n : ℕ) (b : Bool) → (tiny t && eqb n 0) ≡ b →
+    value regs (cond b t (widen wide ne t (lit n))) ≡ value regs (node wide ne t (lit n))
+drop-ne regs wide t n false h = widen-value regs wide ne t (lit n)
+drop-ne regs wide t n true h =
+    let parts = both _ _ h in
+    let zeroed : n ≡ 0 = grind in
+    let small = tiny-bound regs t parts.0 in
+    rw (zeroed, short wide (value regs t) small, short wide 0 omega)
+        (sym (bit-test (value regs t) small))
+
+pub short-byte : (wide : Bool) → 255 % 2 ^ size wide ≡ 255
+short-byte true = refl
+short-byte false = refl
+
+pub drop-and : (regs : Regs) (wide : Bool) (t : Term) (n : ℕ) (b : Bool) → (tiny t && eqb n 255) ≡ b →
+    value regs (cond b t (node wide and t (lit n))) ≡ value regs (node wide and t (lit n))
+drop-and regs wide t n false h = refl
+drop-and regs wide t n true h =
+    let parts = both _ _ h in
+    let byte : n ≡ 255 = grind in
+    let small = tiny-bound regs t parts.0 in
+    rw (byte, short wide (value regs t) small, short-byte wide)
+        (sym (bit-byte (value regs t) small))
+
+pub drop-value : (regs : Regs) (wide : Bool) (op : Op) (t u : Term) →
+    value regs (drop-test wide op t u) ≡ value regs (node wide op t u)
+drop-value regs wide ne t (lit n) = drop-ne regs wide t n (tiny t && eqb n 0) refl
+drop-value regs wide and t (lit n) = drop-and regs wide t n (tiny t && eqb n 255) refl
+drop-value regs wide and t (input j) = widen-value regs wide and t (input j)
+drop-value regs wide and t (low u) = widen-value regs wide and t (low u)
+drop-value regs wide and t (node w p a b) = widen-value regs wide and t (node w p a b)
+drop-value regs wide or t u = widen-value regs wide or t u
+drop-value regs wide xor t u = widen-value regs wide xor t u
+drop-value regs wide bic t u = widen-value regs wide bic t u
+drop-value regs wide orn t u = widen-value regs wide orn t u
+drop-value regs wide add t u = widen-value regs wide add t u
+drop-value regs wide sub t u = widen-value regs wide sub t u
+drop-value regs wide mul t u = widen-value regs wide mul t u
+drop-value regs wide shl t u = widen-value regs wide shl t u
+drop-value regs wide shr t u = widen-value regs wide shr t u
+drop-value regs wide div t u = widen-value regs wide div t u
+drop-value regs wide asr t u = widen-value regs wide asr t u
+drop-value regs wide sdiv t u = widen-value regs wide sdiv t u
+drop-value regs wide ext t u = widen-value regs wide ext t u
+drop-value regs wide slt t u = widen-value regs wide slt t u
+drop-value regs wide sle t u = widen-value regs wide sle t u
+drop-value regs wide eq t u = widen-value regs wide eq t u
+drop-value regs wide ne t (input j) = widen-value regs wide ne t (input j)
+drop-value regs wide ne t (low u) = widen-value regs wide ne t (low u)
+drop-value regs wide ne t (node w p a b) = widen-value regs wide ne t (node w p a b)
+drop-value regs wide lt t u = widen-value regs wide lt t u
+drop-value regs wide le t u = widen-value regs wide le t u
+
+abbrev inserted : Term → Term
+inserted t = node true and (node true or (node true bic (input 0) (lit 255)) t) (lit 255)
+
+pub insert-byte : (a v : ℕ) → a < 2 ^ 64 → v ≤ 1 → value (λ _. a) (inserted (lit v)) ≡ v
+insert-byte a zero h l = check-sound 1 (inserted (lit 0)) (lit 0) refl (λ _. a) (λ _. h)
+insert-byte a (suc zero) h l = check-sound 1 (inserted (lit 1)) (lit 1) refl (λ _. a) (λ _. h)
+insert-byte a (suc (suc n)) h l = absurd omega
+
+pub insert-case : (regs : Regs) (a t : Term) (m n : ℕ) (b : Bool) →
+    (tiny t && (eqb m 255 && eqb n 255)) ≡ b →
+    let whole = node true and (node true or (node true bic a (lit m)) t) (lit n) in
+    value regs (cond b t whole) ≡ value regs whole
+insert-case regs a t m n false h = refl
+insert-case regs a t m n true h =
+    let parts = both (tiny t) (eqb m 255 && eqb n 255) h in
+    let bytes = both (eqb m 255) (eqb n 255) parts.1 in
+    let first : m ≡ 255 = grind in
+    let second : n ≡ 255 = grind in
+    let x = value regs a % 2 ^ 64 in
+    let twice : x % 2 ^ 64 ≡ x = omega in
+    let result = insert-byte x (value regs t) omega (tiny-bound regs t parts.0) in
+    let core : value regs (node true and (node true or (node true bic a (lit 255)) t) (lit 255))
+        ≡ value regs t = rw (← twice) result in
+    rw (first, second) (sym core)
+
+pub insert-value : (regs : Regs) (wide : Bool) (op : Op) (t u : Term) →
+    value regs (drop-insert wide op t u) ≡ value regs (node wide op t u)
+insert-value regs false op t u = drop-value regs false op t u
+insert-value regs true or t u = drop-value regs true or t u
+insert-value regs true xor t u = drop-value regs true xor t u
+insert-value regs true bic t u = drop-value regs true bic t u
+insert-value regs true orn t u = drop-value regs true orn t u
+insert-value regs true add t u = drop-value regs true add t u
+insert-value regs true sub t u = drop-value regs true sub t u
+insert-value regs true mul t u = drop-value regs true mul t u
+insert-value regs true shl t u = drop-value regs true shl t u
+insert-value regs true shr t u = drop-value regs true shr t u
+insert-value regs true div t u = drop-value regs true div t u
+insert-value regs true asr t u = drop-value regs true asr t u
+insert-value regs true sdiv t u = drop-value regs true sdiv t u
+insert-value regs true ext t u = drop-value regs true ext t u
+insert-value regs true slt t u = drop-value regs true slt t u
+insert-value regs true sle t u = drop-value regs true sle t u
+insert-value regs true eq t u = drop-value regs true eq t u
+insert-value regs true ne t u = drop-value regs true ne t u
+insert-value regs true lt t u = drop-value regs true lt t u
+insert-value regs true le t u = drop-value regs true le t u
+insert-value regs true and (input j) u = drop-value regs true and (input j) u
+insert-value regs true and (lit m) u = drop-value regs true and (lit m) u
+insert-value regs true and (low t) u = drop-value regs true and (low t) u
+insert-value regs true and (node false p x t) u = drop-value regs true and (node false p x t) u
+insert-value regs true and (node true and x t) u = drop-value regs true and (node true and x t) u
+insert-value regs true and (node true xor x t) u = drop-value regs true and (node true xor x t) u
+insert-value regs true and (node true bic x t) u = drop-value regs true and (node true bic x t) u
+insert-value regs true and (node true orn x t) u = drop-value regs true and (node true orn x t) u
+insert-value regs true and (node true add x t) u = drop-value regs true and (node true add x t) u
+insert-value regs true and (node true sub x t) u = drop-value regs true and (node true sub x t) u
+insert-value regs true and (node true mul x t) u = drop-value regs true and (node true mul x t) u
+insert-value regs true and (node true shl x t) u = drop-value regs true and (node true shl x t) u
+insert-value regs true and (node true shr x t) u = drop-value regs true and (node true shr x t) u
+insert-value regs true and (node true div x t) u = drop-value regs true and (node true div x t) u
+insert-value regs true and (node true asr x t) u = drop-value regs true and (node true asr x t) u
+insert-value regs true and (node true sdiv x t) u = drop-value regs true and (node true sdiv x t) u
+insert-value regs true and (node true ext x t) u = drop-value regs true and (node true ext x t) u
+insert-value regs true and (node true slt x t) u = drop-value regs true and (node true slt x t) u
+insert-value regs true and (node true sle x t) u = drop-value regs true and (node true sle x t) u
+insert-value regs true and (node true eq x t) u = drop-value regs true and (node true eq x t) u
+insert-value regs true and (node true ne x t) u = drop-value regs true and (node true ne x t) u
+insert-value regs true and (node true lt x t) u = drop-value regs true and (node true lt x t) u
+insert-value regs true and (node true le x t) u = drop-value regs true and (node true le x t) u
+insert-value regs true and (node true or (input j) t) u = drop-value regs true and (node true or (input j) t) u
+insert-value regs true and (node true or (lit m) t) u = drop-value regs true and (node true or (lit m) t) u
+insert-value regs true and (node true or (low x) t) u = drop-value regs true and (node true or (low x) t) u
+insert-value regs true and (node true or (node false p x y) t) u = drop-value regs true and (node true or (node false p x y) t) u
+insert-value regs true and (node true or (node true and x y) t) u = drop-value regs true and (node true or (node true and x y) t) u
+insert-value regs true and (node true or (node true or x y) t) u = drop-value regs true and (node true or (node true or x y) t) u
+insert-value regs true and (node true or (node true xor x y) t) u = drop-value regs true and (node true or (node true xor x y) t) u
+insert-value regs true and (node true or (node true orn x y) t) u = drop-value regs true and (node true or (node true orn x y) t) u
+insert-value regs true and (node true or (node true add x y) t) u = drop-value regs true and (node true or (node true add x y) t) u
+insert-value regs true and (node true or (node true sub x y) t) u = drop-value regs true and (node true or (node true sub x y) t) u
+insert-value regs true and (node true or (node true mul x y) t) u = drop-value regs true and (node true or (node true mul x y) t) u
+insert-value regs true and (node true or (node true shl x y) t) u = drop-value regs true and (node true or (node true shl x y) t) u
+insert-value regs true and (node true or (node true shr x y) t) u = drop-value regs true and (node true or (node true shr x y) t) u
+insert-value regs true and (node true or (node true div x y) t) u = drop-value regs true and (node true or (node true div x y) t) u
+insert-value regs true and (node true or (node true asr x y) t) u = drop-value regs true and (node true or (node true asr x y) t) u
+insert-value regs true and (node true or (node true sdiv x y) t) u = drop-value regs true and (node true or (node true sdiv x y) t) u
+insert-value regs true and (node true or (node true ext x y) t) u = drop-value regs true and (node true or (node true ext x y) t) u
+insert-value regs true and (node true or (node true slt x y) t) u = drop-value regs true and (node true or (node true slt x y) t) u
+insert-value regs true and (node true or (node true sle x y) t) u = drop-value regs true and (node true or (node true sle x y) t) u
+insert-value regs true and (node true or (node true eq x y) t) u = drop-value regs true and (node true or (node true eq x y) t) u
+insert-value regs true and (node true or (node true ne x y) t) u = drop-value regs true and (node true or (node true ne x y) t) u
+insert-value regs true and (node true or (node true lt x y) t) u = drop-value regs true and (node true or (node true lt x y) t) u
+insert-value regs true and (node true or (node true le x y) t) u = drop-value regs true and (node true or (node true le x y) t) u
+insert-value regs true and (node true or (node true bic x (input j)) t) u = drop-value regs true and (node true or (node true bic x (input j)) t) u
+insert-value regs true and (node true or (node true bic x (low z)) t) u = drop-value regs true and (node true or (node true bic x (low z)) t) u
+insert-value regs true and (node true or (node true bic x (node w p y z)) t) u = drop-value regs true and (node true or (node true bic x (node w p y z)) t) u
+insert-value regs true and (node true or (node true bic a (lit m)) t) (input j) = drop-value regs true and (node true or (node true bic a (lit m)) t) (input j)
+insert-value regs true and (node true or (node true bic a (lit m)) t) (low u) = drop-value regs true and (node true or (node true bic a (lit m)) t) (low u)
+insert-value regs true and (node true or (node true bic a (lit m)) t) (node w p u v) = drop-value regs true and (node true or (node true bic a (lit m)) t) (node w p u v)
+insert-value regs true and (node true or (node true bic a (lit m)) t) (lit n) =
+    insert-case regs a t m n (tiny t && (eqb m 255 && eqb n 255)) refl
+
+pub peel-low : (regs : Regs) (t : Term) (b : Bool) → tiny t ≡ b →
+    value regs (cond b t (low t)) ≡ value regs t % 2 ^ 32
+peel-low regs t true h = sym (short false (value regs t) (tiny-bound regs t h))
+peel-low regs t false h = refl
+
+-- 32 or 64 is at least a narrow width.
+pub lower : (z : Width) (wide : Bool) (v : ℕ) → is-64 z ≡ false →
+    v % 2 ^ size wide % 2 ^ wide-bits z ≡ v % 2 ^ wide-bits z
+lower w8 true v h = omega
+lower w8 false v h = omega
+lower w16 true v h = omega
+lower w16 false v h = omega
+lower w32 true v h = omega
+lower w32 false v h = omega
+lower w64 wide v h = absurd grind
+
+pub kept-low : (z : Width) (v : ℕ) → is-64 z ≡ false →
+    alu 64 ext (v % 2 ^ 64) (wide-bits z % 2 ^ 64) % 2 ^ wide-bits z ≡ v % 2 ^ wide-bits z
+kept-low w8 v h = grind
+kept-low w16 v h = grind
+kept-low w32 v h = grind
+kept-low w64 v h = absurd grind
+
+pub same-extension : (z : Width) (v u : ℕ) → is-64 z ≡ false → v % 2 ^ wide-bits z ≡ u % 2 ^ wide-bits z →
+    alu 64 ext (v % 2 ^ 64) (wide-bits z % 2 ^ 64) ≡ alu 64 ext (u % 2 ^ 64) (wide-bits z % 2 ^ 64)
+same-extension w8 v u h e = grind
+same-extension w16 v u h e = grind
+same-extension w32 v u h e = grind
+same-extension w64 v u h e = absurd grind
+
+pub steady-extension : (z : Width) (v : ℕ) → is-64 z ≡ false → inside (half-of z) v ≡ true →
+    v ≡ alu 64 ext (v % 2 ^ 64) (wide-bits z % 2 ^ 64)
+steady-extension w8 v h e = grind
+steady-extension w16 v h e = grind
+steady-extension w32 v h e = grind
+steady-extension w64 v h e = absurd grind
+
+pub bare-value : (z : Width) (t : Term) (regs : Regs) → is-64 z ≡ false →
+    value regs (bare (wide-bits z) t) % 2 ^ wide-bits z ≡ value regs t % 2 ^ wide-bits z
+bare-value z (input j) regs h = refl
+bare-value z (lit m) regs h = refl
+bare-value z (low t) regs h = go (leb (wide-bits z) 32)
+  where
+    go : (b : Bool) → value regs (cond b t (low t)) % 2 ^ wide-bits z ≡ value regs (low t) % 2 ^ wide-bits z
+    go true = sym (lower z false (value regs t) h)
+    go false = refl
+bare-value z (node false op t u) regs h = refl
+bare-value z (node true and t (input j)) regs h = refl
+bare-value z (node true and t (low u)) regs h = refl
+bare-value z (node true and t (node w p a b)) regs h = refl
+bare-value z (node true or t u) regs h = refl
+bare-value z (node true xor t u) regs h = refl
+bare-value z (node true bic t u) regs h = refl
+bare-value z (node true orn t u) regs h = refl
+bare-value z (node true add t u) regs h = refl
+bare-value z (node true sub t u) regs h = refl
+bare-value z (node true mul t u) regs h = refl
+bare-value z (node true shl t u) regs h = refl
+bare-value z (node true shr t u) regs h = refl
+bare-value z (node true div t u) regs h = refl
+bare-value z (node true asr t u) regs h = refl
+bare-value z (node true sdiv t u) regs h = refl
+bare-value z (node true ext t (input j)) regs h = refl
+bare-value z (node true ext t (low u)) regs h = refl
+bare-value z (node true ext t (node w p a b)) regs h = refl
+bare-value z (node true slt t u) regs h = refl
+bare-value z (node true sle t u) regs h = refl
+bare-value z (node true eq t u) regs h = refl
+bare-value z (node true ne t u) regs h = refl
+bare-value z (node true lt t u) regs h = refl
+bare-value z (node true le t u) regs h = refl
+bare-value z (node true and t (lit m)) regs h = go (eqb (m % 2 ^ n) (2 ^ n - 1) && leb n 64) refl
+  where
+    n : ℕ
+    n = wide-bits z
+    go : (b : Bool) → (eqb (m % 2 ^ n) (2 ^ n - 1) && leb n 64) ≡ b →
+        value regs (cond b t (node true and t (lit m))) % 2 ^ n ≡ value regs (node true and t (lit m)) % 2 ^ n
+    go false e = refl
+    go true e =
+        let full : m % 2 ^ n ≡ 2 ^ n - 1 = grind in
+        let v = value regs t in
+        sym (bit_and-mod-two-pow n (v % 2 ^ 64) (m % 2 ^ 64)
+            ∙ ap (λ k. bit_and (v % 2 ^ 64 % 2 ^ n) k) (lower z true m h ∙ full)
+            ∙ bit_and-two-pow-sub-one n (v % 2 ^ 64 % 2 ^ n) ∙ mod-mod (v % 2 ^ 64) (2 ^ n) ∙ lower z true v h)
+bare-value z (node true ext t (lit m)) regs h = go (eqb n m) refl
+  where
+    n : ℕ
+    n = wide-bits z
+    go : (b : Bool) → eqb n m ≡ b →
+        value regs (cond b t (node true ext t (lit m))) % 2 ^ n ≡ value regs (node true ext t (lit m)) % 2 ^ n
+    go false e = refl
+    go true e = let same : m ≡ n = grind in rw same (sym (kept-low z (value regs t) h))
+
+pub trimmed-value : (z : Width) (t : Term) (regs : Regs) → is-64 z ≡ false →
+    value regs (trimmed z t) ≡ value regs (node true ext t (lit (wide-bits z)))
+trimmed-value z t regs h = go (steady z t) refl
+  where
+    go : (b : Bool) → steady z t ≡ b →
+        value regs (cond b t (node true ext (bare (wide-bits z) t) (lit (wide-bits z))))
+            ≡ value regs (node true ext t (lit (wide-bits z)))
+    go true e = steady-extension z (value regs t) h (steady-sound z t regs e)
+    go false e = same-extension z (value regs (bare (wide-bits z) t)) (value regs t) h (bare-value z t regs h)
+
+pub extend-value : (t : Term) (n : ℕ) (regs : Regs) → value regs (extend t n) ≡ value regs (node true ext t (lit n))
+extend-value t n regs = top (eqb n 8) (eqb n 16) (eqb n 32) refl refl refl
+  where
+    top : (a b c : Bool) → eqb n 8 ≡ a → eqb n 16 ≡ b → eqb n 32 ≡ c →
+        value regs (cond a (trimmed w8 t) (cond b (trimmed w16 t) (cond c (trimmed w32 t) (node true ext t (lit n)))))
+        ≡ value regs (node true ext t (lit n))
+    top true b c e f g = let k : n ≡ 8 = grind in rw k (trimmed-value w8 t regs refl)
+    top false true c e f g = let k : n ≡ 16 = grind in rw k (trimmed-value w16 t regs refl)
+    top false false true e f g = let k : n ≡ 32 = grind in rw k (trimmed-value w32 t regs refl)
+    top false false false e f g = refl
+
+abbrev pub gather : Bool → Op → Term → Term → Term
+gather true ext t (lit n) = extend t n
+gather true mul t (lit n) = cond (eqb n (2 ^ 64 - 1)) (node true sub (lit 0) t) (node true mul t (lit n))
+gather wide op t u = drop-insert wide op t u
+
+pub minus-one : (x : ℕ) → alu 64 sub 0 (x % 2 ^ 64) ≡ alu 64 mul (x % 2 ^ 64) (2 ^ 64 - 1)
+minus-one x = flip (x % 2 ^ 64) omega
+  where
+    flip : (y : ℕ) → y < 2 ^ 64 → (0 + 2 ^ 64 - y) % 2 ^ 64 ≡ y * (2 ^ 64 - 1) % 2 ^ 64
+    flip y h = omega
+
+pub gather-value : (regs : Regs) (wide : Bool) (op : Op) (t u : Term) →
+    value regs (gather wide op t u) ≡ value regs (node wide op t u)
+gather-value regs false op t u = insert-value regs false op t u
+gather-value regs true ext t (lit n) = extend-value t n regs
+gather-value regs true mul t (lit n) = go (eqb n (2 ^ 64 - 1)) refl
+  where
+    go : (b : Bool) → eqb n (2 ^ 64 - 1) ≡ b →
+        value regs (cond b (node true sub (lit 0) t) (node true mul t (lit n))) ≡ value regs (node true mul t (lit n))
+    go true e = let same : n ≡ 2 ^ 64 - 1 = grind in rw same (minus-one (value regs t))
+    go false e = refl
+gather-value regs true ext t (input j) = insert-value regs true ext t (input j)
+gather-value regs true ext t (low u) = insert-value regs true ext t (low u)
+gather-value regs true ext t (node w p a b) = insert-value regs true ext t (node w p a b)
+gather-value regs true mul t (input j) = insert-value regs true mul t (input j)
+gather-value regs true mul t (low u) = insert-value regs true mul t (low u)
+gather-value regs true mul t (node w p a b) = insert-value regs true mul t (node w p a b)
+gather-value regs true and t u = insert-value regs true and t u
+gather-value regs true or t u = insert-value regs true or t u
+gather-value regs true xor t u = insert-value regs true xor t u
+gather-value regs true bic t u = insert-value regs true bic t u
+gather-value regs true orn t u = insert-value regs true orn t u
+gather-value regs true add t u = insert-value regs true add t u
+gather-value regs true sub t u = insert-value regs true sub t u
+gather-value regs true shl t u = insert-value regs true shl t u
+gather-value regs true shr t u = insert-value regs true shr t u
+gather-value regs true div t u = insert-value regs true div t u
+gather-value regs true asr t u = insert-value regs true asr t u
+gather-value regs true sdiv t u = insert-value regs true sdiv t u
+gather-value regs true slt t u = insert-value regs true slt t u
+gather-value regs true sle t u = insert-value regs true sle t u
+gather-value regs true eq t u = insert-value regs true eq t u
+gather-value regs true ne t u = insert-value regs true ne t u
+gather-value regs true lt t u = insert-value regs true lt t u
+gather-value regs true le t u = insert-value regs true le t u
+
+abbrev pub peel : Term → Term
+peel (input j) = input j
+peel (lit n) = lit n
+peel (low t) = let u = peel t in cond (tiny u) u (low u)
+peel (node wide op a b) = gather wide op (peel a) (peel b)
+
+abbrev pub settled : ℕ → Term → Term → Bool
+settled n t u = check n t u || check n (peel t) (peel u)
+
+pub peel-value : (regs : Regs) (t : Term) → value regs (peel t) ≡ value regs t
+peel-value regs (input j) = refl
+peel-value regs (lit n) = refl
+peel-value regs (low t) =
+    peel-low regs (peel t) (tiny (peel t)) refl ∙ ap (λ v. v % 2 ^ 32) (peel-value regs t)
+peel-value regs (node wide op a b) =
+    gather-value regs wide op (peel a) (peel b) ∙ rw (peel-value regs a, peel-value regs b) refl
+
+pub peeled : (n : ℕ) (t u : Term) → check n (peel t) (peel u) ≡ true → Same t u
+peeled n t u h regs ok =
+    sym (peel-value regs t) ∙ check-sound n (peel t) (peel u) h regs ok ∙ peel-value regs u
+
+pub settled-sound : (n : ℕ) (t u : Term) → settled n t u ≡ true → Same t u
+settled-sound n t u h = elim (either _ _ h) [
+  | inl s ↦ check-sound n t u s
+  | inr s ↦ peeled n t u s ]
+
+-- Branches only need to know if a term is zero.
+abbrev pub truthy : Term → Term
+truthy t = node true ne t (lit 0)
+
+abbrev pub tests : ℕ → Term → Term → Bool
+tests n t u = settled n t u || (literals t && literals u) && settled n (truthy t) (truthy u)
+
+pub truthy-zero : (regs : Regs) (t : Term) → value regs t < 2 ^ 64 →
+    eqb (value regs (truthy t)) 0 ≡ eqb (value regs t) 0
+truthy-zero regs t h = rw (mod-eq_of_lt h) (go (eqb (value regs t) 0))
+  where
+    go : (b : Bool) → eqb (cond b 0 1) 0 ≡ b
+    go true = refl
+    go false = refl
+
+pub tests-sound : (n : ℕ) (t u : Term) (regs : Regs) → tests n t u ≡ true → ((j : ℕ) → regs j < 2 ^ 64) →
+    eqb (value regs t) 0 ≡ eqb (value regs u) 0
+tests-sound n t u regs h ok = elim (either _ _ h) [
+  | inl s ↦ ap (λ v. eqb v 0) (settled-sound n t u s regs ok)
+  | inr s ↦
+      let parts = both (literals t && literals u) (settled n (truthy t) (truthy u)) s in
+      let fine = both (literals t) (literals u) parts.0 in
+      sym (truthy-zero regs t (bounded regs ok t fine.0))
+          ∙ ap (λ v. eqb v 0) (settled-sound n (truthy t) (truthy u) parts.1 regs ok)
+          ∙ truthy-zero regs u (bounded regs ok u fine.1) ]
