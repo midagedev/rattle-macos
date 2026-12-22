@@ -1,0 +1,31 @@
+-- Regression controls on the 58-byte native Probe caller. EOF can hide
+-- truncation, but the byte after that prefix is consumed by the parser.
+pub trailing : (function.run (caller ++ [ 99 ])).1 ≡ [ 99 ]
+UNFOLD
+trailing = refl
+
+pub truncated : ((function.run (take 57 caller)).1 ≡ []) ×
+    ((function.run (take 57 caller ++ [ 99 ])).1 ≡ [])
+UNFOLD
+truncated = (refl, refl)
+
+-- Changing only the statement count preserves the outer frame. The second
+-- statement is still present after the reduced count has been parsed.
+abbrev pub wrong-count : Bytes
+wrong-count = take 22 caller ++ [ 2 ] ++ drop 23 caller
+
+pub hidden-statement : Whole wrong-count ×
+    (let b = (function.run wrong-count).0.body in
+        (repeat statement b.count b.bytes).1 ≡ [ 13, 0, 0 ])
+UNFOLD
+hidden-statement = ((refl, λ rest. refl), refl)
+
+-- Current upstream parser aliases. These cannot be distinguished by
+-- framing proofs and therefore remain the proof driver's responsibility.
+pub default-tag : function.run (take 4 caller ++ [ 255 ] ++ drop 5 caller) ≡ function.run caller
+UNFOLD
+default-tag = refl
+
+pub extended-zero : function.run ([ 255, 0, 0, 0, 0 ] ++ drop 1 caller) ≡ function.run caller
+UNFOLD
+extended-zero = refl

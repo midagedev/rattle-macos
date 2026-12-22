@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌, refl, ap
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use true
+from native.List use take, drop
+from Rattle.mir.specs.Internal.Grammar use GRAMMARS
+from Rattle.mir.specs.Internal.Parser use Bytes, Reads, IsWhole, repeat, PARSERS
+from Rattle.mir.specs.Types.Items.ItemFunction use Function as MirFunction
+from Rattle.mir.specs.VDirectory use body, Groups, complete
+from Rattle.mir.specs.VLib use groups, verified-index
+from Rattle.mir.specs.Probe use decoded, caller
+from Rattle.mir.specs.Items use function_of
+
+-- The parser is total and can return defaults past EOF. Also require that
+-- appending arbitrary data preserves the MIR value and leaves it untouched.
+abbrev pub Whole : Bytes → Type 0
+Whole xs = ((function.run xs).1 ≡ []) ×
+    ((rest : Bytes) → Reads function (function.run xs).0 (xs ++ rest) rest)
+
+pub meaning : (xs rest : Bytes) → Whole xs →
+    function_of (function.run (xs ++ rest)).0 ≡ decoded xs
+meaning xs rest h = ap (λ (parsed : MirFunction × Bytes). function_of parsed.0) (h.1 rest)
+
+-- Check the first-level counted lists independently of their outer frame.
+abbrev pub Lists : Bytes → Type 0
+Lists xs =
+    let terms = raw.run (u32.run xs).1 in
+    let args = raw.run terms.1 in
+    let vars = raw.run (ty.run args.1).1 in
+    (IsWhole term terms.0) × (IsWhole ty args.0) × (IsWhole ty vars.0) ×
+    (IsWhole statement (function.run xs).0.body)
+
+abbrev pub positions : Groups → List ℕ
+positions [] = []
+positions ((fs, ds) ∷ rest) = fs.2 ++ positions rest
+
+abbrev pub Every : List ℕ → Type 0
+Every [] = Unit {0}
+Every (p ∷ ps) = (Whole (body p) × Lists (body p)) × Every ps

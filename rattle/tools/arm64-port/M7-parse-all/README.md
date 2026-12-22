@@ -1,0 +1,55 @@
+# Complete native MIR frames
+
+[Parsed.antt](Parsed.antt) checks the function streams in the native
+validator's `VLib.groups`. It uses the upstream
+[function grammar](../../../compiler/mir/specs/Internal/Grammar.antt)
+and [parser](../../../compiler/mir/specs/Internal/Parser.antt) with
+the compiler-generated MIR types.
+
+After staging `Probe`, `VLib` and `VDirectory` in the MIR contracts check,
+add `modules["VParsed"] = parse_all.render(data)`, where `data` is the
+same verdict used for the directory. The Python reader proposes function
+offsets for the proof terms. AnTT derives the required sequence again
+from every function stream in the checked directory. Declarations have
+a different grammar.
+
+* `Whole` requires both an empty remainder and the same MIR value with
+  any suffix appended. In the second parse that suffix must remain intact.
+  `meaning` links this value to `Probe.decoded` using the upstream
+  [function_of](../../../compiler/mir/specs/Items.antt).
+* `Lists` applies the upstream `IsWhole` predicate to the term, parameter,
+  variable and top-level statement lists. It checks that the declared
+  element count consumes the exact list payload with any suffix preserved.
+* `all-parsed` combines the checked directory with these witnesses at all
+  function positions. The selected machine-code proofs still have to
+  establish the expected syntax and execution behavior.
+
+## Scope
+
+The parser is total. Empty input can yield default values. These checks
+establish framing, assuming the upstream producer's validation of the
+payload. They do not establish canonical tag or integer encodings inside
+the payload, validate every recursively nested list, type-check the decoded
+syntax or establish machine behavior for unselected functions.
+
+[Controls.antt](Controls.antt) records the behavior of the parser on
+the 58-byte `Probe.caller`. The trailing control leaves an extra byte.
+Truncation produces an empty remainder but consumes the first byte of a
+suffix. Reducing the statement count hides three bytes from the outer
+framing test. A defaulted integer-type tag and a redundant encoding of
+zero both parse as the original input.
+
+## Inspecting a retained run
+
+After a successful native contracts check, run the following with `ANTT`
+pointing at the checker.
+
+```sh
+python3 -B check_parses.py /path/to/native/work /path/to/entry.mir
+```
+
+The script compares the staged verdict pages and generated proof source
+with this input, and checks the names of sealed declarations in the
+compiled module. It relies on the original contracts check and the
+integrity of the retained files. The Apple Silicon entry fixture yielded
+297 function witnesses covering 66,976 payload bytes and five controls.
