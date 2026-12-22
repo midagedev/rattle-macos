@@ -11,6 +11,11 @@ Add `--linked /path/to/quick` for the matching arm64 executable and
 eighteen additional negative checks (167 total). This mode reads the two
 Mach-O files without executing them.
 
+**`--linked` is out of date.** The baseline compiler now reads the ready slot with LDAR (SUB X17, X6, #16;
+LDAR X1, [X17]), which closes the gap that the linked part shows. That part still expects the old LDUR,
+so it fails on today's compiler, and what this file says about an ordinary LDUR holds for the old code only.
+The check of `quick.o` is up to date and requires the LDAR.
+
 The checker runs all mutations in one AnTT invocation. Each mutation
 has its own theorem and private copies of changed dependencies. A
 separate control run first checks those copies without the edits. The
