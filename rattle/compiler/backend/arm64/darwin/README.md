@@ -18,6 +18,7 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Words.antt` | The words of the start code | no |
 | `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
 | `lemmas/Entering.antt` | `enters` and `leaves`: the rest of that code, up to `main` and from there to `_exit` | proved |
+| `lemmas/Filling.antt`, `Pointers.antt`, `Listed.antt` | The loop that fills in the pointers of constants, and that the linker's list is what it needs | proved |
 | `lemmas/Calling.antt` | `is_entry` and `has_ended`: how the two meet the contract of `main` | proved |
 | `lemmas/Starts.antt` | `begins` and `ends_at_exit`: the same where the linker puts it, with memory that is `Started` | proved |
 | `lemmas/Program.antt`, `Slots.antt` | A program with a compiled `main`, the function that it may call, and the runtime's items | proved |
@@ -32,9 +33,15 @@ libSystem. It stands where upstream has the model of Linux.
 
 ## The start code
 
-43 words of arm64. It writes the settings, puts SP in X12 and the address of `_exit` in X13, gives `main` a stack, and
+68 words of arm64. It fills in the pointers of constants, writes the settings, puts SP in X12 and the address of `_exit` in X13, gives `main` a stack, and
 calls it. Then it puts SP back and goes to `_exit`, with what `main` returned in X0.
 
+- The linker lists the pointers between `PointersStart` and `PointersEnd`, and leaves the constants that hold them
+  among the variables. The first 25 words are upstream's loop over that list. `begins` says that memory is then as
+  `Started` asks, with every pointer in its place. Both programs have a constant that points to `add`, and
+  `has_pointer` says that it holds `add`'s address when `main` begins.
+- **Those constants stay writable.** The model shows it (`rights_of`), and nothing protects a program against a stray
+  write to one. An `mprotect` after the loop would, and it isn't there yet.
 - Compiled code has its stack pointer in X4 and never touches SP. So `main`'s stack is 60 KiB of the program's own
   zeroed memory, with a page for thread locals after it, and libSystem has all of `dyld`'s stack below SP.
 - `main` has to keep X12 and X13, so nothing is read from memory after it.
@@ -63,8 +70,8 @@ which is what `Reaches` means: it isn't yet one run of the processor from the en
 ## What the theorems leave open
 
 - `Writing.antt` describes the bytes. No Rattle code writes them yet; `tests/run.py` does so in Python.
-- Both programs are without statics, thread locals and arguments. `Starts.antt` is about any
-  program with that start code whose constants hold no pointers: there is no loop that fills them in.
+- Both programs are without variables, thread locals and arguments, and neither `main` reads the constant.
+  `Starts.antt` is about any program with that start code and no thread locals.
 - That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
   calls of libSystem: memory, threads and waiting.
@@ -132,11 +139,12 @@ those nine.
 
 `../check.sh OUT` checks this crate last, after the crates that it rests on, and `prove.py` there names its theorems.
 
-`tests/wrong.py OUT` makes 70 wrong changes, once `check.sh OUT` has passed. Each has to be refused at its own step.
+`tests/wrong.py OUT` makes 78 wrong changes, once `check.sh OUT` has passed. Each has to be refused at its own step.
 It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
-says, and runs them. Four of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
-it was given, fills the registers that it needn't keep, or uses its stack down to the limit.
+says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
+it was given, fills the registers that it needn't keep, uses its stack down to the limit, or follows two
+pointers that the loop filled in.
 
 ## Origins
 
@@ -144,4 +152,4 @@ it was given, fills the registers that it needn't keep, or uses its stack down t
 The structure of `IsDarwin` and `is_darwin` is that of upstream's `IsLinux`.
 `Image.antt`, `Writing.antt` and the signature in `run.py` follow roscopeco/rattle at da0d20e22, and the program of
 `Program.antt` is after that of its `arm64_witness`. `Word.antt` is after `runtime/theory/lemmas/Words.antt` of
-upstream. Each file says so.
+upstream. `Pointers.antt` and `Filling.antt` are after its `Memory/Pointers.antt` and `Start.antt`. Each file says so.

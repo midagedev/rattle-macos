@@ -30,7 +30,7 @@ from Rattle.link.specs.Lemmas.Sections use
     end_of-last, first_local-aligned, first_local-near, inside_or_apart, is_cache-section,
     is_code-section, same_section-iff, start_of-first
 from Rattle.link.specs.Link use all_relocations, definitions_of, is_cache, is_code
-from Rattle.link.specs.Memory use bytes_at, initial_bytes
+from Rattle.link.specs.Memory use bytes_at, initial_bytes, pointer_entries
 from Rattle.link.specs.Placement use AreTogether, IsInRange
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
@@ -40,8 +40,9 @@ from Rattle.object.specs.Contents use size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
-    Cache, Code, Constant, LocalsStart, Marker, PointersEnd, ThreadLocal, Variable, Zeroed
-from RattleLemmas.Lists use get_or_zero
+    Cache, Code, Constant, LocalsStart, Marker, PointersEnd, PointersStart, ThreadLocal, Variable,
+    Zeroed
+from RattleLemmas.Lists use flat_map, get_or_zero
 from native.Bool use eqb
 from native.List use get_or, get_or-eq_default, length, length-append, length-replicate, replicate
 from native.Nat use add_assoc
@@ -279,3 +280,25 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
     pub image_ram : (has_image reaches holds).ram ≡ ram
     unfolding has_image
     image_ram = refl
+
+    -- The linker's list of pointers is in memory too, between its two markers.
+    pub image_list :
+        ((i : ℕ)
+          → i < length pointers
+          → ram (base + address_in layout (Marker PointersStart) + i) ≡ get_or pointers i 0)
+        × (address_in layout (Marker PointersEnd)
+            ≡ address_in layout (Marker PointersStart) + length pointers)
+        × (pointers ≡ flat_map (pointer_entries (address_in layout)) (definitions_of objects))
+        × (length pointers + 16384 ≤ start_of layout.sizes Rodata)
+        × (address_in layout (Marker PointersStart) ≡ 16384)
+    unfolding address_in body_has_sections
+    image_list =
+        let size = contents_size is_layout is_pointers in
+        let start = start_of layout.sizes Pointers in
+        (λ i few.
+            let inside : start + i < locals_end layout.sizes = omega only (few, size) in
+            let place : start + i - 16384 ≡ start - 16384 + i = omega only in
+            rw (add_assoc base start i) (holds.has_bytes (start + i) (omega only) inside)
+            ∙ ap (get_or_zero body) place
+            ∙ body_has_sections.0.has.byte i few,
+          ap (λ n. start + n) (sym size), is_pointers.bytes, omega only size, refl)

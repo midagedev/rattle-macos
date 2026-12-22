@@ -7,12 +7,14 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, nowhere
 from Rattle.arm64_darwin.specs.Lemmas.Binding use is_bound, may_read_bound
 from Rattle.arm64_darwin.specs.Lemmas.Image use
-    HoldsBody, body, has_image, image_base, image_offset, image_ram
+    HoldsBody, body, has_image, image_base, image_list, image_offset, image_ram
+from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList, list_at, list_bytes
 from Rattle.arm64_darwin.specs.Lemmas.Loading use
-    has_body_byte, is_plan, may_execute, may_read, may_write
+    has_body_byte, is_plan, may_execute, may_read, may_read_constants, may_write
 from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of, first_address
 from Rattle.arm64_loading.specs.Image use Image, address_in as address_of
+from Rattle.arm64_loading.specs.Lemmas.Lists use index_of
 from Rattle.assembler.specs.Machine use load
 from Rattle.base.specs.Text use Bytes
 from Rattle.limits.specs.TheConstants use MAX_OFFSET
@@ -24,15 +26,18 @@ from Rattle.link.specs.Lemmas.Addresses use item_is_in_section
 from Rattle.link.specs.Lemmas.Alignment use aligned_for_less
 from Rattle.link.specs.Lemmas.Sections use code_is_in_text, end_of-last, rights_in-own
 from Rattle.link.specs.Link use all_relocations, definitions_of, is_code
-from Rattle.link.specs.Memory use rights_of
+from Rattle.link.specs.Memory use pointer_entries, rights_of
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.types use
     Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
 from Rattle.object.specs.Code use has_near
-from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.types use LocalsEnd, Marker, Runtime, Start, symbol-Symbol as Symbol
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use
+    LocalsEnd, Marker, PointersStart, Runtime, Start, symbol-Symbol as Symbol
+from RattleLemmas.Lists use flat_map
 from native.List use get_or, length
 from native.Nat use add_assoc
 from std.Bool use true
@@ -171,6 +176,49 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
         may_write plan whole file process written loaded (address_in layout (symbol_of it) + i)
           (omega only (place, late, is_plan_of.variables))
           (omega only (place, within, last, is_plan_of.end)))
+
+  constants_may_change : (contents : Contents)
+      → 0 < length (pointers_of contents)
+      → (rights_of contents).may_write ≡ true
+  constants_may_change _ some_there = grind_qf only some_there
+
+  -- The start code can read the linker's list of pointers, and write what it names.
+  pub linked_list : HasList linked_image process.may_read process.may_write
+  unfolding linked_image
+  linked_list =
+      let (bytes, ends, is_list, inside, first) =
+        image_list objects is_layout is_pointers is_rodata is_text is_variables reaches
+          holds_body in
+      let offsets =
+        image_offset objects is_layout is_pointers is_rodata is_text is_variables reaches
+          holds_body in
+      let same_list : list_bytes linked_image ≡ pointers =
+        ap (λ offset. flat_map (pointer_entries offset) (definitions_of objects)) offsets
+        ∙ sym is_list in
+      let same_size : length (list_bytes linked_image) ≡ length pointers = ap length same_list in
+      let base =
+        image_base objects is_layout is_pointers is_rodata is_text is_variables reaches
+          holds_body in
+      let ram =
+        image_ram objects is_layout is_pointers is_rodata is_text is_variables reaches holds_body in
+      let start : list_at linked_image
+          ≡ process.slide + first_address + address_in layout (Marker PointersStart) =
+        rw (base, offsets) refl in
+      record {
+        is_there = λ i few. rw (ram, start, same_list) (bytes i (omega only (few, same_size)));
+        ends = rw (base, offsets) (omega only (ends, ap length is_list));
+        can_read = λ i few.
+            rw (start,
+                add_assoc (process.slide + first_address) (address_in layout (Marker PointersStart))
+                  i)
+              (may_read_constants plan whole file process written loaded
+                (address_in layout (Marker PointersStart) + i) (omega only first)
+                (omega only (first, inside, few, same_size, is_plan_of.text)));
+        can_fill = λ it is_in some_there i within.
+            let at = index_of it (definitions_of objects) is_in in
+            let change = variables_may_change at.index it at.is_index in
+            (rw (at.is_at it) at change) (constants_may_change it.contents some_there) i within;
+      }
 
   -- The table of bound pointers is at `LocalsEnd`, just after everything that the linker placed.
   pub bound_at : (k : ℕ)

@@ -133,9 +133,8 @@ mod _ (base : ℕ) (offset : Symbol → ℕ) where
               part_passes is_writable _ (omega only inside)),
             (loads_word ram address place (flat_map (to_le_bytes w64) [ 8, target ] ++ others)
                 (omega only (inside, is_writable.is_low)) spans,
-              loads_word ram (address + 16) target others
-                (omega only (inside, target_is_small))
-                (spans_rest ram address (flat_map (to_le_bytes w64) [ place, 8 ])
+              loads_word ram (address + 16) target others (omega only (inside, target_is_small)) (
+                spans_rest ram address (flat_map (to_le_bytes w64) [ place, 8 ])
                   (to_le_bytes w64 target ++ others) spans)),
             (omega only bounds, omega only is_above, omega only (inside, is_writable.is_low),
               omega only (inside, target_is_small)),
@@ -163,21 +162,30 @@ mod _ (base : ℕ) (offset : Symbol → ℕ) where
 
     fills_an_item : (start : ℕ) (pointers : List Pointer) (ram : ℕ → ℕ)
         → All (λ (it : Pointer). IsPlain it.target) pointers
-        → filled base (entries_at start pointers) ram ≡ fill_pointers address (base + start) pointers ram
+        → filled base (entries_at start pointers) ram
+          ≡ fill_pointers address (base + start) pointers ram
     fills_an_item _ [] _ _ = refl
     fills_an_item start (first ∷ rest) ram are_plain =
         let place : base + (start + first.offset) ≡ base + start + first.offset = omega only in
         let target : base + (offset first.target + first.addend)
             ≡ address first.target + first.addend =
           omega only (are_plain 0 first (omega only)) in
-        ap (λ to. filled base (entries_at start rest) (stored 8 to (base + (offset first.target + first.addend)) ram)) place
-        ∙ ap (λ word. filled base (entries_at start rest) (stored 8 (base + start + first.offset) word ram)) target
+        ap
+          (λ to.
+            filled base (entries_at start rest)
+              (stored 8 to (base + (offset first.target + first.addend)) ram))
+          place
+        ∙ ap
+            (λ word.
+              filled base (entries_at start rest) (stored 8 (base + start + first.offset) word ram))
+            target
         ∙ fills_an_item start rest _ λ k d inside. are_plain (suc k) d (omega only inside)
 
     pub fills_them_all : (definitions : List Definition) (ram : ℕ → ℕ)
         → All
             (λ (it : Definition).
-              IsPlain (symbol_of it) × All (λ (one : Pointer). IsPlain one.target) (pointers_of it.contents))
+              IsPlain (symbol_of it)
+              × All (λ (one : Pointer). IsPlain one.target) (pointers_of it.contents))
             definitions
         → filled base (flat_map entries_of definitions) ram ≡ fill_all address definitions ram
     fills_them_all [] _ _ = refl
@@ -186,5 +194,9 @@ mod _ (base : ℕ) (offset : Symbol → ℕ) where
         filled-append base (entries_of first) (flat_map entries_of rest) ram
         ∙ ap (filled base (flat_map entries_of rest))
             (fills_an_item (start_of_item offset first) (pointers_of first.contents) ram own.1)
-        ∙ ap (λ start. filled base (flat_map entries_of rest) (fill_pointers address start (pointers_of first.contents) ram)) (sym own.0)
+        ∙ ap
+            (λ start.
+              filled base (flat_map entries_of rest)
+                (fill_pointers address start (pointers_of first.contents) ram))
+            (sym own.0)
         ∙ fills_them_all rest _ λ k d inside. are_plain (suc k) d (omega only inside)

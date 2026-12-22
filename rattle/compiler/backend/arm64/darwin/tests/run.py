@@ -32,14 +32,17 @@ def normal(text, names, copies):
             out.append([int(n) for n in re.findall(r"\b\d+\b", said)])
         return out
 
-def start_words(settings, table, room, main):
-    """The start code of `lemmas/Words.antt`. Each place counts from the code's first byte."""
+def start_words(settings, table, room, main, entries=0):
+    """The start code of `lemmas/Words.antt`. Each place counts from the code's first byte. The list of pointers is what the
+    page before the code begins with."""
+    first, end, base = (n % 2**32 for n in (-PAGE - 20, -PAGE + 24 * entries - 44, -2 * PAGE - 68))
     return normal(f"""from Prim.Native.Nat use ℕ
-from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, fill_words, start_words
 from std.List use List
 
 there : List ℕ
-there = start_words {settings - 20} (enter_words {table - 64} {room - 88} {LOCALS - 132} {main - 164})
+there = fill_words {first} {end} {base}
+    (start_words {settings - 120} (enter_words {table - 164} {room - 188} {LOCALS - 232} {main - 264}))
 """, ["there"], project.WORDS)[0]
 
 def computed(imports, code, plan):
@@ -88,8 +91,8 @@ def main():
     # The last part: _exit(the count + a word past the file's bytes, which has to be 0).
     # `main` by the compiler's convention: X4 has the address to return to, and the result goes in X0. The room is the
     # first of the zeros, 4 pages after the code, and there the files with a `main` have 6 more pages of them.
-    room, settings, begin = 4 * PAGE, 3 * PAGE, 172
-    def started(main): return words(*start_words(settings, 8 * PAGE, room, begin), *main)
+    room, settings, begin = 4 * PAGE, 3 * PAGE, 272
+    def started(main, entries=0): return words(*start_words(settings, 8 * PAGE, room, begin, entries), *main)
     back = [0xF8408490, 0xD61F0200]  # LDR X16, [X4], #8; BR X16
     plain = started([0xD2800540, *back])  # MOV X0, #42
     # It uses its stack down to the limit in X15, fills the registers that it needn't keep, and gives 300 % 256.
@@ -99,6 +102,12 @@ def main():
                      0x8B0B01CB, 0xCB09016B, 0xD34CFD6B, 0x8B0B0000, *back])
     # The settings that the start code wrote: the first word - its address, and the second / 4096.
     told = started([adr(9, settings - begin), 0xF9400120, 0xCB090000, 0xF9400521, 0xD34CFC21, 0x8B010000, *back])
+    # Two constants with pointers, 256 bytes into the variables: to the code after `main`, and to the first variable. `main`
+    # goes where the first says, and that code gives the byte that the second points to, a `v`.
+    spot = 3 * PAGE + 256
+    points = started([adr(9, PAGE + 256 - begin), 0xF9400129, 0xD61F0120,
+                      adr(9, PAGE + 264 - begin - 12), 0xF9400129, 0xF9400120, *back], 2)
+    listed = struct.pack("<6Q", spot, 8, 2 * PAGE + begin + 12, spot + 8, 8, 3 * PAGE)
     above = words(0x910003E9, 0x910083EA, 0xCB090140, 0x9100019F & ~0x3E0 | 9 << 5, adr(16, table - 16), 0xF9400210, 0xD61F0200)  # SP + 32 - SP
     bad = 0
     with tempfile.TemporaryDirectory() as at:
@@ -106,6 +115,7 @@ def main():
                  ("the stack pointer", above, ["__exit"], (), (32, b"")),
                  ("main", plain, ["__exit"], (), (42, b"")), ("a busy main", busy, ["__exit"], (), (44, b"")),
                  ("what main is given", given, ["__exit"], (), ((257 + 8 + 15) % 256, b"")), ("what main is told", told, ["__exit"], (), (129, b"")),
+                 ("pointers for main", points, ["__exit"], [(PAGE, listed)], (118, b"")),
                  ("changed code", leave, ["__exit"], [(2 * PAGE + 8, words(0xD2800560))], (43, b"")),
                  ("unknown function", leave, ["__exiu"], (), None), ("no pointers", leave, ["__exit"], [(4 * PAGE, bytes(8))], None)]
         for name, code, imports, changes, want in cases:

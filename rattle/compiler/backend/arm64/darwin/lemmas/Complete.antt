@@ -13,7 +13,8 @@ from Rattle.arm64_darwin.specs.Lemmas.Bytes use
 from Rattle.arm64_darwin.specs.Lemmas.Image use body, body_size
 from Rattle.arm64_darwin.specs.Lemmas.Linked use
     IsPlanOf, bound_at, code_may_execute, code_may_read, import_is_bound, import_may_be_read,
-    linked_image, linked_ram, starts_at_start, variables_may_change
+    linked_image, linked_list, linked_ram, starts_at_start, variables_may_change
+from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList
 from Rattle.arm64_darwin.specs.Lemmas.Loads use is_loaded, process_at
 from Rattle.arm64_darwin.specs.Lemmas.Numbers use words_length
 from Rattle.arm64_darwin.specs.Lemmas.Parsing use import_words_length
@@ -300,6 +301,14 @@ mod _ (objects : List Object) (sample : IsSample objects) where
       unfolding image_there
       variables_may_be_set =
           variables_may_change objects is_layout (has_contents Pointers) (has_contents Rodata)
+            (has_contents Text) (has_contents Data)
+            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
+            is_plan_there written_there loaded_there
+
+      pub list_there : HasList image_there process_there.may_read process_there.may_write
+      unfolding image_there
+      list_there =
+          linked_list objects is_layout (has_contents Pointers) (has_contents Rodata)
             (has_contents Text) (has_contents Data)
             (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
             is_plan_there written_there loaded_there

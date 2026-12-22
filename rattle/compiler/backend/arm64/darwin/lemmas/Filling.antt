@@ -13,9 +13,9 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.arm64_darwin.specs.Lemmas.Entering use
     At, CanFind, Goes, Knows, finds, keeping, sets, step, word_of
 from Rattle.arm64_darwin.specs.Lemmas.Words use fill_words
+from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords
-from Rattle.arm64_theory.specs.Chip use HasWord
 from Rattle.assembler.specs.Follows use AllPass
 from Rattle.assembler.specs.Lemmas.Bytes use load_unchanged, stored_writes
 from Rattle.assembler.specs.Machine use load, stored
@@ -49,9 +49,9 @@ IsListed readable writable ram base end (first ∷ rest) address =
       × AllPass writable (range (base + first.place) 8))
     × ((load 8 address ram ≡ first.place) × (load 8 (address + 16) ram ≡ first.target))
     × ((address + 24 ≤ end)
-      × (end ≤ base + first.place)
-      × (base + first.place < 2 ^ 47)
-      × (base + first.target < 2 ^ 64))
+        × (end ≤ base + first.place)
+        × (base + first.place < 2 ^ 47)
+        × (base + first.target < 2 ^ 64))
     × IsListed readable writable ram base end rest (address + 24)
 
 mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
@@ -72,14 +72,19 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
   abbrev Known : (address : ℕ) → List (ℕ × ℕ)
   Known address = [ (9, address), (10, end), (16, base) ]
 
-  fits : (address : ℕ) → address < 2 ^ 47 → (n : ℕ) → n % 2 ^ 64 ≡ address → n % 2 ^ 64 % 2 ^ 64 ≡ address
+  fits : (address : ℕ)
+      → address < 2 ^ 47
+      → (n : ℕ) → n % 2 ^ 64 ≡ address
+      → n % 2 ^ 64 % 2 ^ 64 ≡ address
   fits _ _ _ is = omega only is
 
   -- The test, with what is left of the list in X17.
   tests : (address : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers)
       → address ≤ end
       → Is 92 (Known address) ram now
-      → ((after : Cpu Registers) → Is 96 ((17, end - address) ∷ Known address) ram after → Does after)
+      → ((after : Cpu Registers)
+          → Is 96 ((17, end - address) ∷ Known address) ram after
+          → Does after)
       → Does now
   unfolding decode
   tests address ram now before knows rest =
@@ -96,8 +101,10 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       → (address + 24 ≤ end) × (base + entry.place < 2 ^ 47) × (base + entry.target < 2 ^ 64)
       → Is 72 (Known address) ram now
       → ((after : Cpu Registers)
-          → Is 92 (Known (address + 24))
-            (stored 8 (base + entry.place) (base + entry.target) ram) after
+          → Is 92
+              (Known (address + 24))
+              (stored 8 (base + entry.place) (base + entry.target) ram)
+              after
           → Does after)
       → Does now
   unfolding decode
@@ -105,7 +112,8 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       let (nine, (ten, (sixteen, _))) = knows.has in
       let first_read : now.registers.x 9 % 2 ^ 64 ≡ address = nine in
       step Goal at sp {i = ldr bits64 post 11 9 16} knows.at (omega only is_aligned)
-        (word 18 (omega only)) refl refl (rw first_read may.0) (reads_target _ (record {
+        (word 18 (omega only)) refl refl (rw first_read may.0)
+        (reads_target _ (record {
           at = rw knows.at (omega only is_low);
           has_sp = knows.has_sp;
           has =
@@ -127,7 +135,8 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
       reads_target now b =
           let (has_place, (nine, (ten, (sixteen, _)))) = b.has in
           step Goal at sp {i = ldr bits64 post 12 9 8} b.at (omega only is_aligned)
-            (word 19 (omega only)) refl refl (rw nine may.1) (adds _ (record {
+            (word 19 (omega only)) refl refl (rw nine may.1)
+            (adds _ (record {
               at = rw b.at (omega only is_low);
               has_sp = b.has_sp;
               has =
@@ -145,20 +154,23 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
               let left = Known (address + 24) in
               sets Goal at sp {value = place} {i = sum add 11 11 16}
                 {known = (12, entry.target) ∷ left} 80 84 11 _
-                (keeping {image = image} {readable = readable} {writable = writable} Goal at sp (λ all. (all.0, all.1.1)) c)
+                (keeping {image = image} {readable = readable} {writable = writable} Goal at sp
+                  (λ all. (all.0, all.1.1)) c)
                 (is_aligned, refl, omega only is_low, refl) (word 20 (omega only)) refl refl tt refl
                 (rw (c.has.1.0, c.has.1.1.1.1.0) (omega only bounds)) refl
                 λ now d.
                   sets Goal at sp {value = target} {i = sum add 12 12 16}
                     {known = (11, place) ∷ left} 84 88 12 _
-                    (keeping {image = image} {readable = readable} {writable = writable} Goal at sp (λ all. (all.0, all.1.1)) d)
+                    (keeping {image = image} {readable = readable} {writable = writable} Goal at sp
+                      (λ all. (all.0, all.1.1)) d)
                     (is_aligned, refl, omega only is_low, refl) (word 21 (omega only)) refl refl tt
                     refl (rw (d.has.1.0, d.has.1.1.1.1.0) (omega only bounds)) refl
                     λ now e.
                       let goes_there : (now.registers.x 11 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ place =
                         rw e.has.1.0 (omega only bounds) in
                       step Goal at sp {i = str bits64 unscaled 12 11 0} e.at (omega only is_aligned)
-                        (word 22 (omega only)) refl refl (rw goes_there may.2) (rest _ (record {
+                        (word 22 (omega only)) refl refl (rw goes_there may.2)
+                        (rest _ (record {
                           at = rw e.at (omega only is_low);
                           has_sp = e.has_sp;
                           has = e.has.1.1;
@@ -176,38 +188,39 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
   unfolding decode decode_more
   turns _ [] address ram now at_end knows _ rest =
       tests address ram now (omega only at_end) knows λ now b.
-        let none_left : eqb (now.registers.x 17 % 2 ^ 64) 0 ≡ true = grind_qf only (b.has.0, at_end) in
+        let none_left : eqb (now.registers.x 17 % 2 ^ 64) 0 ≡ true =
+          grind_qf only (b.has.0, at_end) in
         step Goal at sp {i = branch_nonzero 17 524282} b.at (omega only is_aligned)
-          (word 24 (omega only)) refl refl tt (
-            rest _ (record {
-              at = rw (none_left, b.at) (omega only is_low);
-              has_sp = b.has_sp;
-              has = tt;
-              has_ram = b.has_ram;
-            }))
+          (word 24 (omega only)) refl refl tt
+          (rest _ (record {
+            at = rw (none_left, b.at) (omega only is_low);
+            has_sp = b.has_sp;
+            has = tt;
+            has_ram = b.has_ram;
+          }))
   turns first (entry ∷ others) address ram now (may, holds, bounds, listed) knows unchanged rest =
       tests address ram now (omega only bounds) knows λ now b.
-        let some_left : eqb (now.registers.x 17 % 2 ^ 64) 0 ≡ false = grind_qf only (b.has.0, bounds) in
+        let some_left : eqb (now.registers.x 17 % 2 ^ 64) 0 ≡ false =
+          grind_qf only (b.has.0, bounds) in
         step Goal at sp {i = branch_nonzero 17 524282} b.at (omega only is_aligned)
-          (word 24 (omega only)) refl refl tt (
-            fills_one entry address ram _ may
-              (unchanged address (omega only bounds) ∙ holds.0,
-                unchanged (address + 16) (omega only bounds) ∙ holds.1)
-              (omega only bounds, omega only bounds, omega only bounds)
-              (record {
-                at = rw (some_left, b.at) (omega only is_low);
-                has_sp = b.has_sp;
-                has = b.has.1;
-                has_ram = b.has_ram;
-              })
-              λ now c.
-                turns first others (address + 24) _ now listed c
-                  (λ word below.
-                    load_unchanged 8 word
-                      (stored_writes 8 (base + entry.place) (base + entry.target) ram)
-                      (omega only (below, bounds))
-                    ∙ unchanged word below)
-                  rest)
+          (word 24 (omega only)) refl refl tt
+          (fills_one entry address ram _ may (unchanged address (omega only bounds) ∙ holds.0,
+              unchanged (address + 16) (omega only bounds) ∙ holds.1)
+            (omega only bounds, omega only bounds, omega only bounds)
+            (record {
+              at = rw (some_left, b.at) (omega only is_low);
+              has_sp = b.has_sp;
+              has = b.has.1;
+              has_ram = b.has_ram;
+            })
+            λ now c.
+              turns first others (address + 24) _ now listed c
+                (λ word below.
+                  load_unchanged 8 word
+                    (stored_writes 8 (base + entry.place) (base + entry.target) ram)
+                    (omega only (below, bounds))
+                  ∙ unchanged word below)
+                rest)
 
   pub fills_in : {now : Cpu Registers} (ram : ℕ → ℕ) (entries : List Entry) (address : ℕ)
       → CanFind {image = image} {readable = readable} {writable = writable} Goal at sp 0 address ram
@@ -223,14 +236,18 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
         (word 2 (omega only)) (word 3 (omega only)) (refl, refl)
         λ now a.
           sets Goal at sp {value = address} {i = sum add 9 16 31} {known = []} 20 24 9 _
-            (keeping {image = image} {readable = readable} {writable = writable} Goal at sp (λ all. all.1) a) (is_aligned, refl, omega only is_low, refl)
-            (word 5 (omega only)) refl refl tt refl (rw a.has.0 (omega only one.are_low)) refl
+            (keeping {image = image} {readable = readable} {writable = writable} Goal at sp
+              (λ all. all.1) a)
+            (is_aligned, refl, omega only is_low, refl) (word 5 (omega only)) refl refl tt refl
+            (rw a.has.0 (omega only one.are_low)) refl
             λ now b.
               finds Goal at sp 24 {known = [ (9, address) ]} b two (word 6 (omega only))
                 (word 7 (omega only)) (word 8 (omega only)) (word 9 (omega only)) (refl, refl)
                 λ now c.
                   sets Goal at sp {value = end} {i = sum add 10 16 31} {known = [ (9, address) ]} 44
-                    48 10 _ (keeping {image = image} {readable = readable} {writable = writable} Goal at sp (λ all. all.1) c)
+                    48 10 _
+                    (keeping {image = image} {readable = readable} {writable = writable} Goal at sp
+                      (λ all. all.1) c)
                     (is_aligned, refl, omega only is_low, refl) (word 11 (omega only)) refl refl tt
                     refl (rw c.has.0 (omega only two.are_low)) refl
                     λ now d.
@@ -239,12 +256,12 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
                         (word 15 (omega only)) (refl, refl)
                         λ now e.
                           step Goal at sp {i = branch 6} e.at (omega only is_aligned)
-                            (word 17 (omega only)) refl refl tt (
-                              turns ram entries address ram _ listed
-                                (record {
-                                  at = rw e.at (omega only is_low);
-                                  has_sp = e.has_sp;
-                                  has = (e.has.1.1.0, (e.has.1.0, (e.has.0, tt)));
-                                  has_ram = e.has_ram;
-                                })
-                                (λ _ _. refl) rest)
+                            (word 17 (omega only)) refl refl tt
+                            (turns ram entries address ram _ listed
+                              (record {
+                                at = rw e.at (omega only is_low);
+                                has_sp = e.has_sp;
+                                has = (e.has.1.1.0, (e.has.1.0, (e.has.0, tt)));
+                                has_ram = e.has_ram;
+                              })
+                              (λ _ _. refl) rest)

@@ -18,6 +18,7 @@ LM, LG, LB = "lemmas/Entering.antt", "lemmas/Calling.antt", "lemmas/Binding.antt
 LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 LA, LI, LW, LX = "lemmas/Starts.antt", "lemmas/Slots.antt", "lemmas/Witness.antt", "lemmas/Words.antt"
 LH, LQ, LV, LR = "lemmas/Whole.antt", "lemmas/Sum.antt", "lemmas/SumCode.antt", "lemmas/Arriving.antt"
+LJ = "lemmas/Listed.antt"
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
 wrong = {
@@ -84,6 +85,15 @@ wrong = {
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
     "a program without a room": (LI, "start_item ∷ room_item ∷ callee_item", "start_item ∷ callee_item", "number_of_items"),
+    # The loop that fills in the pointers of constants.
+    "a list read in steps of 16": (LX, "0xF840852C", "0xF841052C", "reads_target"),
+    "a pointer written over the list": (LX, "0xF800016C", "0xF800012C", "adds"),
+    "a pointer without the load address": (LX, "0x8B10018C", "0xD503201F", "adds"),
+    "a loop back to a word too early": (LX, "0xB5FFFF51", "0xB5FFFF71", "turns"),
+    "a loop that enters before its test": (LX, "0x14000006", "0x14000001", "fills_in"),
+    "a list that starts at its end": (LM, "offset = 16; field = Near; target = Marker PointersStart", "offset = 16; field = Near; target = Marker PointersEnd", "filled_in"),
+    "a list without its last entry": (LJ, "≡ list_at + length list_bytes", "≡ list_at + (length list_bytes - 24)", "linked_list"),
+    "a constant that points elsewhere": (LW, "≡ address_in the_image callee_symbol", "≡ address_in the_image main_symbol", "is_whole_program"),
     # The program whose contract states its status.
     "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
     "a process that ends with 56": (LH, "→ EndsWith SumCode.compiled 55", "→ EndsWith SumCode.compiled 56", "sum_ends_with_55"),
@@ -96,7 +106,7 @@ wrong = {
     "an end after no moves": (LR, "(comes_home whole (n + start.steps) n", "(comes_home whole 0 n", "arrives_home"),
 }
 controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
-alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_given"]; rings = ["finds_one"]
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_given", "has_list"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
 proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.

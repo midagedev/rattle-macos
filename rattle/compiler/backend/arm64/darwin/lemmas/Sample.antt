@@ -24,7 +24,7 @@ from std.Path use ◌≡◌
 pub record IsFine (it : Definition) : Type 0 where
   pub is_placeable : IsPlaceable it
   pub is_plain : IsPlain it
-  pub has_no_pointers : pointers_of it.contents ≡ []
+  pub has_few_pointers : length (pointers_of it.contents) ≤ 1024
   pub is_small : size_of it.contents ≤ 2 ^ 16
   pub name_is_short : name_size it ≤ 16
   pub keeps_size : (offset : Symbol → ℕ) → length (initial_bytes offset it) ≡ size_of it.contents
@@ -47,7 +47,7 @@ mod _ (objects : List Object) (small : IsSmall objects) where
           λ k default inside.
             let it = get_or (definitions_of objects) k default in
             let fine = small.are_fine k default inside in
-            rw fine.has_no_pointers (omega only (fine.is_small, fine.is_plain)) in
+            omega only (fine.is_small, fine.is_plain, fine.has_few_pointers) in
       omega only (each, small.are_few)
 
   names : sum_by name_size (definitions_of objects) ≤ 2 ^ 14

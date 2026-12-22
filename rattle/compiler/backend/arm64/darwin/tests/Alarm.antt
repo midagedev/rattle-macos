@@ -10,10 +10,12 @@ from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 from Rattle.arm64_darwin.specs.Lemmas.Image use HoldsBody
 from Rattle.arm64_darwin.specs.Lemmas.Linked use IsPlanOf
+from Rattle.arm64_darwin.specs.Lemmas.Listed use HasList
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside
 from Rattle.arm64_darwin.specs.MachO use File, Name
 from Rattle.arm64_darwin.specs.System use IsDarwin
 from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan
+from Rattle.arm64_loading.specs.Image use Image as Loaded
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
@@ -21,10 +23,12 @@ from Rattle.assembler.specs.Machine use stored
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
+from Rattle.object.specs.Object use Object
 from RattleFunction.Processor use Cpu, Image
 from RattleLanguage.Bytes use Range
 from RattleThreads.Kernel use Kernel
-from std.List use [], ◌∷◌
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌
 
 record IsBoth : Type 0 where
@@ -74,3 +78,8 @@ is_given : (main room pointer sp leave back : ℕ) (ram : ℕ → ℕ) (now : Cp
         now
     → ⊥
 is_given _ _ _ _ _ _ _ _ place it = grind (place, it, it.at, it.has_sp, it.has, it.has_ram)
+
+has_list : (objects : List Object) (image : Loaded objects) (readable writable : ℕ → Bool)
+    → HasList image readable writable
+    → ⊥
+has_list _ _ _ _ it = grind (it, it.is_there, it.ends, it.can_read, it.can_fill)

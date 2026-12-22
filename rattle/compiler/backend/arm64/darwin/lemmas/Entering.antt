@@ -15,7 +15,7 @@ from Arm64.Execute use access_of, execute, is_predictable, signed
 from Arm64.Richer use decode_richer
 from Arm64.State use Registers, with_pc, with_reg
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
-from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, fill_words, start_words
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
 from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, ends, first_step, on, then, word_at
@@ -25,7 +25,8 @@ from Rattle.assembler.specs.Lemmas.Bytes use load-lt
 from Rattle.assembler.specs.Machine use load, stored
 from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
 from Rattle.object.types use
-    FirstLocal, LocalsEnd, Marker, Near, Runtime, Settings, symbol-Symbol as Symbol
+    FirstLocal, LoadAddress, LocalsEnd, Marker, Near, PointersEnd, PointersStart, Runtime, Settings,
+    symbol-Symbol as Symbol
 from RattleFunction.Processor use Cpu, Image, plain
 from native.Bool use eqb
 from native.List use get_or, length
@@ -463,24 +464,35 @@ main_symbol = Symbol.Function 0
 -- The linker puts the table of bound pointers at `LocalsEnd`. The room is an item of the runtime.
 abbrev pub start_code : (room main : Symbol) → Code
 start_code room main = record {
-  bytes = code_bytes (start_words 0 (enter_words 0 0 0 0));
+  bytes = code_bytes (fill_words 0 0 0 (start_words 0 (enter_words 0 0 0 0)));
   relocations = [
-    record { offset = 16; field = Near; target = Runtime Settings },
-    record { offset = 60; field = Near; target = Marker LocalsEnd },
-    record { offset = 84; field = Near; target = room },
-    record { offset = 128; field = Near; target = Marker FirstLocal },
-    record { offset = 160; field = Near; target = main },
+    record { offset = 16; field = Near; target = Marker PointersStart },
+    record { offset = 40; field = Near; target = Marker PointersEnd },
+    record { offset = 64; field = Near; target = Marker LoadAddress },
+    record { offset = 116; field = Near; target = Runtime Settings },
+    record { offset = 160; field = Near; target = Marker LocalsEnd },
+    record { offset = 184; field = Near; target = room },
+    record { offset = 228; field = Near; target = Marker FirstLocal },
+    record { offset = 260; field = Near; target = main },
   ];
 }
 
-pub start_is_whole : (room main : Symbol) → length (start_code room main).bytes ≡ 172
+pub start_is_whole : (room main : Symbol) → length (start_code room main).bytes ≡ 272
 unfolding code_bytes little_endian
 start_is_whole _ _ = refl
 
+-- The words after the loop. `at` is the first word of all.
+abbrev pub rest_words_at : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ) → List ℕ
+rest_words_at offset room main at = start_words (distance (at + 120) (offset (Runtime Settings))) (
+    enter_words (distance (at + 164) (offset (Marker LocalsEnd)))
+      (distance (at + 188) (offset room)) (distance (at + 232) (offset (Marker FirstLocal)))
+      (distance (at + 264) (offset main)))
+
 abbrev pub words_at : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ) → List ℕ
-words_at offset room main at = start_words (distance (at + 20) (offset (Runtime Settings))) (
-    enter_words (distance (at + 64) (offset (Marker LocalsEnd))) (distance (at + 88) (offset room))
-      (distance (at + 132) (offset (Marker FirstLocal))) (distance (at + 164) (offset main)))
+words_at offset room main at =
+    fill_words (distance (at + 20) (offset (Marker PointersStart)))
+      (distance (at + 44) (offset (Marker PointersEnd)))
+      (distance (at + 68) (offset (Marker LoadAddress))) (rest_words_at offset room main at)
 
 -- What the linker makes of it.
 pub filled_in : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ)
@@ -489,12 +501,17 @@ pub filled_in : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ)
 unfolding code_bytes little_endian overwrite
 filled_in offset room main at =
     let to = λ (n : ℕ) (symbol : Symbol). distance n (offset symbol) in
-    let a : at + 16 + 4 ≡ at + 20 = omega only in
-    let b : at + 60 + 4 ≡ at + 64 = omega only in
-    let c : at + 84 + 4 ≡ at + 88 = omega only in
-    let d : at + 128 + 4 ≡ at + 132 = omega only in
-    let e : at + 160 + 4 ≡ at + 164 = omega only in
+    let f : at + 16 + 4 ≡ at + 20 = omega only in
+    let g : at + 40 + 4 ≡ at + 44 = omega only in
+    let h : at + 64 + 4 ≡ at + 68 = omega only in
+    let a : at + 116 + 4 ≡ at + 120 = omega only in
+    let b : at + 160 + 4 ≡ at + 164 = omega only in
+    let c : at + 184 + 4 ≡ at + 188 = omega only in
+    let d : at + 228 + 4 ≡ at + 232 = omega only in
+    let e : at + 260 + 4 ≡ at + 264 = omega only in
     λ i. code_bytes (
-      start_words (to (a i) (Runtime Settings)) (
-        enter_words (to (b i) (Marker LocalsEnd)) (to (c i) room) (to (d i) (Marker FirstLocal))
-          (to (e i) main)))
+      fill_words (to (f i) (Marker PointersStart)) (to (g i) (Marker PointersEnd))
+        (to (h i) (Marker LoadAddress))
+        (start_words (to (a i) (Runtime Settings)) (
+          enter_words (to (b i) (Marker LocalsEnd)) (to (c i) room) (to (d i) (Marker FirstLocal))
+            (to (e i) main))))
