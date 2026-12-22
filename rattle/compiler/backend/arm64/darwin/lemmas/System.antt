@@ -1,0 +1,189 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A kernel that is as `IsDarwin` says, for any image that has no code at libSystem's addresses.
+--
+-- After `runtime/theory/lemmas/Linux.antt`, which does the same for the model of Linux.
+
+from Arm64.Decode use decode
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use
+    Call, IsDarwin, Returns, argument, break_word, exits, gives_way, maps_pages, reads_file,
+    service_for, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one, writes_file
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleBehavior.Behavior use overflowed, panicked
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use Range, in_range
+from RattleLanguage.Options use find
+from RattleLists.Cases use both_true, by_test as by_bool
+from RattleThreads.Kernel use Kernel, Service, ends_process
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev pub all_calls : List Call
+all_calls = [ exits, maps_pages, unmaps_pages, reads_file, writes_file, waits_on, wakes_one,
+    wakes_all, gives_way ]
+
+-- `dyld` finds each of the functions somewhere else.
+abbrev pub AreDistinct : (Name → ℕ) → Type 0
+AreDistinct address_of = (a b : Call) → address_of (symbol_of a) ≡ address_of (symbol_of b) → a ≡ b
+
+abbrev pub AreOutside : (Name → ℕ) → Image → Type 0
+AreOutside address_of image =
+    (call : Call) → in_range image.code (address_of (symbol_of call)) ≡ false
+
+traps : (decode 0 ≡ none) × (decode break_word ≡ none)
+unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+traps = (refl, refl)
+
+abbrev is_byte : Option ℕ → ℕ → Bool
+is_byte none _ = false
+is_byte (some byte) wanted = eqb byte wanted
+
+abbrev byte_is : Image → (address word i : ℕ) → Bool
+byte_is image address word i =
+    is_byte (image.bytes (address + i)) (word / 256 ^ i % 256) && in_range image.code (address + i)
+
+abbrev pub word_is : Image → (address word : ℕ) → Bool
+word_is image address word =
+    byte_is image address word 0
+    && byte_is image address word 1
+    && byte_is image address word 2
+    && byte_is image address word 3
+
+mod _ (address_of : Name → ℕ) (image : Image) (abi : Running.Abi arm64_chip) where
+  abbrev pub call_at : (address : ℕ) → Option Call
+  call_at address = find (λ call. eqb address (address_of (symbol_of call))) all_calls
+
+  abbrev pub trap_at : (address : ℕ) → Option Service
+  trap_at address =
+      cond (word_is image address 0) (some (ends_process panicked))
+        (cond (word_is image address break_word) (some (ends_process overflowed)) none)
+
+  abbrev pub service_at : Registers → Option Service
+  service_at registers = elim (call_at registers.pc) [
+    | some call ↦ service_for call (argument registers)
+    | none ↦ trap_at registers.pc
+  ]
+
+  -- No thread starts another here: `pthread_create` isn't modelled yet.
+  abbrev pub darwin_kernel : Kernel (processor_of arm64_chip abi)
+  darwin_kernel = record {
+    service_at = service_at;
+    Resumes = λ before result after.
+        (service : Service) × (service_at before ≡ some service)
+        × Returns service before result after;
+    Forks = λ _ _. ⊥;
+  }
+
+  found_there : (address : ℕ) (calls : List Call) (call : Call)
+      → find (λ call. eqb address (address_of (symbol_of call))) calls ≡ some call
+      → address ≡ address_of (symbol_of call)
+  found_there _ [] call never = absurd (none-ne-some call never)
+  found_there address (first ∷ rest) call found =
+      by_bool (eqb address (address_of (symbol_of first)))
+        (λ is.
+          let same : first ≡ call = some-injective _ _ (rw is at found) in
+          grind_qf only (is, ap (λ call. address_of (symbol_of call)) same))
+        λ isnt. found_there address rest call (rw isnt at found)
+
+  always_found : (address : ℕ) (call : Call)
+      → address ≡ address_of (symbol_of call)
+      → ¬ (call_at address ≡ none)
+  always_found _ exits is never = grind_qf only (is, never)
+  always_found _ maps_pages is never = grind_qf only (is, never)
+  always_found _ unmaps_pages is never = grind_qf only (is, never)
+  always_found _ reads_file is never = grind_qf only (is, never)
+  always_found _ writes_file is never = grind_qf only (is, never)
+  always_found _ waits_on is never = grind_qf only (is, never)
+  always_found _ wakes_one is never = grind_qf only (is, never)
+  always_found _ wakes_all is never = grind_qf only (is, never)
+  always_found _ gives_way is never = grind_qf only (is, never)
+
+  has_all : {address word : ℕ} → HasWord image address word → word_is image address word ≡ true
+  has_all has = grind_qf only (has.byte 0 omega, has.byte 1 omega, has.byte 2 omega,
+      has.byte 3 omega, has.is_code 0 omega, has.is_code 1 omega, has.is_code 2 omega,
+      has.is_code 3 omega)
+
+  one_byte : (found : Option ℕ) (byte wanted : ℕ)
+      → found ≡ some byte
+      → is_byte found wanted ≡ true
+      → byte ≡ wanted
+  one_byte none byte _ never _ = absurd (none-ne-some byte never)
+  one_byte (some _) _ _ same is = grind_qf only (some-injective _ _ same, is)
+
+  one_word : {address word wanted : ℕ}
+      → HasWord image address word
+      → wanted < 2 ^ 32
+      → word_is image address wanted ≡ true
+      → word ≡ wanted
+  one_word {address} {word} {wanted} has fits is =
+      let byte = λ (i : ℕ) (low : i < 4) (each : byte_is image address wanted i ≡ true).
+        one_byte _ _ _ (has.byte i low) (both_true _ _ each).0 in
+      let (three, is_3) = both_true _ _ is in
+      let (two, is_2) = both_true _ _ three in
+      let (is_0, is_1) = both_true _ _ two in
+      omega only (byte 0 omega is_0, byte 1 omega is_1, byte 2 omega is_2, byte 3 omega is_3,
+        has.is_word, fits)
+
+  mod _ (distinct : AreDistinct address_of) (outside : AreOutside address_of image)
+      (stack : Range) where
+    finds_call : (address : ℕ) (call : Call)
+        → address ≡ address_of (symbol_of call)
+        → call_at address ≡ some call
+    finds_call address call is = by_found (call_at address) refl
+      where
+        by_found : (found : Option Call) → call_at address ≡ found → call_at address ≡ some call
+        by_found none same = absurd (always_found address call is same)
+        by_found (some other) same =
+            same
+            ∙ ap some (distinct other call (sym (found_there address all_calls other same) ∙ is))
+
+    no_call : {address word : ℕ} → HasWord image address word → call_at address ≡ none
+    no_call {address} has = by_found (call_at address) refl
+      where
+        by_found : (found : Option Call) → call_at address ≡ found → call_at address ≡ none
+        by_found none same = same
+        by_found (some call) same =
+            let is = found_there address all_calls call same in
+            absurd
+              (grind_qf only (has.is_code 0 omega, outside call, is, ap (in_range image.code) is))
+
+    is_served : (registers : Registers) (call : Call)
+        → registers.pc ≡ address_of (symbol_of call)
+        → service_at registers ≡ service_for call (argument registers)
+    is_served registers call is = rw (finds_call registers.pc call is) refl
+
+    pub is_darwin : IsDarwin abi darwin_kernel image address_of stack
+    is_darwin = record {
+      is_not_run = λ _ cpu may_run.
+          let next = may_run.1 in
+          let means = λ (word : ℕ) (is : next.word ≡ word). ap decode (sym is) ∙ next.means in
+          let differs = λ (word : ℕ) (fits : word < 2 ^ 32) (never : decode word ≡ none).
+            by_bool {Goal = word_is image cpu.registers.pc word ≡ false}
+              (word_is image cpu.registers.pc word)
+              (λ is.
+                absurd (
+                  none-ne-some may_run.0 (sym never ∙ means word (one_word next.has_word fits is))))
+              λ isnt. isnt in
+          rw (no_call next.has_word, differs 0 omega traps.0, differs break_word omega traps.1)
+            refl;
+      panics = λ registers has. rw (no_call has, has_all has) refl;
+      overflows = λ registers has.
+          let isnt : word_is image registers.pc 0 ≡ false =
+            by_bool (word_is image registers.pc 0)
+              (λ is. absurd (omega only (one_word {wanted = 0} has omega is))) λ isnt. isnt in
+          rw (no_call has, isnt, has_all has) refl;
+      serves = λ registers call service is _ asks. is_served registers call is ∙ asks;
+      resumes = λ before after call service result is asks has.
+          let same : has.0 ≡ service =
+            some-injective _ _ (sym has.1 ∙ is_served before call is ∙ asks) in
+          subst (λ service. Returns service before result after) same has.2;
+    }

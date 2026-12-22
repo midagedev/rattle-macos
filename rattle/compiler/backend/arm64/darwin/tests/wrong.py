@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""wrong.py: changes that have to be refused, and where; and the alarm in Alarm.antt.
+
+    ANTT=... PROJECT=<a folder whose antt-project.json mounts this crate as Rattle.arm64_darwin> wrong.py [NAME...]
+
+PROJECT/src gets a copy of the specs and lemmas. See ../README.md for how to make it."""
+import os, re, shutil, subprocess, sys
+sys.dont_write_bytecode = True
+here = os.path.dirname(os.path.realpath(__file__)); crate = os.path.dirname(here)
+antt, project = os.environ["ANTT"], os.path.realpath(os.environ["PROJECT"]); src = f"{project}/src"
+S, D, M = "specs/System.antt", "specs/Dyld.antt", "specs/MachO.antt"
+LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
+
+# file changed, old text, new text, file checked, the declaration that has to be refused
+wrong = {
+    "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", LS, "traps"),
+    "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", LS, "is_darwin"),
+    "a kernel that ignores the fourth byte": (LS, "\n    && byte_is image address word 3", "", LS, "one_word"),
+    "a call that asks for anything": (S, "→ service_for call (argument registers) ≡ some service\n      → kernel.service_at",
+                                      "→ kernel.service_at", LS, "is_darwin"),
+    "a return that keeps PC": (S, "after.pc ≡ before.x 30 % 2 ^ 64", "after.pc ≡ before.pc", LE, "gets_pages"),
+    "flags of another mmap": (S, "(int (x 3)) 0x1002", "(int (x 3)) 0x1001", LE, "asks_for_pages"),
+    "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", LE, "found_call"),
+    "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", LE, "are_outside"),
+    "pages that aren't whole": (LE, "[ 2 ^ 42 ]", "[ 2 ^ 42 + 4096 ]", LE, "gets_pages"),
+    "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", LE, "asks_for_pages"),
+    "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", LE, "asks_for_pages"),
+}
+controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!", LE)}
+alarms = ["is_loaded", "is_darwin", "has_library"]; rings = ["finds_one"]
+
+def lay(change=None):
+    for kind, to in (("specs", "specs"), ("lemmas", "specs/Lemmas")):
+        for at, _, names in os.walk(f"{crate}/{kind}"):
+            for name in names:
+                path = os.path.join(at, name); rel = os.path.relpath(path, crate)
+                own = os.path.relpath(path, f"{crate}/{kind}")
+                out = f"{src}/specs.antt" if rel == "specs/Lib.antt" else f"{src}/{to}/{own}"
+                text = open(path).read()
+                if change and change[0] == rel:
+                    if text.count(change[1]) < 1: sys.exit(f"not found in {rel}: {change[1]!r}")
+                    text = text.replace(change[1], change[2])
+                os.makedirs(os.path.dirname(out), exist_ok=True)
+                if not os.path.exists(out) or open(out).read() != text: open(out, "w").write(text)
+
+def check(rel):
+    path = rel.replace("lemmas/", "specs/Lemmas/")
+    r = subprocess.run([antt, "check", "-j", "1", f"src/{path}"], cwd=project, capture_output=True, text=True)
+    text = r.stdout + r.stderr
+    return r.returncode, text
+
+def refused(text, path):
+    """The declarations of this file with an error, and not merely those that rest on one."""
+    lines = open(f"{src}/{path.replace('lemmas/', 'specs/Lemmas/')}").read().split("\n"); found = []
+    for m in re.finditer(r"^\S*?([\w.-]+\.antt):(\d+):\d+: (?!warning|note|DependsOn)", text, re.M):
+        if not path.endswith("/" + m[1]) and path != m[1]: continue
+        for n in range(int(m[2]) - 1, -1, -1):
+            w = re.match(r"\s*(?:pub |abbrev |unfoldable )*([\w-]+)(?: \{.*\})? :(?: |$)", lines[n])
+            if w and not lines[n].lstrip().startswith(("(", "→", "let")): found.append(w[1]); break
+    return found
+
+def main():
+    wanted = sys.argv[1:]; bad = 0
+    try:
+        for name, (path, old, new, checked, step) in wrong.items():
+            if wanted and name not in wanted: continue
+            lay((path, old, new)); code, text = check(checked); at = refused(text, checked)
+            ok = code == 1 and at[:1] == [step]
+            print(f"{'refused' if ok else 'WRONG'}: {name}: at {', '.join(dict.fromkeys(at)) or f'nothing (exit {code})'}", flush=True)
+            if not ok: bad += 1; print(text[:1500])
+        for name, (path, old, new, checked) in controls.items():
+            if wanted: continue
+            lay((path, old, new)); code, text = check(checked)
+            print(f"{'accepted' if code == 0 else 'WRONG'}: {name}", flush=True); bad += code != 0
+        if not wanted:
+            lay(); shutil.copy(f"{here}/Alarm.antt", f"{src}/specs/Lemmas/Alarm.antt")
+            open(f"{src}/specs/Lemmas.antt", "a").write("pub mod Alarm\n")
+            code, text = check("lemmas/Alarm.antt"); at = set(refused(text, "lemmas/Alarm.antt"))
+            for name in alarms: print(f"{'silent' if name in at else 'ALARM'}: {name}"); bad += name not in at
+            for name in rings: 
+                # Everything else in the file was admitted, so this was too.
+                ok = name not in at and re.search(rf"Alarm\.antt: [1-9]\d* declaration\(s\) admitted, {len(alarms)} rejected", text)
+                print(f"{'rings' if ok else 'BROKEN'}: {name}"); bad += not ok
+    finally:
+        lay()
+        if os.path.exists(f"{src}/specs/Lemmas/Alarm.antt"): os.remove(f"{src}/specs/Lemmas/Alarm.antt")
+    sys.exit(bad != 0)
+
+if __name__ == "__main__": main()

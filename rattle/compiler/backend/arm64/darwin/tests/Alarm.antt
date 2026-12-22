@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `grind` looks for a contradiction in what the theorems assume. It has to fail at all of these but
+-- `finds_one`, where there is one. That it fails doesn't show that there is none: the witnesses in
+-- `../lemmas` do. `wrong.py` checks this file.
+
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside
+from Rattle.arm64_darwin.specs.MachO use File, Name
+from Rattle.arm64_darwin.specs.System use IsDarwin
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleFunction.Processor use Image
+from RattleLanguage.Bytes use Range
+from RattleThreads.Kernel use Kernel
+
+record IsBoth : Type 0 where
+  n : ℕ
+  is_small : n < 3
+  is_large : 5 < n
+
+finds_one : IsBoth → ⊥
+finds_one it = grind (it, it.is_small, it.is_large)
+
+is_loaded : (file : File) (process : Process) → IsLoaded file process → ⊥
+is_loaded _ _ it = grind (it, it.parses, it.slides, it.is_low, it.are_bytes, it.has_bytes,
+    it.has_rights, it.has_library, it.starts, it.has_stack, it.stack_is_apart, it.stack_is_writable,
+    it.has_arguments)
+
+is_darwin :
+    (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_of arm64_chip abi)) (image : Image)
+    (address_of : Name → ℕ) (stack : Range)
+    → IsDarwin abi kernel image address_of stack
+    → ⊥
+is_darwin _ _ _ _ _ it = grind (it, it.is_not_run, it.panics, it.overflows, it.serves, it.resumes)
+
+has_library : (address_of : Name → ℕ) (image : Image)
+    → AreDistinct address_of
+    → AreOutside address_of image
+    → ⊥
+has_library _ _ distinct outside = grind (distinct, outside)
