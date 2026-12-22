@@ -22,6 +22,9 @@ on:
       - 'rattle/tests/rattle-mac/quick-c/**'
       - 'rattle/tests/rattle-mac/ready*'
       - 'rattle/tests/rattle-mac/macho_link.py'
+      - 'rattle/tests/rattle-mac/run.sh'
+      - 'rattle/tests/rattle-mac/expected.tsv'
+      - 'rattle/tests/rattle-mac/self-link/**'
       - 'rattle/tools/arm64-port/P5.1/app/**'
       - 'rattle/compiler/backend/link/**'
       - 'rattle/tests/rattle-mac/development/callbacks.py'
@@ -109,6 +112,10 @@ jobs:
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tests/rattle-mac/macho_link.py "$RUNNER_TEMP/macho-link"
+      - name: Link a C object whose branch has an addend with the compiler itself
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          /opt/homebrew/bin/bash rattle/tests/rattle-mac/run.sh "$RUNNER_TEMP/self-link" self-link-addend
       - name: Compare clean, incremental and watch builds with a C callback
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"

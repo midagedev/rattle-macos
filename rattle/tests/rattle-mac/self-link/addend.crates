@@ -1,0 +1,3 @@
+# A C object whose branch has an addend, linked by the compiler itself.
+addend  c:addend.c
+app     main.rt std addend
