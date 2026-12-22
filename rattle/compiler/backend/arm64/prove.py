@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""prove.py OUT: proves the arm64 baseline's theorems, and sees wrong variants refused.
+
+It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It takes $RATTLE, the compiler,
+and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
+compiler's own files, so that nothing in the repository changes."""
+import hashlib, os, re, shutil, struct, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+REPO = os.path.realpath(HERE + "/../../../..")
+B = "compiler/backend/"
+A = B + "arm64/"
+RATTLE, ANTT = (os.path.realpath(os.environ[k]) for k in ("RATTLE", "ANTT"))
+OUT = os.path.realpath(sys.argv[1])
+THREADS = os.environ.get("THREADS", "1")
+LIBRARY = "core os access heap global alloc std".split()
+
+# Each crate's folder and what it depends on, in order.
+CRATES = {}
+for line in f"""
+core library/core
+os library/os core
+access library/access core os
+global library/global core
+alloc library/alloc core global
+heap library/heap core access os
+std library/std core access alloc global heap os
+std_lemmas compiler/lemmas/std core std
+goal_lemmas compiler/lemmas/goals core std_lemmas std
+limits compiler/limits core goal_lemmas std
+base compiler/base core goal_lemmas std_lemmas limits std
+stack compiler/base/stack core goal_lemmas limits std
+encoding compiler/encoding core base goal_lemmas std_lemmas limits std
+mir compiler/mir core base stack encoding goal_lemmas std_lemmas limits std
+layout {B}abi/layout core base stack goal_lemmas std_lemmas limits mir std
+pool compiler/pool core goal_lemmas limits std
+object {B}object core base encoding goal_lemmas std_lemmas limits pool std
+assembler {B}x86/assembler core object base goal_lemmas limits std
+arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler
+table_listings {B}abi/tables/listings core assembler std
+table_linking {B}abi/tables/linking core object assembler std
+recipes {B}abi/tables/recipes core layout table_linking object assembler base goal_lemmas limits mir std
+tables {B}abi/tables core table_listings recipes object assembler base goal_lemmas limits std
+x64_refinement {B}codegen/baseline/refinement core layout object assembler mir std
+x64_backend {B}codegen/baseline core layout recipes x64_refinement object assembler base stack encoding goal_lemmas std_lemmas limits mir std
+wide_run {B}codegen/optimizing/run core std
+o3_interface {B}codegen/common/interface core layout recipes x64_refinement x64_backend wide_run object assembler arm64_theory mir std
+link {B}link core object base goal_lemmas std_lemmas limits pool std
+runtime {B}runtime core object assembler base goal_lemmas limits std
+x64_linking {B}codegen/common/linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface link object runtime assembler base mir std
+arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory base mir std
+arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking base mir std
+arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory arm64_linking base mir std
+""".split("\n"):
+    if line: CRATES[line.split()[0]] = line.split()[1:]
+
+# What each crate below is proved for, in this order. The names are looked for in its sources.
+THEOREMS = {
+    "arm64_theory": ["arm64_follows"],
+    "assembler": ["the assembler writes the specified bytes"],
+    "arm64_linking": ["arm64_implements"],
+    "arm64_loading": ["linked_implements", "can_be_started"],
+    "arm64_witness": ["a_host", "add_checked_implements"],
+}
+
+# The original's proofs about a whole process of x86's Linux. They don't hold here yet, so they and the lines
+# that name them are left out. Nothing that is proved here uses them.
+WAITS = "Compiled Functions Holes Loads Locals Recipes Runtime Serving Statics Stubs Tables Theorem Values Words".split()
+
+# The logic's libraries: the folders of //bazel's own lists, and then the backend's.
+LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
+LOGIC = [("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
+         ("RattleFunction", B + "refinement/function"), ("RattleThreads", B + "refinement/threads"),
+         ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
+         ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
+         ("RattleTableCache", B + "abi/tables/cache"), ("RattleLists", "compiler/base/lists"),
+         ("RattleLemmas", "compiler/lemmas"), ("Arm64", A + "model")]
+X86_LOGIC = [("RattleX86" + n.capitalize(), f"{B}refinement/model/{n}")
+          for n in "words arithmetic floats decoding execution instructions process".split()]
+
+
+class Surprise(Exception): pass
+
+
+def run(words, cwd):
+    r = subprocess.run(words, cwd=cwd, capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def files(folder, end=""):
+    for at, folders, names in os.walk(folder, followlinks=True):
+        for name in names:
+            if name.endswith(end): yield os.path.relpath(os.path.join(at, name), folder)
+
+
+def lay_out(tree):
+    """Writes the tree of links, and the sources that the build computes from others."""
+    shutil.rmtree(tree, ignore_errors=True)
+    os.makedirs(tree + "/rattle")
+    for name in ("antt", "x86-model"): os.symlink(f"{REPO}/{name}", f"{tree}/{name}")
+    absent = set(open(HERE + "/over/absent").read().split())
+    over = set(files(HERE + "/over")) - {"absent", "README.md"}
+    for name in ("antt", "bazel", "library", "logic"): os.symlink(f"{REPO}/rattle/{name}", f"{tree}/rattle/{name}")
+    ours = {"compiler/" + f for f in files(REPO + "/rattle/compiler") if not f.startswith("backend/arm64/over/")}
+    assert absent <= ours, absent - ours
+    for f in (ours | over) - absent:
+        to = f"{tree}/rattle/{f}"
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        os.symlink(f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}", to)
+    call_table(tree)
+    listing = f"{B}abi/tables/listings"
+    os.makedirs(f"{tree}/rattle/{listing}/src")
+    printed = subprocess.run([ANTT, "nf", "--whole", "--no-cache", f"{REPO}/rattle/{B}abi/tables/assembly/src/Print.antt", "text"],
+                             capture_output=True, text=True)
+    if printed.returncode: raise Surprise("the listings: " + printed.stderr[:2000])
+    header = open(f"{REPO}/rattle/{listing}/line.rt").read()
+    open(f"{tree}/rattle/{listing}/src/lib.rt", "w").write(header + printed.stdout.replace('"', ""))
+
+
+def call_table(tree):
+    """As bootstrap/steps.sh's write_call_table."""
+    out = f"{tree}/rattle/build/call-table/src"
+    lock = [l.split() for l in open(REPO + "/rattle/logic/linux/table/model.lock") if l.strip()]
+    modules = []
+    for sum, file in lock:
+        module = file.split("/", 3)[3]
+        modules.append(module)
+        lines = open(f"{REPO}/x86-model/{file}").read().split("\n")
+        end = next(i for i, l in enumerate(lines) if not re.fullmatch(r"--( [^\r]*)?", l))
+        marks = [i for i in range(end) if re.match(r"-- (SPDX-License-Identifier: |Modified by )", lines[i])]
+        start = marks[-1] + 1 if marks and lines[0].startswith("-- Copyright ") else 0
+        body = "\n".join(lines[start:])
+        if hashlib.sha256(body.encode()).hexdigest() != sum: raise Surprise(f"{file} differs from model.lock")
+        os.makedirs(os.path.dirname(f"{out}/{module}"), exist_ok=True)
+        open(f"{out}/{module}", "w").write(re.sub(r"\bX86(User)?\.([A-Z])", r"RattleCallTable.\2", body))
+    for module in modules:
+        parent = out
+        for part in module.removesuffix(".antt").split("/"):
+            to = parent + "/Lib.antt"
+            line = f"pub mod {part}\n"
+            has = os.path.exists(to) and line in open(to).readlines()
+            if not os.path.exists(parent + ".antt") and not has: open(to, "a").write(line)
+            parent += "/" + part
+
+
+def fits_together(tree):
+    """Finds, in seconds, files of ours beside a source from over/ that they don't fit: each name that a proof file takes
+    from a crate has to be in that crate's sources, and each module has to have a file."""
+    sources, wrong = {}, []
+    def words(crate):
+        if crate not in sources:
+            at = f"{tree}/rattle/{CRATES[crate][0]}/src"
+            its = [f for f in files(at) if f.endswith((".rt", ".rs"))]
+            reached, todo = set(), ["lib.rt"]
+            while todo:  # only what `mod` lines lead to, as a file that no line names isn't in the crate
+                f = todo.pop()
+                if f in reached or f not in its: continue
+                reached.add(f)
+                folder = "" if f == "lib.rt" else f.rsplit(".", 1)[0] + "/"
+                for m in re.findall(r"^\s*(?:pub(?:\([^)]*\))? )?mod (\w+)\s*[;{]", open(f"{at}/{f}").read(), re.M):
+                    todo += [f"{folder}{m}.rt", f"{folder}{m}.rs", f"{folder}{m}/mod.rt"]
+            text = "\n".join(open(f"{at}/{f}").read() for f in reached)
+            sources[crate] = set(re.findall(r"\w+", text))
+        return sources[crate]
+    for crate, (folder, *_) in CRATES.items():
+        if crate in LIBRARY or crate in ("std_lemmas", "goal_lemmas"): continue
+        for part in ("specs", "lemmas", "proofs"):
+            at = f"{tree}/rattle/{folder}/{part}"
+            for f in files(at, ".antt"):
+                if crate == "x64_linking" and set(re.findall(r"\w+", f)) & set(WAITS): continue
+                text = re.sub(r"--.*", "", open(f"{at}/{f}").read())
+                for other, block in re.findall(r"^(?:pub )?from Rattle\.(\w+)\.types(?: \{[^}]*\})? use\s+((?:[^\n]+,\s+)*[^\n]+)", text, re.M):
+                    if other not in CRATES or other in LIBRARY: continue
+                    for name in re.split(r",\s+", block.strip()):
+                        name = name.split(" as ")[0].strip()
+                        gone = [w for w in name.split("-") if w not in ("impl",) and re.fullmatch(r"\w+", w) and w not in words(other)]
+                        if gone: wrong.append(f"{folder}/{part}/{f}: {other} has no {name}")
+                for other, module in re.findall(r"^(?:pub )?(?:from|use) Rattle\.(\w+)\.specs\.([\w.]+)", text, re.M):
+                    if other not in CRATES: continue
+                    path = module.replace(".", "/")
+                    base = f"{tree}/rattle/{CRATES[other][0]}"
+                    places = [f"{base}/specs/{path}"] + [f"{base}/lemmas/{path[7:]}"] * path.startswith("Lemmas/")
+                    if path != "Lemmas" and not any(os.path.exists(p + ".antt") or os.path.isdir(p) for p in places):
+                        wrong.append(f"{folder}/{part}/{f}: there is no {other}.specs.{module}")
+    if wrong:
+        raise Surprise("over/ and the compiler's files don't fit together. Leave ours out in over/absent, or bring over/ "
+                       "up to date:\n  " + "\n  ".join(sorted(set(wrong))))
+
+
+def libraries():
+    text = open(REPO + "/rattle/bazel/BUILD.bazel").read()
+    known = dict(re.findall(r'name = "([^"]+)",\s*folder = "([^"]+)"', open(REPO + "/rattle/antt/BUILD.bazel").read()))
+    found = []
+    for name in LOGIC_SETS:
+        block = re.search(r'\n    name = "%s",(.*?)\n\)' % name, text, re.S)[1]
+        for label, library in re.findall(r'"//([^"]*)": "([^"]*)"', block):
+            folder = "build/call-table" if label == "logic/linux/table" else label
+            if label.startswith("antt:"): folder = "antt/" + known[label[5:]]
+            found.append((library, folder))
+    model = [("X86", "../x86-model/x86/antt/X86"), ("X86User", "../x86-model/x86-user/antt/X86User")]
+    return [(n, f + "/src") for n, f in found + LOGIC] + model + [(n, f + "/src") for n, f in X86_LOGIC]
+
+
+def below(crate):
+    order = []
+    for d in CRATES[crate][1:]:
+        for e in below(d) + [d]:
+            if e not in order: order.append(e)
+    return order
+
+
+class Proof:
+    """The proofs of one tree, with their outputs in one folder."""
+    def __init__(self, tree, out):
+        self.tree, self.out, self.src = tree, out, tree + "/rattle"
+        os.makedirs(out, exist_ok=True)
+
+    def step(self, crate, step, words, end):
+        start = time.time()
+        target = [] if step == "logic" else ["--target", "x86_64-linux"]
+        code, said = run([RATTLE, step, *target, "--library-crates", ",".join(LIBRARY), "--crate-name", crate,
+                          "--output", f"{self.out}/{end}", *words], self.src)
+        if not code: print(f"  {crate} {step}: {time.time() - start:.0f} s", flush=True)
+        return code, said
+
+    def must(self, *step):
+        code, said = self.step(*step)
+        if code: raise Surprise(f"{step[0]} {step[1]} was refused:\n{said[:6000]}")
+
+    def logic(self):
+        lines = []
+        self.logic_words = ["--logic-hashes", self.out + "/hashes"]
+        for name, folder in libraries():
+            its = sorted(files(f"{self.src}/{folder}", ".antt"), key=str.encode)
+            text = b"".join(open(f"{self.src}/{folder}/{f}", "rb").read() + b"\0" for f in its)
+            lines.append(f"{name} {hashlib.sha256(struct.pack('<Q', len(text)) + text).hexdigest()} {' '.join(its)}\n")
+            self.logic_words += ["--logic", f"{name}={folder}"]
+        open(self.out + "/hashes", "w").write("".join(lines))
+        self.must("core", "logic", ["--threads", THREADS, *self.logic_words], "logic")
+
+    def interfaces(self, crate):
+        return [w for d in CRATES[crate][1:] for w in ("--interface", f"{self.out}/{d}.interface",
+                                                       "--codegen-interface", f"{self.out}/{d}.codegen-interface")]
+
+    def source(self, crate): return f"{CRATES[crate][0]}/src/lib.rt"
+
+    def interface(self, crate):
+        for step in ("interface", "codegen-interface"):
+            self.must(crate, step, [*self.interfaces(crate), self.source(crate)], f"{crate}.{step}")
+
+    def antt(self, crate, folder, prefix, only=""):
+        at = f"{CRATES[crate][0]}/{folder}"
+        words = []
+        for f in sorted(files(f"{self.src}/{at}", ".antt")):
+            if only and f != only + ".antt" and not f.startswith(only + "/"): continue
+            module = f.removeprefix("Lemmas/").split("/")[0].removesuffix(".antt")
+            if crate == "x64_linking" and module in WAITS and (folder == "lemmas" or f.startswith("Lemmas/")): continue
+            path = f"{at}/{f}"
+            if crate == "x64_linking" and folder == "specs" and f == "Lemmas.antt":
+                path = self.out + "/x64_linking.Lemmas.antt"
+                kept = [l for l in open(f"{self.src}/{at}/{f}") if not (l.startswith("pub mod ") and l.split()[2] in WAITS)]
+                open(path, "w").write("".join(kept))
+            words += ["--antt", f"{prefix}{f}={path}"]
+        return words
+
+    def words(self, crate):
+        return ["--threads", THREADS, "--checked-logic", self.out + "/logic", *self.logic_words, *self.interfaces(crate),
+                *(w for d in below(crate) for w in ("--contracts", f"{self.out}/{d}.contracts"))]
+
+    def contracts(self, crate):
+        return self.step(crate, "contracts", [
+            *self.words(crate), *self.antt(crate, "specs", ""), *self.antt(crate, "lemmas", "Lemmas/"),
+            *self.antt(crate, "proofs", "../proofs/", "Impls"), "--untracked", self.source(crate)], crate + ".contracts")
+
+    def theorem(self, crate):
+        build = f"{self.src}/{CRATES[crate][0]}/BUILD.bazel"
+        if re.search(r"\n    (unproved|axioms) = ", open(build).read()): raise Surprise(f"{crate} asks for something unproved")
+        self.must(crate, "theorem", [*self.words(crate), "--contracts", f"{self.out}/{crate}.contracts",
+                                     *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
+
+
+def prove(proof):
+    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness") for f in
+                     (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
+    for name in (n for all in THEOREMS.values() for n in all if " " not in n):
+        if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
+    done = set()
+    for crate, theorems in THEOREMS.items():
+        for d in below(crate) + [crate]:
+            if d in done: continue
+            proof.interface(d)
+            code, said = proof.contracts(d)
+            if code: raise Surprise(f"{d} contracts was refused:\n{said[:6000]}")
+            done.add(d)
+        proof.theorem(crate)
+        print(f"accepted: {', '.join(theorems)}", flush=True)
+    return len(done)
+
+
+ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
+# What to change, and the module of theory/lemmas that has to refuse it.
+WRONG_WORDS = [
+    ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
+    ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
+    ("a return that pops 16 bytes", "pop_word = 0xF8408490", "pop_word = 0xF8410490", "Decoding"),
+    ("a call that pushes the wrong address", "[ next_word 6, 0x98000091", "[ next_word 5, 0x98000091", "Control"),
+    ("the wrong opposite of a condition", "inverted_code AboveOrEqual = 3", "inverted_code AboveOrEqual = 2", "Control"),
+    ("a division of 63 steps", "0xD2800810", "0xD28007F0", "Division"),
+    ("CSEL with its sources swapped", "[ three_registers 0x9A800000 (number r) (number from) (number r)",
+     "[ three_registers 0x9A800000 (number r) (number r) (number from)", "Registers"),
+    ("LDURSB for LDURB", "words_of (Load r w a) = access_words 0x38400000", "words_of (Load r w a) = access_words 0x38800000", "Memory"),
+]
+# The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads.
+ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
+                              "few_words (Load r w a) = omega only (few_access 0x38400000",
+                              "few_words (Load r w a) = omega only (few_access 0x38800000")}
+EXECUTE = "model/src/Execute.antt"
+WRONG_MODEL = [
+    ("CFINV does nothing", "set_registers cfinv _ s = record s { c = not s.c }", "set_registers cfinv _ s = record s { c = s.c }", "Arithmetic"),
+    ("CSEL swaps its sources", "with_reg d (cond (holds condition s) (reg s n) (reg s m)) s\nset_registers (movz",
+     "with_reg d (cond (holds condition s) (reg s m) (reg s n)) s\nset_registers (movz", "Registers"),
+    ("a post-index load moves first", "access_address post n _ s = base s n",
+     "access_address post n imm9 s = wrap (base s n + signed 9 imm9)", "Control"),
+    ("SBFM forgets the sign", "with_reg d (signed (imms + 1) (reg s n)) s", "with_reg d (reg s n % 2 ^ (imms + 1)) s", "Registers"),
+    ("SWPAL doesn't store", "set_bytes (swpal size own _ n) s bytes = stored (byte_count size) (base s n) (reg s own) bytes",
+     "set_bytes (swpal size own _ n) s bytes = bytes", "Atomic"),
+    ("UMULH gives the low half", "with_reg d (reg s n * reg s m / 2 ^ 64) s", "with_reg d (wrap (reg s n * reg s m)) s", "More"),
+]
+
+
+def changed(tree, file, pairs):
+    """Puts a changed copy in the tree, in place of the link."""
+    text = open(f"{HERE}/{file}").read()
+    for old, new in pairs:
+        if text.count(old) != 1: raise Surprise(f"{file} has {text.count(old)} of: {old}")
+        text = text.replace(old, new)
+    at = f"{tree}/rattle/{file[5:] if file.startswith('over/') else A + file}"
+    os.remove(at)
+    open(at, "w").write(text)
+    return at
+
+
+def refused_in(said): return set(re.findall(r"--> \S*arm64/theory/lemmas/(\w+)\.antt", said))
+
+
+def wrong_words(tree, proof):
+    keep = OUT + "/wrong"
+    shutil.rmtree(keep, ignore_errors=True)
+    subprocess.run(["cp", "-cRp" if sys.platform == "darwin" else "-Rp", proof.out, keep], check=True)
+    wrong = Proof(tree, keep)
+    wrong.logic_words = [w.replace(proof.out + "/", keep + "/") for w in proof.logic_words]
+    for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
+        edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
+        ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
+        code, said = wrong.contracts("assembler")
+        if not code: code, said = wrong.contracts("arm64_theory")
+        for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
+        if module is None:
+            if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
+            print(f"accepted: control, {name}", flush=True)
+        elif not code: raise Surprise(f"accepted, but wrong: {name}")
+        elif module not in refused_in(said): raise Surprise(f"{name}: refused, but not in {module}:\n{said[:3000]}")
+        else: print(f"refused in {module}: {name}", flush=True)
+    shutil.rmtree(keep)
+    return len(WRONG_WORDS)
+
+
+def compare(model, seed, count, *more):
+    r = subprocess.run([sys.executable, "-B", model + "/tests/compare.py", ANTT, str(count), *more], capture_output=True, text=True,
+                       env={**os.environ, "SEED": str(seed)})
+    agree = re.search(r"^(\d+) of (\d+) cases agree", r.stdout, re.M)
+    if not agree: raise Surprise("no comparison: " + (r.stdout + r.stderr)[-3000:])
+    return int(agree[1]), r
+
+
+def hardware(count=1500):
+    """The model against this Mac. compare.py finds the logic from its own place in the tree, so it runs in the real one."""
+    total = 0
+    for seed, more in ((1, []), (2, []), (3, []), (4, ["richer"])):
+        agree, r = compare(HERE + "/model", seed, count, *more)
+        if r.returncode or agree != count: raise Surprise(f"the model differs from this Mac:\n{r.stdout[:3000]}")
+        total += agree
+    print(f"the model agrees with this Mac in {total} of {total} cases", flush=True)
+    return total
+
+
+def wrong_model(slow):
+    """Each error by itself against this Mac, and with `slow` all of them against the proofs."""
+    tree = OUT + "/wrong-tree"
+    for name, old, new, _ in WRONG_MODEL:
+        lay_model(tree)
+        changed(tree, EXECUTE, [(old, new)])
+        agree, r = compare(f"{tree}/rattle/{A}model", 1, 1500)
+        if not r.returncode or agree == 1500: raise Surprise(f"this Mac didn't show: {name}")
+        print(f"refused by this Mac in {1500 - agree} of 1500 cases: {name}", flush=True)
+    shutil.rmtree(tree)
+    if slow:
+        lay_out(tree)
+        changed(tree, EXECUTE, [(old, new) for _, old, new, _ in WRONG_MODEL])
+        proof = Proof(tree, OUT + "/wrong")
+        proof.logic()
+        for crate in below("arm64_theory") + ["arm64_theory"]:
+            proof.interface(crate)
+            code, said = proof.contracts(crate)
+            if code and crate != "arm64_theory": raise Surprise(f"{crate} was refused:\n{said[:3000]}")
+        missing = {m for *_, m in WRONG_MODEL} - refused_in(said) if code else {"all"}
+        if missing: raise Surprise(f"the wrong model wasn't refused in {missing}")
+        print(f"refused by the proofs: all {len(WRONG_MODEL)}, in {', '.join(sorted(refused_in(said)))}", flush=True)
+        shutil.rmtree(tree); shutil.rmtree(OUT + "/wrong")
+    return len(WRONG_MODEL)
+
+
+def lay_model(tree):
+    """Only what compare.py reads: the model as a copy, with links to the libraries."""
+    shutil.rmtree(tree, ignore_errors=True)
+    os.makedirs(f"{tree}/rattle/{A}")
+    shutil.copytree(HERE + "/model", f"{tree}/rattle/{A}model")
+    os.symlink(REPO + "/antt", tree + "/antt"); os.symlink(REPO + "/rattle/logic", tree + "/rattle/logic")
+
+
+def main():
+    slow = "--slow" in sys.argv[2:]
+    os.makedirs(OUT, exist_ok=True)
+    tree = OUT + "/tree"
+    for old in ("proved", "wrong", "wrong-tree"): shutil.rmtree(f"{OUT}/{old}", ignore_errors=True)  # no cache
+    lay_out(tree)
+    fits_together(tree)
+    proof = Proof(tree, OUT + "/proved")
+    proof.logic()
+    crates = prove(proof)
+    words = wrong_words(tree, proof)
+    cases = hardware() if sys.platform == "darwin" else 0
+    model = wrong_model(slow) if sys.platform == "darwin" else 0
+    print(f"All {len(THEOREMS)} theorems are accepted, over {crates} crates, with no axiom and nothing marked unproved. "
+          f"{words} wrong encodings and {model} wrong models are refused. {cases} cases agree with this processor.")
+
+
+if __name__ == "__main__":
+    try: main()
+    except Surprise as e: sys.exit(f"FAILED: {e}")

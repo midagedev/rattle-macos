@@ -13,10 +13,12 @@ from Rattle.assembler.specs.Integers use Nzcv, put
 from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use register_number
 from Rattle.assembler.specs.Steps use Acts, may_always, now
-from Rattle.o3_interface.specs.Emitted use HoldsNext, Performs, Runs, RunsInFrame, arrives, executes
-from Rattle.o3_interface.specs.Frame use CpuOf, Frame, Scene, frame_at, space
+from Rattle.o3_interface.specs.At.Emitted returns use HoldsNext, Performs, RunsInFrame
+from Rattle.o3_interface.specs.At.Frame returns use space
 from Rattle.o3_interface.specs.Held use Held, memory_of
 from Rattle.o3_interface.specs.Names use Names
+from Rattle.o3_interface.specs.Return use Return
+from Rattle.o3_interface.specs.Scene use CpuOf, Frame, Runs, Scene, arrives, executes
 from Rattle.wide_low.specs.Graph use End, Graph, jcc, jmp, ret
 from Rattle.wide_low.specs.Meaning use Regs, State, core, finish, from_core, goto, meaning, restored, state, step, word_in
 from Rattle.wide_low.types use Inst
@@ -32,6 +34,8 @@ from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, ap, refl, subst, subst⁻¹, sym, ◌∙◌
+
+mod Leaf (returns : Return) where
 
 -- What a step has to reach: `Performs`, but for the end, which is a `Back`.
 mod _ {scene : Scene} (frame : Frame scene) (f : Fun) (Back : List ℕ → Bytes → CpuOf scene → Type 0) where

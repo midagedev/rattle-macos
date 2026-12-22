@@ -297,6 +297,7 @@ chip = record {
   xmm = λ r q. r.v (xmm_number q) % 2 ^ 64;
   wide = λ r. r.wide;
   HasFlags = λ r flags. Means r.flags flags;
+  link = λ r. r.x 30 % 2 ^ 64;
 }
 
 -- Memory holds one word at an address.

@@ -5,6 +5,9 @@
 pub mod Compiled
 pub mod Names
 pub mod Held
+pub mod Return
+pub mod Scene
+pub mod At
 pub mod Frame
 pub mod Boundary
 pub mod Emitted

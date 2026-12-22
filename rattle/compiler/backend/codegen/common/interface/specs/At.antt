@@ -1,0 +1,7 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The boundary, for each place of the return address.
+pub mod Frame
+pub mod Boundary
+pub mod Emitted
