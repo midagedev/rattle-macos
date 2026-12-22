@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::memory::{self, Atomic, Bytes};
+
+fn main() -> u8 {
+    // Operation 0 is covered separately by M7-fetch-add.
+    for code in 1u32..9 {
+        let op = match code {
+            1 => Atomic::Clr, 2 => Atomic::Eor, 3 => Atomic::Set,
+            4 => Atomic::Smax, 5 => Atomic::Smin,
+            6 => Atomic::Umax, 7 => Atomic::Umin,
+            _ => Atomic::Swp,
+        };
+        for size in 0u32..4 {
+            let bytes = match size {
+                0 => Bytes::One, 1 => Bytes::Two,
+                2 => Bytes::Four, _ => Bytes::Eight,
+            };
+            for mode in 0u32..4 {
+                let prefix = (size << 30) + 0x38200000 + mode * 0x400000 + code * 4096;
+                for rs in 0u32..32 {
+                    for rn in 0u32..32 {
+                        for rt in 0u32..32 {
+                            let actual = memory::atomic(op,bytes,mode >= 2,mode % 2 == 1,rs,rt,rn);
+                            if actual != prefix + rs * 65536 + rn * 32 + rt { return 1; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

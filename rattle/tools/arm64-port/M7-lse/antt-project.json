@@ -1,0 +1,9 @@
+{
+  "name": "LSE",
+  "mounts": {
+    "DarwinMemory": "../M7-memory",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native"
+  },
+  "native-extensions": ["nat"]
+}

@@ -1,0 +1,147 @@
+-- SPDX-License-Identifier: Apache-2.0
+from DarwinMemory use Bytes, Valid, load, store, before, after, roundtrip, store_valid
+from Prim.Native.Nat use ℕ, bit_and, bit_xor, bit_or, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, bit_not, test_bit, test_bit-bit_not, test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor
+from native.Nat use pow-suc
+from std.Bool use cond, true, beq, not, ◌&&◌, ◌||◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub word : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+word op size acquire release source dest base =
+    0x38200000 + size * 1073741824 + acquire * 8388608 + release * 4194304 +
+    source * 65536 + op * 4096 + base * 32 + dest
+
+pub decode : (op size acquire release source dest base : ℕ) →
+    1 ≤ op → op ≤ 8 → size < 4 → acquire < 2 → release < 2 →
+    source < 32 → dest < 32 → base < 32 →
+    let w = word op size acquire release source dest base in
+    (w < 2 ^ 32) × (w / 1073741824 ≡ size) × (w / 16777216 % 64 ≡ 56) ×
+    (w / 8388608 % 2 ≡ acquire) × (w / 4194304 % 2 ≡ release) ×
+    (w / 2097152 % 2 ≡ 1) × (w / 65536 % 32 ≡ source) ×
+    (w / 1024 % 64 ≡ op * 4) × (w / 32 % 32 ≡ base) × (w % 32 ≡ dest)
+decode op size acquire release source dest base valid legal bytes a r s t n =
+    (omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+-- Rank maps the negative half into the lower interval. This is equivalent
+-- to adding the sign bit modulo the operand width.
+abbrev pub rank : ℕ → ℕ → ℕ
+rank half x = cond (ltb x half) (x + half) (x - half)
+
+pub negative : (x half : ℕ) → half ≤ x → x < 2 * half →
+    (rank half x < half) × (rank half x + half ≡ x)
+negative x half hi valid = (grind, grind)
+
+pub positive : (x half : ℕ) → x < half →
+    (half ≤ rank half x) × (rank half x ≡ x + half)
+positive x half low = (grind, grind)
+
+pub compare : (x y half : ℕ) → x < 2 * half → y < 2 * half →
+    ltb (rank half x) (rank half y) ≡
+    cond (beq (ltb x half) (ltb y half)) (ltb x y) (ltb y half)
+compare x y half old arg = grind
+
+abbrev pub change : ℕ → ℕ → ℕ → ℕ → ℕ
+change op bits old arg =
+    let half = (2 ^ bits) / 2 in
+    let signedLess = ltb (rank half old) (rank half arg) in
+    let unsignedLess = ltb old arg in
+    cond (eqb op 1) (bit_and old (bit_not bits arg))
+    (cond (eqb op 2) (bit_xor old arg)
+    (cond (eqb op 3) (bit_or old arg)
+    (cond (eqb op 4) (cond signedLess arg old)
+    (cond (eqb op 5) (cond signedLess old arg)
+    (cond (eqb op 6) (cond unsignedLess arg old)
+    (cond (eqb op 7) (cond unsignedLess old arg) arg))))))
+
+pub logic : (x y bits i : ℕ) → i < bits →
+    (test_bit (change 1 bits x y) i ≡ (test_bit x i && not (test_bit y i))) ×
+    (test_bit (change 2 bits x y) i ≡ not (beq (test_bit x i) (test_bit y i))) ×
+    (test_bit (change 3 bits x y) i ≡ (test_bit x i || test_bit y i))
+logic x y bits i inside =
+    let keep : ltb i bits ≡ true = grind in
+    (rw (test_bit-bit_and x (bit_not bits y) i, test_bit-bit_not bits y i, keep) refl,
+     test_bit-bit_xor x y i, test_bit-bit_or x y i)
+
+-- Min and max choose by signed or unsigned order even when equal.
+pub extrema : (x y bits : ℕ) →
+    let half = (2 ^ bits) / 2 in
+    let hi = rank half (change 4 bits x y) in
+    let lo = rank half (change 5 bits x y) in
+    (rank half x ≤ hi) × (rank half y ≤ hi) ×
+    (lo ≤ rank half x) × (lo ≤ rank half y) ×
+    (x ≤ change 6 bits x y) × (y ≤ change 6 bits x y) ×
+    (change 7 bits x y ≤ x) × (change 7 bits x y ≤ y)
+extrema x y bits = (grind, grind, grind, grind, grind, grind, grind, grind)
+
+pub opposite : (x y bits : ℕ) →
+    let half = (2 ^ bits) / 2 in
+    half ≤ x → x < 2 * half → y < half →
+    (change 4 bits x y ≡ y) × (change 5 bits x y ≡ x) ×
+    (change 6 bits x y ≡ x) × (change 7 bits x y ≡ y)
+opposite x y bits sign fits low = (grind, grind, grind, grind)
+
+pub bounded : (op bits x y : ℕ) → x < 2 ^ bits → y < 2 ^ bits →
+    change op bits x y < 2 ^ bits
+bounded op bits x y left right =
+    grind (bit_and-le_left x (bit_not bits y),
+           bit_or-lt-two-pow bits x y left right, bit_xor-lt-two-pow bits x y left right)
+
+pub loaded : (n : ℕ) (m : Bytes) (a : ℕ) → Valid m → load n m a < 256 ^ n
+unfolding load
+loaded zero m a valid = omega
+loaded (suc n) m a valid = omega (valid a, loaded n m (a + 1) valid, pow-suc 256 n)
+
+pub record Result : Type 0 where
+    pub old : ℕ
+    pub mem : Bytes
+
+-- A single linearized event at a naturally aligned location. rs holds
+-- unsigned bits. Truncate it before any comparisons or bit operations.
+abbrev pub step : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → Result
+step m a bytes bits op rs =
+    let old = load bytes m a in
+    let arg = rs % (2 ^ bits) in
+    record { old = old; mem = store bytes m a (change op bits old arg) }
+
+pub effect : (m : Bytes) (a bytes bits op rs : ℕ) → Valid m → 1 ≤ op → op ≤ 8 →
+    256 ^ bytes ≡ 2 ^ bits → 0 < 2 ^ bits →
+    let out = step m a bytes bits op rs in
+    (out.old ≡ load bytes m a) × (out.old < 2 ^ bits) ×
+    (load bytes out.mem a ≡ change op bits out.old (rs % (2 ^ bits))) ×
+    Valid out.mem ×
+    ((i : ℕ) → i < a → out.mem i ≡ m i) ×
+    ((i : ℕ) → a + bytes ≤ i → out.mem i ≡ m i)
+effect m a bytes bits op rs valid legal supported width positive =
+    let old = load bytes m a in
+    let arg = rs % (2 ^ bits) in
+    let next = change op bits old arg in
+    let oldFits : old < 2 ^ bits = omega (loaded bytes m a valid) in
+    let fits : next < 256 ^ bytes = rw width (bounded op bits old arg oldFits omega) in
+    (refl, oldFits, roundtrip bytes m a next fits,
+     store_valid bytes m a next valid, before bytes m a next, after bytes m a next)
+
+-- Two adjacent swaps at the same location with no intervening write.
+-- The second receives the first source, not the initial word.
+pub exchange : (m : Bytes) (a bytes bits x y : ℕ) → Valid m →
+    256 ^ bytes ≡ 2 ^ bits → 0 < 2 ^ bits →
+    let first = step m a bytes bits 8 x in
+    let second = step first.mem a bytes bits 8 y in
+    (first.old ≡ load bytes m a) × (second.old ≡ x % (2 ^ bits)) ×
+    (load bytes second.mem a ≡ y % (2 ^ bits))
+exchange m a bytes bits x y valid width positive =
+    let first = step m a bytes bits 8 x in
+    let e = effect m a bytes bits 8 x valid omega omega width positive in
+    (refl, e.2, (effect first.mem a bytes bits 8 y e.3 omega omega width positive).2)
+
+pub widths :
+    (256 ^ 1 ≡ 2 ^ 8) × (256 ^ 2 ≡ 2 ^ 16) ×
+    (256 ^ 4 ≡ 2 ^ 32) × (256 ^ 8 ≡ 2 ^ 64)
+widths = (refl, refl, refl, refl)
+
+-- Decode the size and operation of a checked LSE word. The harness
+-- supplies X0 as address and X1 as source and observes X2 as old.
+abbrev pub execute : Bytes → ℕ → ℕ → ℕ → Result
+execute m a rs w =
+    let bytes = 2 ^ (w / 1073741824) in
+    step m a bytes (bytes * 8) (w / 4096 % 16) rs
