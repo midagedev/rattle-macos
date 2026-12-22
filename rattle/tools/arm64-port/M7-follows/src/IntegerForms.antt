@@ -412,12 +412,11 @@ subtracts_with_borrow r from g =
 
 -- ## Mov, Load, Store, Lea and LeaWide
 
-pub moves_register : (q r : Register) (x : ℕ → ℕ) (f : Nzcv) → home q < 31 → home r < 31 →
-    Acts (0xAA0003E0 + 65536 * home q + home r) x f (put x (home r) (x (home q))) f
-moves_register q r x f up low =
-    let word = 0xAA0003E0 + 65536 * home q + home r in
+pub moves_between : (n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → n < 31 → d < 31 → Acts (0xAA0003E0 + 65536 * n + d) x f (put x d (x n)) f
+moves_between n d x f up low =
+    let word = 0xAA0003E0 + 65536 * n + d in
     let calm = is_calm word omega omega omega in
-    record { is_calm = calm.0; is_free = unordered word omega; acts = λ g pc bytes. rw (calm.0, calm.1, writes_one word 0x550 0 31 (home q) (home r) (x (home q)) (now g x f pc bytes)
+    record { is_calm = calm.0; is_free = unordered word omega omega; acts = λ g pc bytes. rw (calm.0, calm.1, writes_one word 0x550 0 31 n d (x n) (now g x f pc bytes)
       omega omega omega omega omega up low (omega, omega) refl) refl }
 
 pub moves_any : (r q : Register) → Works (Mov r (Reg q))
@@ -440,7 +439,7 @@ moves_any r q g = begin g (small (is_plain r) (is_plain q) refl refl) (go (is_pl
     go : (a b : Bool) → is_plain r ≡ a → is_plain q ≡ b → Same g.registers.x g.s → Left (run_of g) g.from (words a b)
         → Goes (run_of g) g.registers.x g.registers.flags g.from g.s.bytes
     go true true h k same left =
-        does (run_of g) left (moves_register q r _ _ (plain-low q k) (plain-low r h)) (ends _ (same q) same)
+        does (run_of g) left (moves_between (home q) (home r) _ _ (plain-low q k) (plain-low r h)) (ends _ (same q) same)
     go true false h k same left = by_sp same left
     go false b h k same left = by_sp same left
 

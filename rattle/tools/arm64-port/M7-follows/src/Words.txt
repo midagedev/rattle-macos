@@ -146,6 +146,28 @@ logic_words And r m = [ fields 0x750 m 0 r r ]
 logic_words Or r m = [ fields 0x550 m 0 r r, fields 0x750 r 0 r 31 ]
 logic_words _ r m = [ fields 0x650 m 0 r r, fields 0x750 r 0 r 31 ]
 
+-- Bit 22 of a float's word.
+abbrev pub type_of : Precision → ℕ
+type_of Single = 0
+type_of Double = 0x400000
+
+-- FADD, FSUB, FMUL and FDIV, and then FSQRT, FRINTN, FRINTM, FRINTP and FRINTZ. V0 to V7 are the XMM registers.
+abbrev pub float_word : FloatOp → (d m : ℕ) → ℕ
+float_word FloatOp.Add d m = 0x1E202800 + 65536 * m + 33 * d
+float_word FloatOp.Sub d m = 0x1E203800 + 65536 * m + 33 * d
+float_word FloatOp.Mul d m = 0x1E200800 + 65536 * m + 33 * d
+float_word FloatOp.Div d m = 0x1E201800 + 65536 * m + 33 * d
+float_word FloatOp.Sqrt d m = 0x1E21C000 + 32 * m + d
+float_word (FloatOp.Round TiesEven) d m = 0x1E244000 + 32 * m + d
+float_word (FloatOp.Round TowardNegative) d m = 0x1E254000 + 32 * m + d
+float_word (FloatOp.Round TowardPositive) d m = 0x1E24C000 + 32 * m + d
+float_word (FloatOp.Round TowardZero) d m = 0x1E25C000 + 32 * m + d
+
+-- FMOV X16, D16, or FMOV W16, S16 and SXTW X16, W16.
+abbrev pub mask_words : Precision → List ℕ → List ℕ
+mask_words Single rest = 0x1E260210 ∷ 0x93407E10 ∷ rest
+mask_words Double rest = 0x9E660210 ∷ rest
+
 abbrev pub words_of : Instruction → List ℕ
 words_of (Mov r (Imm (pos n))) = wide_words (home r) n
 -- MOVN writes the inverse of its half.
@@ -174,8 +196,17 @@ words_of (SignExtend r width) = [ bitfield 0x24D 0 (last_bit width) (home r) (ho
 words_of (Set c r) = [ fields 0xD4 31 (4 * code_of (inverse c) + 1) 31 17, bitfield 0x2CD 0 7 17 (home r) ]
 words_of (Imul r from) = operand_words from [ fields 0x4D8 (operand from) 31 (home r) (home r) ]
 words_of Cqo = [ bitfield 0x24D 63 63 6 2 ]
--- UDIV or SDIV to X16, MSUB for the remainder, and MOV X6, X16.
-words_of (Div r) = [ fields 0x4D6 (home r) 2 6 16, fields 0x4D8 (home r) 38 16 2, 0xAA1003E6 ]
+-- x86 divides RDX:RAX. TST X2, X2 and B.EQ go to the last three words when RDX is 0. Otherwise 64 turns
+-- take one bit of the quotient each: X2:X6 moves up by one, and where X17, the divisor, fits in what is now
+-- above X6, it is taken away and the lowest bit of X6 is set. X16 counts.
+words_of (Div r) =
+    [ fields 0x750 2 0 2 31, 0x54000180, 0xAA0003F1 + 65536 * home r, 0xD2800810,
+      -- ADDS and ADCS; CCMP X2, X17, #2, CC; B.CC; SUB; ADCS X6, X6, XZR.
+      fields 0x558 6 0 6 6, fields 0x5D0 2 0 2 2, fields 0x7D2 17 12 2 2, 0x54000043, fields 0x659 17 24 2 2, fields 0x5D0 31 0 6 6,
+      -- SUBS X16, X16, #1; B.NE to ADDS; B to the end.
+      sum_immediate 0x1E2 1 16 16, 0x54FFFF21, 0x14000004,
+      fields 0x4D6 (home r) 2 6 16, fields 0x4D8 (home r) 38 16 2, 0xAA1003E6 ]
+-- SDIV to X16, MSUB for the remainder, and MOV X6, X16.
 words_of (Idiv r) = [ fields 0x4D6 (home r) 3 6 16, fields 0x4D8 (home r) 38 16 2, 0xAA1003E6 ]
 words_of (Shift Shl r) = [ fields 0x4D6 3 8 (home r) (home r) ]
 words_of (Shift Shr r) = [ fields 0x4D6 3 9 (home r) (home r) ]
@@ -209,6 +240,35 @@ words_of (Store width a r) = reads_sp r 16 (access_words 0 width (in_reach r 16)
 words_of (Mul r) = [ 0x9BC07CD0 + 65536 * home r, 0x9B007CC6 + 65536 * home r, 0xAA1003E2 ]
 words_of (LoadAcquire r width a) = [ ordered 1 width r a ]
 words_of (StoreRelease width a r) = [ ordered 0 width r a ]
+-- FMOV, and then FMADD and FCVT.
+words_of (ToXmm x r) = [ 0x9E670000 + 32 * home r + xmm_number x ]
+words_of (FromXmm Single r x) = [ 0x1E260000 + 32 * xmm_number x + home r ]
+words_of (FromXmm Double r x) = [ 0x9E660000 + 32 * xmm_number x + home r ]
+words_of (Float op p x y) = [ type_of p + float_word op (xmm_number x) (xmm_number y) ]
+words_of (MulAdd p sum x y) = [ type_of p + 0x1F000000 + 65536 * xmm_number y + 1025 * xmm_number sum + 32 * xmm_number x ]
+words_of (FloatToFloat Double x y) = [ 0x1E22C000 + 32 * xmm_number y + xmm_number x ]
+words_of (FloatToFloat Single x y) = [ 0x1E624000 + 32 * xmm_number y + xmm_number x ]
+-- FCMP; CSETM X16, VS; AXFLAG; RMIF X16, #0, #9. So Z and C are as after CMP, and N and V say that a NaN was there.
+words_of (Ucomis p x y) = [ type_of p + 0x1E202000 + 65536 * xmm_number y + 32 * xmm_number x, 0xDA9F73F0, 0xD500405F, 0xBA000609 ]
+words_of (IntToFloat p x r) = [ type_of p + 0x9E220000 + 32 * home r + xmm_number x ]
+-- FCVTZS saturates, and gives 0 for a NaN. EOR, CLZ, LSR and ADD take 2 ^ 63 - 1 to 2 ^ 63. Then FCMEQ finds a
+-- NaN, and AND, MOVZ, BIC and ORR put 2 ^ 63 there.
+words_of (FloatToInt p r x) =
+    (type_of p + 0x9E380000 + 32 * xmm_number x + home r) ∷ (0xD240F811 + 32 * home r) ∷ 0xDAC01231 ∷ 0xD346FE31
+    ∷ (0x8B110000 + 33 * home r) ∷ (type_of p + 0x5E20E410 + 65568 * xmm_number x)
+    ∷ mask_words p [ 0x8A100000 + 33 * home r, 0xD2F00011, 0x8A300231, 0xAA110000 + 33 * home r ]
+-- YMM15 is V30, and V31 above it. LDP and STP of both.
+words_of (LoadWide a) = [ 0xAD407C1E + 32768 * pair_field a.offset + 32 * home a.base ]
+words_of (StoreWide a) = [ 0xAD007C1E + 32768 * pair_field a.offset + 32 * home a.base ]
+-- LDP Q28, Q29, and CMEQ of each half.
+words_of (EqualWide a) = [ 0xAD40741C + 32768 * pair_field a.offset + 32 * home a.base, 0x6EFC8FDE, 0x6EFD8FFF ]
+-- USHR of each half to V28 and V29, and then FMOV, UMOV and ORR gather the four bits.
+words_of (SignsWide r) =
+    [ 0x6F4107DC, 0x6F4107FD, 0x9E660390, 0x4E183F91, 0xAA110610, 0x9E6603B1, 0xAA110A10, 0x4E183FB1, 0xAA110E00 + home r ]
+-- DUP to each half.
+words_of (SpreadWide x) = [ 0x4E08041E + 32 * xmm_number x, 0x4E08041F + 32 * xmm_number x ]
+-- NOP. The contract asks for a step.
+words_of ClearHighHalves = [ 0xD503201F ]
 words_of _ = []
 
 abbrev pub in_memory : List ℕ → Bytes

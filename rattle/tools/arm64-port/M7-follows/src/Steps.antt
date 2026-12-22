@@ -12,6 +12,7 @@ from Rattle.assembler.specs.Encoding use fields, fits_sum, home, is_plain, sum_i
 from Rattle.assembler.specs.Instructions use
     R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
 from RattleFunction.Processor use Cpu
+from Rattle.assembler.specs.FloatWords use is_pair
 from native.Bool use eqb, ltb
 from native.List use length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌
@@ -26,7 +27,7 @@ now r x f pc bytes = record { registers = record { x = x; pc = pc; v = r.v; wide
 -- The word takes these registers and flags to those, and leaves everything else but PC alone.
 pub record Acts (word : ℕ) (x : ℕ → ℕ) (f : Nzcv) (y : ℕ → ℕ) (g : Nzcv) : Type 0 where
   pub is_calm : is_transfer word ≡ false
-  pub is_free : is_ordered word ≡ false
+  pub is_free : (is_ordered word ≡ false) × (is_pair word ≡ false)
   pub acts : (r : Registers) (pc : ℕ) (bytes : ℕ → ℕ)
       → act word (now r x f pc bytes) ≡ some (now r y g ((pc + 4) % 2 ^ 64) bytes)
 
@@ -34,13 +35,14 @@ pub record Acts (word : ℕ) (x : ℕ → ℕ) (f : Nzcv) (y : ℕ → ℕ) (g :
 neither : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 8) → (acquires word ≡ false) × (releases word ≡ false)
 neither word other = (grind, grind)
 
-pub unordered : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 8) → is_ordered word ≡ false
-unordered word other = let no = neither word other in rw (no.0, no.1) refl
+-- LDP and STP have 45 there.
+pub unordered : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 8) → ¬ (word / 2 ^ 24 % 64 ≡ 45) → (is_ordered word ≡ false) × (is_pair word ≡ false)
+unordered word other alone = let no = neither word other in (rw (no.0, no.1) refl, grind)
 
 -- A word without an access may always run.
-pub may_always : (readable writable : ℕ → Bool) (word : ℕ) (cpu : Cpu Registers) → is_transfer word ≡ false → is_ordered word ≡ false
+pub may_always : (readable writable : ℕ → Bool) (word : ℕ) (cpu : Cpu Registers) → is_transfer word ≡ false → (is_ordered word ≡ false) × (is_pair word ≡ false)
     → May (plain readable writable) word cpu
-may_always readable writable word cpu calm free = rw (calm, free) (by (is_wide word) (or_else (perform word cpu) (linking word cpu)))
+may_always readable writable word cpu calm free = rw (calm, free.0, free.1) (by (is_wide word) (or_else (perform word cpu) (linking word cpu)))
   where
     by : (wide : Bool) (o : Option (Cpu Registers)) → cond wide Unit (unless_done o Unit)
     by true o = tt
@@ -98,15 +100,56 @@ mod _ (run : Run) where
       → Left pc (word ∷ words) → Acts word x f y g → (Left (pc + 4) words → Ends y g (pc + 4) bytes) → Goes x f pc bytes
   does {word} {x = x} {f = f} {pc = pc} {bytes} left it rest = by_act left (it.acts run.rest pc bytes) (may_always run.readable run.writable word (now run.rest x f pc bytes) it.is_calm it.is_free) rest
 
+-- The same instruction, with other vector registers.
+abbrev pub with_vectors : Run → (ℕ → ℕ) → Run
+with_vectors run v = record {
+  image = run.image; readable = run.readable; writable = run.writable; End = run.End; stop = run.stop; near = run.near;
+  rest = record { x = run.rest.x; pc = run.rest.pc; v = v; wide = run.rest.wide; flags = run.rest.flags };
+}
+
+-- A word that changes only those.
+pub fills : (run : Run) (v : ℕ → ℕ) {word : ℕ} {words : List ℕ} {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+    → Left run pc (word ∷ words)
+    → act word (now run.rest x f pc bytes) ≡ some (now (with_vectors run v).rest x f ((pc + 4) % 2 ^ 64) bytes)
+    → May (plain run.readable run.writable) word (now run.rest x f pc bytes)
+    → (Left (with_vectors run v) (pc + 4) words → Ends (with_vectors run v) x f (pc + 4) bytes)
+    → Goes run x f pc bytes
+fills run v {word} {words} {x} {f} {pc} {bytes} left does may rest =
+    let next : (pc + 4) % 2 ^ 64 ≡ pc + 4 = omega (left.ends, run.near) in
+    let other = (with_vectors run v).rest in
+    one_act run.image (plain run.readable run.writable) (Finishes chip run.image (plain run.readable run.writable) run.End) word
+      (now run.rest x f pc bytes) (now other x f (pc + 4) bytes) left.code.0
+      (does ∙ ap (λ p. some (now other x f p bytes)) next) may
+      (rest (record { code = left.code.1; ends = omega left.ends }))
+
 -- ## Words
 
--- No other part of the decoder takes a word with these top 11 bits.
+-- The top bytes of the float and vector words.
+abbrev pub is_whole_kind : ℕ → Bool
+is_whole_kind kind =
+    not (eqb kind 0x1E) && not (eqb kind 0x1F) && not (eqb kind 0x9E) && not (eqb kind 0x5E) && not (eqb kind 0xAD)
+    && not (eqb kind 0x6E) && not (eqb kind 0x6F) && not (eqb kind 0x4E) && not (eqb kind 0xE)
+
+kinds_apart : (kind : ℕ) → is_whole_kind kind ≡ true →
+    (eqb kind 0x1E ≡ false)
+    × (eqb kind 0x1F ≡ false)
+    × (eqb kind 0x9E ≡ false)
+    × (eqb kind 0x5E ≡ false)
+    × (eqb kind 0xAD ≡ false)
+    × (eqb kind 0x6E ≡ false)
+    × (eqb kind 0x6F ≡ false)
+    × (eqb kind 0x4E ≡ false)
+    × (eqb kind 0xE ≡ false)
+kinds_apart kind whole = (grind, grind, grind, grind, grind, grind, grind, grind, grind)
+
+-- No earlier part of the decoder takes a word with these top 11 bits.
 abbrev pub is_open : ℕ → Bool
 is_open high =
     not (eqb (high / 8 % 64) 8) && not (eqb (high / 8 % 64) 0x39) && not (eqb (high / 8 % 64) 0x38)
     && not (eqb (high / 4) 0x125) && not (eqb (high / 4) 0x1A5) && not (eqb (high / 4) 0x1E5)
     && not (eqb (high / 32) 5) && not (eqb (high / 8) 0x54) && not (eqb high 0x758) && not (eqb high 0x558)
     && not (eqb (high / 8 % 32) 0x10) && not (eqb (high / 32) 0x25)
+    && is_whole_kind (high / 8) && not (eqb (high / 8 % 64) 45)
     && not (eqb high 0x6B1) && not (eqb high 0x6B2) && not (eqb high 0x6B0)
 
 -- A word that `perform` has no result for.
@@ -116,9 +159,11 @@ pub by_others : (high m middle n d : ℕ) {x y : ℕ → ℕ} {f g : Nzcv} → h
     → operate high m middle n d x f (λ code. holds code f) ≡ some (record { x = y; flags = g })
     → Acts (fields high m middle n d) x f y g
 by_others high m middle n d {x} {y} {f} {g} small low third second first fresh other skips new =
-    record { is_calm = rw (is_9, is_8) refl; is_free = unordered word apart;
-      acts = λ r pc bytes. rw (is_9, is_8, c, e, h, i, j, other, q, l, o, u, v, is_high, is_m, is_middle, is_n, is_d, k, p,
-        skips (now r x f pc bytes), no.0, no.1, new) refl }
+    record { is_calm = rw (is_9, is_8) refl; is_free = unordered word apart alone;
+      acts = λ r pc bytes.
+        let no_float = kinds_apart (word / 2 ^ 24) (let e : word / 2 ^ 24 ≡ high / 8 = omega is_high in rw e is_whole) in
+        rw (is_9, is_8, c, e, h, i, j, other, q, l, o, u, v, is_high, is_m, is_middle, is_n, is_d, k, p,
+        skips (now r x f pc bytes), no.0, no.1, no_float.0, no_float.1, no_float.2, no_float.3, no_float.4, no_float.5, no_float.6, no_float.7, no_float.8, new) refl }
   where
     word : ℕ
     word = fields high m middle n d
@@ -132,6 +177,10 @@ by_others high m middle n d {x} {y} {f} {g} small low third second first fresh o
     is_n = omega
     is_d : word % 32 ≡ d
     is_d = omega
+    alone : ¬ (word / 2 ^ 24 % 64 ≡ 45)
+    alone = let k : ¬ (high / 8 % 64 ≡ 45) = grind in omega (k, is_high)
+    is_whole : is_whole_kind (high / 8) ≡ true
+    is_whole = grind
     apart : ¬ (word / 2 ^ 24 % 64 ≡ 8)
     apart = let k : ¬ (high / 8 % 64 ≡ 8) = grind in omega (k, is_high)
     no : (acquires word ≡ false) × (releases word ≡ false)
@@ -214,7 +263,7 @@ moves_half : (kind k half d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → (kind ≡ 0x
     Acts word x f (put x d (widened word (x d))) f
 moves_half kind k half d x f which a b c =
     let it = wide_fields kind k half d which a b c in
-    record { is_calm = it.calm; is_free = unordered (2 ^ 23 * kind + 2 ^ 21 * k + 32 * half + d) (omega (which, a, b, c)); acts = λ r pc bytes. rw (it.calm, it.wide, it.d_is) refl }
+    record { is_calm = it.calm; is_free = unordered (2 ^ 23 * kind + 2 ^ 21 * k + 32 * half + d) (omega (which, a, b, c)) (omega (which, a, b, c)); acts = λ r pc bytes. rw (it.calm, it.wide, it.d_is) refl }
 
 pub moves_zero : (k half d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → k < 4 → half < 65536 → d < 31 →
     Acts (0xD2800000 + 2 ^ 21 * k + 32 * half + d) x f (put x d (half * 2 ^ (16 * k))) f
@@ -239,7 +288,7 @@ moves_in k half d x f a b c =
       (moves_half 0x1E5 k half d x f (inr (inr refl)) a b c)
 
 pub inverts : (x : ℕ → ℕ) (f : Nzcv) → Acts 0xD500401F x f x (inverted f)
-inverts x f = record { is_calm = refl; is_free = refl; acts = λ r pc bytes. refl }
+inverts x f = record { is_calm = refl; is_free = (refl, refl); acts = λ r pc bytes. refl }
 
 -- What `sum_immediate` holds.
 abbrev pub size_field : ℕ → ℕ
@@ -351,7 +400,7 @@ subtracts m n d x f low up small =
     let a = x n % 2 ^ 64 in
     let b = x m % 2 ^ 64 in
     subst (Acts word x f (but_zero x d ((a + 2 ^ 64 - b) % 2 ^ 64))) (is_taking a b omega omega)
-      (record { is_calm = calm.0; is_free = unordered word omega; acts = λ r pc bytes. rw (calm.0, calm.1, counting word d n m false (now r x f pc bytes) omega omega omega omega omega up low) refl })
+      (record { is_calm = calm.0; is_free = unordered word omega omega; acts = λ r pc bytes. rw (calm.0, calm.1, counting word d n m false (now r x f pc bytes) omega omega omega omega omega up low) refl })
 
 pub adds : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 31 → n < 31 → d < 32 →
     let a = x n % 2 ^ 64 in
@@ -363,7 +412,7 @@ adds m n d x f low up small =
     let a = x n % 2 ^ 64 in
     let b = x m % 2 ^ 64 in
     subst (Acts word x f (but_zero x d ((a + b) % 2 ^ 64))) (is_adding a b)
-      (record { is_calm = calm.0; is_free = unordered word omega; acts = λ r pc bytes. rw (calm.0, calm.1, counting word d n m true (now r x f pc bytes) omega omega omega omega omega up low) refl })
+      (record { is_calm = calm.0; is_free = unordered word omega omega; acts = λ r pc bytes. rw (calm.0, calm.1, counting word d n m true (now r x f pc bytes) omega omega omega omega omega up low) refl })
 
 -- What a sum of either kind leaves.
 abbrev pub sum_value : Bool → (a b : ℕ) → ℕ

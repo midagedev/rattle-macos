@@ -26,7 +26,7 @@ from std.Option use some
 from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
 
 -- No register of the small machine is a scratch register.
-pub apart_from : (q : Register) (j : ℕ) → (j ≡ 16) ⊎ ((j ≡ 17) ⊎ (j ≡ 48)) → eqb (home q) j ≡ false
+pub apart_from : (q : Register) (j : ℕ) → (j ≡ 16) ⊎ (j ≡ 17) → eqb (home q) j ≡ false
 apart_from Rax j h = grind
 apart_from Rcx j h = grind
 apart_from Rdx j h = grind
@@ -66,7 +66,7 @@ home_of_sp R15 h = absurd grind
 abbrev pub Same : (ℕ → ℕ) → Core → Type 0
 Same x s = (q : Register) → x (home q) % 2 ^ 64 ≡ s.register q
 
-pub still : (s : Core) {x y : ℕ → ℕ} {j v : ℕ} → Same x s → Sets x j v y → (j ≡ 16) ⊎ ((j ≡ 17) ⊎ (j ≡ 48)) → Same y s
+pub still : (s : Core) {x y : ℕ → ℕ} {j v : ℕ} → Same x s → Sets x j v y → (j ≡ 16) ⊎ (j ≡ 17) → Same y s
 still s same it which q = ap (λ v. v % 2 ^ 64) (it.keeps (home q) (apart_from q _ which)) ∙ same q
 
 pub overwrites : (x : ℕ → ℕ) (d a b v : ℕ) → b ≡ v → Sets x d v (put (put x d a) d b)
@@ -155,7 +155,7 @@ mod _ (run : Run) where
 
   -- MOV Xs, SP if the register is SP.
   pub gets_sp : (r : Register) (scratch : ℕ) (rest : List ℕ) (s : Core) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
-      → (scratch ≡ 16) ⊎ ((scratch ≡ 17) ⊎ (scratch ≡ 48)) → scratch < 31 → Same x s
+      → (scratch ≡ 16) ⊎ (scratch ≡ 17) → scratch < 31 → Same x s
       → Left run pc (reads_sp r scratch rest)
       → ((y : ℕ → ℕ) (next : ℕ) → Same y s → y (in_reach r scratch) % 2 ^ 64 ≡ s.register r
           → (y ≡ x) ⊎ Sets x scratch (s.register Rsp) y → Left run next rest → Goes run y f next bytes)
@@ -207,7 +207,7 @@ mod _ (run : Run) where
       reach true q e = plain-low q e
       reach false q e = omega
       not_17 : (p : Bool) (q : Register) → is_plain q ≡ p → eqb (cond p (home q) 16) 17 ≡ false
-      not_17 true q e = apart_from q 17 (inr (inl refl))
+      not_17 true q e = apart_from q 17 (inr refl)
       not_17 false q e = refl
       within : (offset : ℤ) → IsShort offset → (s.register a.base + immediate_word offset % 2 ^ 64) % 2 ^ 64
           ≡ (s.register a.base + immediate_word offset) % 2 ^ 64
@@ -228,7 +228,7 @@ mod _ (run : Run) where
             (aims_near op width t (in_reach a.base 16) a.offset y small low (reach (is_plain a.base) a.base refl) e)) (λ _. kept (eqb t 16) refl how) left
       by_near y next same_y base how false e left =
           gets_short 17 a.offset _ omega short left λ z next set left.
-            more (far_transfer op width t (in_reach a.base 16)) z next (still s same_y set (inr (inl refl))) (
+            more (far_transfer op width t (in_reach a.base 16)) z next (still s same_y set (inr refl)) (
                 subst (λ k. Aims (far_transfer op width t (in_reach a.base 16)) op width t k z)
                   (rw (set.has, set.keeps (in_reach a.base 16) (not_17 (is_plain a.base) a.base refl), base) (within a.offset short))
                   (aims_far op width t (in_reach a.base 16) z small low (reach (is_plain a.base) a.base refl)))
@@ -255,7 +255,7 @@ mod _ (run : Run) where
           → Left run next rest → Goes run y f next s.bytes)
       → Goes run x f pc s.bytes
   gets_operand (Reg q) rest s fits same left allowed more =
-      gets_sp q 17 rest s (inr (inl refl)) omega same left λ y next same_y is _ left.
+      gets_sp q 17 rest s (inr refl) omega same left λ y next same_y is _ left.
         let low = reach (is_plain q) q refl in
         let some_register : eqb (in_reach q 17) 31 ≡ false = grind in
         more y next same_y (rw some_register is) (omega low) left
@@ -265,14 +265,14 @@ mod _ (run : Run) where
       reach false q e = omega
   gets_operand (Mem a) rest s fits same left allowed more =
       loads_word Bits64 17 a rest s omega fits same left allowed λ y next same_y left. ending run
-        (more _ next (still s same_y (sets_by_put y 17 _) (inr (inl refl))) (omega (load_lt 8 (effective a s) s.bytes)) omega left)
+        (more _ next (still s same_y (sets_by_put y 17 _) (inr refl)) (omega (load_lt 8 (effective a s) s.bytes)) omega left)
   gets_operand (Imm (pos zero)) rest s fits same left allowed more = more _ _ same refl omega left
   gets_operand (Imm (pos (suc n))) rest s fits same left allowed more =
       gets_short 17 (pos (suc n)) rest omega fits left λ y next set left.
-        more y next (still s same set (inr (inl refl))) (rw set.has (omega fits)) omega left
+        more y next (still s same set (inr refl)) (rw set.has (omega fits)) omega left
   gets_operand (Imm (negsuc n)) rest s fits same left allowed more =
       gets_short 17 (negsuc n) rest omega fits left λ y next set left.
-        more y next (still s same set (inr (inl refl))) (rw set.has omega) omega left
+        more y next (still s same set (inr refl)) (rw set.has omega) omega left
 
   -- What a word leaves in the register that it writes, once SP has it too.
   pub puts_back : (r : Register) (value : ℕ) (rest : List ℕ) (s : Core) {y : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}

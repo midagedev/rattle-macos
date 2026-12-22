@@ -9,15 +9,18 @@ from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.BitForms use
     counts, divides_signed_by, extends_signs, extends_zeros, finds_code, goes_to, multiplies_by, pauses, rotates_by, sets,
     shifts, shifts_by, spreads_sign
+from Rattle.assembler.specs.Floats use floats
 from Rattle.assembler.specs.Follows use Allows, Follows, HasCode, Settles, Shows, Suits, is_brief, settles_at_once
 from Rattle.assembler.specs.Instructions use
-    Adc, Add, Alu, And, Bits, Call, CallIndirect, Cmov, Cmp, Cqo, Idiv, Imm, Imul, Instruction, Jump, JumpIf,
+    Adc, Add, Alu, And, Bits, Call, CallIndirect, Cmov, Cmp, Cqo, Div, Idiv, Imm, Imul, Instruction, Jump, JumpIf,
     JumpIndirect, Lea, LeaWide, Load, LoadAcquire, LoadAddress, Mem, Mov, MovAbs, Mul, Or, Pause, Reg, Relative,
-    Ret, Rorx, Sbb, Set, Shift, ShiftImm, SignExtend, Store, StoreRelease, Sub, Ud2, Xor, ZeroExtend
+    Ret, Rorx, Sbb, Set, Shift, ClearHighHalves, EqualWide, Float, FloatToFloat, FloatToInt, FromXmm, IntToFloat,
+    LoadWide, MulAdd, SignsWide, SpreadWide, StoreWide, ToXmm, Ucomis, ShiftImm, SignExtend, Store, StoreRelease, Sub, Ud2, Xor, ZeroExtend
 from Rattle.assembler.specs.IntegerForms use
     Works, adds_any, adds_wide, adds_with_carry, compares_any, differs, finds_address, joins, loads_any, masks, moves_any,
     reads_word, stores_any, subtracts_any, subtracts_with_borrow
 from Rattle.assembler.specs.Machine use CanExecute, Core, access_of
+from Rattle.assembler.specs.Quotients use divides_by
 from std.Bool use Bool, false
 from std.Path use ◌≡◌, refl
 
@@ -75,6 +78,8 @@ settles (Imul r o) (plain p q) suits = by_works (Imul r o) p q refl (multiplies_
 settles (Imul r q) (atomic _) suits = absurd suits
 settles Cqo (plain p q) suits = by_works Cqo p q refl spreads_sign
 settles Cqo (atomic _) suits = absurd suits
+settles (Div r) (plain p q) suits = by_works (Div r) p q refl (divides_by r)
+settles (Div r) (atomic _) suits = absurd suits
 settles (Idiv r) (plain p q) suits = by_works (Idiv r) p q refl (divides_signed_by r)
 settles (Idiv r) (atomic _) suits = absurd suits
 settles (Shift o r) (plain p q) suits = by_works (Shift o r) p q refl (shifts o r)
@@ -125,6 +130,34 @@ settles (StoreRelease width a r) rights suits = λ image at from to registers s 
     at_once image rights (StoreRelease width a r) to registers s
       (released image at rights r width a from to registers s has is shows can allows)
 settles Ud2 rights suits = λ image at from to registers s has is shows can allows. absurd can
+settles (ToXmm a b) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (ToXmm a b) from to registers s refl has is shows can allows suits
+settles (FromXmm a b c) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (FromXmm a b c) from to registers s refl has is shows can allows suits
+settles (Float a b c d) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (Float a b c d) from to registers s refl has is shows can allows suits
+settles (MulAdd a b c d) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (MulAdd a b c d) from to registers s refl has is shows can allows suits
+settles (FloatToFloat a b c) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (FloatToFloat a b c) from to registers s refl has is shows can allows suits
+settles (Ucomis a b c) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (Ucomis a b c) from to registers s refl has is shows can allows suits
+settles (IntToFloat a b c) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (IntToFloat a b c) from to registers s refl has is shows can allows suits
+settles (FloatToInt a b c) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (FloatToInt a b c) from to registers s refl has is shows can allows suits
+settles (LoadWide a) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (LoadWide a) from to registers s refl has is shows can allows suits
+settles (EqualWide a) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (EqualWide a) from to registers s refl has is shows can allows suits
+settles (StoreWide a) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (StoreWide a) from to registers s refl has is shows can allows suits
+settles (SignsWide a) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (SignsWide a) from to registers s refl has is shows can allows suits
+settles (SpreadWide a) rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights (SpreadWide a) from to registers s refl has is shows can allows suits
+settles ClearHighHalves rights suits = λ image at from to registers s has is shows can allows.
+    floats image at rights ClearHighHalves from to registers s refl has is shows can allows suits
 settles i rights suits = λ image at from to registers s has is shows can allows. absurd is.in_range
 
 pub follows : Follows chip

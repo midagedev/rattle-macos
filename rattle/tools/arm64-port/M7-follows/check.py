@@ -6,10 +6,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+import hardware
+
 here = Path(__file__).resolve().parent
-mount = here.parents[2] / "build/mounts/assembler"
+package = here.parents[2]
+mount = package / "build/mounts/assembler"
 
 
 # A wrong encoding of each form, as a change to Forms.txt or Words.txt.
@@ -51,8 +56,8 @@ mutants = [
     ("cond is_sum 0x162 0x1E2", "cond is_sum 0x162 0x162"), ("cond is_sum 0x1E2 0x162", "cond is_sum 0x1E2 0x122"),
     ("(4096 + size / 4096)", "(size / 4096)"), ("fits_sum size = ltb size 4096", "fits_sum size = ltb size 8192"),
     ("words_of (Alu Cmp r from) = sum_words false r from 31", "words_of (Alu Cmp r from) = sum_words false r from 17"),
-    ("[ 0xD500401F, fields 0x5D0", "[ fields 0x5D0"), ("(home r) (home r), 0xD500401F ]", "(home r) (home r) ]"),
-    ("fields 0x5D0", "fields 0x4D0"), ("fields 0x7D0", "fields 0x6D0"), ("fields 0x7D0", "fields 0x5D0"),
+    ("[ 0xD500401F, fields 0x5D0 (operand", "[ fields 0x5D0 (operand"), ("(home r) (home r), 0xD500401F ]", "(home r) (home r) ]"),
+    ("fields 0x5D0 (operand", "fields 0x4D0 (operand"), ("fields 0x7D0", "fields 0x6D0"), ("fields 0x7D0", "fields 0x5D0"),
     # Logic.
     ("[ fields 0x750 m 0 r r ]", "[ fields 0x450 m 0 r r ]"), ("[ fields 0x550 m", "[ fields 0x650 m"), ("[ fields 0x650 m", "[ fields 0x550 m"),
     ("fields 0x550 m 0 r r, fields 0x750 r 0 r 31", "fields 0x550 m 0 r r, fields 0x750 m 0 r 31"),
@@ -77,8 +82,33 @@ mutants = [
     ("fields 0x4D8 (operand from) 31", "fields 0x4D8 (operand from) 30"),
     ("0x9BC07CD0", "0x9B407CD0"), ("0xAA1003E2", "0xAA1003E6"),
     ("words_of (Idiv r) = [ fields 0x4D6 (home r) 3", "words_of (Idiv r) = [ fields 0x4D6 (home r) 2"),
-    ("words_of (Div r) = [ fields 0x4D6 (home r) 2", "words_of (Div r) = [ fields 0x4D6 (home r) 3"),
+    ("fields 0x4D6 (home r) 2 6 16", "fields 0x4D6 (home r) 3 6 16"), ("0x54000180", "0x54000181"), ("0xD2800810", "0xD28007F0"),
+    ("fields 0x7D2 17 12 2 2", "fields 0x7D2 17 12 2 0"), ("fields 0x7D2 17 12 2 2", "fields 0x7D2 17 8 2 2"), ("0x54000043", "0x54000042"),
+    ("fields 0x659 17 24 2 2", "fields 0x759 17 24 2 2"), ("fields 0x5D0 31 0 6 6", "fields 0x558 31 0 6 6"), ("0x54FFFF21", "0x54FFFF41"),
+    ("0x14000004,", "0x14000001,"),
     ("0xD5033FDF", "0xD503201F"),
+]
+
+float_mutants = [
+    ("0x9E670000", "0x9E660000"), ("0x1E260000", "0x1E270000"), ("0x9E660000", "0x1E260000"),
+    ("type_of Double = 0x400000", "type_of Double = 0xC00000"), ("0x1E202800", "0x1E203800"),
+    ("0x1E203800", "0x1E202800"), ("0x1E200800", "0x1E208800"),
+    ("0x1E201800 + 65536 * m + 33 * d", "0x1E201800 + 65536 * d + 32 * m + d"), ("0x1E21C000", "0x1E214000"),
+    ("0x1E244000", "0x1E264000"), ("0x1E254000", "0x1E24C000"), ("0x1E24C000", "0x1E254000"),
+    ("0x1E25C000", "0x1E27C000"), ("0x1F000000", "0x1F008000"),
+    ("1025 * xmm_number sum + 32 * xmm_number x", "1024 * xmm_number x + 33 * xmm_number sum"),
+    ("0x1E22C000", "0x1E224000"), ("0x1E624000", "0x1E62C000"),
+    ("0x1E202000 + 65536 * xmm_number y + 32 * xmm_number x", "0x1E202000 + 65536 * xmm_number x + 32 * xmm_number y"),
+    ("0x1E202000", "0x1E202008"), ("0xDA9F73F0", "0xDA9F63F0"), (", 0xD500405F", ""), ("0xBA000609", "0xBA000601"),
+    ("0x9E220000", "0x9E230000"), ("0x9E380000", "0x9E390000"), ("0xD240F811", "0xD240FC11"), ("0xDAC01231", "0xDAC01631"),
+    ("0xD346FE31", "0xD345FE31"), ("0x5E20E410", "0x7E20E410"), ("0x1E260210", "0x1E270210"), ("0x93407E10", "0xD3407E10"),
+    ("0x9E660210", "0x9E670210"), ("0x8A100000", "0xAA100000"), ("0xD2F00011", "0xD2E00011"), ("0x8A300231", "0x8A100231"),
+    ("0xAA110000", "0x8A110000"),
+    ("0xAD407C1E", "0xAD007C1E"), ("0xAD007C1E", "0xAD00781F"), ("0xAD40741C", "0xAD40701D"), ("= 128 - (n + 1) / 16", "= 64 - (n + 1) / 16"),
+    ("× (n < 1024)\nIsPaired (negsuc", "× (n < 2048)\nIsPaired (negsuc"), ("0x6EFC8FDE", "0x6EFD8FDE"), ("0x6EFD8FFF", "0x4EFD8FFF"),
+    ("0x6F4107DC", "0x6F4207DC"), ("0x6F4107FD", "0x6F4107DD"), ("0x9E660390", "0x9E6603B0"), ("0x4E183F91", "0x4E083F91"),
+    ("0xAA110610", "0xAA110A10"), ("0x9E6603B1", "0x9E660391"), (", 0xAA110A10", ", 0xAA110E10"), ("0x4E183FB1", "0x4E183F91"),
+    ("0xAA110E00", "0xAA110A00"), ("0x4E08041E", "0x4E18041E"), ("0x4E08041F", "0x4E08041E"), ("0xD503201F", "0xD500401F")
 ]
 
 
@@ -100,6 +130,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copytree(mount / "src", root / "src")
     config = json.loads((mount / "antt-project.json").read_text())
     config["mounts"] = {k: "." if v == "." else str((mount / v).resolve()) for k, v in config["mounts"].items()}
+    config["mounts"].update({name: str(package / folder) for name, folder in (("RattleSep", "logic/sep"),)})
     (root / "antt-project.json").write_text(json.dumps(config))
     specs = root / "src/specs"
     # Only the bytes and the covered forms change here.
@@ -115,7 +146,7 @@ with tempfile.TemporaryDirectory() as tmp:
         text = text.replace(old, new)
     encoding = specs / "Encoding.antt"
     encoding.write_text(text)
-    modules = ["Ordered", "Integers", "Arm64", "Steps", "Operands", "IntegerForms", "BitForms", "Theorem"]
+    modules = ["State", "Ordered", "Integers", "FloatWords", "Arm64", "Floats", "Steps", "Operands", "IntegerForms", "BitForms", "Quotients", "Theorem"]
     for name in modules:
         shutil.copy(here / f"src/{name}.antt", specs)
     # The ARM64 assembler has x86's instructions and a few more. Its own `Targets` says which make an atomic access.
@@ -149,21 +180,24 @@ with tempfile.TemporaryDirectory() as tmp:
         if code or " 0 rejected, 0 with holes" not in output or "not accepted" in output:
             raise SystemExit(output[:2000])
         print(f"Accepted {name}", flush=True)
+    hardware.main(root, os.environ["ANTT"])
 
-    def refuses(wrong):
+    def refuses(name, wrong):
         """A proof has to fail, not the changed file itself."""
-        code, output = check("Theorem")
+        code, output = check(name)
         proofs = "|".join(modules)
         if code != 1 or not re.search(rf"^src/specs/({proofs})\.antt:\d+:\d+: (?!Scope|NoModule|Parse)\w+:", output, re.M) \
                 or re.search(r"^src/specs/(Encoding|Targets)\.antt:\d+:\d+: (?!warning)", output, re.M):
             raise SystemExit(f"not rejected by a proof: {wrong}\n{output[:1500]}")
         print(f"Rejected {wrong}", flush=True)
 
-    for old, new in mutants:
-        encoding.write_text(replaced(text, old, new))
-        refuses(new)
+    # `Quotients` imports the proofs of all the integer forms.
+    for name, wrong in (("Quotients", mutants), ("Floats", float_mutants)):
+        for old, new in wrong:
+            encoding.write_text(replaced(text, old, new))
+            refuses(name, new)
     encoding.write_text(text)
     for old, new in [("IsShared (LoadAcquire _ _ _) = Unit", "IsShared (LoadAcquire _ _ _) = Unit\nIsShared (Load _ _ _) = Unit"),
                      ("IsShared (StoreRelease _ _ _) = Unit", "IsShared (StoreRelease _ _ _) = Unit\nIsShared (Store _ _ _) = Unit")]:
         targets.write_text(replaced(replaced(original, "LoadAcquire, Mov,", "Load, LoadAcquire, Mov,", "Rsp, StoreRelease,", "Rsp, Store, StoreRelease,"), old, new))
-        refuses(new.splitlines()[-1])
+        refuses("Theorem", new.splitlines()[-1])
