@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Ways to panic, for the tests of --catch-panics.
+#![dialect(Rust)]
+
+use std::sync::Mutex;
+
+static LOCK: Mutex<u32> = Mutex::new(0);
+
+/// Panics if `b` is 0, with a message from `core`.
+#[unsafe(no_mangle)]
+pub extern "C" fn divide(a: u32, b: u32) -> u32 {
+    a / b
+}
+
+/// Panics if the index is out of range, and else adds all bytes from there.
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_from(bytes: &[u8], index: usize) -> u64 {
+    let mut sum = bytes[index] as u64;
+    for byte in &bytes[index + 1..] {
+        sum += *byte as u64;
+    }
+    sum
+}
+
+/// Panics with a formatted message.
+#[unsafe(no_mangle)]
+pub extern "C" fn complain(number: u32) -> u32 {
+    if number > 0 {
+        panic!("the number is {number}");
+    }
+    number
+}
+
+/// Allocates `size` bytes and then panics, unless `fine`.
+#[unsafe(no_mangle)]
+pub extern "C" fn allocate(size: usize, fine: bool) -> usize {
+    let bytes = vec![1u8; size];
+    if !fine {
+        panic!("allocated {}", bytes.len());
+    }
+    bytes.len()
+}
+
+/// In the machine code this is a panic without a message.
+#[unsafe(no_mangle)]
+pub extern "C" fn give_up() {
+    std::process::abort()
+}
+
+/// Ends the process with this exit code.
+#[unsafe(no_mangle)]
+pub extern "C" fn leave(code: i32) {
+    std::process::exit(code)
+}
+
+/// Reads from an address that isn't mapped.
+#[unsafe(no_mangle)]
+pub extern "C" fn touch(address: usize) -> u8 {
+    unsafe { *(address as *const u8) }
+}
+
+/// Panics on a thread of its own.
+#[unsafe(no_mangle)]
+pub extern "C" fn panic_elsewhere() -> u32 {
+    std::thread::spawn(|| complain(7)).join().unwrap()
+}
+
+/// Overflows the stack.
+#[unsafe(no_mangle)]
+pub extern "C" fn dig(depth: u64) -> u64 {
+    if depth == 0 { 0 } else { dig(depth - 1).wrapping_mul(3).wrapping_add(depth) }
+}
+
+/// Takes the lock and panics with it, after `milliseconds`.
+#[unsafe(no_mangle)]
+pub extern "C" fn panic_with_lock(milliseconds: u64) -> u32 {
+    let guard = LOCK.lock().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+    panic!("the lock is held");
+}
+
+/// Waits for the lock.
+#[unsafe(no_mangle)]
+pub extern "C" fn take_lock() -> u32 {
+    let mut guard = LOCK.lock().unwrap();
+    *guard += 1;
+    *guard
+}
+
+/// Runs for that long.
+#[unsafe(no_mangle)]
+pub extern "C" fn rest(milliseconds: u64) -> u64 {
+    std::thread::sleep(std::time::Duration::from_millis(milliseconds));
+    milliseconds
+}
+
+/// The same, while it borrows the bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn rest_with(bytes: &[u8], milliseconds: u64) -> usize {
+    rest(milliseconds);
+    bytes.len()
+}
+
+/// Calls C code, which may call back. The bindings have no function types, so it takes an address.
+///
+/// # Safety
+/// `function` is an `extern "C" fn(u32) -> u32`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn relay(function: *const u8, number: u32) -> u32 {
+    let function: unsafe extern "C" fn(u32) -> u32 = unsafe { std::mem::transmute(function) };
+    let answer = unsafe { function(number) };
+    if answer == 0 {
+        panic!("the callback gave 0");
+    }
+    answer
+}
+
+/// The same, on a thread of its own.
+///
+/// # Safety
+/// As for `relay`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn relay_elsewhere(function: *const u8, number: u32) -> u32 {
+    let address = function as usize;
+    let thread = std::thread::spawn(move || unsafe { relay(address as *const u8, number) });
+    thread.join().unwrap()
+}
+
+/// Counts up to a limit, and panics there.
+pub struct Meter {
+    count: u32,
+    limit: u32,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meter_new(limit: u32) -> *mut Meter {
+    Box::into_raw(Box::new(Meter { count: 0, limit }))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn meter_step(meter: &mut Meter) -> u32 {
+    meter.count += 1;
+    assert!(meter.count <= meter.limit, "past the limit of {}", meter.limit);
+    meter.count
+}
+
+/// # Safety
+/// `meter` comes from `meter_new`, once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn meter_free(meter: *mut Meter) {
+    drop(unsafe { Box::from_raw(meter) });
+}

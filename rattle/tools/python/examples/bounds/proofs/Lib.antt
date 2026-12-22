@@ -1,0 +1,3 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Try to prove every goal with this tactic. A goal that it can't prove needs an answer here.
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

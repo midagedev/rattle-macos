@@ -1,0 +1,355 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The original's contract for Div, which divides RDX:RAX, by UDIV or a bit at a time.
+from Prim.Native.Nat use ℕ, zero, suc, bit_and, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from RattleFunction.Processor use plain
+from Rattle.assembler.specs.Arm64 use May, act, branch_if_to, holds, plain-low, one_act, chip
+from Rattle.assembler.specs.BitForms use divides, halves, quotes, read_at
+from Rattle.assembler.specs.Encoding use fields, home, words_of
+from Rattle.assembler.specs.Follows use Finishes
+from Rattle.assembler.specs.Instructions use
+    Div, R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
+from Rattle.assembler.specs.IntegerForms use Setting, Works, begin, moves_between, run_of, word_low
+from Rattle.assembler.specs.Integers use Nzcv, inverse_of, put, summed
+from Rattle.assembler.specs.Machine use set_flags, set_register, unknown_flags
+from Rattle.assembler.specs.Operands use Same, apart_from
+from Rattle.assembler.specs.Steps use
+    Acts, Ends, Goes, Left, Run, adds, adds_carry, ands, at_end, by_fields, ending, may_always, moves_zero, now, sums_number
+from native.Bits use bit_and_self
+from native.Bool use eqb, leb, ltb
+from native.List use drop, length
+from native.Nat use add-mul-mod_self_left, div-add-mod, div-eq_of_lt-le, div-le_self, mod-eq_of_lt, mod-le, mul_comm, pow-suc
+from std.Bool use Bool, cond, false, not, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
+
+-- With as many turns left as `half` * 2 has bits: X2:X6 is `high` and `low`, `rest` are the bits of the dividend
+-- that are still in X6, and `found` those of the quotient.
+record Partial (whole divisor place size high low : ℕ) : Type 0 where
+  rest : ℕ
+  found : ℕ
+  parts : low ≡ rest * size + found
+  rest_low : rest < place
+  found_low : found < size
+  high_low : high < divisor
+  sums : high * place + rest + divisor * found * place ≡ whole
+
+-- One turn, where `take` says whether the divisor fits. The highest bit of X6 is `bit`, and `below` the other ones of the dividend.
+turned : (whole divisor half size high low take : ℕ) → half * (2 * size) ≡ 2 ^ 64 → take < 2 →
+    (p : Partial whole divisor (2 * half) size high low) →
+    take * divisor ≤ 2 * high + low / 2 ^ 63 → 2 * high + low / 2 ^ 63 < take * divisor + divisor →
+    Partial whole divisor half (2 * size) (2 * high + low / 2 ^ 63 - take * divisor) (2 * low % 2 ^ 64 + take)
+turned whole divisor half size high low take product small p fits not_more = by (ltb rest half) refl
+  where
+    rest : ℕ
+    rest = p.rest
+    found : ℕ
+    found = p.found
+    moved : (bit below : ℕ) → rest ≡ bit * half + below → below < half →
+        Partial whole divisor half (2 * size) (2 * high + low / 2 ^ 63 - take * divisor) (2 * low % 2 ^ 64 + take)
+    moved bit below split less =
+        let half_size : half * size ≡ 2 ^ 63 = grind only product in
+        let room : below * size + size ≤ half * size = grind only less in
+        let low_is : low ≡ bit * 2 ^ 63 + (below * size + found) =
+            let one : rest * size ≡ (bit * half + below) * size = ap (λ k. k * size) split in
+            let two : (bit * half + below) * size ≡ bit * (half * size) + below * size = grind in
+            let three : bit * (half * size) ≡ bit * 2 ^ 63 = ap (λ k. bit * k) half_size in
+            omega (p.parts, one, two, three) in
+        let is_bit : low / 2 ^ 63 ≡ bit = omega (low_is, room, half_size, p.found_low) in
+        let doubled : 2 * low % 2 ^ 64 ≡ 2 * (below * size + found) = omega (low_is, room, half_size, p.found_low) in
+        let above = 2 * high + low / 2 ^ 63 - take * divisor in
+        let above_is : above + take * divisor ≡ 2 * high + bit = omega (fits, is_bit) in
+        record { rest = below; found = 2 * found + take; parts = ap (λ k. k + take) doubled ∙ grind;
+          rest_low = less; found_low = omega (p.found_low, small); high_low = omega not_more;
+          sums = scaled above bit below split above_is }
+      where
+        scaled : (above bit below : ℕ) → rest ≡ bit * half + below → above + take * divisor ≡ 2 * high + bit →
+            above * half + below + divisor * (2 * found + take) * half ≡ whole
+        scaled above bit below split is =
+            let one : (above + take * divisor) * half ≡ (2 * high + bit) * half = ap (λ k. k * half) is in
+            let two : (above + take * divisor) * half ≡ above * half + divisor * take * half = grind in
+            let three : (2 * high + bit) * half ≡ high * (2 * half) + bit * half = grind in
+            let four : divisor * (2 * found + take) * half ≡ divisor * found * (2 * half) + divisor * take * half = grind in
+            rw four (omega (one, two, three, split, p.sums))
+    by : (b : Bool) → ltb rest half ≡ b → Partial whole divisor half (2 * size) (2 * high + low / 2 ^ 63 - take * divisor) (2 * low % 2 ^ 64 + take)
+    by true e = moved 0 rest omega grind
+    by false e = moved 1 (rest - half) grind (let r = p.rest_low in grind)
+
+-- After the last turn.
+ended : (whole divisor size high low : ℕ) → Partial whole divisor 1 size high low → (whole / divisor ≡ low) × (whole % divisor ≡ high)
+ended whole divisor size high low p =
+    let none_left : p.rest ≡ 0 = omega p.rest_low in
+    let low_is : low ≡ p.found = p.parts ∙ ap (λ k. k * size + p.found) none_left ∙ omega in
+    let is : high + divisor * low ≡ whole = rw low_is (grind only (p.sums, p.rest_low)) in
+    unique whole high low is p.high_low
+  where
+    unique : (n r q : ℕ) → r + divisor * q ≡ n → r < divisor → (n / divisor ≡ q) × (n % divisor ≡ r)
+    unique n r q is less = rw (← is) (quotient_and_rest r q less)
+      where
+        quotient_and_rest : (r q : ℕ) → r < divisor → ((r + divisor * q) / divisor ≡ q) × ((r + divisor * q) % divisor ≡ r)
+        quotient_and_rest r q less = (div-eq_of_lt-le divisor {m = r + divisor * q} (grind only less) (grind only less), add-mul-mod_self_left r divisor q ∙ mod-eq_of_lt less)
+
+-- ## The words
+
+-- CCMP X2, X17, #2, CC, and SUB X2, X2, X17, UXTX.
+compares_if : (x : ℕ → ℕ) (f : Nzcv) → Acts (fields 0x7D2 17 12 2 2) x f x
+    (cond (not f.c) (summed (x 2 % 2 ^ 64) (inverse_of (x 17 % 2 ^ 64)) 1) (record { n = false; z = false; c = true; o = false }))
+compares_if x f = by_fields 0x7D2 17 12 2 2 omega omega omega omega omega refl refl refl refl
+
+takes_divisor : (x : ℕ → ℕ) (f : Nzcv) → Acts (fields 0x659 17 24 2 2) x f (put x 2 ((x 2 % 2 ^ 64 + 2 ^ 64 - x 17 % 2 ^ 64) % 2 ^ 64)) f
+takes_divisor x f = by_fields 0x659 17 24 2 2 omega omega omega omega omega refl refl refl refl
+
+counts_down : (x : ℕ → ℕ) (f : Nzcv) →
+    Acts 0xF1000610 x f (put x 16 ((x 16 % 2 ^ 64 + 2 ^ 64 - 1) % 2 ^ 64)) (summed (x 16 % 2 ^ 64) (inverse_of 1) 1)
+counts_down x f = sums_number 0x1E2 3 1 16 16 omega omega refl (inr (inr (inr (refl, refl)))) refl
+
+-- MOV X17, Xn.
+copies : (n : ℕ) (x : ℕ → ℕ) (f : Nzcv) → n < 31 → Acts (0xAA0003F1 + 65536 * n) x f (put x 17 (x n)) f
+copies n x f low = subst (λ w. Acts w x f (put x 17 (x n)) f) (let e : 0xAA0003E0 + 65536 * n + 17 ≡ 0xAA0003F1 + 65536 * n = omega in e)
+    (moves_between n 17 x f low omega)
+
+mod _ (run : Run) where
+  -- The words from the `k`th on.
+  later : (k : ℕ) {pc : ℕ} {words : List ℕ} → Left run pc words → k ≤ length words → Left run (pc + 4 * k) (drop k words)
+  later zero {pc} {words} left enough = subst (λ p. Left run p words) (let e : pc ≡ pc + 4 * 0 = omega in e) left
+  later (suc k) {words = []} left enough = absurd omega
+  later (suc k) {pc} {words = word ∷ words} left enough =
+      subst (λ p. Left run p (drop k words)) (let e : pc + 4 + 4 * k ≡ pc + 4 * suc k = omega in e)
+        (later k (record { code = left.code.1; ends = omega left.ends }) omega)
+
+  -- A step to an address that needn't be the next.
+  goes : {word : ℕ} {words : List ℕ} {x y : ℕ → ℕ} {f g : Nzcv} {pc : ℕ} (to : ℕ) {bytes : ℕ → ℕ} → Left run pc (word ∷ words)
+      → act word (now run.rest x f pc bytes) ≡ some (now run.rest y g to bytes)
+      → May (plain run.readable run.writable) word (now run.rest x f pc bytes)
+      → Ends run y g to bytes → Goes run x f pc bytes
+  goes {word} {words} {x} {y} {f} {g} {pc} to {bytes} left does may rest =
+      one_act run.image (plain run.readable run.writable) (Finishes chip run.image (plain run.readable run.writable) run.End) word
+        (now run.rest x f pc bytes) (now run.rest y g to bytes) left.code.0 does may rest
+
+  steps : {word : ℕ} {words : List ℕ} {x y : ℕ → ℕ} {f g : Nzcv} {pc : ℕ} (to : ℕ) {bytes : ℕ → ℕ} → Left run pc (word ∷ words)
+      → Acts word x f y g → to ≡ pc + 4 → Ends run y g to bytes → Ends run x f pc bytes
+  steps {word} {x = x} {y} {f} {g} {pc} to {bytes} left it next rest =
+      let e : (pc + 4) % 2 ^ 64 ≡ to = omega (next, left.ends, run.near) in
+      ending run (goes to left (it.acts run.rest pc bytes ∙ ap (λ p. some (now run.rest y g p bytes)) e)
+        (may_always run.readable run.writable word (now run.rest x f pc bytes) it.is_calm it.is_free) rest)
+
+  -- B.cond, by what its condition gives.
+  jumps_if : {word : ℕ} {words : List ℕ} {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} (c : Bool) (to : ℕ) {bytes : ℕ → ℕ} → Left run pc (word ∷ words)
+      → ((b : Bool) → holds (word % 16) f ≡ b → act word (now run.rest x f pc bytes)
+          ≡ some (now run.rest x f (cond b (branch_if_to pc word) ((pc + 4) % 2 ^ 64)) bytes))
+      → May (plain run.readable run.writable) word (now run.rest x f pc bytes)
+      → holds (word % 16) f ≡ c → cond c (branch_if_to pc word) ((pc + 4) % 2 ^ 64) ≡ to
+      → Ends run x f to bytes → Ends run x f pc bytes
+  jumps_if {x = x} {f} {pc} c to {bytes} left does may is there rest =
+      ending run (goes to left (does c is ∙ ap (λ p. some (now run.rest x f p bytes)) there) may rest)
+
+-- ## The loop
+
+-- One bit more: whether the divisor fits, from what ADDS, ADCS and CCMP leave in C.
+carry_of : (b : Bool) (p q : Nzcv) → (cond b p q).c ≡ cond b p.c q.c
+carry_of true p q = refl
+carry_of false p q = refl
+
+fit_is : (high divisor bit : ℕ) → high < divisor → divisor < 2 ^ 64 → bit < 2 →
+    cond (not (leb (2 ^ 64) (high + high + bit))) (leb (2 ^ 64) ((high + high + bit) % 2 ^ 64 % 2 ^ 64 + inverse_of divisor + 1)) true
+      ≡ leb divisor (2 * high + bit)
+fit_is high divisor bit a b c = by (leb (2 ^ 64) (high + high + bit)) refl
+  where
+    by : (over : Bool) → leb (2 ^ 64) (high + high + bit) ≡ over →
+        cond (not over) (leb (2 ^ 64) ((high + high + bit) % 2 ^ 64 % 2 ^ 64 + inverse_of divisor + 1)) true ≡ leb divisor (2 * high + bit)
+    by true e = grind
+    by false e = grind
+
+taken_away : (high divisor bit : ℕ) → high < divisor → divisor < 2 ^ 64 → bit < 2 → divisor ≤ 2 * high + bit →
+    ((high + high + bit) % 2 ^ 64 % 2 ^ 64 + 2 ^ 64 - divisor) % 2 ^ 64 % 2 ^ 64 ≡ 2 * high + bit - 1 * divisor
+taken_away high divisor bit a b c d = omega
+
+mod _ {r : Register} (g : Setting (Div r)) (code : Left (run_of g) g.from (words_of (Div r))) where
+  abbrev divisor : ℕ
+  divisor = g.s.register r
+
+  abbrev whole : ℕ
+  whole = g.s.register Rdx * 2 ^ 64 + g.s.register Rax
+
+  -- The registers with `turns` turns left.
+  record Turning (turns : ℕ) (x : ℕ → ℕ) : Type 0 where
+    has_divisor : x 17 % 2 ^ 64 ≡ divisor
+    has_count : x 16 % 2 ^ 64 ≡ turns
+    partial : Partial whole divisor (2 ^ turns) (2 ^ (64 - turns)) (x 2 % 2 ^ 64) (x 6 % 2 ^ 64)
+    others : (q : Register) → eqb (home q) 2 ≡ false → eqb (home q) 6 ≡ false → x (home q) % 2 ^ 64 ≡ g.s.register q
+
+  one_turn : (k : ℕ) (x : ℕ → ℕ) (f : Nzcv) → k < 64 → Turning (suc k) x
+      → ((y : ℕ → ℕ) (h : Nzcv) → Turning k y → h.z ≡ eqb k 0 → Ends (run_of g) y h (g.from + 44) g.s.bytes)
+      → Ends (run_of g) x f (g.from + 16) g.s.bytes
+  one_turn k x f few start rest =
+      steps run (g.from + 20) (later run 4 code omega) (adds 6 6 6 x f omega omega omega) omega (
+        steps run (g.from + 24) (later run 5 code omega) (adds_carry 2 2 2 _ _ omega omega omega) omega (
+          steps run (g.from + 28) (later run 6 code omega) (compares_if _ _) omega (
+            by (leb divisor sum) refl)))
+    where
+      run : Run
+      run = run_of g
+      high : ℕ
+      high = x 2 % 2 ^ 64
+      low : ℕ
+      low = x 6 % 2 ^ 64
+      sum : ℕ
+      sum = 2 * high + low / 2 ^ 63
+      carry : ℕ
+      carry = cond (summed low low 0).c 1 0
+      new : ℕ
+      new = (high + high + carry) % 2 ^ 64
+      two : ℕ → ℕ
+      two = put (put x 6 ((low + low) % 2 ^ 64)) 2 new
+      after : Nzcv
+      after = cond (not (summed high high carry).c) (summed (new % 2 ^ 64) (inverse_of (x 17 % 2 ^ 64)) 1)
+        (record { n = false; z = false; c = true; o = false })
+      divisor_low : divisor < 2 ^ 64
+      divisor_low = word_low g r
+      carry_is : carry ≡ low / 2 ^ 63
+      carry_is = grind
+      tells : after.c ≡ leb divisor sum
+      tells = carry_of (not (summed high high carry).c) _ _
+        ∙ rw (start.has_divisor, carry_is) (fit_is high divisor (low / 2 ^ 63) start.partial.high_low divisor_low omega)
+      ready : (t : Bool) (z : ℕ → ℕ) (h : Nzcv) → h.c ≡ t → leb divisor sum ≡ t → z 2 % 2 ^ 64 ≡ sum - cond t 1 0 * divisor
+          → z 6 % 2 ^ 64 ≡ 2 * low % 2 ^ 64 → ((j : ℕ) → eqb j 2 ≡ false → eqb j 6 ≡ false → z j ≡ x j)
+          → Turning k (put (put z 6 ((z 6 % 2 ^ 64 + 0 + cond h.c 1 0) % 2 ^ 64)) 16 ((z 16 % 2 ^ 64 + 2 ^ 64 - 1) % 2 ^ 64))
+      ready t z h is_t fits z_2 z_6 same = record {
+        has_divisor = ap (λ v. v % 2 ^ 64) (same 17 refl refl) ∙ start.has_divisor;
+        has_count = rw (same 16 refl refl) (let c = start.has_count in omega (c, few));
+        partial = rw (z_2, low_is t z_6 is_t, double_size)
+          (turned whole divisor (2 ^ k) (2 ^ (64 - suc k)) high low (cond t 1 0) product (one_bit t) before (enough t fits) (short t fits));
+        others = λ q a b. rw (b, apart_from q 16 (inl refl), same (home q) a b) (start.others q a b);
+      }
+        where
+          double_size : 2 ^ (64 - k) ≡ 2 * 2 ^ (64 - suc k)
+          double_size = ap (λ n. 2 ^ n) (let e : 64 - k ≡ suc (64 - suc k) = omega few in e) ∙ pow-suc 2 (64 - suc k) ∙ omega
+          product : 2 ^ k * (2 * 2 ^ (64 - suc k)) ≡ 2 ^ 64
+          product = ap (λ n. 2 ^ k * n) (sym double_size) ∙ halves k omega
+          before : Partial whole divisor (2 * 2 ^ k) (2 ^ (64 - suc k)) high low
+          before = subst (λ p. Partial whole divisor p (2 ^ (64 - suc k)) high low) (pow-suc 2 k ∙ omega) start.partial
+          one_bit : (t : Bool) → cond t 1 0 < 2
+          one_bit true = omega
+          one_bit false = omega
+          enough : (t : Bool) → leb divisor sum ≡ t → cond t 1 0 * divisor ≤ sum
+          enough true e = grind
+          enough false e = omega
+          short : (t : Bool) → leb divisor sum ≡ t → sum < cond t 1 0 * divisor + divisor
+          short true e = let h = start.partial.high_low in omega h
+          short false e = grind
+          low_is : (t : Bool) → z 6 % 2 ^ 64 ≡ 2 * low % 2 ^ 64 → h.c ≡ t →
+              (z 6 % 2 ^ 64 + 0 + cond h.c 1 0) % 2 ^ 64 % 2 ^ 64 ≡ 2 * low % 2 ^ 64 + cond t 1 0
+          low_is true e c = rw (e, c) omega
+          low_is false e c = rw (e, c) omega
+      -- ADCS and SUBS end every turn.
+      last : (t : Bool) (z : ℕ → ℕ) (h : Nzcv) → h.c ≡ t → leb divisor sum ≡ t → z 2 % 2 ^ 64 ≡ sum - cond t 1 0 * divisor
+          → z 6 % 2 ^ 64 ≡ 2 * low % 2 ^ 64 → ((j : ℕ) → eqb j 2 ≡ false → eqb j 6 ≡ false → z j ≡ x j)
+          → Ends run z h (g.from + 36) g.s.bytes
+      last t z h is_t fits z_2 z_6 same =
+          steps run (g.from + 40) (later run 9 code omega) (adds_carry 31 6 6 z h omega omega omega) omega (
+            steps run (g.from + 44) (later run 10 code omega) (counts_down _ _) omega (
+              rest _ _ (ready t z h is_t fits z_2 z_6 same)
+                (rw (same 16 refl refl, start.has_count) (let f = few in grind))))
+      by : (t : Bool) → leb divisor sum ≡ t → Ends run two after (g.from + 28) g.s.bytes
+      by true e =
+          jumps_if run false (g.from + 32) (later run 7 code omega) (λ b is. rw is refl) tt (ap not (tells ∙ e)) (omega (code.ends, run.near)) (
+            steps run (g.from + 36) (later run 8 code omega) (takes_divisor two after) omega (
+              last true _ after (tells ∙ e) e
+                (rw (start.has_divisor, carry_is) (taken_away high divisor (low / 2 ^ 63) start.partial.high_low divisor_low omega grind))
+                omega (λ j a b. rw (a, b) refl)))
+      by false e =
+          jumps_if run true (g.from + 36) (later run 7 code omega) (λ b is. rw is refl) tt (ap not (tells ∙ e)) (omega (code.ends, run.near)) (
+            last false two after (tells ∙ e) e (rw carry_is (let d = divisor_low in grind)) omega (λ j a b. rw (a, b) refl))
+
+  turns : (k : ℕ) (x : ℕ → ℕ) (f : Nzcv) → k < 64 → Turning (suc k) x
+      → ((y : ℕ → ℕ) (h : Nzcv) → Turning 0 y → Ends (run_of g) y h (g.from + 48) g.s.bytes)
+      → Ends (run_of g) x f (g.from + 16) g.s.bytes
+  turns zero x f few start rest = one_turn 0 x f few start λ y h ready is.
+      jumps_if (run_of g) false (g.from + 48) (later (run_of g) 11 code omega) (λ b is. rw is refl) tt (ap not is)
+        (omega (code.ends, (run_of g).near)) (rest y h ready)
+  turns (suc k) x f few start rest = one_turn (suc k) x f few start λ y h ready is.
+      jumps_if (run_of g) true (g.from + 16) (later (run_of g) 11 code omega) (λ b is. rw is refl) tt (ap not is ∙ (let e : not (eqb (suc k) 0) ≡ true = grind in e))
+        (omega (code.ends, (run_of g).near)) (turns k y h omega ready rest)
+
+  finishes : (y : ℕ → ℕ) (h : Nzcv) → Turning 0 y → Ends (run_of g) y h (g.from + 48) g.s.bytes
+  finishes y h ready =
+      let last = later (run_of g) 16 code omega in
+      let answer = ended whole divisor (2 ^ 64) _ _ ready.partial in
+      ending (run_of g) (goes (run_of g) (g.from + 64) (later (run_of g) 12 code omega)
+        (ap (λ p. some (now g.registers y h p g.s.bytes)) (let e : (g.from + 48 + 16) % 2 ^ 64 ≡ g.from + 64 = omega (code.ends, (run_of g).near) in e)) tt
+        (at_end (run_of g) last (0, tt, record { is_at = refl; register = λ j q. each answer q j;
+          xmm = g.shows.xmm; wide = g.shows.wide; flags = tt }, refl)))
+    where
+      each : (whole / divisor ≡ y 6 % 2 ^ 64) × (whole % divisor ≡ y 2 % 2 ^ 64) → (q : Register) →
+          y (home q) % 2 ^ 64 ≡ (set_register Rax (whole / divisor) (set_register Rdx (whole % divisor) g.s)).register q
+      each answer Rax = sym answer.0
+      each answer Rdx = sym answer.1
+      each answer Rcx = ready.others Rcx refl refl
+      each answer Rbx = ready.others Rbx refl refl
+      each answer Rsp = ready.others Rsp refl refl
+      each answer Rbp = ready.others Rbp refl refl
+      each answer Rsi = ready.others Rsi refl refl
+      each answer Rdi = ready.others Rdi refl refl
+      each answer R8 = ready.others R8 refl refl
+      each answer R9 = ready.others R9 refl refl
+      each answer R10 = ready.others R10 refl refl
+      each answer R11 = ready.others R11 refl refl
+      each answer R12 = ready.others R12 refl refl
+      each answer R13 = ready.others R13 refl refl
+      each answer R14 = ready.others R14 refl refl
+      each answer R15 = ready.others R15 refl refl
+
+-- ## Div
+
+pub divides_by : (r : Register) → Works (Div r)
+divides_by r g =
+    begin g (omega, (omega, (omega low, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega,
+      (omega low, (omega low, (omega, tt)))))))))))))))) λ same code.
+      goes run (g.from + 4) code ((ands 2 2 31 x f omega omega omega).acts g.registers g.from g.s.bytes
+          ∙ ap (λ p. some (now g.registers x zeroes p g.s.bytes)) (let e : (g.from + 4) % 2 ^ 64 ≡ g.from + 4 = omega (code.ends, run.near) in e))
+        (may_always run.readable run.writable (fields 0x750 2 0 2 31) (now g.registers x f g.from g.s.bytes) refl (refl, refl))
+        (by (eqb above 0) refl same code)
+  where
+    run : Run
+    run = run_of g
+    x : ℕ → ℕ
+    x = g.registers.x
+    f : Nzcv
+    f = g.registers.flags
+    a : ℕ
+    a = g.s.register Rax
+    b : ℕ
+    b = g.s.register r
+    above : ℕ
+    above = g.s.register Rdx
+    low : home r < 31
+    low = plain-low r g.is.in_range
+    zeroes : Nzcv
+    zeroes = record { n = leb (2 ^ 63) (bit_and (x 2 % 2 ^ 64) (x 2 % 2 ^ 64)); z = eqb (bit_and (x 2 % 2 ^ 64) (x 2 % 2 ^ 64)) 0; c = false; o = false }
+    tests_it : Same x g.s → zeroes.z ≡ eqb above 0
+    tests_it same = ap (λ v. eqb v 0) (bit_and_self (x 2 % 2 ^ 64) ∙ same Rdx)
+    by : (none_above : Bool) → eqb above 0 ≡ none_above → Same x g.s → Left run g.from (words_of (Div r)) →
+        Ends run x zeroes (g.from + 4) g.s.bytes
+    by true e same code =
+        let whole_is : above * 2 ^ 64 + a ≡ a = (let k : above ≡ 0 = grind in omega k) in
+        let split = div-add-mod a b in
+        let turn : a / b * b ≡ b * (a / b) = mul_comm (a / b) b in
+        let a_low = word_low g Rax in
+        jumps_if run true (g.from + 52) (later run 1 code omega) (λ b is. rw is refl) tt (tests_it same ∙ e) (omega (code.ends, run.near))
+          (ending run (quotes g r (fields 0x4D6 (home r) 2 6 16) (a / b) (a % b) g.is.in_range same (later run 13 code omega)
+            (subst (λ q. Acts (fields 0x4D6 (home r) 2 6 16) x zeroes (put x 16 q) zeroes)
+              (rw (read_at g r g.is.in_range, read_at g Rax refl) refl)
+              (divides (home r) 6 16 _ _ (omega low) omega omega))
+            (omega (a_low, div-le_self a b)) (omega (a_low, mod-le a b)) (omega (split, turn, a_low)) tt refl
+            (ap (λ n. set_flags unknown_flags (set_register Rax (n / b) (set_register Rdx (n % b) g.s))) whole_is)))
+    by false e same code =
+        jumps_if run false (g.from + 8) (later run 1 code omega) (λ b is. rw is refl) tt (tests_it same ∙ e) (omega (code.ends, run.near))
+          (steps run (g.from + 12) (later run 2 code omega) (copies (home r) x zeroes low) omega
+            (steps run (g.from + 16) (later run 3 code omega) (moves_zero 0 64 16 (put x 17 (x (home r))) zeroes omega omega omega) omega
+              (turns g code 63 _ zeroes omega (record {
+                has_divisor = same r; has_count = refl;
+                partial = rw (same Rdx, same Rax) (record { rest = a; found = 0; parts = omega; rest_low = word_low g Rax; found_low = omega;
+                  high_low = g.can; sums = omega });
+                others = λ q _ _. rw (apart_from q 16 (inl refl), apart_from q 17 (inr refl)) (same q) })
+                (finishes g code))))

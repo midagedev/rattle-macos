@@ -1,18 +1,19 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- The original's contract for shifts, extensions, products, quotients, bit counts and the rest.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
-from RattleFunction.Processor use Cpu, plain
+from RattleFunction.Processor use Cpu, Rights, plain
+from Rattle.assembler.specs.FloatWords use fill, fill_x, is_pair, vector
 from RattleLemmas.Bits use count_leading_zeros, count_low_ones, count_trailing_zeros
 from RattleLemmas.Proofs.Bits.Counting use
     count_leading_zeros-le, count_leading_zeros_size, count_leading_zeros_unique, count_trailing_zeros_even, count_trailing_zeros_odd
 from Rattle.assembler.specs.Arm64 use
-    AreSmall, Has, Leaves, Means, Registers, act, adr_to, agrees, chip, has_first, holds, is_calm, is_transfer, is_wide, one_act, perform, plain-low, result_of, small_code, write, writes_one
+    AreSmall, Has, Leaves, Means, Registers, act, adr_to, agrees, chip, has_first, holds, is_calm, May, only_floating, is_transfer, is_wide, one_act, perform, plain-low, result_of, small_code, write, writes_one
 from Rattle.assembler.specs.Encoding use
     bitfield, code_of, fields, home, inverse, is_plain, last_bit, operand, words_of
 from Rattle.assembler.specs.Instructions use
-    Above, AboveOrEqual, Below, BelowOrEqual, BitsOp, Bits, Bits16, Bits32, Bits64, Bits8, Condition, Cqo, Div, Equal, Greater, GreaterOrEqual,
+    Above, AboveOrEqual, Below, BelowOrEqual, BitsOp, Bits, Bits16, Bits32, Bits64, Bits8, Condition, Cqo, Equal, Greater, GreaterOrEqual,
     Idiv, Imul, Instruction, JumpIndirect, Less, LessOrEqual, LoadAddress, Lzcnt, NoParity, NotEqual, Parity, Pause, Popcnt,
-    R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp, Register, Relative, Rorx, Sar, Set, Shift, ShiftImm, ShiftOp, Shl, Shr, SignExtend, Source, Tzcnt, Width, ZeroExtend
+    R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp, Register, Relative, Rorx, Sar, Set, Shift, ShiftImm, ShiftOp, Shl, Shr, SignExtend, Source, Tzcnt, Width, Xmm, Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5, Xmm6, Xmm7, ZeroExtend
 from Rattle.assembler.specs.IntegerForms use
     Setting, Works, begin, leaves, operand_low, run_of, small_operand, word_low, zero_reads
 from Rattle.assembler.specs.Integers use
@@ -23,10 +24,10 @@ from Rattle.assembler.specs.Ordered use is_ordered
 from Rattle.assembler.specs.Loaded use displace, rotate_right, sign_extend
 from Rattle.assembler.specs.Machine use
     Flags, MayGive, bit, borrowed, carried, compared, compared_floats, exchanged, bit_count, destination, execute, invert, is_known, is_negative, magnitude, negate, set_flags, set_register, signed_div, signed_rem,
-    signed_shr, source_word, test, unknown_flags, wrap
+    signed_shr, source_word, test, unknown_flags, wrap, xmm_number
 from Rattle.assembler.specs.Operands use Same, gets_operand, still
 from Rattle.assembler.specs.Steps use
-    Acts, Goes, Left, at_end, by_act, by_fields, by_others, by_write, does, ending, may_always, now, puts, sets_by_put, unordered
+    fills, with_vectors, Acts, Goes, Left, at_end, by_act, by_fields, by_others, by_write, does, ending, may_always, now, puts, sets_by_put, unordered
 from native.Bits use two-pow-le-two-pow, two-pow-pos
 from native.Bool use eqb, leb, ltb
 from native.Nat use
@@ -40,7 +41,7 @@ from std.Path use ◌≡◌, refl, ap, sym, subst, subst⁻¹, ◌∙◌
 
 -- ## Shifts, for 2 ^ 64 as a product of two powers
 
-halves : (c : ℕ) → c ≤ 64 → 2 ^ c * 2 ^ (64 - c) ≡ 2 ^ 64
+pub halves : (c : ℕ) → c ≤ 64 → 2 ^ c * 2 ^ (64 - c) ≡ 2 ^ 64
 halves c h = sym (pow-add 2 c (64 - c)) ∙ ap (λ k. 2 ^ k) (let e : c + (64 - c) ≡ 64 = omega in e)
 
 up : (p q a : ℕ) → 0 < p → 0 < q → a % q * p ≡ a * p % (p * q)
@@ -279,7 +280,7 @@ products m n d x f a b c = by (ltb m 31) refl
         let word = fields 0x4D8 m 31 n d in
         let calm = is_calm word omega omega omega in
         let n_low : ltb n 31 ≡ true = grind in
-        rw (n_not, m_not) (record { is_calm = calm.0; is_free = unordered word omega; acts = λ g pc bytes. rw (calm.0, calm.1, writes_one word 0x4D8 31 n m d
+        rw (n_not, m_not) (record { is_calm = calm.0; is_free = unordered word omega omega; acts = λ g pc bytes. rw (calm.0, calm.1, writes_one word 0x4D8 31 n m d
           (x n % 2 ^ 64 * (x m % 2 ^ 64) % 2 ^ 64) (now g x f pc bytes) omega omega omega omega omega grind c (omega, omega) (rw n_low refl)) refl })
     by false h =
         by_others 0x4D8 m 31 n d omega a omega (omega b) (omega c) refl grind
@@ -305,7 +306,7 @@ signed_rights : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 32
     Acts (fields 0x4D6 m 10 n d) x f (put x d (signed_part (64 - or_zero x m % 64) (or_zero x n / 2 ^ (or_zero x m % 64)))) f
 signed_rights m n d x f a b c = by_write 0x4D6 m 10 n d _ x f omega a omega b c refl grind refl refl
 
-divides : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 32 → d < 31 →
+pub divides : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 32 → d < 31 →
     Acts (fields 0x4D6 m 2 n d) x f (put x d (or_zero x n / or_zero x m)) f
 divides m n d x f a b c = by_write 0x4D6 m 2 n d _ x f omega a omega b c refl grind refl refl
 
@@ -334,18 +335,44 @@ counts_zeros : (n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → n < 32 → d < 31 �
     Acts (fields 0x6D6 0 4 n d) x f (put x d (count_leading_zeros 64 (or_zero x n))) f
 counts_zeros n d x f b c = by_write 0x6D6 0 4 n d _ x f omega omega omega b c refl grind refl refl
 
-to_vector : (n : ℕ) (x : ℕ → ℕ) (f : Nzcv) → n < 32 → Acts (fields 0x4F3 7 0 n 16) x f (put x 48 (or_zero x n)) f
-to_vector n x f b = by_fields 0x4F3 7 0 n 16 omega omega omega b omega refl grind refl refl
+-- FMOV D16, Xn and FMOV Xd, D16.
+to_vector : (n : ℕ) (cpu : Cpu Registers) → n < 31 →
+    let word = fields 0x4F3 7 0 n 16 in
+    ((rights : Rights) → May rights word cpu)
+    × (act word cpu ≡ some (record { registers = fill cpu.registers 16 (cpu.registers.x n % 2 ^ 64); bytes = cpu.bytes }))
+to_vector n cpu low =
+    let word = fields 0x4F3 7 0 n 16 in
+    let high : word / 2 ^ 21 ≡ 0x4F3 = omega in
+    let k0 : word / 2 ^ 24 ≡ 0x9E = omega in
+    let k1 : word / 2 ^ 23 ≡ 0x13C = omega in
+    let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+    let k3 : word / 1024 % 64 ≡ 0 = omega in
+    let k4 : word / 65536 % 32 ≡ 7 = omega in
+    let k5 : word / 2 ^ 22 % 2 ≡ 1 = omega in
+    let k6 : word / 32 % 32 ≡ n = omega in
+    let k7 : word % 32 ≡ 16 = omega in
+    let k8 : ltb n 31 ≡ true = grind in
+    let it = only_floating word cpu (rw high refl) in
+    (λ rights. it.0 rights (rw k0 tt), it.1 _ (rw (k0, k1, k2, k3, k4, k5, k6, k7, k8) refl))
 
-from_vector : (d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → d < 31 → Acts (fields 0x4F3 6 0 16 d) x f (put x d (x 48 % 2 ^ 64)) f
-from_vector d x f c = by_write 0x4F3 6 0 16 d _ x f omega omega omega omega c refl grind refl
-    refl
-
-counts_bytes_of : (x : ℕ → ℕ) (f : Nzcv) → Acts 0x0E205A10 x f (put x 48 (ones_by_byte 8 (x 48 % 2 ^ 64))) f
-counts_bytes_of x f = by_fields 0x71 0 22 16 16 omega omega omega omega omega refl refl refl refl
-
-adds_bytes : (x : ℕ → ℕ) (f : Nzcv) → Acts 0x0E31BA10 x f (put x 48 (byte_sum 8 (x 48 % 2 ^ 64) % 256)) f
-adds_bytes x f = by_fields 0x71 17 46 16 16 omega omega omega omega omega refl refl refl refl
+from_vector : (d : ℕ) (cpu : Cpu Registers) → d < 31 →
+    let word = fields 0x4F3 6 0 16 d in
+    ((rights : Rights) → May rights word cpu)
+    × (act word cpu ≡ some (record { registers = fill_x cpu.registers d (vector cpu.registers 16 % 2 ^ 64); bytes = cpu.bytes }))
+from_vector d cpu low =
+    let word = fields 0x4F3 6 0 16 d in
+    let high : word / 2 ^ 21 ≡ 0x4F3 = omega in
+    let k0 : word / 2 ^ 24 ≡ 0x9E = omega in
+    let k1 : word / 2 ^ 23 ≡ 0x13C = omega in
+    let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+    let k3 : word / 1024 % 64 ≡ 0 = omega in
+    let k4 : word / 65536 % 32 ≡ 6 = omega in
+    let k5 : word / 2 ^ 22 % 2 ≡ 1 = omega in
+    let k6 : word / 32 % 32 ≡ 16 = omega in
+    let k7 : word % 32 ≡ d = omega in
+    let k8 : ltb d 31 ≡ true = grind in
+    let it = only_floating word cpu (rw high refl) in
+    (λ rights. it.0 rights (rw k0 tt), it.1 _ (rw (k0, k1, k2, k3, k4, k5, k6, k7, k8) refl))
 
 waits : (x : ℕ → ℕ) (f : Nzcv) → Acts 0xD5033FDF x f x f
 waits x f = by_fields 0x6A8 3 15 30 31 omega omega omega omega omega refl refl refl refl
@@ -364,7 +391,7 @@ puts_byte n d x f b c = subst (λ v. Acts (fields 0x59A 0 7 n d) x f (put x d v)
 
 -- ## The forms
 
-read_at : {i : Instruction} (g : Setting i) (r : Register) → is_plain r ≡ true → or_zero g.registers.x (home r) ≡ g.s.register r
+pub read_at : {i : Instruction} (g : Setting i) (r : Register) → is_plain r ≡ true → or_zero g.registers.x (home r) ≡ g.s.register r
 read_at g r plain_r = zero_reads g.registers.x g.s r plain_r (λ q. ap (λ (f : Register → ℕ). f q) g.shows.register)
 
 -- A form of one word, which gives `w` where the small machine gives `v`.
@@ -509,7 +536,7 @@ multiplies_by r from g =
 
 -- ## Set, Bits and the quotients
 
-same_at : {i : Instruction} (g : Setting i) → Same g.registers.x g.s
+pub same_at : {i : Instruction} (g : Setting i) → Same g.registers.x g.s
 same_at g q = ap (λ (f : Register → ℕ). f q) g.shows.register
 
 -- The next code tests the opposite.
@@ -525,13 +552,13 @@ opposite Less f flags m k = grind
 opposite GreaterOrEqual f flags m k = grind
 opposite Greater f flags m k = refl
 opposite LessOrEqual f flags m k = grind
-opposite Parity f (compared_floats a b) m k = absurd m
+opposite Parity f (compared_floats a b) m k = refl
 opposite Parity f unknown_flags m k = absurd grind
 opposite Parity f (compared a b) m k = absurd grind
 opposite Parity f (carried a) m k = absurd grind
 opposite Parity f (borrowed a b) m k = absurd grind
 opposite Parity f (exchanged a) m k = absurd grind
-opposite NoParity f (compared_floats a b) m k = absurd m
+opposite NoParity f (compared_floats a b) m k = grind
 opposite NoParity f unknown_flags m k = absurd grind
 opposite NoParity f (compared a b) m k = absurd grind
 opposite NoParity f (carried a) m k = absurd grind
@@ -548,7 +575,7 @@ sets c r g =
     let k = code_of (inverse c) in
     let v = a / 256 * 256 + bit answer in
     let one = put x 17 (cond (holds k f) 0 1) in
-    let same_one : Same one g.s = still g.s (same_at g) (sets_by_put x 17 _) (inr (inl refl)) in
+    let same_one : Same one g.s = still g.s (same_at g) (sets_by_put x 17 _) (inr refl) in
     let is : or_zero one (home r) / 256 * 256 + or_zero one 17 % 256 ≡ v =
         rw (zero_reads one g.s r g.is.in_range same_one,
           opposite c f g.s.flags g.shows.flags g.can, agrees c f g.s.flags g.shows.flags g.can) (by answer) in
@@ -575,25 +602,46 @@ counts Popcnt r from g =
     let f = g.registers.flags in
     let a = g.s.register from in
     let v = count_low_ones 64 a in
-    let one = put x 48 (or_zero x (home from)) in
-    let two = put one 48 (ones_by_byte 8 (one 48 % 2 ^ 64)) in
-    let three = put two 48 (byte_sum 8 (two 48 % 2 ^ 64) % 256) in
+    let run = run_of g in
+    let in_16 = put g.registers.v 16 in
+    let one = x (home from) % 2 ^ 64 in
+    let two = ones_by_byte 8 (one % 2 ^ 128 % 2 ^ 64) in
+    let three = byte_sum 8 (two % 2 ^ 128 % 2 ^ 64) % 256 in
     begin g (omega up, (omega, (omega, (omega low, tt)))) λ same left.
-      does (run_of g) left (to_vector (home from) x f (omega up)) λ left.
-        ending (run_of g) (does (run_of g) left (counts_bytes_of one f) λ left.
-          ending (run_of g) (does (run_of g) left (adds_bytes two f) λ left.
-            ending (run_of g) (does (run_of g) left (from_vector (home r) three f low) λ left.
-              let same_y = still g.s (still g.s (still g.s same (sets_by_put x 48 _) (inr (inr refl))) (sets_by_put one 48 _) (inr (inr refl)))
-                    (sets_by_put two 48 _) (inr (inr refl)) in
-              at_end (run_of g) left (leaves g r v v unknown_flags
-                (subst (λ k. Has (put three (home r) k) g.s r v) (sym (all from g.is.in_range.1)) (has_first three g.s r v (λ j q. same_y q j) (small a)))
-                refl refl refl tt))))
+      let first = to_vector (home from) (now g.registers x f g.from g.s.bytes) up in
+      fills run (in_16 one) left first.1 (first.0 (plain g.readable g.writable)) λ left.
+        let run = with_vectors run (in_16 one) in
+        ending run (fills run (put (in_16 one) 16 two) left refl tt λ left.
+          let run = with_vectors run (put (in_16 one) 16 two) in
+          ending run (fills run (put (put (in_16 one) 16 two) 16 three) left refl tt λ left.
+            let run = with_vectors run (put (put (in_16 one) 16 two) 16 three) in
+            let last = from_vector (home r) (now run.rest x f (g.from + 4 + 4 + 4) g.s.bytes) low in
+            ending run (by_act run left last.1 (last.0 (plain g.readable g.writable)) λ left.
+              let done = leaves g r v v unknown_flags {z = put x (home r) (three % 2 ^ 128 % 2 ^ 64)} {f = f}
+                (subst (λ k. Has (put x (home r) k) g.s r v) (sym (all from g.is.in_range.1)) (has_first x g.s r v (λ j q. same q j) (small a)))
+                refl refl refl tt in
+              at_end run left (done.0, done.1, record {
+                is_at = done.2.is_at; register = done.2.register; wide = done.2.wide; flags = done.2.flags;
+                xmm = (λ j q. aside g.registers.v one two three q j) ∙ done.2.xmm }, done.3))))
   where
+    aside : (v : ℕ → ℕ) (a b c : ℕ) (q : Xmm) → put (put (put v 16 a) 16 b) 16 c (xmm_number q) % 2 ^ 64 ≡ v (xmm_number q) % 2 ^ 64
+    aside v a b c Xmm0 = refl
+    aside v a b c Xmm1 = refl
+    aside v a b c Xmm2 = refl
+    aside v a b c Xmm3 = refl
+    aside v a b c Xmm4 = refl
+    aside v a b c Xmm5 = refl
+    aside v a b c Xmm6 = refl
+    aside v a b c Xmm7 = refl
     small : (a : ℕ) → count_low_ones 64 a < 2 ^ 64
     small a = omega (few_ones a)
-    all : (q : Register) → is_plain q ≡ true → byte_sum 8 (ones_by_byte 8 (or_zero g.registers.x (home q) % 2 ^ 64) % 2 ^ 64) % 256 % 2 ^ 64
+    all : (q : Register) → is_plain q ≡ true → byte_sum 8 (ones_by_byte 8 (g.registers.x (home q) % 2 ^ 64 % 2 ^ 128 % 2 ^ 64) % 2 ^ 128 % 2 ^ 64) % 256 % 2 ^ 128 % 2 ^ 64
         ≡ count_low_ones 64 (g.s.register q)
-    all q h = rw (read_at g q h) (ap (λ k. byte_sum 8 (ones_by_byte 8 k % 2 ^ 64) % 256 % 2 ^ 64) (let e : g.s.register q % 2 ^ 64 ≡ g.s.register q = omega (word_low g q) in e)
+    all q h =
+        ap (λ k. byte_sum 8 (ones_by_byte 8 k % 2 ^ 128 % 2 ^ 64) % 256 % 2 ^ 128 % 2 ^ 64)
+          ((let e : g.registers.x (home q) % 2 ^ 64 % 2 ^ 128 % 2 ^ 64 ≡ g.registers.x (home q) % 2 ^ 64 = omega in e) ∙ same_at g q)
+        ∙ (ap (λ k. byte_sum 8 k % 256 % 2 ^ 128 % 2 ^ 64) (let e : ones_by_byte 8 (g.s.register q) % 2 ^ 128 % 2 ^ 64 ≡ ones_by_byte 8 (g.s.register q) % 2 ^ 64 = omega in e))
+        ∙ (let e : byte_sum 8 (ones_by_byte 8 (g.s.register q) % 2 ^ 64) % 256 % 2 ^ 128 % 2 ^ 64 ≡ byte_sum 8 (ones_by_byte 8 (g.s.register q) % 2 ^ 64) % 256 % 2 ^ 64 = omega in e
         ∙ ap (λ k. k % 2 ^ 64) (counts_ones (g.s.register q)) ∙ mod-eq_of_lt (small (g.s.register q)))
 counts Lzcnt r from g =
     let low = plain-low r g.is.in_range.0 in
@@ -618,7 +666,7 @@ counts Tzcnt r from g =
         ending (run_of g) (does (run_of g) left (counts_zeros 17 (home r) one g.registers.flags omega low) λ left.
           at_end (run_of g) left (leaves g r v v unknown_flags
             (subst (λ k. Has (put one (home r) k) g.s r v) (sym is)
-              (has_first one g.s r v (λ j q. still g.s same (sets_by_put x 17 w) (inr (inl refl)) q j)
+              (has_first one g.s r v (λ j q. still g.s same (sets_by_put x 17 w) (inr refl) q j)
                 (subst (λ k. k < 2 ^ 64) is (omega (count_leading_zeros-le 64 (w % 2 ^ 64))))))
             refl refl refl tt))
 
@@ -713,29 +761,26 @@ remainder_is a b h k =
 
 -- MOV X6, X16.
 moves_result : (x : ℕ → ℕ) (f : Nzcv) → Acts 0xAA1003E6 x f (put x 6 (x 16)) f
-moves_result x f = record { is_calm = refl; is_free = refl; acts = λ g pc bytes. refl }
+moves_result x f = record { is_calm = refl; is_free = (refl, refl); acts = λ g pc bytes. refl }
 
 -- The three words, for both kinds of quotient.
-quotes : {i : Instruction} (g : Setting i) (r : Register) (word q rem : ℕ) → is_plain r ≡ true
-    → words_of i ≡ [ word, fields 0x4D8 (home r) 38 16 2, 0xAA1003E6 ] → word < 2 ^ 32
-    → Acts word g.registers.x g.registers.flags (put g.registers.x 16 q) g.registers.flags
+pub quotes : {i : Instruction} (g : Setting i) (r : Register) (word q rem : ℕ) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} → is_plain r ≡ true
+    → Same x g.s → Left (run_of g) pc [ word, fields 0x4D8 (home r) 38 16 2, 0xAA1003E6 ]
+    → Acts word x f (put x 16 q) f
     → q < 2 ^ 64 → rem < 2 ^ 64 → (g.s.register Rax + 2 ^ 64 - q * g.s.register r % 2 ^ 64) % 2 ^ 64 ≡ rem
     → MayGive i g.s 0 → destination i g.to g.s ≡ g.to
     → execute i g.to 0 g.s ≡ set_flags unknown_flags (set_register Rax q (set_register Rdx rem g.s))
-    → Goes (run_of g) g.registers.x g.registers.flags g.registers.pc g.s.bytes
-quotes {i} g r word q rem plain_r is small first q_low rem_low rem_is may goes does_it =
+    → Goes (run_of g) x f pc g.s.bytes
+quotes {i} g r word q rem {x} {f} {pc} plain_r same left first q_low rem_low rem_is may goes does_it =
     let low = plain-low r plain_r in
-    let x = g.registers.x in
-    let f = g.registers.flags in
     let one = put x 16 q in
-    let same_one : Same one g.s = still g.s (same_at g) (sets_by_put x 16 q) (inl refl) in
+    let same_one : Same one g.s = still g.s same (sets_by_put x 16 q) (inl refl) in
     let v = (or_zero one 6 + 2 ^ 64 - or_zero one 16 * or_zero one (home r) % 2 ^ 64) % 2 ^ 64 in
     let v_is : v ≡ rem = rw (zero_reads one g.s r plain_r same_one, zero_reads one g.s Rax refl same_one)
           (ap (λ k. (g.s.register Rax + 2 ^ 64 - k * g.s.register r % 2 ^ 64) % 2 ^ 64) (let e : q % 2 ^ 64 ≡ q = omega in e) ∙ rem_is) in
     let two = put one 2 v in
     let has_two : Has two g.s Rdx rem = subst (λ k. Has (put one 2 k) g.s Rdx rem) (sym v_is) (has_first one g.s Rdx rem (λ j o. same_one o j) rem_low) in
-    begin g (subst⁻¹ AreSmall is (small, (omega low, (omega, tt)))) λ same left.
-      does (run_of g) (subst (Left (run_of g) g.from) is left) first λ left.
+      does (run_of g) left first λ left.
         ending (run_of g) (does (run_of g) left (takes_product (home r) 6 16 2 one f (omega low) omega omega omega) λ left.
           ending (run_of g) (does (run_of g) left (moves_result two f) λ left.
             at_end (run_of g) left (0, may, rw (goes, does_it)
@@ -758,30 +803,14 @@ divides_signed_by r g =
     let a_low = word_low g Rax in
     let b_low = word_low g r in
     let rem_is = remainder_is a b a_low b_low in
-    quotes g r (fields 0x4D6 (home r) 3 6 16) (signed_div a b) (signed_rem a b) g.is.in_range refl (omega low)
+    begin g (omega low, (omega low, (omega, tt))) λ same left.
+    quotes g r (fields 0x4D6 (home r) 3 6 16) (signed_div a b) (signed_rem a b) g.is.in_range same left
       (subst (λ q. Acts (fields 0x4D6 (home r) 3 6 16) g.registers.x g.registers.flags (put g.registers.x 16 q) g.registers.flags)
         (rw (read_at g r g.is.in_range, read_at g Rax refl) (quotient_is a b a_low b_low))
         (divides_signed (home r) 6 16 _ _ (omega low) omega omega))
       (div_low a b a_low b_low) (subst (λ n. n < 2 ^ 64) rem_is omega) rem_is tt refl refl
 
 -- `InRange` leaves Div out: its words are right when RDX is 0, and `CanExecute` doesn't say that.
-pub divides_by : (r : Register) → is_plain r ≡ true → (g : Setting (Div r)) → g.s.register Rdx ≡ 0
-    → Goes (run_of g) g.registers.x g.registers.flags g.registers.pc g.s.bytes
-divides_by r plain_r g nothing_above =
-    let low = plain-low r plain_r in
-    let a = g.s.register Rax in
-    let b = g.s.register r in
-    let split = div-add-mod a b in
-    let turn : a / b * b ≡ b * (a / b) = mul_comm (a / b) b in
-    let a_low = word_low g Rax in
-    let whole : g.s.register Rdx * 2 ^ 64 + a ≡ a = omega nothing_above in
-    quotes g r (fields 0x4D6 (home r) 2 6 16) (a / b) (a % b) plain_r refl (omega low)
-      (subst (λ q. Acts (fields 0x4D6 (home r) 2 6 16) g.registers.x g.registers.flags (put g.registers.x 16 q) g.registers.flags)
-        (rw (read_at g r plain_r, read_at g Rax refl) refl)
-        (divides (home r) 6 16 _ _ (omega low) omega omega))
-      (omega (a_low, div-le_self a b)) (omega (a_low, mod-le a b)) (omega (split, turn, a_low)) tt refl
-      (ap (λ n. set_flags unknown_flags (set_register Rax (n / b) (set_register Rdx (n % b) g.s))) whole)
-
 -- ## ADR, BR and ISB
 
 abbrev adr_word : ℕ → ℕ → ℕ
@@ -802,7 +831,7 @@ finds_code r distance g =
     let is_near = g.is.in_range in
     let word = adr_word distance (home r) in
     let calm = is_calm word omega omega omega in
-    let free = unordered word omega in
+    let free = unordered word omega omega in
     let x = g.registers.x in
     let f = g.registers.flags in
     let v = displace g.to distance in
@@ -860,23 +889,23 @@ branches R13 h cpu = refl
 branches R14 h cpu = refl
 branches R15 h cpu = refl
 
-is_quiet : (r : Register) → (is_transfer (0xD61F0000 + 32 * home r) ≡ false) × (is_ordered (0xD61F0000 + 32 * home r) ≡ false)
-is_quiet Rax = (refl, refl)
-is_quiet Rcx = (refl, refl)
-is_quiet Rdx = (refl, refl)
-is_quiet Rbx = (refl, refl)
-is_quiet Rsp = (refl, refl)
-is_quiet Rbp = (refl, refl)
-is_quiet Rsi = (refl, refl)
-is_quiet Rdi = (refl, refl)
-is_quiet R8 = (refl, refl)
-is_quiet R9 = (refl, refl)
-is_quiet R10 = (refl, refl)
-is_quiet R11 = (refl, refl)
-is_quiet R12 = (refl, refl)
-is_quiet R13 = (refl, refl)
-is_quiet R14 = (refl, refl)
-is_quiet R15 = (refl, refl)
+is_quiet : (r : Register) → (is_transfer (0xD61F0000 + 32 * home r) ≡ false) × (is_ordered (0xD61F0000 + 32 * home r) ≡ false) × (is_pair (0xD61F0000 + 32 * home r) ≡ false)
+is_quiet Rax = (refl, refl, refl)
+is_quiet Rcx = (refl, refl, refl)
+is_quiet Rdx = (refl, refl, refl)
+is_quiet Rbx = (refl, refl, refl)
+is_quiet Rsp = (refl, refl, refl)
+is_quiet Rbp = (refl, refl, refl)
+is_quiet Rsi = (refl, refl, refl)
+is_quiet Rdi = (refl, refl, refl)
+is_quiet R8 = (refl, refl, refl)
+is_quiet R9 = (refl, refl, refl)
+is_quiet R10 = (refl, refl, refl)
+is_quiet R11 = (refl, refl, refl)
+is_quiet R12 = (refl, refl, refl)
+is_quiet R13 = (refl, refl, refl)
+is_quiet R14 = (refl, refl, refl)
+is_quiet R15 = (refl, refl, refl)
 
 pub goes_to : (r : Register) → Works (JumpIndirect r)
 goes_to r g =
@@ -887,7 +916,7 @@ goes_to r g =
         (now g.registers g.registers.x g.registers.flags (g.registers.x (home r) % 2 ^ 64) g.s.bytes)
         left.code.0 (branches r g.is.in_range (now g.registers g.registers.x g.registers.flags g.from g.s.bytes))
         (may_always g.readable g.writable (0xD61F0000 + 32 * home r) (now g.registers g.registers.x g.registers.flags g.from g.s.bytes)
-          (is_quiet r).0 (is_quiet r).1)
+          (is_quiet r).0 ((is_quiet r).1, (is_quiet r).2))
         (finished (0, tt, record { is_at = same r; register = λ j q. same q j; xmm = g.shows.xmm; wide = g.shows.wide; flags = g.shows.flags }, refl))
 
 pub pauses : Works Pause

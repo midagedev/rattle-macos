@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Constants whose fields are all `u8`, or that have none: MIR writes them as bytes, with no tag.
+//! And the bits of a signaling NaN, which a conversion would make quiet.
 
 use std::hint::black_box;
 
@@ -64,6 +65,9 @@ fn of<T: Has>() -> (Side, Mixed) {
     (T::SIDE, T::MIXED)
 }
 
+const SIGNALING: f32 = f32::from_bits(0x7fa00001);
+const NEGATIVE: f32 = f32::from_bits(0xffa00001);
+
 fn main() {
     println!("{:?} {:?}", SIDES, SAME[black_box(4)]);
     println!("{:?}", MIXED);
@@ -73,4 +77,5 @@ fn main() {
     println!("{:?} {:?}", SLICES, POINTERS);
     println!("{:?} {:?}", of::<u8>(), of::<u16>());
     println!("{}", black_box(&Side::Left) != &Side::Right);
+    println!("{:x} {:x}", black_box(SIGNALING).to_bits(), black_box(NEGATIVE).to_bits());
 }

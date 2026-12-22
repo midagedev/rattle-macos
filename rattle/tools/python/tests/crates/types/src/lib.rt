@@ -1,0 +1,431 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Each type of the boundary, for the Python tests. Not proved.
+
+pub const LIMIT: u32 = 0xff;
+pub const NEWLINE: u8 = b'\n';
+
+/// Two floats: they cross in registers.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+/// Larger than 16 bytes: it crosses in memory.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Mixed {
+    pub flag: bool,
+    pub letter: char,
+    pub small: i8,
+    pub big: u64,
+    pub point: Point,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct View {
+    pub data: *const u8,
+    pub len: usize,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_u8(value: u8) -> u8 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_u16(value: u16) -> u16 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_u32(value: u32) -> u32 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_u64(value: u64) -> u64 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_usize(value: usize) -> usize {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_i8(value: i8) -> i8 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_i16(value: i16) -> i16 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_i32(value: i32) -> i32 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_i64(value: i64) -> i64 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_isize(value: isize) -> isize {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_f32(value: f32) -> f32 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_f64(value: f64) -> f64 {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_bool(value: bool) -> bool {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn echo_char(value: char) -> char {
+    value
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_u8(values: &[u8]) -> u64 {
+    let mut sum = 0u64;
+    for &x in values {
+        sum = sum.wrapping_add(x as u64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_u8(values: &mut [u8], value: u8) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_u16(values: &[u16]) -> u64 {
+    let mut sum = 0u64;
+    for &x in values {
+        sum = sum.wrapping_add(x as u64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_u16(values: &mut [u16], value: u16) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_u32(values: &[u32]) -> u64 {
+    let mut sum = 0u64;
+    for &x in values {
+        sum = sum.wrapping_add(x as u64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_u32(values: &mut [u32], value: u32) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_u64(values: &[u64]) -> u64 {
+    let mut sum = 0u64;
+    for &x in values {
+        sum = sum.wrapping_add(x as u64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_u64(values: &mut [u64], value: u64) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_usize(values: &[usize]) -> u64 {
+    let mut sum = 0u64;
+    for &x in values {
+        sum = sum.wrapping_add(x as u64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_usize(values: &mut [usize], value: usize) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_i8(values: &[i8]) -> i64 {
+    let mut sum = 0i64;
+    for &x in values {
+        sum = sum.wrapping_add(x as i64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_i8(values: &mut [i8], value: i8) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_i16(values: &[i16]) -> i64 {
+    let mut sum = 0i64;
+    for &x in values {
+        sum = sum.wrapping_add(x as i64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_i16(values: &mut [i16], value: i16) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_i32(values: &[i32]) -> i64 {
+    let mut sum = 0i64;
+    for &x in values {
+        sum = sum.wrapping_add(x as i64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_i32(values: &mut [i32], value: i32) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_i64(values: &[i64]) -> i64 {
+    let mut sum = 0i64;
+    for &x in values {
+        sum = sum.wrapping_add(x as i64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_i64(values: &mut [i64], value: i64) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sum_isize(values: &[isize]) -> i64 {
+    let mut sum = 0i64;
+    for &x in values {
+        sum = sum.wrapping_add(x as i64);
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn fill_isize(values: &mut [isize], value: isize) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = value;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn double_f32(values: &mut [f32]) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = values[i] + values[i];
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn double_f64(values: &mut [f64]) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = values[i] + values[i];
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn flip(values: &mut [bool]) {
+    let mut i = 0;
+    while i < values.len() {
+        values[i] = !values[i];
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn char_sum(text: &[char]) -> u64 {
+    let mut sum = 0u64;
+    for &c in text {
+        sum += c as u64;
+    }
+    sum
+}
+
+/// More arguments than registers, so the narrow ones are packed on the stack.
+#[unsafe(no_mangle)]
+pub extern "C" fn many(a: u8, b: i8, c: u16, d: i16, e: u8, f: i8, g: u16, h: i16, i: u8, j: i8, k: u16, l: i32) -> i64 {
+    (a as i64) + (b as i64) * 2 + (c as i64) * 3 + (d as i64) * 4 + (e as i64) * 5 + (f as i64) * 6
+        + (g as i64) * 7 + (h as i64) * 8 + (i as i64) * 9 + (j as i64) * 10 + (k as i64) * 11 + (l as i64) * 12
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mirror(point: Point) -> Point {
+    Point { x: point.y, y: point.x }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rotate(color: Color) -> Color {
+    Color { r: color.g, g: color.b, b: color.r }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn mix(value: Mixed) -> Mixed {
+    Mixed { flag: !value.flag, letter: value.letter, small: value.small, big: value.big, point: mirror(value.point) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn total(points: &[Point]) -> f64 {
+    let mut sum = 0.0f64;
+    for p in points {
+        sum = sum + p.x + p.y;
+    }
+    sum
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn shift(points: &mut [Point], by: f64) {
+    let mut i = 0;
+    while i < points.len() {
+        points[i].x = points[i].x + by;
+        i += 1;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn divide(a: u32, b: u32, quotient: &mut u32) -> bool {
+    if b == 0 {
+        return false;
+    }
+    *quotient = a / b;
+    true
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn replace(letter: &mut char, flag: &mut bool) {
+    *letter = 'z';
+    *flag = !*flag;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn x_or(point: Option<&Point>, other: f64) -> f64 {
+    match point {
+        Some(p) => p.x,
+        None => other,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn swap(a: &mut Point, b: &mut Point) {
+    let x = a.x;
+    a.x = b.x;
+    b.x = x;
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn copy(from: &[u8], lambda: &mut [u8]) -> usize {
+    let mut i = 0;
+    while i < from.len() && i < lambda.len() {
+        lambda[i] = from[i];
+        i += 1;
+    }
+    i
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn peek(address: *const u8) -> u8 {
+    unsafe { *address }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn same(address: *const u8) -> *const u8 {
+    address
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn view_len(view: View) -> usize {
+    view.len
+}
+
+#[unsafe(export_name = "types_other_name")]
+pub extern "C" fn renamed() -> u8 {
+    7
+}
+
+/// The address and the length of what arrived, to see how an empty slice crosses.
+#[unsafe(no_mangle)]
+pub extern "C" fn slice_address(values: &[u64]) -> usize {
+    values.as_ptr() as usize
+}

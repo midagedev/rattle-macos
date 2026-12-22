@@ -61,3 +61,10 @@ linker, the Darwin runtime, the generated Rust wrappers or the foreign host.
   thread, or resume the runtime after a fork. Never unwind across the ABI.
   A trap, panic or process exit may terminate the host. Keep buffered output
   on the host side when it must be flushed before exit.
+- `library.sh --dynamic --catch-panics` is the one exception to "never unwind
+  across the ABI". Its panic routine restores the registers of the outermost
+  foreign caller and returns there. It resumes no Rattle frame and refuses to
+  enter the library again. It ends the process instead if the call entered
+  Rattle twice or came from a thread that Rattle started. `catch.c` gives the
+  reasons to think that this is sound, and `catch.c` in the tests exercises
+  them. No theorem covers it: the proofs assume that a panic never returns.

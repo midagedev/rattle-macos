@@ -3,24 +3,16 @@
 -- Arm manual. X31 is SP or zero, as each word reads it.
 from Prim.Native.Nat use ℕ, zero, suc, bit_and, bit_or, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
 from RattleLemmas.Bits use count_leading_zeros, count_low_ones
+pub from Rattle.assembler.specs.State use Nzcv, put
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
 from std.Option use Option, some, none
-
-pub record Nzcv : Type 0 where
-  pub n : Bool
-  pub z : Bool
-  pub c : Bool
-  pub o : Bool  -- V
 
 abbrev pub top : ℕ → Bool
 top a = leb (2 ^ 63) a
 
 abbrev pub differ : Bool → Bool → Bool
 differ a b = cond a (not b) b
-
-abbrev pub put : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
-put x d v j = cond (eqb j d) v (x j)
 
 -- a + b + c, where a subtraction gives the inverse of b.
 abbrev pub summed : (a b c : ℕ) → Nzcv
@@ -52,7 +44,7 @@ unfoldable pub byte_sum : (bytes v : ℕ) → ℕ
 byte_sum zero v = 0
 byte_sum (suc bytes) v = v % 256 + byte_sum bytes (v / 256)
 
--- The integer registers and NZCV after a word. Its low half of V16 is at 48, where no X register is.
+-- The integer registers and NZCV after a word.
 pub record Outcome : Type 0 where
   pub x : ℕ → ℕ
   pub flags : Nzcv
@@ -132,6 +124,10 @@ operate high m middle n d x f holds =
       (gives (but_zero x d ((a + b + carry) % 2 ^ 64)) (summed a b carry))
     (cond (eqb high 0x7D0 && eqb middle 0)
       (gives (but_zero x d ((a + inverse_of b + carry) % 2 ^ 64)) (summed a (inverse_of b) carry))
+    -- CCMP. The flags are Rd's field if the condition fails.
+    (cond (eqb high 0x7D2 && eqb (middle % 4) 0 && ltb d 16)
+      (gives x (cond (holds (middle / 4)) (summed a (inverse_of b) 1)
+        (record { n = eqb (d / 8 % 2) 1; z = eqb (d / 4 % 2) 1; c = eqb (d / 2 % 2) 1; o = eqb (d % 2) 1 })))
     -- CSINC of 32 bits.
     (cond (eqb high 0xD4 && eqb (middle % 4) 1)
       (write (cond (holds (middle / 4)) (a % 2 ^ 32) ((b + 1) % 2 ^ 32)))
@@ -151,16 +147,9 @@ operate high m middle n d x f holds =
     -- RBIT and CLZ.
     (cond (eqb high 0x6D6 && eqb m 0 && eqb middle 0) (write (reversed 64 a))
     (cond (eqb high 0x6D6 && eqb m 0 && eqb middle 4) (write (count_leading_zeros 64 a))
-    -- FMOV D16, Xn; FMOV Xd, D16; CNT V16.8B, V16.8B; ADDV B16, V16.8B.
-    (cond (eqb high 0x4F3 && eqb m 7 && eqb middle 0 && eqb d 16) (gives (put x 48 a) f)
-    (cond (eqb high 0x4F3 && eqb m 6 && eqb middle 0 && eqb n 16) (write (x 48 % 2 ^ 64))
-    (cond (eqb high 0x71 && eqb m 0 && eqb middle 22 && eqb n 16 && eqb d 16)
-      (gives (put x 48 (ones_by_byte 8 (x 48 % 2 ^ 64))) f)
-    (cond (eqb high 0x71 && eqb m 17 && eqb middle 46 && eqb n 16 && eqb d 16)
-      (gives (put x 48 (byte_sum 8 (x 48 % 2 ^ 64) % 256)) f)
     -- ISB SY.
     (cond (eqb high 0x6A8 && eqb m 3 && eqb middle 15 && eqb n 30 && eqb d 31) (gives x f)
-    none))))))))))))))))))))))))))))))))
+    none)))))))))))))))))))))))))))))
 
 abbrev pub integer : (word : ℕ) → (ℕ → ℕ) → Nzcv → (holds : ℕ → Bool) → Option Outcome
 integer word = operate (word / 2 ^ 21) (word / 65536 % 32) (word / 1024 % 64) (word / 32 % 32) (word % 32)

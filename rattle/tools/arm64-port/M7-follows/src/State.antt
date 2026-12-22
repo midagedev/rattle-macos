@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What an ARM64 chip holds.
+from Prim.Native.Nat use ℕ
+from native.Bool use eqb
+from std.Bool use Bool, cond
+
+pub record Nzcv : Type 0 where
+  pub n : Bool
+  pub z : Bool
+  pub c : Bool
+  pub o : Bool  -- V
+
+pub record Registers : Type 0 where
+  pub x : ℕ → ℕ  -- 31 is SP
+  pub pc : ℕ
+  pub v : ℕ → ℕ  -- V0 to V29, of 128 bits
+  pub wide : ℕ  -- V30, and V31 above it
+  pub flags : Nzcv
+
+abbrev pub put : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+put x d v j = cond (eqb j d) v (x j)

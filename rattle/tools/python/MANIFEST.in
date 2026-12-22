@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
+graft src/rattle_native/_sources
+graft tests
+graft examples
+global-exclude __pycache__ *.py[cod] .DS_Store *.dylib

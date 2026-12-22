@@ -814,7 +814,10 @@ class Fn:
         if t == "ptr":
             return "null" if bits == 0 else "inttoptr (i64 %d to ptr)" % bits
         if t == "float":
-            # LLVM writes a float as the double with the same value.
+            # LLVM writes a float as the double with the same value. Python's conversion would make a
+            # signaling NaN quiet, so a NaN's bits are moved.
+            if bits & 0x7fffffff > 0x7f800000:
+                return "0x%016X" % ((bits >> 31 & 1) << 63 | 0x7ff << 52 | (bits & 0x7fffff) << 29)
             x = struct.unpack("<f", struct.pack("<I", bits & 0xffffffff))[0]
             d = struct.unpack("<Q", struct.pack("<d", x))[0]
             return "0x%016X" % d

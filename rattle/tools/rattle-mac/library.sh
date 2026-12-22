@@ -1,16 +1,25 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# library.sh [--dynamic] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY
+# library.sh [--dynamic [--catch-panics]] [--prove] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY
 set -euo pipefail
-dynamic=
-if [[ ${1:-} = --dynamic ]]; then dynamic=1; shift; fi
-if [[ $# != 3 ]]; then
-  echo "usage: $0 [--dynamic] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY" >&2
-  echo "       $0 [--dynamic] --crates PATH/TO/library.crates NEW_OUTPUT_DIRECTORY" >&2
+dynamic= prove= catch=
+while :; do
+  case ${1:-} in
+    --dynamic) dynamic=1 ;;
+    --prove) prove=prove ;;
+    --catch-panics) catch=1 ;;
+    *) break ;;
+  esac
+  shift
+done
+if [[ $# != 3 || ( $catch && ! $dynamic ) ]]; then
+  echo "usage: $0 [--dynamic [--catch-panics]] [--prove] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY" >&2
+  echo "       $0 [--dynamic [--catch-panics]] [--prove] --crates PATH/TO/library.crates NEW_OUTPUT_DIRECTORY" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-RATTLE_SRC=$(cd "$here/../.." && pwd)
+# The tree with library/ and the runtime. An installed compiler has its own.
+RATTLE_SRC=${RATTLE_SRC:-$(cd "$here/../.." && pwd)}
 export RATTLE_SRC
 if [[ -e $3 || -L $3 ]]; then
   echo "library.sh: output already exists: $3" >&2
@@ -23,7 +32,7 @@ rustc=${RUSTC:-rustc}
   "$here/../cargo/rattle-build/src/lib.rs" -o "$tmp/librattle_build.rlib"
 "$rustc" --edition 2021 "$here/library/driver.rs" \
   --extern "rattle_build=$tmp/librattle_build.rlib" -o "$tmp/driver"
-"$tmp/driver" "$1" "$2" "$tmp" >"$tmp/build.log"
+"$tmp/driver" "$1" "$2" "$tmp" $prove >"$tmp/build.log"
 # An archive can contain duplicate strong symbols. If the linker takes
 # the user's export instead of startup, the runtime is never initialized.
 nm -gUj "$tmp/librattle_build_objects.a" >"$tmp/exports"
@@ -40,8 +49,30 @@ if [[ $dynamic ]]; then
   { nm -gUj "$tmp/librattle_build_objects.a" | awk '/:$/ { own = $0 ~ /rattle\.o\)?:$/; next } own && NF' |
       grep -v '^_rattle_build_'; echo _rattle_library_init; } >"$tmp/public"
   clang -arch arm64 -Wall -Werror -O2 -c "$here/library/pin.c" -o "$tmp/pin.o"
+  objects=("$tmp/librattle_build_objects.a" "$tmp/pin.o")
+  if [[ $catch ]]; then
+    # Only the dylib gets this. The archive beside it stays an ordinary one.
+    mkdir "$tmp/catch"
+    cp "$tmp/librattle_build_objects.a" "$tmp/catch/all.a"
+    (cd "$tmp/catch" && ar x all.a rattle.o && ar d all.a rattle.o && ranlib all.a)
+    "$tmp/driver" --redirect "$tmp/catch/rattle.o" "$tmp/catch/redirected.o"
+    awk '$0 != "_rattle_library_init" {
+      name = "\"_rattle_catch_call_" substr($0, 2) "\""
+      printf ".globl %s\n.p2align 2\n%s:\n  adrp x16, \"%s\"@PAGE\n", name, name, $0
+      printf "  add x16, x16, \"%s\"@PAGEOFF\n  b _rattle_catch_enter\n", $0
+    }' "$tmp/public" >"$tmp/catch/stubs.s"
+    sed 's/^_/_rattle_catch_call_/; /^_rattle_catch_call_rattle_library_init$/d' "$tmp/public" >"$tmp/catch/public"
+    printf '%s\n' _rattle_catch_outcome _rattle_catch_poisoned >>"$tmp/catch/public"
+    cat "$tmp/catch/public" >>"$tmp/public"
+    for source in "$here/library/catch.s" "$tmp/catch/stubs.s"; do
+      clang -arch arm64 -c "$source" -o "$tmp/catch/$(basename "$source" .s)-asm.o"
+    done
+    clang -arch arm64 -Wall -Werror -O2 -I"$RATTLE_SRC/compiler/backend/runtime/darwin" \
+      -c "$here/library/catch.c" -o "$tmp/catch/catch.o"
+    objects=("$tmp/catch/redirected.o" "$tmp/catch/all.a" "$tmp/catch/catch.o" "$tmp/catch/"*-asm.o "$tmp/pin.o")
+  fi
   # The code finds its own start by the header, whose symbol has another name in a dylib.
-  clang -arch arm64 -dynamiclib -Wl,-all_load "$tmp/librattle_build_objects.a" "$tmp/pin.o" \
+  clang -arch arm64 -dynamiclib -Wl,-all_load "${objects[@]}" \
     -Wl,-alias,__mh_dylib_header,__mh_execute_header -Wl,-exported_symbols_list,"$tmp/public" \
     -install_name "@rpath/lib$name.dylib" -o "$tmp/lib$name.dylib"
 fi
