@@ -25,7 +25,7 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has 97 files, only those that these proofs need, and is meant to shrink. Its optimizing generator, runtime gate, launcher and Mach-O
+- `over/` has 117 files, and is meant to shrink. 30 of them are the older versions of link and object files that the compiler has newer ones of. Its optimizing generator, runtime gate, launcher and Mach-O
   writer aren't here.
 - Our compiler has changed the linker, the object format, the baseline generator and the runtime for macOS. Those changes don't fit
   these proofs, so `over/` has the original's files in their place, and `absent` leaves out some of ours:
