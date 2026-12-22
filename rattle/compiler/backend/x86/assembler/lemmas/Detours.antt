@@ -9,7 +9,7 @@ from Rattle.assembler.specs.Loaded use
 from Rattle.object.specs.Code use AreInside, Code, has_near, is_near, relocate, width
 from Rattle.object.specs.Lemmas.Relocate use inside_rest, length-relocate
 from Rattle.object.types use
-    Address, Near, relocation-Field as Field, relocation-Relocation as Relocation,
+    Address, Branch26, Cond19, Near, relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
 from RattleLemmas.Proofs.Quantifiers use All-cons, All-head, All-nil, All-tail
 from RattleLemmas.Quantifiers use All
@@ -28,6 +28,8 @@ through-far : (gap : Option ℕ) (field : Field) → is_near field ≡ false →
 through-far none _ _ = refl
 through-far (some _) Near never = absurd (cc only never)
 through-far (some _) (Address _) never = absurd (cc only never)
+through-far (some _) Branch26 never = absurd (cc only never)
+through-far (some _) Cond19 never = absurd (cc only never)
 through-far (some _) _ _ = refl
 
 mod _ (detours : Detours) (base : ℕ) where

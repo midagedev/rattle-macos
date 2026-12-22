@@ -10,7 +10,7 @@ from Rattle.link.specs.Internal.Sections use Grows, room_in, section_of, total
 from Rattle.link.specs.Internal.Table use AreDistinct
 from Rattle.link.specs.Lemmas.Lists use split_at_item, sum_by-take_earlier, take-item
 from Rattle.link.specs.Lemmas.Sections use room_in-own, size_is_small
-from Rattle.link.specs.Link use CanLayOut, IsAlignment, IsPlaceable, footprint, max_footprint
+from Rattle.link.specs.Link use CanLayOut, IsAlignment, IsPlaceable, footprint, footprint_in_pages, max_footprint
 from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.types use ThreadLocals, layout-measure-Placed as Placed
 from Rattle.object.specs.Contents use align_of
@@ -45,15 +45,17 @@ CanLayOut-prefix xs ys whole = record {
 }
 
 pub can_lay_out : {sizes : Sizes} {definitions : List Definition}
+    → sizes.page ≡ 4096
     → AreSizesOf sizes definitions
     → AreDistinct definitions
     → CanLayOut definitions
-can_lay_out {sizes} sizes_of are_distinct = record {
+can_lay_out {sizes} is_page sizes_of are_distinct = record {
   are_distinct = are_distinct;
   are_placeable = sizes_of.are_placeable;
-  fits = omega only (sizes.fits, sizes_of.in_total);
+  fits = omega only (is_page, sizes.fits, sizes_of.in_total);
   can_align = λ k d inside.
-      omega only ((sizes_of.are_counted k d inside).in_align, sizes.fits, sizes_of.in_total);
+      omega only (is_page, (sizes_of.are_counted k d inside).in_align, sizes.fits,
+        sizes_of.in_total);
 }
 
 mod _ {old : Sizes} {before : List Definition} (sizes_of : AreSizesOf old before)
@@ -62,7 +64,7 @@ mod _ {old : Sizes} {before : List Definition} (sizes_of : AreSizesOf old before
   last_is_inside = omega only (length-append before [ added ])
 
   largest_is_least : (bound : ℕ)
-      → 4096 ≤ bound
+      → old.page ≤ bound
       → All (λ it. align_of it.contents ≤ bound) (before ++ [ added ])
       → max old.align (align_of added.contents) ≤ bound
   largest_is_least bound is_page all =
@@ -74,11 +76,13 @@ mod _ {old : Sizes} {before : List Definition} (sizes_of : AreSizesOf old before
             (all (length before) added last_is_inside))
 
   pub has_no_room :
-      max_footprint + 4096
+      old.page ≡ 4096
+      → footprint_in_pages old.page + old.page
         < total old + footprint added.contents + max old.align (align_of added.contents)
       → ¬ CanLayOut (before ++ [ added ])
-  has_no_room is_full whole = omega only (is_full, whole.fits, sizes_of.in_total,
-      sum_by-push footprint_of before added, largest_is_least _ omega whole.can_align)
+  has_no_room is_page is_full whole = omega only (is_page, is_full, whole.fits, sizes_of.in_total,
+      sum_by-push footprint_of before added,
+      largest_is_least _ (omega only is_page) whole.can_align)
 
   pub AreSizesOf-push : (new : Sizes)
       → IsPlaceable added
@@ -91,7 +95,8 @@ mod _ {old : Sizes} {before : List Definition} (sizes_of : AreSizesOf old before
     in_total =
         omega only (grows.in_total, sizes_of.in_total, sum_by-push footprint_of before added);
     align_is_least =
-        λ bound is_page all. omega only (grows.aligns, largest_is_least bound is_page all);
+        λ bound is_page all.
+          omega only (grows.aligns, largest_is_least bound (omega only (is_page, grows.page)) all);
     are_counted = λ k d inside.
         let cases : (k < length before) ⊎ (k ≡ length before) =
           omega only (inside, length-append before [ added ]) in

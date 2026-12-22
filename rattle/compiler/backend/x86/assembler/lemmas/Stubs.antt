@@ -7,24 +7,25 @@ from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌�
 from Rattle.assembler.specs.Lemmas.Appends use split_text
 from Rattle.assembler.specs.Lemmas.Detours use has_plain_text
 from Rattle.assembler.specs.Loaded use
-    Arrives, Detours, HasText, IsLoaded, Linked, Reaches, linked_stub, routed, through
+    Arrives, Detours, HasText, IsLoaded, Linked, Reaches, filled_stub, is_direct, linked_stub,
+    routed, through
 from Rattle.object.specs.Code use
-    Code, field_value, fill, is_close, little_endian, overwrite, relocate, width
+    Code, field_value, fill, little_endian, overwrite, relocate, width
 from Rattle.object.specs.Lemmas.Relocate use
-    close_means, length-relocate, overwrite-after, relocate-append, relocate-both
+    close_means, fill-after, fill-append, length-fill, length-relocate, overwrite-after, relocate-append, relocate-both
 from Rattle.object.specs.Lemmas.Stubs use
     by_stubs, extended_reaches, first_suits, inside_to_stubs, length-stub, sizes
 from Rattle.object.specs.Stubs use
-    extended, far_load, in_stub, in_stubs, jump_end, or_stub, stub, stub_size, stubs, suit_stubs,
+    extended, far_branch, far_load, in_stub, in_stubs, jump_end, or_stub, stub, stub_size, stubs, suit_stubs,
     takes_stubs, to_stubs, way_back, with_stubs
 from Rattle.object.types use
-    Address, FarHigh, FarLow, Near, relocation-Field as Field, relocation-Relocation as Relocation,
+    Address, AdrpAdd, Branch26, Cond19, FarHigh, FarLow, Near, relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
 from RattleLemmas.Proofs.Quantifiers use All-cons, All-nil
 from RattleLemmas.Quantifiers use All
 from native.Bool use eqb
 from native.List use length, length-append
-from native.Nat use add_assoc
+from native.Nat use add-zero, add_assoc
 from std.Bool use Bool, cond, false, true
 from std.List use List, [], append_assoc, map, ◌++◌, ◌∷◌
 from std.Option use Option, none, some
@@ -47,13 +48,49 @@ fills_load r low high front last rest =
       (ap (front ++◌) (fills_both r low high last rest))
 
 fills_alike : (field : Field) (gap offset place target : ℕ) (bytes : List ℕ) (close : Bool)
-    → is_close (place + width field) target ≡ close
+    → is_direct field place target ≡ close
     → fill (through (cond close none (some gap)) field) offset place target bytes
       ≡ fill (or_stub gap field) offset place target bytes
 fills_alike Near _ _ _ _ _ true close = rw close
 fills_alike (Address _) _ _ _ _ _ true close = rw close
+fills_alike Branch26 _ _ _ _ _ true close = rw close
+fills_alike Branch26 _ _ _ _ _ false close = rw close
+fills_alike Cond19 _ _ _ _ _ true close = rw close
+fills_alike Cond19 _ _ _ _ _ false close = rw close
 fills_alike _ _ _ _ _ _ true _ = refl
 fills_alike _ _ _ _ _ _ false _ = refl
+
+branch_fits : 0 + width AdrpAdd ≤ length far_branch
+branch_fits = omega only (length-stub Branch26 0 0 0)
+
+-- An arm64 stub is filled in as if it stood alone.
+fills_branch : (place target : ℕ) (front rest : List ℕ)
+    → fill AdrpAdd (length front) place target (front ++ (far_branch ++ rest))
+      ≡ front ++ (fill AdrpAdd 0 place target far_branch ++ rest)
+fills_branch place target front rest =
+    ap (λ at. fill AdrpAdd at place target (front ++ (far_branch ++ rest)))
+      (sym (add-zero (length front)))
+    ∙ fill-after 0 place target (far_branch ++ rest) AdrpAdd front
+    ∙ ap (front ++◌) (fill-append 0 place target far_branch AdrpAdd rest branch_fits)
+
+length-filled : (field : Field) (start target back : ℕ)
+    → length (filled_stub field start target back) ≡ stub_size field
+length-filled Branch26 start target _ =
+    length-fill 0 start target far_branch AdrpAdd branch_fits ∙ length-stub Branch26 0 0 0
+length-filled Cond19 start target _ =
+    length-fill 0 start target far_branch AdrpAdd branch_fits ∙ length-stub Cond19 0 0 0
+length-filled field start target back =
+    length-stub field (field_value FarLow (start + 3) target) (field_value FarHigh (start + 17) target)
+      back
+
+-- What reaches its target is less than 2 GiB away.
+direct_means : (field : Field) (place target : ℕ)
+    → (place + width field < 2 ^ 63) × (target < 2 ^ 63)
+    → is_direct field place target ≡ true
+    → (target < place + width field + 2 ^ 31) × (place + width field < target + 2 ^ 31)
+direct_means Branch26 place target low direct = grind_qf only (low, direct)
+direct_means Cond19 place target low direct = grind_qf only (low, direct)
+direct_means field place target low direct = close_means (place + width field) target low direct
 
 mod _ (image : Linked) (base : ℕ) where
   -- ## The stubs
@@ -69,14 +106,15 @@ mod _ (image : Linked) (base : ℕ) where
       → let start = length front in
         let target = image.address r.target in
         relocate image.address base (in_stub start r) (front ++ (stub r.field 0 0 back ++ rest))
-        ≡ front
-          ++ (stub r.field
-                (field_value FarLow (base + (start + 3)) target)
-                (field_value FarHigh (base + (start + 17)) target)
-                back
-              ++ rest)
-  fills_stub record { field = Near; .. } _ front rest = fills_load 0 _ _ front _ rest
-  fills_stub record { field = Address r; .. } _ front rest = fills_load r _ _ front _ rest
+        ≡ front ++ (filled_stub r.field (base + start) target back ++ rest)
+  fills_stub record { field = Near; .. } _ front rest =
+      rw (add_assoc base (length front) 3, add_assoc base (length front) 17)
+        (fills_load 0 _ _ front _ rest)
+  fills_stub record { field = Address r; .. } _ front rest =
+      rw (add_assoc base (length front) 3, add_assoc base (length front) 17)
+        (fills_load r _ _ front _ rest)
+  fills_stub record { field = Branch26; .. } _ front rest = fills_branch _ _ front rest
+  fills_stub record { field = Cond19; .. } _ front rest = fills_branch _ _ front rest
   fills_stub _ _ _ _ = refl
 
   fills_stubs : (relocations : List (Relocation Symbol)) (front : List ℕ)
@@ -89,11 +127,11 @@ mod _ (image : Linked) (base : ℕ) where
       let next = start + stub_size r.field in
       let back : way_back start r.offset ≡ way_back (base + start) (base + r.offset) = omega only in
       let size : length (front ++ stub_at start r) ≡ next =
-        length-append front _ ∙ ap (start +◌) (length-stub r.field _ _ _) in
+        length-append front _ ∙ ap (start +◌) (length-filled r.field _ _ _) in
       relocate-both image.address base (in_stub start r) (in_stubs next rest) _
       ∙ ap (relocate image.address base (in_stubs next rest)) (
           fills_stub r (way_back start r.offset) front (stubs next rest)
-          ∙ rw (← add_assoc base start 3, ← add_assoc base start 17, back)
+          ∙ rw back
               (sym (append_assoc front (stub_at start r) (stubs next rest))))
       ∙ subst
           (λ at.
@@ -106,7 +144,7 @@ mod _ (image : Linked) (base : ℕ) where
   -- ## The ways to them
 
   abbrev reaches_directly : Relocation Symbol → Bool
-  reaches_directly r = is_close (base + r.offset + width r.field) (image.address r.target)
+  reaches_directly r = is_direct r.field (base + r.offset) (image.address r.target)
 
   abbrev detour : (start : ℕ) → Relocation Symbol → Option ℕ
   detour start r = cond (reaches_directly r) none (some (start - (r.offset + jump_end r.field)))
@@ -166,13 +204,13 @@ mod _ (image : Linked) (base : ℕ) where
         let is_start : place + jump_end r.field + gap ≡ base + start =
           omega only (between, fits, sizes r.field) in
         let is_next : base + start + length (stub_at start r) ≡ base + (start + stub_size r.field) =
-          ap (base + start +◌) (length-stub r.field _ _ _) ∙ add_assoc base start _ in
+          ap (base + start +◌) (length-filled r.field _ _ _) ∙ add_assoc base start _ in
         let either : (close : Bool)
             → reaches_directly r ≡ close
             → Reaches image (cond close none (some gap)) r.field place target =
           elim [
             | true ↦ λ close inside.
-                close_means _ target
+                direct_means r.field place target
                   (omega only (inside, image.has_symbol r.target, image.in_user_space)) close
             | false ↦ λ far. record {
               is_far = far;

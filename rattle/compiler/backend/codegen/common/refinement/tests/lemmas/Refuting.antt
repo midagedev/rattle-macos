@@ -8,7 +8,7 @@ from Rattle.assembler.specs.Assembler use Is
 from Rattle.assembler.specs.Follows use AllPass, Allows, Shows, core_of
 from Rattle.assembler.specs.Lemmas.Running use the_processor
 from Rattle.assembler.specs.Machine use CanExecute, Core, access_of, destination, execute
-from Rattle.assembler_theory.specs.Lemmas.Chip use x86_chip
+from Rattle.assembler_theory.specs.Lemmas.Chip use x86_chip, x86_executes_at_once
 from Rattle.o3_interface.specs.Compiled use host_of
 from Rattle.o3_refinement_tests.specs.Lemmas.Running use placed
 from Rattle.o3_refinement_tests.specs.Witness use Call, IsOffImage
@@ -156,7 +156,12 @@ mod _ {f : Function} {arguments : List Value} {code : Code} (it : Call f argumen
       let rights = Target.plain readable writable in
       let well_formed = it.is_valid.0 in
       let (result, _, shows, has_bytes) =
-        (it.x86.follows.executes it.x86.setting.image (placed it.linked) rights move.instruction
+        (x86_executes_at_once it.x86.machine
+            (record {
+              has_features = λ core. grind_qf only (it.x86.is_version_3.has_features core);
+              enables_avx = it.x86.is_version_3.enables_avx;
+            })
+            it.x86.setting.image (placed it.linked) rights move.instruction
             on.at move.next cpu.registers on.s it.x86.is_linked.has_code move.is on.shows
             (λ address.
               subst⁻¹ (λ (b : ℕ → ℕ). b address < 256) on.has_bytes.0

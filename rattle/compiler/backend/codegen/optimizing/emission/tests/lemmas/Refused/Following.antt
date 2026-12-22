@@ -9,7 +9,7 @@ from Rattle.assembler.specs.Encoding use InRange, encode
 from Rattle.assembler.specs.Follows use Allows, Shows
 from Rattle.assembler.specs.Loaded use HasText
 from Rattle.assembler.specs.Machine use CanExecute, Core, access_of, destination, execute
-from Rattle.assembler_theory.specs.Lemmas.Chip use x86_chip
+from Rattle.assembler_theory.specs.Lemmas.Chip use x86_chip, x86_executes_at_once
 from Rattle.o3_emission_tests.specs.World use World, few_rights, may_read
 from Rattle.o3_interface.specs.Boundary use AtReturn, entry_words
 from Rattle.o3_interface.specs.Compiled use host_of, scene_of
@@ -95,7 +95,12 @@ mod _ {names : Names} {f : Fun} {code : Code} (it : World names f code) where
         let (later, step, still) = it.retires cpu live may_run in
         let sane = it.is_sane cpu live in
         let (result, _, now_shows, has_bytes) =
-          (it.x86.follows.executes it.x86.setting.image placed (few_rights it.x86.setting) i at _
+          (x86_executes_at_once it.x86.machine
+              (record {
+                has_features = λ core. grind_qf only (it.x86.is_version_3.has_features core);
+                enables_avx = it.x86.is_version_3.enables_avx;
+              })
+              it.x86.setting.image placed (few_rights it.x86.setting) i at _
               cpu.registers s it.x86.is_linked.has_code
               (record { has_text = text; ends = refl; in_range = in_range }) shows
               (λ address. subst⁻¹ (λ (b : Bytes). b address < 256) same (sane.has_bytes address))

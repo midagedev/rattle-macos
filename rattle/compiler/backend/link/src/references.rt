@@ -79,6 +79,9 @@ impl<'a> Declared<'a> {
         let contents = definition.contents();
 
         for relocation in contents.relocations() {
+            if !relocation.field().slides() {
+                return Err(Error::Malformed(definition.declaration().name().clone()));
+            }
             self.check_target(definition, relocation.target(), layout, recent)?;
         }
         for pointer in contents.pointers() {

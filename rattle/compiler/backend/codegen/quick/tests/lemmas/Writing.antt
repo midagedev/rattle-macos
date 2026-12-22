@@ -88,15 +88,17 @@ mod _ {linked : Linked} (x86 : X86 linked) (program : Program) (entry : ℕ) whe
   scene = scene_of (host_of x86) (names_of program) x86_floats entry 0 (meaning program frameless)
 
   mod _ (readable writable : ℕ → Bool) (Goal : ℕ → CpuOf scene → Type 0) where
-    from_core : {count address : ℕ} {it : Core} (cpu : CpuOf scene)
+    from_core : {count address : ℕ} {it : Core} (made : ℕ)
+        → count ≤ made
+        → (cpu : CpuOf scene)
         → ShowsCore scene.host.chip cpu.registers address it
         → cpu.bytes ≡ it.bytes
         → From scene readable writable Goal count address it
-        → Runs scene readable writable Goal count cpu
-    from_core {count} cpu shows has_bytes rest =
+        → Runs scene readable writable Goal made cpu
+    from_core made enough cpu shows has_bytes rest =
         subst⁻¹
-          (λ bytes. Runs scene readable writable Goal count (cpu_with scene cpu.registers bytes))
-          has_bytes (rest.reaches cpu.registers shows)
+          (λ bytes. Runs scene readable writable Goal made (cpu_with scene cpu.registers bytes))
+          has_bytes (rest.reaches cpu.registers shows made enough)
 
     -- The assembler has no short jump, so this goes by the processor's own rule.
     run_short_jump : {count from target : ℕ} {it : Core}
@@ -105,7 +107,7 @@ mod _ {linked : Linked} (x86 : X86 linked) (program : Program) (entry : ℕ) whe
         → From scene readable writable Goal count from it
     unfolding exec
     run_short_jump {from} {target} {it} jump rest = record {
-      reaches = λ registers shows. assumes λ sane _.
+      reaches = λ registers shows made enough. assumes λ sane _.
           let cpu = cpu_with scene registers it.bytes in
           let jumping = short_jump jump.distance in
           let code : HasInst x86.machine x86.setting.image from jumping
@@ -131,7 +133,7 @@ mod _ {linked : Linked} (x86 : X86 linked) (program : Program) (entry : ℕ) whe
               tt (rw (jump.lands, is_low)) in
           executes may_run λ later went.
             let now = steps later went in
-            from_core later
+            from_core (suc made) (omega only enough) later
               (record {
                 is_at = now.rip;
                 register =
@@ -226,7 +228,7 @@ mod _ {linked : Linked} (x86 : X86 linked) (program : Program) (entry : ℕ) whe
                 (suc count)
                 address it
         after_instruction _ (later, does) agrees = record {
-          reaches = λ _ shows. arrives (λ _. 0, later, inl (omega only),
+          reaches = λ _ shows _ made. arrives (λ _. 0, later, inl (omega only made),
               record {
                 is_entered = is_entered;
                 address = _;
@@ -272,7 +274,7 @@ mod _ {linked : Linked} (x86 : X86 linked) (program : Program) (entry : ℕ) whe
               agrees = rw has_bytes agrees;
             })
         performs cpu (computes {next} i code can keeps rest) shows has_bytes agrees =
-            λ readable writable _ _. from_core readable writable _ cpu shows has_bytes (
+            λ readable writable _ _. from_core readable writable _ {count = 0} _ omega cpu shows has_bytes (
               run scene readable writable _ i code (λ _. (can.0, rw can.1 tt))
                 λ result _. after_instruction next (_, rest result) (rw (keeps result) agrees))
         performs cpu (stores {place} {bits} {later} {it} address source code same does) shows
@@ -287,7 +289,7 @@ mod _ {linked : Linked} (x86 : X86 linked) (program : Program) (entry : ℕ) whe
                   λ byte above below.
                     (within byte).1
                       (allowed_at can_write permission 8 place may byte above below) in
-                from_core readable writable _ cpu shows has_bytes (
+                from_core readable writable _ {count = 0} _ omega cpu shows has_bytes (
                   run scene readable writable _ (Store Bits64 address source) code
                     (λ sane. (tt,
                       rw (← same.0) (record {
@@ -301,17 +303,17 @@ mod _ {linked : Linked} (x86 : X86 linked) (program : Program) (entry : ℕ) whe
                         (agrees_after_store place bits address source it same agrees)))
               λ refused. rw refused tt
         performs cpu (jumps {next} jump head) shows has_bytes agrees = λ readable writable _ _.
-            from_core readable writable _ cpu shows has_bytes (
+            from_core readable writable _ {count = 0} _ omega cpu shows has_bytes (
               run_short_jump readable writable _ jump
                 (after_instruction next (again _ _ _ head) agrees))
         performs cpu (leaves {it} code intact words more) shows has_bytes agrees =
-            λ readable writable grants. from_core readable writable _ cpu shows has_bytes (
+            λ readable writable grants. from_core readable writable _ {count = 0} _ omega cpu shows has_bytes (
               run scene readable writable _ Ret code
                 (λ sane.
                   rw (intact.stack, intact.bytes) (is_entered.is_called.can_return,
                       may_read_return frame readable writable _ is_entered refl grants sane.0))
                 λ _ _. record {
-                  reaches = λ _ now.
+                  reaches = λ _ now _ _.
                       let has = λ (r : Register). ap (λ (all : Register → ℕ). all r) now.register in
                       arrives (record {
                         shows = agrees;

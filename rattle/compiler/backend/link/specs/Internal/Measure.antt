@@ -39,7 +39,7 @@ pub record AreSizesOf (sizes : Sizes) (definitions : List Definition) : Type 0 w
   pub each : (section : Section) → size_in sizes section ≡ room_for_all section definitions
   pub in_total : total sizes ≡ sum_by (λ it. footprint it.contents) definitions
   pub align_is_least : (bound : ℕ)
-      → 4096 ≤ bound
+      → sizes.page ≤ bound
       → All (λ it. align_of it.contents ≤ bound) definitions
       → sizes.align ≤ bound
   pub are_counted : (k : ℕ) (default : Definition)

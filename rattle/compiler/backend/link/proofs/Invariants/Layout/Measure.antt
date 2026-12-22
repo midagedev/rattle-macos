@@ -25,6 +25,7 @@ layout-measure-impl-Measure-a-add_all = record {
       loops.Counted now.definition-iterator-initial now.definition-iterator λ definition-index.
         record {
           measured : IsMeasured now.self.old;
+          page : now.self.old.sizes.page ≡ now.args.self.old.sizes.page;
           added :
               definitions_in now.self.old.items
               ≡ definitions_in now.args.self.old.items ++ take definition-index now.definitions.now;
@@ -37,6 +38,7 @@ layout-measure-impl-Measure-a-add_batches = record {
   loop-batch = λ now. loops.Counted now.batch-iterator-initial now.batch-iterator λ batch-index.
       record {
         measured : IsMeasured now.self.old;
+        page : now.self.old.sizes.page ≡ now.args.self.old.sizes.page;
         added :
             definitions_in now.self.old.items
             ≡ definitions_in now.args.self.old.items

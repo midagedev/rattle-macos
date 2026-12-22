@@ -2,7 +2,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 from Prim.Native.Nat use ℕ as Of-u64, ◌+◌, ◌-◌, ◌≤◌
-from Rattle.link.specs.Link use IsAlignment, max_footprint
+from Rattle.link.specs.Link use IsAlignment, IsPage, footprint_in_pages
 from Rattle.link.specs.Types.SectionWidest use Widest as Of-Widest
 from std.Logic use inl, inr, ◌⊎◌
 from std.Path use refl, ◌≡◌
@@ -17,11 +17,13 @@ pub record Sizes : Type 0 where
   pub thread_locals : Of-u64
   pub align : Of-u64
   pub widest : Of-Widest
+  pub page : Of-u64
   pub aligns :
       IsAlignment align × (widest.align ≤ align) × (widest.slot + widest.room ≤ thread_locals)
   pub fits :
-      pointers + rodata + text + variables + bss + tables + thread_locals + (align - 4096)
-      ≤ max_footprint
+      pointers + rodata + text + variables + bss + tables + thread_locals + (align - page)
+      ≤ footprint_in_pages page
+  pub pages : IsPage page × (page ≤ widest.align) × (widest.align ≤ widest.room + page)
 
 abbrev pub fallback : Sizes
 fallback = record {
@@ -37,32 +39,35 @@ fallback = record {
     align = 4096;
     slot = 0;
     room = 0;
-    fits = ((omega, refl), omega, omega, omega, λ _. refl);
+    fits = ((omega, refl), omega, omega, λ _. refl);
   };
+  page = 4096;
   aligns = ((omega, refl), omega, omega);
   fits = omega;
+  pages = (inl refl, omega, omega);
 }
 
 abbrev pub Holds :
-    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest)
+    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest) (page : Of-u64)
     → Type 0
-Holds pointers rodata text variables bss tables thread_locals align widest =
+Holds pointers rodata text variables bss tables thread_locals align widest page =
     (IsAlignment align × (widest.align ≤ align) × (widest.slot + widest.room ≤ thread_locals))
-    × (pointers + rodata + text + variables + bss + tables + thread_locals + (align - 4096)
-        ≤ max_footprint)
+    × (pointers + rodata + text + variables + bss + tables + thread_locals + (align - page)
+        ≤ footprint_in_pages page)
+    × (IsPage page × (page ≤ widest.align) × (widest.align ≤ widest.room + page))
 
 decided :
-    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest)
-    → Holds pointers rodata text variables bss tables thread_locals align widest
-      ⊎ ¬ Holds pointers rodata text variables bss tables thread_locals align widest
-decided pointers rodata text variables bss tables thread_locals align widest = grind_qf
+    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest) (page : Of-u64)
+    → Holds pointers rodata text variables bss tables thread_locals align widest page
+      ⊎ ¬ Holds pointers rodata text variables bss tables thread_locals align widest page
+decided pointers rodata text variables bss tables thread_locals align widest page = grind_qf
 
 abbrev built :
-    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest)
-    → Holds pointers rodata text variables bss tables thread_locals align widest
-      ⊎ ¬ Holds pointers rodata text variables bss tables thread_locals align widest
+    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest) (page : Of-u64)
+    → Holds pointers rodata text variables bss tables thread_locals align widest page
+      ⊎ ¬ Holds pointers rodata text variables bss tables thread_locals align widest page
     → Sizes
-built pointers rodata text variables bss tables thread_locals align widest (inl holds) = record {
+built pointers rodata text variables bss tables thread_locals align widest page (inl holds) = record {
   pointers = pointers;
   rodata = rodata;
   text = text;
@@ -72,66 +77,72 @@ built pointers rodata text variables bss tables thread_locals align widest (inl 
   thread_locals = thread_locals;
   align = align;
   widest = widest;
+  page = page;
   aligns = holds.0;
   fits = holds.1;
+  pages = holds.2;
 }
-built pointers rodata text variables bss tables thread_locals align widest (inr _) = fallback
+built pointers rodata text variables bss tables thread_locals align widest page (inr _) = fallback
 
 pub view :
-    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest)
+    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest) (page : Of-u64)
     → Sizes
-view pointers rodata text variables bss tables thread_locals align widest =
-    built pointers rodata text variables bss tables thread_locals align widest
-      (decided pointers rodata text variables bss tables thread_locals align widest)
+view pointers rodata text variables bss tables thread_locals align widest page =
+    built pointers rodata text variables bss tables thread_locals align widest page
+      (decided pointers rodata text variables bss tables thread_locals align widest page)
 
 built_fields :
-    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest)
-    (it : Holds pointers rodata text variables bss tables thread_locals align widest
-      ⊎ ¬ Holds pointers rodata text variables bss tables thread_locals align widest)
-    → Holds pointers rodata text variables bss tables thread_locals align widest
-    → ((built pointers rodata text variables bss tables thread_locals align widest it).pointers
+    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest) (page : Of-u64)
+    (it : Holds pointers rodata text variables bss tables thread_locals align widest page
+      ⊎ ¬ Holds pointers rodata text variables bss tables thread_locals align widest page)
+    → Holds pointers rodata text variables bss tables thread_locals align widest page
+    → ((built pointers rodata text variables bss tables thread_locals align widest page it).pointers
         ≡ pointers)
-      × ((built pointers rodata text variables bss tables thread_locals align widest it).rodata
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).rodata
           ≡ rodata)
-      × ((built pointers rodata text variables bss tables thread_locals align widest it).text
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).text
           ≡ text)
-      × ((built pointers rodata text variables bss tables thread_locals align widest it).variables
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).variables
           ≡ variables)
-      × ((built pointers rodata text variables bss tables thread_locals align widest it).bss ≡ bss)
-      × ((built pointers rodata text variables bss tables thread_locals align widest it).tables
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).bss ≡ bss)
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).tables
           ≡ tables)
-      × ((built pointers rodata text variables bss tables thread_locals align widest
+      × ((built pointers rodata text variables bss tables thread_locals align widest page
             it).thread_locals
           ≡ thread_locals)
-      × ((built pointers rodata text variables bss tables thread_locals align widest it).align
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).align
           ≡ align)
-      × ((built pointers rodata text variables bss tables thread_locals align widest it).widest
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).widest
           ≡ widest)
-built_fields pointers rodata text variables bss tables thread_locals align widest (inl _) _ =
-    (refl, refl, refl, refl, refl, refl, refl, refl, refl)
-built_fields pointers rodata text variables bss tables thread_locals align widest (inr never)
+      × ((built pointers rodata text variables bss tables thread_locals align widest page it).page
+          ≡ page)
+built_fields pointers rodata text variables bss tables thread_locals align widest page (inl _) _ =
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+built_fields pointers rodata text variables bss tables thread_locals align widest page (inr never)
       holds =
     absurd (never holds)
 
 pub view_fields :
-    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest)
-    → Holds pointers rodata text variables bss tables thread_locals align widest
-    → ((view pointers rodata text variables bss tables thread_locals align widest).pointers
+    (pointers rodata text variables bss tables thread_locals align : Of-u64) (widest : Of-Widest) (page : Of-u64)
+    → Holds pointers rodata text variables bss tables thread_locals align widest page
+    → ((view pointers rodata text variables bss tables thread_locals align widest page).pointers
         ≡ pointers)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).rodata
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).rodata
           ≡ rodata)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).text ≡ text)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).variables
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).text ≡ text)
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).variables
           ≡ variables)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).bss ≡ bss)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).tables
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).bss ≡ bss)
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).tables
           ≡ tables)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).thread_locals
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).thread_locals
           ≡ thread_locals)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).align ≡ align)
-      × ((view pointers rodata text variables bss tables thread_locals align widest).widest
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).align ≡ align)
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).widest
           ≡ widest)
+      × ((view pointers rodata text variables bss tables thread_locals align widest page).page
+          ≡ page)
 unfolding view
-view_fields pointers rodata text variables bss tables thread_locals align widest =
-    built_fields pointers rodata text variables bss tables thread_locals align widest
-      (decided pointers rodata text variables bss tables thread_locals align widest)
+view_fields pointers rodata text variables bss tables thread_locals align widest page =
+    built_fields pointers rodata text variables bss tables thread_locals align widest page
+      (decided pointers rodata text variables bss tables thread_locals align widest page)

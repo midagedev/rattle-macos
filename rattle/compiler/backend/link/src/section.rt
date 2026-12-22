@@ -7,7 +7,7 @@
 //! arm64 macOS maps 16 KiB pages. `Sizes` keeps the size it was made with.
 
 ghost { from Rattle.limits.specs.TheConstants use MAX_IMAGE_BYTES };
-ghost { from Rattle.link.specs.Link use IsAlignment, max_footprint };
+ghost { from Rattle.link.specs.Link use IsAlignment, IsPage, footprint_in_pages, max_footprint };
 ghost { from Rattle.link.specs.TheConstants use section-PAGE_BYTES as PAGE_BYTES };
 
 use crate::align::padding_at;
@@ -108,7 +108,6 @@ pub struct Widest {
     ghost fits: {
         IsAlignment align
         × (4096 ≤ align)
-        × (align ≤ room + 4096)
         × (slot + room ≤ max_footprint)
         × (room ≡ 0 → slot ≡ 0)
     },
@@ -120,8 +119,9 @@ impl Widest {
     /// How far a slot is from the first thread local, with pages of `page` bytes.
     #[inline]
     fn moved(self, slot: u64, page: u64) -> u64
-        requires { slot ≤ MAX_IMAGE_BYTES }
-        ensures value { result ≡ moved self slot }
+        requires pages { IsPage page × (page ≤ self.align) × (self.align ≤ self.room + page) }
+        requires fits { slot ≤ MAX_IMAGE_BYTES }
+        ensures value { result ≡ moved page self slot }
         ensures fits { result ≤ MAX_IMAGE_BYTES }
     {
         let spare = self.align - page;
@@ -156,21 +156,24 @@ pub struct Sizes {
     /// The largest alignment, and at least a page.
     align: u64,
     widest: Widest,
-    /// The size of a page, a power of two from `PAGE_BYTES` up.
+    /// The size of a page, `PAGE_BYTES` or `MACOS_PAGE_BYTES`.
     page: u64,
     ghost aligns: {
         IsAlignment align × (widest.align ≤ align) × (widest.slot + widest.room ≤ thread_locals)
     },
     ghost fits: {
-        pointers + rodata + text + variables + bss + tables + thread_locals + (align - 4096)
-        ≤ max_footprint
+        pointers + rodata + text + variables + bss + tables + thread_locals + (align - page)
+        ≤ footprint_in_pages page
+    },
+    ghost pages: {
+        IsPage page × (page ≤ widest.align) × (widest.align ≤ widest.room + page)
     },
 }
 
 impl Sizes {
     ghost {
       from Rattle.link.specs.Internal.Sections use
-        Grows, IsEmpty, end_of, first_local, locals_end, padded_total, room_in, site_at, size_in,
+        Grows, IsEmpty, end_of, first_local, in_pages, locals_end, padded_total, room_in, site_at, size_in,
         slot_address, start_of, total as total_
     };
     ghost { from Rattle.link.specs.Link use footprint };
@@ -178,13 +181,16 @@ impl Sizes {
     ghost { from RattleLemmas.Options use IfSome };
 
     pub fn new() -> Self
-        ensures { IsEmpty result }
+        ensures { IsEmpty result 4096 }
     {
         Sizes::paged(PAGE_BYTES)
     }
 
-    /// No items yet, in pages of `page` bytes, which is a power of two from `PAGE_BYTES` up.
-    pub fn paged(page: u64) -> Self {
+    /// No items yet, in pages of `page` bytes, `PAGE_BYTES` or `MACOS_PAGE_BYTES`.
+    pub fn paged(page: u64) -> Self
+        requires { IsPage page }
+        ensures { IsEmpty result page }
+    {
         Sizes {
             pointers: 0,
             rodata: 0,
@@ -210,7 +216,7 @@ impl Sizes {
         ensures some { IfSome result (Grows self.now contents.now) }
         ensures none {
             result ≡ None
-            → max_footprint + 4096
+            → footprint_in_pages self.now.page + self.now.page
               < total_ self.now + footprint contents.now + max self.now.align (align_of contents.now)
         }
     {
@@ -254,11 +260,15 @@ impl Sizes {
 
     /// The most room that all items take together.
     #[inline]
-    fn max_footprint(&self) -> u64 {
+    fn max_footprint(&self) -> u64
+        ensures { result ≡ footprint_in_pages self.now.page }
+    {
         MAX_IMAGE_BYTES - OVERHEAD_PAGES * self.page
     }
 
-    pub fn page(&self) -> u64 {
+    pub fn page(&self) -> u64
+        ensures { result ≡ self.now.page }
+    {
         self.page
     }
 
@@ -266,6 +276,7 @@ impl Sizes {
     #[inline]
     pub fn in_pages(&self, size: u64) -> u64
         requires { size ≤ MAX_IMAGE_BYTES }
+        ensures { result ≡ in_pages self.now.page size }
     {
         (size / self.page + 1) * self.page
     }
@@ -415,5 +426,5 @@ impl std::marker::Model for Sizes {
     ghost { use Rattle.link.specs.Types.SectionSizes as whole };
 
     ghost Value = { whole.Sizes };
-    ghost Sizes = { λ pointers rodata text variables bss tables thread_locals align widest page. whole.view pointers rodata text variables bss tables thread_locals align widest };
+    ghost Sizes = { λ pointers rodata text variables bss tables thread_locals align widest page. whole.view pointers rodata text variables bss tables thread_locals align widest page };
 }

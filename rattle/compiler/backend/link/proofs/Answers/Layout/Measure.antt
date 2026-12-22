@@ -46,7 +46,7 @@ layout-measure-impl-Measure-a-add-returns-in_err-check_placeable-clause-err know
 pub layout-measure-impl-Measure-a-add-returns-else-with-clause-err :
     goal.layout-measure-impl-Measure-a-add-returns-else-with-clause-err-goal
 layout-measure-impl-Measure-a-add-returns-else-with-clause-err known =
-    has_no_room known.requires.sizes_of _ (
+    λ is_page. has_no_room known.requires.sizes_of _ is_page (
       rw known.contents-contents.ensures.value at
         ((rw known.in-None.is at known.with-sizes.ensures).none refl))
 
@@ -94,8 +94,10 @@ layout-measure-impl-Measure-a-add_all-returns-in_err-add-clause-err known =
         known.in-Some.field-0.now in
     let all = known.args.definitions.now in
     let i = definition-loop.index in
-    let cannot : ¬ CanLayOut (definitions_in known.args.self.old.items ++ all) = λ can.
-      (rw known.in_err-add.is at known.add.ensures).err (
+    let cannot : known.args.self.old.sizes.page ≡ 4096
+        → ¬ CanLayOut (definitions_in known.args.self.old.items ++ all) =
+      λ is_page can. (rw known.in_err-add.is at known.add.ensures).err
+        (definition-holds.page ∙ is_page) (
         rw (definition-holds.added, append_assoc)
           (CanLayOut-prefix _ (drop (i + 1) all)
             (rw (append_assoc, split_at_item all i _ definition-test definition-item) can))) in
@@ -146,8 +148,10 @@ layout-measure-impl-Measure-a-add_batches-returns-in_err-add_all-clause-err know
       loops.counted_item batch-loop batch-same batch-steps known.in-Some.field-0.now in
     let all = known.args.batches.now in
     let i = batch-loop.index in
-    let cannot : ¬ CanLayOut (definitions_in known.args.self.old.items ++ flat_map now all) = λ can.
-      (rw known.in_err-add_all.is at known.add_all.ensures).err (
+    let cannot : known.args.self.old.sizes.page ≡ 4096
+        → ¬ CanLayOut (definitions_in known.args.self.old.items ++ flat_map now all) =
+      λ is_page can. (rw known.in_err-add_all.is at known.add_all.ensures).err
+        (batch-holds.page ∙ is_page) (
         rw (batch-holds.added, append_assoc)
           (CanLayOut-prefix _ (flat_map now (drop (i + 1) all))
             (rw (append_assoc, ← flat_map-split all i _ batch-test batch-item now) can))) in
@@ -206,3 +210,23 @@ layout-measure-is_well_formed-returns known =
     rw (← known.contents-contents.ensures.value, ← known.pointers.ensures.value,
         ← known.iter.ensures.value, ← known.size.ensures.value, ← known.size-2.is)
       (λ yes. (grind_qf, both.0 yes), λ it. both.1 it.1)
+
+pub layout-measure-impl-Measure-a-add_all-returns-in_err-add-clause-page :
+    goal.layout-measure-impl-Measure-a-add_all-returns-in_err-add-clause-page-goal
+layout-measure-impl-Measure-a-add_all-returns-in_err-add-clause-page known =
+    grind (usual, sizes_fields, widest_fields, common_steps)
+
+pub layout-measure-impl-Measure-a-add_all-returns-clause-page :
+    goal.layout-measure-impl-Measure-a-add_all-returns-clause-page-goal
+layout-measure-impl-Measure-a-add_all-returns-clause-page known =
+    grind (usual, sizes_fields, widest_fields, common_steps)
+
+pub layout-measure-impl-Measure-a-add_batches-returns-in_err-add_all-clause-page :
+    goal.layout-measure-impl-Measure-a-add_batches-returns-in_err-add_all-clause-page-goal
+layout-measure-impl-Measure-a-add_batches-returns-in_err-add_all-clause-page known =
+    grind (usual, sizes_fields, widest_fields, common_steps)
+
+pub layout-measure-impl-Measure-a-add_batches-returns-clause-page :
+    goal.layout-measure-impl-Measure-a-add_batches-returns-clause-page-goal
+layout-measure-impl-Measure-a-add_batches-returns-clause-page known =
+    grind (usual, sizes_fields, widest_fields, common_steps)

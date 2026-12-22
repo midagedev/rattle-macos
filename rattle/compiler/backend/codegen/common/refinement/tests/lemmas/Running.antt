@@ -7,7 +7,8 @@ from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
     Is, JumpsFar, Placement, RefersTo, RefersToAddress, from_far, from_near
 from Rattle.assembler.specs.Encoding use InRange, encode
-from Rattle.assembler.specs.Follows use AllPass, Allows, Shows
+from Rattle.assembler.specs.Follows use
+    AllPass, Allows, Finishes, Shows, finished, goes_on, settles_by_running
 from Rattle.assembler.specs.Lemmas.Appends use displace-distance, split_text
 from Rattle.assembler.specs.Lemmas.Bytes use load_cong
 from Rattle.assembler.specs.Lemmas.Running use loads_target, set_register-own, starts_low
@@ -63,10 +64,13 @@ abbrev pub cpu_with : (scene : Scene) → scene.host.chip.Registers → (ℕ →
 cpu_with _ registers bytes = record { registers = registers; bytes = bytes }
 
 mod _ (scene : Scene) (readable writable : ℕ → Bool) (Goal : ℕ → CpuOf scene → Type 0) where
+  -- At least this many instructions have run: the processor may take several for one of ours.
   pub record From (count at : ℕ) (s : Core) : Type 0 where
     pub reaches : (registers : scene.host.chip.Registers)
         → Shows scene.host.chip registers at s
-        → Runs scene readable writable Goal count (cpu_with scene registers s.bytes)
+        → (made : ℕ)
+        → count ≤ made
+        → Runs scene readable writable Goal made (cpu_with scene registers s.bytes)
 
   pub run : {count from to : ℕ} {s : Core} (i : Instruction)
       → Is i (placed scene.linked) from to
@@ -77,19 +81,36 @@ mod _ (scene : Scene) (readable writable : ℕ → Bool) (Goal : ℕ → CpuOf s
           → From (suc count) (destination i to s) (execute i to result s))
       → From count from s
   run {count} {from} {to} {s} i code can rest = record {
-    reaches = λ registers shows. assumes λ sane mapped.
+    reaches = λ registers shows made enough. assumes λ sane mapped.
         let (may_run, goes) =
           scene.host.follows.executes scene.host.setting.image (placed scene.linked)
             (plain readable writable) i from to registers s scene.host.is_linked.has_code code shows
             sane.has_bytes (image_has_bytes scene s.bytes sane) (can (sane, mapped)).0
             (can (sane, mapped)).1 tt in
         executes may_run λ cpu went.
-          let (result, may_give, now_shows, has_bytes) = goes cpu went in
-          subst⁻¹
-            (λ bytes.
-              Runs scene readable writable Goal (suc count) (cpu_with scene cpu.registers bytes))
-            has_bytes ((rest result may_give).reaches cpu.registers now_shows);
+          finish (suc made) (omega only enough) cpu
+            (settles_by_running scene.host.chip scene.host.setting.image readable writable i
+              (goes cpu went));
   }
+    where
+      Done : CpuOf scene → Type 0
+      Done cpu =
+          (result : ℕ) × MayGive i s result
+          × Shows scene.host.chip cpu.registers (destination i to s) (execute i to result s)
+          × (cpu.bytes ≡ (execute i to result s).bytes)
+
+      finish : (made : ℕ)
+          → suc count ≤ made
+          → (cpu : CpuOf scene)
+          → Finishes scene.host.chip scene.host.setting.image (plain readable writable) Done cpu
+          → Runs scene readable writable Goal made cpu
+      finish made enough cpu (finished (result, may_give, now_shows, has_bytes)) =
+          subst⁻¹
+            (λ bytes. Runs scene readable writable Goal made (cpu_with scene cpu.registers bytes))
+            has_bytes ((rest result may_give).reaches cpu.registers now_shows made enough)
+      finish made enough _ (goes_on may_run next) =
+          executes may_run
+            λ after went. finish (suc made) (omega only enough) after (next after went)
 
   pub at_address :
       {count at other : ℕ} {s : Core} → other ≡ at → From count other s → From count at s
