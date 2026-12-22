@@ -14,16 +14,17 @@ from Rattle.object.specs.Lemmas.Fields use
 pub from Rattle.object.specs.Lemmas.Overwrite use
     length-little_endian, length-overwrite, overwrite-after, overwrite-last
 from Rattle.object.specs.Lemmas.Overwrite use overwrite-append
+from Rattle.object.specs.Stubs use all_reach, reach
 from Rattle.object.types use
     Abs64, Address, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub,
     MovWide, Near, NearOrStub, relocation-Field as Field,
     relocation-Relocation as Relocation, symbol-Symbol as Symbol
-from native.Bool use ltb
+from native.Bool use leb, ltb
 from native.List use
     drop, drop-append_of_le, get_or, length, length-append, length-drop, length-take, take,
     take-append_of_le, take_left
 from native.Nat use add-zero, add_assoc, suc-add, zero-add
-from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
@@ -138,6 +139,39 @@ mod _ {Target : Type 0} where
       → has_near (first ++ rest) ≡ (has_near first || has_near rest)
   has_near-append [] rest = refl
   has_near-append (r ∷ first) rest = grind_qf only (has_near-append first rest)
+
+mod _ {Target : Type 0} (size : ℕ) where
+  pub all_reach-append : (first rest : List (Relocation Target))
+      → all_reach size (first ++ rest) ≡ (all_reach size first && all_reach size rest)
+  all_reach-append [] rest = refl
+  all_reach-append (r ∷ first) rest = grind_qf only (all_reach-append first rest)
+
+  -- No kind reaches less far than a `Cond19`.
+  small_reaches : (field : Field) → size ≤ reach Cond19 → leb size (reach field) ≡ true
+  small_reaches Near small = grind_qf only small
+  small_reaches (Address _) small = grind_qf only small
+  small_reaches Branch26 small = grind_qf only small
+  small_reaches Cond19 small = grind_qf only small
+  small_reaches AdrpAdd small = grind_qf only small
+  small_reaches AdrpLdr small = grind_qf only small
+  small_reaches (Branch26OrStub _) small = grind_qf only small
+  small_reaches (Cond19OrStub _) small = grind_qf only small
+  small_reaches _ small = grind_qf only small
+
+  pub all_reach-small : (relocations : List (Relocation Target))
+      → size ≤ reach Cond19
+      → all_reach size relocations ≡ true
+  all_reach-small [] _ = refl
+  all_reach-small (r ∷ rest) small =
+      grind_qf only (small_reaches r.field small, all_reach-small rest small)
+
+  pub all_reach-less : (less : ℕ) (relocations : List (Relocation Target))
+      → less ≤ size
+      → all_reach size relocations ≡ true
+      → all_reach less relocations ≡ true
+  all_reach-less _ [] _ _ = refl
+  all_reach-less less (r ∷ rest) is_less passes =
+      grind_qf only (is_less, passes, all_reach-less less rest is_less (grind_qf only passes))
 
 mod _ {Target : Type 0} (address : Target → ℕ) (base : ℕ) where
   abbrev pub patch : Relocation Target → List ℕ → List ℕ

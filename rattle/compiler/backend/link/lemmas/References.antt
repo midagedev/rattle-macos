@@ -9,8 +9,9 @@ from Rattle.link.specs.Link use AllTargets, all_relocations
 from Rattle.object.specs.Code use has_near
 from Rattle.object.specs.Contents use relocations_of
 from Rattle.object.specs.Lemmas.Keys use key_of-injective
-from Rattle.object.specs.Lemmas.Relocate use has_near-append
+from Rattle.object.specs.Lemmas.Relocate use all_reach-append, has_near-append
 from Rattle.object.specs.Object use Definition
+from Rattle.object.specs.Stubs use all_reach
 from Rattle.object.specs.Symbol use key_of
 from Rattle.object.types use symbol-Symbol as Symbol
 from Rattle.std.specs.Collections.Hashed use Set
@@ -23,7 +24,7 @@ from RattleLemmas.Results use IsOk
 from RattleLemmas.Tests use IsTrue
 from native.Bool use eqb
 from native.List use get_or, length
-from std.Bool use cond, true
+from std.Bool use cond, true, ◌&&◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
 from std.Path use ap, ◌≡◌
@@ -83,3 +84,15 @@ has_near-item (first ∷ rest) zero _ _ near =
 has_near-item (first ∷ rest) (suc k) d inside near =
     grind_qf only (has_near-append (relocations_of first.contents) (all_relocations rest),
       has_near-item rest k d omega near)
+
+pub all_reach-item : (size : ℕ) (definitions : List Definition) (k : ℕ) (d : Definition)
+    → k < length definitions
+    → all_reach size (all_relocations definitions) ≡ true
+    → all_reach size (relocations_of (get_or definitions k d).contents) ≡ true
+all_reach-item _ [] _ _ inside _ = absurd omega
+all_reach-item size (first ∷ rest) zero _ _ all =
+    grind_qf only (all_reach-append size (relocations_of first.contents) (all_relocations rest), all)
+all_reach-item size (first ∷ rest) (suc k) d inside all =
+    all_reach-item size rest k d omega (
+      grind_qf only (all_reach-append size (relocations_of first.contents) (all_relocations rest),
+        all))

@@ -94,6 +94,11 @@ reach (Branch26OrStub _) = 2 ^ 32 - 4096
 reach (Cond19OrStub _) = 2 ^ 32 - 4096
 reach _ = 2 ^ 64 - 1
 
+-- Each of them reaches every address in an image of this size.
+abbrev pub all_reach : {Target : Type 0} → (size : ℕ) → List (Relocation Target) → Bool
+all_reach _ [] = true
+all_reach size (r ∷ rest) = leb size (reach r.field) && all_reach size rest
+
 -- ## A stub for each near relocation, the first of which is at `start`
 
 abbrev pub stubs : (start : ℕ) → List (Relocation Symbol) → Bytes

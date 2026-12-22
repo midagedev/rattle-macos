@@ -4,6 +4,7 @@
 -- The items link, and Linux loads them where the hints say.
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.limits.specs.TheConstants use MAX_OFFSET
 from Rattle.link.specs.Internal.Bytes use HasAt
 from Rattle.link.specs.Internal.Elf use MapsBody, Sections, bounds_of, headers_with
 use Rattle.link.specs.Internal.Sections as Spec
@@ -13,7 +14,7 @@ from Rattle.link.specs.Lemmas.Lists use All-map_iff, flat_map-map, zeros-index
 from Rattle.link.specs.Lemmas.Mapping use headers_are_static_pie, headers_map_body
 from Rattle.link.specs.Lemmas.Sections use
     inside_or_apart, is_cache-section, is_code-section, rights_in-own
-from Rattle.link.specs.Link use definitions_of, is_cache, is_code
+from Rattle.link.specs.Link use all_relocations, definitions_of, is_cache, is_code
 from Rattle.link.specs.Loading use IsStaticPie, WhenLoaded
 from Rattle.link.specs.Memory use HasItem, HasProgram, bytes_at, pointer_entries
 from Rattle.link.specs.Placement use
@@ -22,20 +23,25 @@ from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.specs.Types.SectionWidest use fallback
 from Rattle.link.types use
     Bss, Data, Pointers, Tables, Text, ThreadLocals, section-Section as Section
-from Rattle.object.specs.Contents use align_of, size_of
+from Rattle.object.specs.Code use slides
+from Rattle.object.specs.Contents use align_of, relocations_of, size_of
+from Rattle.object.specs.Lemmas.Relocate use all_reach-append
 from Rattle.object.specs.Object use Definition
+from Rattle.object.specs.Stubs use all_reach, reach
 from Rattle.object.specs.Types.Contents use Contents
 from Rattle.object.types use
     Cache, Code, Constant, FirstLocal, LoadAddress, LocalsAlign, LocalsEnd, LocalsStart,
-    PointersEnd, PointersStart, Start, ThreadLocal, Variable, symbol-Marker as Marker,
-    symbol-Symbol as Symbol
+    PointersEnd, PointersStart, Start, ThreadLocal, Variable, relocation-Relocation as Relocation,
+    symbol-Marker as Marker, symbol-Symbol as Symbol
 from Rattle.runtime_theory.specs.Lemmas.Theorem.Core use HasOffsets
+from RattleLanguage.Options use all
 from RattleLemmas.Lists use flat_map, get_or_zero
-from RattleLemmas.Proofs.Quantifiers use All_split
+from RattleLemmas.Proofs.Quantifiers use All-head, All-tail, All_split
 from RattleLemmas.Quantifiers use All, AllPairs
 from RattleLemmas.Tests use MatchBool
 from RattleMini.Item use Item
-from RattleMini.Linker.Directory use Entry, Hints, end_of_image, marker_offset, offset_of, start_of
+from RattleMini.Linker.Directory use
+    Entry, Hints, end_of_image, is_defined, marker_offset, offset_of, start_of
 from RattleMini.Linker.Header use after_headers, header_page
 from RattleMini.Linker.Slots use file_bytes, is_in_file, suits_section
 from RattleMiniProof.Link.Claim use definition_for, whole
@@ -47,9 +53,10 @@ from RattleMiniProof.Link.Pieces use pointers_at
 from RattleMiniProof.Link.Sections use HasSections
 from RattleMiniProof.Link.Slots use contents_at
 from X86User.Linux.Execve.Loaded use ProcessImage
+from native.Bool use leb
 from native.List use
     get_or-eq_default, get_or-map_of_lt, length, length-map, length-replicate, replicate
-from std.Bool use Bool, false, true
+from std.Bool use Bool, false, true, ◌&&◌
 from std.List use List, [], append-nil, map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option
@@ -165,6 +172,28 @@ mod _ (hints : Hints) where
       rw (at_marker FirstLocal, at_marker LocalsAlign, at_marker LocalsStart, at_marker LocalsEnd)
         (inside.0, divides, grind_qf only suits, omega only inside)
   fits_each_copy _ _ _ _ _ = tt
+
+-- What passed the linker's test reaches all of an image under 2 GiB.
+pub tested_reach : (hints : Hints) (size : ℕ) (relocations : List (Relocation Symbol))
+    → size ≤ MAX_OFFSET
+    → all
+        (λ (r : Relocation Symbol).
+          slides r.field && (leb MAX_OFFSET (reach r.field) && is_defined hints r.target))
+        relocations
+      ≡ true
+    → all_reach size relocations ≡ true
+tested_reach _ _ [] _ _ = refl
+tested_reach hints size (r ∷ rest) small passes =
+    grind_qf only (small, passes, tested_reach hints size rest small (grind_qf only passes))
+
+pub each_reach : (size : ℕ) (definitions : List Definition)
+    → All (λ own. all_reach size (relocations_of own.contents) ≡ true) definitions
+    → all_reach size (all_relocations definitions) ≡ true
+each_reach _ [] _ = refl
+each_reach size (first ∷ rest) all =
+    let Reaches = λ (own : Definition). all_reach size (relocations_of own.contents) ≡ true in
+    grind_qf only (all_reach-append size (relocations_of first.contents) (all_relocations rest),
+      All-head Reaches first rest all, each_reach size rest (All-tail Reaches first rest all))
 
 mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
     (define : Item → (offset : ℕ) → Option Contents) {bytes : List ℕ}
@@ -296,6 +325,10 @@ mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
               is_in_range hints at.offset _ contents (rw (← fine.in_section) laid.has_items)
                 (rw (← fine.in_section) inside));
           reaches = λ _. omega only (it.is_small, at_marker hints LocalsEnd);
+          each_reaches =
+              tested_reach hints _ (relocations_of contents)
+                (omega only (it.is_small, at_marker hints LocalsEnd))
+                (grind_qf only fine.has_its_targets);
         }
 
     abbrev IsSeparate : (test : Contents → Bool) → Section → Definition → Type 0

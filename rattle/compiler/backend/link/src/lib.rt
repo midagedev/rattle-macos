@@ -136,6 +136,7 @@ fn write(objects: &[Object], layout: &Layout<'_>, pool: &Pool) -> Result<Rope, E
         variables,
     } = Parts::new(objects, layout, pool)?;
     reach::check(objects, layout)?;
+    reach::check_each(objects, layout)?;
 
     let body = elf::join_sections(
         layout.sizes(),

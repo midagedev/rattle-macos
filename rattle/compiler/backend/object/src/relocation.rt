@@ -11,7 +11,7 @@ ghost {
 };
 ghost { from Rattle.object.specs.Formats.Relocation use format as format_of_Relocation };
 ghost { from Rattle.object.specs.Formats.RelocationField use format as format_of_Field };
-ghost { from Rattle.object.specs.Stubs use reach };
+ghost { from Rattle.object.specs.Stubs use all_reach, reach };
 
 use crate::Symbol;
 use encoding::{DecodeError, DecodeErrorKind, Decoder, Encode, Encoder};
@@ -321,6 +321,17 @@ pub fn has_near<Target: Copy>(relocations: &[Relocation<Target>]) -> bool
     let mut found = false;
     for relocation in relocations {
         found |= relocation.is_near();
+    }
+    found
+}
+
+/// Whether each of them reaches every address in an image of `size` bytes.
+pub fn all_reach<Target: Copy>(relocations: &[Relocation<Target>], size: u64) -> bool
+    ensures { result ≡ all_reach size relocations.now }
+{
+    let mut found = true;
+    for relocation in relocations {
+        found &= size <= relocation.field().reach();
     }
     found
 }

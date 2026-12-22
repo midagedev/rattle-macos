@@ -312,6 +312,7 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
               subst⁻¹ (λ start. IsInRange old start (start + size_of it.contents) it.contents)
                 starts had.is_in_range;
           reaches = had.reaches;
+          each_reaches = had.each_reaches;
         }
 
     abbrev still_together : {test : Contents → Bool}
