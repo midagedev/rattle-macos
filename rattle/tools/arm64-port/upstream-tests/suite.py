@@ -131,6 +131,7 @@ def rows(targets):
             yield suite, label, kind, "dev"
         if t.get("interpret", True) and not t.get("input"):
             yield suite, label, kind, "interpret"
+            yield suite, label, kind, "interpret-darwin"
         if t.get("optimize_too"):
             yield suite, label, kind, "o3"
             yield suite, label, kind, "o3_crates"
@@ -187,7 +188,7 @@ class Runner:
     def step(self, log, step, *words, cwd=None):
         command = [str(w) for w in (self.rattle, step, *words)]
         done = subprocess.run(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.STDOUT, timeout=1200)
+                              stderr=subprocess.STDOUT, timeout=self.timeout)
         with log.open("ab") as stream:
             stream.write(("$ " + " ".join(command) + "\n").encode() + done.stdout)
         if done.returncode:
@@ -500,7 +501,7 @@ class Runner:
                 return "pass", self.imports(t, work)
             if kind == "rattle_test":
                 return "pass", self.crate_tests(t, work)
-            if variant == "interpret":
+            if variant.startswith("interpret"):
                 return "pass", self.interpret(t, work)
             if "root_text" in t:
                 root = work / self.root(t).name
@@ -517,6 +518,8 @@ class Runner:
             return "skip", str(e)
         except Failed as e:
             return "fail", str(e)
+        except subprocess.TimeoutExpired as e:
+            return "fail", f"timeout after {e.timeout} s in `{Path(e.cmd[0]).name} {e.cmd[1]}`"
 
 
 def summary(verdicts):
@@ -538,6 +541,7 @@ def main():
     parser.add_argument("--again", action="store_true", help="run rows that have a verdict")
     parser.add_argument("--failed", action="store_true", help="run rows that failed or were skipped")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--timeout", type=int, default=1200, help="seconds for one step of the compiler")
     args = parser.parse_args()
     out = args.output.resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -571,6 +575,8 @@ def main():
         os.nice(10)
         os.environ.setdefault("MACOSX_DEPLOYMENT_TARGET", "13.0")
         native, modelled = Runner(out, top, targets, rattle), Runner(out, top, targets, rattle, linux_calls=True)
+
+        native.timeout = modelled.timeout = args.timeout
 
         def run(row):
             return (modelled if row[3] == "interpret" else native)(row)
