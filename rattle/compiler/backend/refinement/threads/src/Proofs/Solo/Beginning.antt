@@ -15,6 +15,7 @@ from RattleInstances.Behavior use Allows, Explains, Explanation, Source, StartsI
 from RattleInstances.Budget use usage
 from RattleInstances.Fairness use Run, missed_writes
 from RattleInstances.Machine use Step, pauses
+from RattleLanguage.Bytes use Range
 from RattleLanguage.Options use all, any, is_some
 from RattleLanguage.Syntax use stack_overflow
 from RattleMachine.Fairness use in_calls, is_runnable
@@ -38,13 +39,13 @@ from RattleThreads.Proofs.Steps.Forward use ended_as
 from RattleThreads.Runs use
     AsksOnly, FairRun, FollowsSource, HasStatus, IsShown, IsSound, LooksLike, ProcessSteps,
     is_advance_of, is_landing_of, may_stay, stays, then_steps
-from RattleThreads.Start use IsStart, Layouts
+from RattleThreads.Start use IsStartWith, Layouts
 from native.Bool use eqb, leb
 from native.List use length
 from std.Bool use Bool, cond, false, false≢true, true, ◌||◌
 from std.List use List, []
 from std.Logic use inl, inr
-from std.Option use none, none-ne-some, some
+from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
 
 under_both : {Move : Type 0} (Ways : Move → Type 0) (small middle large : Bound Ways)
@@ -411,7 +412,8 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
           }
 
 mod _ {processor : Processor} {host : Host processor} {source : Source}
-    {layouts : Layouts host source} (first : Process processor) (it : IsStart host layouts first)
+    {layouts : Layouts host source} {given : Option Range} (first : Process processor)
+    (it : IsStartWith host layouts given first)
     (from_boot : (now : Process processor)
       → HasBooted (can_boot it) now
       → FollowsSource host source now) where
@@ -420,19 +422,19 @@ mod _ {processor : Processor} {host : Host processor} {source : Source}
 
   starts_booting : IsBooting boot first (bound_of boot it.prepares)
   starts_booting = record {
-    given = none;
+    given = given;
     is_early = record {
       one_task = it.is_new.one_task;
       no_others = it.is_new.no_others;
       no_other_stores = it.is_new.no_other_stores;
-      has_stack = it.has_no_stack;
-      has_pages = λ _ never. absurd (false≢true never);
+      has_stack = it.has_stack;
+      has_pages = it.has_pages;
       no_trace = it.is_new.no_trace;
       is_running = it.is_new.is_running;
       asks_nothing = it.is_new.asks_nothing;
       same_ledger = refl;
     };
-    pages_are_apart = λ _ never. absurd (grind_qf only never);
+    pages_are_apart = it.pages_are_apart;
     view = first.memory.ram;
     is_seen = ap (λ buffer. through buffer first.memory.ram) it.no_stores;
     has_code = (it.has_bytes, it.has_code);
@@ -441,7 +443,7 @@ mod _ {processor : Processor} {host : Host processor} {source : Source}
     is_preparing =
         transport
           (λ i.
-            IsPreparing boot none first.is_set_up (first.memory.buffers 0) first.memory.ram
+            IsPreparing boot given first.is_set_up (first.memory.buffers 0) first.memory.ram
               (first.stable 0) (bound_of boot it.prepares) (sym it.is_ready i))
           (it.prepares, refl);
   }

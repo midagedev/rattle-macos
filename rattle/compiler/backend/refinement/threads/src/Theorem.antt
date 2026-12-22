@@ -10,16 +10,17 @@ from RattleDenotation.Platform use Event, Exchange, SystemCall, calls_in
 from RattleFunction.Function use Implements
 from RattleFunction.Processor use Processor
 from RattleInstances.Behavior use IsSafe, Source
+from RattleLanguage.Bytes use Range
 from RattleLanguage.Syntax use FunctionId
 from RattleLanguage.Target use x86_64
 from RattleThreads.Build use Build, IsRegion, IsRegionSize, Region, setting_of
 from RattleThreads.Loaded use IsLaidOut
 from RattleThreads.Machine use Host, Process
 from RattleThreads.Runs use FollowsSource
-from RattleThreads.Start use IsStart, Layouts
+from RattleThreads.Start use IsStart, IsStartWith, Layouts
 from RattleThreads.Stubs use Stubs
 from std.List use List
-from std.Option use some
+from std.Option use Option, some
 from std.Path use ◌≡◌
 
 pub record IsLinked {processor : Processor} (build : Build processor) : Type 1 where
@@ -49,5 +50,15 @@ ThreadsAreCorrect =
     (layouts : Layouts host source) (first : Process processor)
     → ((place : layouts.Place) → IsLinked (layouts.build place))
     → IsStart host layouts first
+    → IsSafe source
+    → FollowsSource host source first
+
+-- The same for a process that the loader may have given a stack.
+abbrev pub ThreadsAreCorrectWith : Type 1
+ThreadsAreCorrectWith =
+    (processor : Processor) (host : Host processor) (source : Source)
+    (layouts : Layouts host source) (given : Option Range) (first : Process processor)
+    → ((place : layouts.Place) → IsLinked (layouts.build place))
+    → IsStartWith host layouts given first
     → IsSafe source
     → FollowsSource host source first

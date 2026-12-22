@@ -142,6 +142,8 @@ those nine.
 
 `tests/wrong.py OUT` makes 78 wrong changes, once `check.sh OUT` has passed. Each has to be refused at its own step.
 It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
+`tests/threads.py OUT` does the same for a change to `refinement/threads`: a process may now start with a stack, as on
+macOS, while Linux's claims one (`IsStartWith`, `threads_are_correct_with`). No process here is shown to start so yet.
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Five of them have the start code of `Words.antt` before a `main` written by hand, which looks at what
 it was given, fills the registers that it needn't keep, uses its stack down to the limit, or follows two
