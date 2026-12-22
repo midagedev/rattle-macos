@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from Rattle.mir.specs.VDirectory use Groups, body
+from Rattle.mir.specs.VLookup use key, scan, find, load, bundle
+from Rattle.mir.specs.VStatics use groups, read-all
+from Rattle.mir.specs.VLoad use model, program, collect, loaded
+from Rattle.mir.specs.VLinkOrder use agrees, of-code
+from Rattle.mir.specs.VPlatform use valid, limits
+from Rattle.mir.specs.Internal.Grammar use declaration
+from Rattle.mir.specs.Internal.Parser use one_of, byte, return, ◌>>=◌
+from RattleContracts.Program {0} use program_of, standalone
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use link, CrateCode, all_code, with_id
+from RattleGuarantees.Verified use LoadsAlone
+from RattleLanguage.Syntax use Function
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, ◌∙◌, refl, subst, sym, fun_ext
+
+mod _ (decode : List ℕ → Function) where
+  abbrev pub entries : List ℕ → List (ℕ × Function)
+  entries [] = []
+  entries (p ∷ ps) = (key p, decode (body p)) ∷ entries ps
+
+  abbrev pub function-units : Groups → List CrateCode
+  function-units [] = []
+  function-units ((fs, ds) ∷ gs) =
+      record (collect ds.2) { statics = read-all ds.2; functions = entries fs.2 } ∷ function-units gs
+
+  pub choose : (b : Bool) (p : ℕ) (f : Option Function) (q : Option ℕ) →
+      f ≡ load decode q →
+      (elim b [ true ↦ some (decode (body p)) | false ↦ f ]) ≡
+      load decode (cond b (some p) q)
+  choose true _ _ _ _ = refl
+  choose false _ _ _ h = h
+
+  pub search : (id : ℕ) (ps : List ℕ) (tail : List (ℕ × Function)) (q : Option ℕ) →
+      with_id tail id ≡ load decode q →
+      with_id (entries ps ++ tail) id ≡ load decode (scan id ps q)
+  search id [] tail q h = h
+  search id (p ∷ ps) tail q h = choose (eqb (key p) id) p _ _ (search id ps tail q h)
+
+  pub lookup-all : (gs : Groups) (id : ℕ) →
+      with_id (all_code (function-units gs)).functions id ≡ load decode (find id gs)
+  lookup-all [] id = refl
+  lookup-all ((fs, ds) ∷ gs) id =
+      search id fs.2 (all_code (function-units gs)).functions (find id gs) (lookup-all gs id)
+
+  abbrev pub linked : Program
+  linked = program_of (standalone model valid limits) (map of-code (function-units groups))
+
+  pub assembled : link model limits (λ _. none) (function-units groups) ≡
+      bundle decode program groups
+  unfolding declaration one_of byte return ◌>>=◌
+  assembled = λ i. record program { functions = fun_ext (lookup-all groups) i }
+
+  pub same : linked ≡ bundle decode program groups
+  same = agrees model valid limits (function-units groups) ∙ assembled
+
+  pub initialized : LoadsAlone linked
+  initialized = subst LoadsAlone (sym same) loaded

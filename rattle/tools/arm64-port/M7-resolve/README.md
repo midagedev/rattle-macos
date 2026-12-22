@@ -157,3 +157,41 @@ in the upstream abstract machine. Correspondence with actual Darwin
 virtual addresses, function bodies, external calls and general target
 support are separate obligations. This checks the parser's semantics,
 without claiming canonical re-encoding of arbitrary malformed input.
+
+## The contract program and the indexed program
+
+`ANTT=/path/to/antt python3 -B check_order.py` checks
+[LinkOrder.antt](LinkOrder.antt) independently of the MIR fixture. For
+any valid target, compilation limits and list of crate code, a standalone
+[RattleContracts.Program.program_of](../../../logic/contracts/src/Program.antt)
+equals the [RattleGuarantees.Crates.link](../../../logic/guarantees/src/Crates.antt)
+program. The conversion keeps the executable tables and supplies empty
+contract metadata. Both lookup algorithms choose the first matching
+entry, even in an abstract input with duplicate IDs. The concrete
+directory check separately requires unique IDs. Negative tests reverse
+entries, reverse units and drop statics.
+
+The native check also stages these two modules.
+
+* [NativePlatform.antt](NativePlatform.antt) proves target validity and
+  checks the verdict header using the compiler's
+  [CompilationConfig format](../../../compiler/encoding/specs/Formats/ConfigCompilationConfig.antt).
+  Reconstructing the declaration tables per unit gives the same program
+  as flattening their positions in order. Any replacement functions,
+  system calls and foreign bodies preserve the load witness.
+* [NativeBundle.antt](NativeBundle.antt) adds each unit's actual function
+  positions. For any body decoder, `same decode` equates the whole
+  contract program `linked decode` with `bundle decode program groups`.
+  `initialized decode` supplies its initial memory. Passing the upstream
+  function decoder retains the separate obligations on the behavior
+  of any reachable function.
+
+The model is the existing 64-bit data layout with the page size set to
+16384, matching [MACOS_PAGE_BYTES](../../../compiler/backend/link/src/section.rt)
+and [PAGE](../../../compiler/backend/link/src/macho/executable.rt).
+The contract program uses the standalone platform's empty system call
+map and `no_foreign_code`. The compiler's older
+[codegen program_of](../../../compiler/backend/codegen/specs/Program.antt)
+fixes x86-64 and Linux calls. The theorem here uses the target-parametric
+contract semantics. Darwin services, the truth of runtime capability
+flags and the correctness of the native loader remain external.

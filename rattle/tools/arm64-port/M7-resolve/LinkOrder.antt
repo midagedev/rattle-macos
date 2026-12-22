@@ -1,0 +1,78 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleContracts.Crate {0} use Crate, item_in, no_exports, crate
+from RattleContracts.Program {0} use program_of, standalone, in_any, statics_in
+from RattleGuarantees.Crates use with_id, CrateCode, link, all_code
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use Target
+from RattleOwnership.Values use IsValidTarget
+from RattleSpecs.Crate {0} use first_of, Items
+from native.Bool use eqb
+from std.Bool use Bool, true, false
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, fun_ext
+
+-- The contract and execution layers use separate crate records.
+abbrev pub of-code : CrateCode → Crate
+of-code c =
+    let exported = record no_exports {
+        types = c.types; impls = c.impls; thread_locals = c.thread_locals;
+    } in
+    record (crate exported c.functions) { statics = c.statics }
+
+mod _ {X : Type 0} where
+  pub step : (b : Bool) (a : X) (xs ys zs : Option X) → first_of xs ys ≡ zs →
+      first_of (elim b [ true ↦ some a | false ↦ xs ]) ys ≡
+      (elim b [ true ↦ some a | false ↦ zs ])
+  step true _ _ _ _ _ = refl
+  step false _ _ _ _ h = h
+
+  pub append : (id : ℕ) (xs ys : Items X) →
+      first_of (item_in xs id) (with_id ys id) ≡ with_id (xs ++ ys) id
+  append id [] ys = refl
+  append id (a ∷ xs) ys = step (eqb a.0 id) a.1 _ _ _ (append id xs ys)
+
+  abbrev pub flatten : (Crate → Items X) → List Crate → Items X
+  flatten pick [] = []
+  flatten pick (c ∷ cs) = pick c ++ flatten pick cs
+
+  pub ordered : (pick : Crate → Items X) (cs : List Crate) (id : ℕ) →
+      in_any pick cs id ≡ with_id (flatten pick cs) id
+  ordered pick [] id = refl
+  ordered pick (c ∷ cs) id =
+      ap (first_of (item_in (pick c) id)) (ordered pick cs id) ∙
+      append id (pick c) (flatten pick cs)
+
+pub same-tables : (cs : List CrateCode) →
+    let xs = map of-code cs in
+    let code = all_code cs in
+    (flatten (λ c. c.exports.types) xs ≡ code.types)
+    × (flatten (λ c. c.exports.impls) xs ≡ code.impls)
+    × (flatten (λ c. c.exports.thread_locals) xs ≡ code.thread_locals)
+    × (flatten (λ c. c.functions) xs ≡ code.functions)
+    × (statics_in xs ≡ code.statics)
+same-tables [] = (refl, refl, refl, refl, refl)
+same-tables (c ∷ cs) =
+    let ih = same-tables cs in
+    (ap (λ rest. c.types ++ rest) ih.0,
+     ap (λ rest. c.impls ++ rest) ih.1,
+     ap (λ rest. c.thread_locals ++ rest) ih.2,
+     ap (λ rest. c.functions ++ rest) ih.3,
+     ap (λ rest. c.statics ++ rest) ih.4)
+
+pub agrees : (t : Target) (valid : IsValidTarget t) (limits : CompilationConfig)
+    (cs : List CrateCode) →
+    program_of (standalone t valid limits) (map of-code cs) ≡ link t limits (λ _. none) cs
+agrees t valid limits cs =
+    let xs = map of-code cs in
+    let ih = same-tables cs in
+    let types = fun_ext (ordered (λ c. c.exports.types) xs) ∙ ap with_id ih.0 in
+    let impls = fun_ext (ordered (λ c. c.exports.impls) xs) ∙ ap with_id ih.1 in
+    let locals = fun_ext (ordered (λ c. c.exports.thread_locals) xs) ∙ ap with_id ih.2 in
+    let functions = fun_ext (ordered (λ c. c.functions) xs) ∙ ap with_id ih.3 in
+    let p = link t limits (λ _. none) cs in
+    λ i. record p {
+        declarations = record p.declarations { types = types i; impls = impls i; thread_locals = locals i };
+        functions = functions i; statics = ih.4 i;
+    }

@@ -42,7 +42,10 @@ def main():
     modules = {'V' + name: imports((src / (name + '.antt')).read_text())
                for name in ('Pages', 'Directory')}
     modules['VStatics'] = render(data, directory)
-    modules['VLoad'] = Path(__file__).with_name('NativeLoad.antt').read_text()
+    modules['VLookup'] = imports((src / 'Lookup.antt').read_text())
+    for name in ('Load', 'LinkOrder', 'Platform', 'Bundle'):
+        file = 'LinkOrder' if name == 'LinkOrder' else 'Native' + name
+        modules['V' + name] = Path(__file__).with_name(file + '.antt').read_text()
 
     def stage(_, work, lib, args):
         text = lib.read_text()

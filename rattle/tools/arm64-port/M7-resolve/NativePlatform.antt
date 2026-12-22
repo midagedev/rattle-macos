@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.VDirectory use Groups, uint, slice
+from Rattle.mir.specs.VStatics use groups, read-all
+from Rattle.mir.specs.VLoad use model, program, collect, loaded
+from Rattle.mir.specs.VLinkOrder use agrees, of-code
+from Rattle.mir.specs.Internal.Grammar use declaration
+from Rattle.mir.specs.Internal.Parser use one_of, byte, return, ◌>>=◌
+from RattleContracts.Program {0} use program_of, standalone
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use link, CrateCode
+from RattleGuarantees.Verified use LoadsAlone
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Target use x86_64
+from Rattle.encoding.specs.Format use return as yield-value, ◌>>=◌ as bind-format
+from Rattle.encoding.specs.Formats.ConfigCompilationConfig use format
+from Rattle.encoding.specs.Primitives use little_endian, raw_bytes
+from RattleOwnership.Values use IsValidTarget
+from std.List use List, [], ◌∷◌, map
+from std.Option use none, some
+from std.Path use ◌≡◌, ◌∙◌, refl, subst, sym
+
+pub valid : IsValidTarget model
+valid = record {
+  pointer_align = (3, refl);
+  int_max_align = (4, refl);
+  max_atomic_size = (3, refl);
+  page_size = (14, refl);
+  pointers_fit = omega;
+  has_futexes = omega;
+}
+
+abbrev pub limits : CompilationConfig
+limits = record { max_type_depth = uint 0 }
+
+-- The native linker uses a 16 KiB page. All other fields of this explicit
+-- layout model coincide with the older 64-bit little-endian model.
+pub target-fields : model ≡ record x86_64 { page_size = 16384 }
+target-fields = refl
+
+pub read-limits : format.read (slice 0 4) ≡ some (limits, [])
+unfolding little_endian raw_bytes yield-value bind-format
+read-limits = refl
+
+-- Per-unit initialization inputs. Function bodies are populated separately.
+abbrev pub units : Groups → List CrateCode
+units [] = []
+units ((fs, ds) ∷ rest) =
+    record (collect ds.2) { statics = read-all ds.2 } ∷ units rest
+
+abbrev pub per-unit : Program
+per-unit = program_of (standalone model valid limits) (map of-code (units groups))
+
+pub same-order : link model limits (λ _. none) (units groups) ≡ program
+unfolding declaration one_of byte return ◌>>=◌
+same-order = refl
+
+pub same-program : per-unit ≡ program
+same-program = agrees model valid limits (units groups) ∙ same-order
+
+pub ready : LoadsAlone per-unit
+ready = subst LoadsAlone (sym same-program) loaded
+
+-- Functions, system calls and foreign bodies do not participate in loading.
+abbrev pub install : Program → Program
+install maps = record per-unit {
+    functions = maps.functions; system_calls = maps.system_calls; foreign = maps.foreign;
+}
+
+pub initialized : (maps : Program) → LoadsAlone (install maps)
+initialized maps = ready
