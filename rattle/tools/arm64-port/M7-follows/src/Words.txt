@@ -13,12 +13,34 @@ code_of Less = 11
 code_of Greater = 12
 code_of LessOrEqual = 13
 
--- LDR and STR, or LDUR and STUR. `op` is 1 for a load.
-abbrev pub transfer : (op : ℕ) → Width → Register → Address → ℕ
-transfer op width r a =
-    2 ^ 30 * size_of width + 2 ^ 22 * op + 32 * home a.base + home r
-    + cond (is_scaled width a.offset) (0x39000000 + 1024 * (whole a.offset / 2 ^ size_of width))
-        (0x38000000 + 4096 * near_field a.offset)
+abbrev pub inverse : Condition → Condition
+inverse Equal = NotEqual
+inverse NotEqual = Equal
+inverse AboveOrEqual = Below
+inverse Below = AboveOrEqual
+inverse Parity = NoParity
+inverse NoParity = Parity
+inverse Above = BelowOrEqual
+inverse BelowOrEqual = Above
+inverse GreaterOrEqual = Less
+inverse Less = GreaterOrEqual
+inverse Greater = LessOrEqual
+inverse LessOrEqual = Greater
+
+-- LDR and STR, or LDUR and STUR, of Xt at Xn. `op` is 1 for a load.
+abbrev pub transfer : (op : ℕ) → Width → (t n : ℕ) → (offset : ℤ) → ℕ
+transfer op width t n offset =
+    2 ^ 30 * size_of width + 2 ^ 22 * op + 32 * n + t
+    + cond (is_scaled width offset) (0x39000000 + 1024 * (whole offset / 2 ^ size_of width))
+        (0x38000000 + 4096 * near_field offset)
+
+-- The same with X17 as the offset.
+abbrev pub far_transfer : (op : ℕ) → Width → (t n : ℕ) → ℕ
+far_transfer op width t n = 2 ^ 30 * size_of width + 2 ^ 22 * op + 0x38316800 + 32 * n + t
+
+-- A word by its fields: bits 31 to 21, Rm, bits 15 to 10, Rn and Rd.
+abbrev pub fields : (high m middle n d : ℕ) → ℕ
+fields high m middle n d = 2 ^ 21 * high + 65536 * m + 1024 * middle + 32 * n + d
 
 -- MOVK for `count` halves of `v`, from half `k` up.
 abbrev pub kept : (d v k count : ℕ) → List ℕ
@@ -30,27 +52,163 @@ abbrev pub wide_words : (d v : ℕ) → List ℕ
 wide_words d v = (0xD2800000 + 32 * (v % 65536) + d) ∷
     cond (ltb v 65536) [] (cond (ltb v (2 ^ 32)) (kept d v 1 1) (cond (ltb v (2 ^ 48)) (kept d v 1 2) (kept d v 1 3)))
 
+-- LDAR and STLR. `op` is 1 for a load.
+abbrev pub ordered : (op : ℕ) → Width → Register → Address → ℕ
+ordered op width r a = 2 ^ 30 * size_of width + (0x089FFC00 + 2 ^ 22 * op) + 32 * home a.base + home r
+
+-- ## Operands. Each takes the words that follow it.
+
+-- MOVZ and MOVK, or MOVN and MOVK, for an `i32`. A half that is there already takes no word.
+abbrev pub short_words : (d : ℕ) → ℤ → List ℕ → List ℕ
+short_words d (pos n) rest =
+    cond (ltb n 65536) ((0xD2800000 + 32 * n + d) ∷ rest)
+      (cond (eqb (n % 65536) 0) ((0xD2A00000 + 32 * (n / 65536) + d) ∷ rest)
+        ((0xD2800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (n / 65536) + d) ∷ rest))
+short_words d (negsuc n) rest =
+    cond (ltb n 65536) ((0x92800000 + 32 * n + d) ∷ rest)
+      (cond (eqb (n % 65536) 0) ((0x92A00000 + 32 * (n / 65536) + d) ∷ rest)
+        ((0x92800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (65535 - n / 65536) + d) ∷ rest))
+
+-- SP goes through a scratch register: MOV Xs, SP before a word that reads it, and MOV SP, X16
+-- after one that writes it.
+abbrev pub in_reach : Register → (scratch : ℕ) → ℕ
+in_reach r scratch = cond (is_plain r) (home r) scratch
+
+abbrev pub reads_sp : Register → (scratch : ℕ) → List ℕ → List ℕ
+reads_sp r scratch rest = cond (is_plain r) rest (fields 0x488 0 0 31 scratch ∷ rest)
+
+abbrev pub writes_sp : Register → List ℕ → List ℕ
+writes_sp r rest = cond (is_plain r) rest (fields 0x488 0 0 16 31 ∷ rest)
+
+-- A load or a store of Xt. An offset that doesn't fit goes to X17.
+abbrev pub access_words : (op : ℕ) → Width → (t : ℕ) → Address → List ℕ → List ℕ
+access_words op width t a rest = reads_sp a.base 16
+    (cond (is_near width a.offset) (transfer op width t (in_reach a.base 16) a.offset ∷ rest)
+      (short_words 17 a.offset (far_transfer op width t (in_reach a.base 16) ∷ rest)))
+
+-- The second operand in a register: 0 is XZR, and memory and other numbers go to X17.
+abbrev pub operand : Source → ℕ
+operand (Reg q) = in_reach q 17
+operand (Imm (pos zero)) = 31
+operand _ = 17
+
+abbrev pub operand_words : Source → List ℕ → List ℕ
+operand_words (Reg q) rest = reads_sp q 17 rest
+operand_words (Mem a) rest = access_words 1 Bits64 17 a rest
+operand_words (Imm (pos zero)) rest = rest
+operand_words (Imm n) rest = short_words 17 n rest
+
+-- ## Sums. `group` is bits 31 to 23: 0x122 is ADD, 0x162 ADDS, 0x1A2 SUB and 0x1E2 SUBS.
+
+abbrev pub fits_sum : ℕ → Bool
+fits_sum size = ltb size 4096 || (eqb (size % 4096) 0 && ltb size (2 ^ 24))
+
+abbrev pub sum_immediate : (group size n d : ℕ) → ℕ
+sum_immediate group size n d =
+    2 ^ 23 * group + 1024 * cond (ltb size 4096) size (4096 + size / 4096) + 32 * n + d
+
+-- ADDS and SUBS with a register, where only the extended form reads SP.
+abbrev pub sum_word : (high : ℕ) → Register → (m d : ℕ) → ℕ
+sum_word high r m d = cond (is_plain r) (fields high m 0 (home r) d) (fields (high + 1) m 24 31 d)
+
+-- Adding the inverse of a number is subtracting it, with the same C.
+abbrev pub sum_words : (is_sum : Bool) → Register → Source → (d : ℕ) → List ℕ → List ℕ
+sum_words is_sum r (Imm (pos n)) d rest =
+    cond (fits_sum n) (sum_immediate (cond is_sum 0x162 0x1E2) n (home r) d ∷ rest)
+      (operand_words (Imm (pos n)) (sum_word (cond is_sum 0x558 0x758) r (operand (Imm (pos n))) d ∷ rest))
+sum_words is_sum r (Imm (negsuc n)) d rest =
+    cond (fits_sum (suc n)) (sum_immediate (cond is_sum 0x1E2 0x162) (suc n) (home r) d ∷ rest)
+      (operand_words (Imm (negsuc n)) (sum_word (cond is_sum 0x558 0x758) r 17 d ∷ rest))
+sum_words is_sum r from d rest = operand_words from (sum_word (cond is_sum 0x558 0x758) r (operand from) d ∷ rest)
+
+-- An address without its flags, by one word, by two, or through X16.
+abbrev pub address_words : (d n : ℕ) → (offset : ℤ) → List ℕ
+address_words d n offset =
+    let steps = λ (group size : ℕ) (far : List ℕ).
+        cond (fits_sum size) [ sum_immediate group size n d ]
+          (cond (ltb size (2 ^ 24)) [ sum_immediate group (size / 4096 * 4096) n d, sum_immediate group (size % 4096) d d ] far) in
+    let far = short_words 16 offset [ fields 0x459 16 56 n d ] in
+    elim offset [ pos k ↦ steps 0x122 k far | negsuc k ↦ steps 0x1A2 (suc k) far ]
+
+-- SBFM (0x24D), BFM (0x2CD) and UBFM (0x34D).
+abbrev pub bitfield : (half from last n d : ℕ) → ℕ
+bitfield half from last n d = 2 ^ 22 * half + 65536 * from + 1024 * last + 32 * n + d
+
+abbrev pub last_bit : Width → ℕ
+last_bit Bits8 = 7
+last_bit Bits16 = 15
+last_bit Bits32 = 31
+last_bit Bits64 = 63
+
+-- AND, ORR and EOR with a register, and the flags of the result.
+abbrev pub logic_words : AluOp → (r m : ℕ) → List ℕ
+logic_words And r m = [ fields 0x750 m 0 r r ]
+logic_words Or r m = [ fields 0x550 m 0 r r, fields 0x750 r 0 r 31 ]
+logic_words _ r m = [ fields 0x650 m 0 r r, fields 0x750 r 0 r 31 ]
+
 abbrev pub words_of : Instruction → List ℕ
 words_of (Mov r (Imm (pos n))) = wide_words (home r) n
 -- MOVN writes the inverse of its half.
 words_of (Mov r (Imm (negsuc n))) =
     cond (ltb n 65536) [ 0x92800000 + 32 * n + home r ] (wide_words (home r) (2 ^ 64 - (n + 1)))
 words_of (MovAbs r n) = wide_words (home r) n
-words_of (Mov r (Reg from)) = [ 0xAA0003E0 + 65536 * home from + home r ]
-words_of (Alu Cmp r (Reg from)) = [ 0xEB00001F + 65536 * home from + 32 * home r ]
-words_of (Alu Sub r (Reg from)) = [ 0xEB000000 + 65536 * home from + 33 * home r ]
+words_of (Mov r (Reg from)) =
+    cond (is_plain r && is_plain from) [ 0xAA0003E0 + 65536 * home from + home r ] [ fields 0x488 0 0 (home from) (home r) ]
+words_of (Mov r (Mem a)) = access_words 1 Bits64 (in_reach r 16) a (writes_sp r [])
+words_of (Lea r a) = address_words (home r) (home a.base) a.offset
+-- MOVZ and MOVK of X16, and ADD of it as SXTW.
+words_of (LeaWide r n) =
+    [ 0xD2800000 + 32 * (n % 65536) + 16, 0xF2A00000 + 32 * (n / 65536) + 16, fields 0x459 16 48 (home r) (home r) ]
 -- ADDS sets C on a carry, so CFINV follows it.
-words_of (Alu Add r (Reg from)) = [ 0xAB000000 + 65536 * home from + 33 * home r, 0xD500401F ]
+words_of (Alu Add r from) = sum_words true r from (in_reach r 16) (writes_sp r [ 0xD500401F ])
+words_of (Alu Sub r from) = sum_words false r from (in_reach r 16) (writes_sp r [])
+words_of (Alu Cmp r from) = sum_words false r from 31 []
+-- ADCS reads C as a carry, and SBCS as no borrow.
+words_of (Alu Adc r from) =
+    operand_words from [ 0xD500401F, fields 0x5D0 (operand from) 0 (home r) (home r), 0xD500401F ]
+words_of (Alu Sbb r from) = operand_words from [ fields 0x7D0 (operand from) 0 (home r) (home r) ]
+words_of (Alu op r from) = operand_words from (logic_words op (home r) (operand from))
+words_of (ZeroExtend r width) = [ bitfield 0x34D 0 (last_bit width) (home r) (home r) ]
+words_of (SignExtend r width) = [ bitfield 0x24D 0 (last_bit width) (home r) (home r) ]
+-- CSET W17, and then BFI of its low byte.
+words_of (Set c r) = [ fields 0xD4 31 (4 * code_of (inverse c) + 1) 31 17, bitfield 0x2CD 0 7 17 (home r) ]
+words_of (Imul r from) = operand_words from [ fields 0x4D8 (operand from) 31 (home r) (home r) ]
+words_of Cqo = [ bitfield 0x24D 63 63 6 2 ]
+-- UDIV or SDIV to X16, MSUB for the remainder, and MOV X6, X16.
+words_of (Div r) = [ fields 0x4D6 (home r) 2 6 16, fields 0x4D8 (home r) 38 16 2, 0xAA1003E6 ]
+words_of (Idiv r) = [ fields 0x4D6 (home r) 3 6 16, fields 0x4D8 (home r) 38 16 2, 0xAA1003E6 ]
+words_of (Shift Shl r) = [ fields 0x4D6 3 8 (home r) (home r) ]
+words_of (Shift Shr r) = [ fields 0x4D6 3 9 (home r) (home r) ]
+words_of (Shift Sar r) = [ fields 0x4D6 3 10 (home r) (home r) ]
+words_of (ShiftImm Shl r count) = [ bitfield 0x34D ((64 - count % 64) % 64) (63 - count % 64) (home r) (home r) ]
+words_of (ShiftImm Shr r count) = [ bitfield 0x34D (count % 64) 63 (home r) (home r) ]
+words_of (ShiftImm Sar r count) = [ bitfield 0x24D (count % 64) 63 (home r) (home r) ]
+words_of (Rorx r count) = [ fields 0x49E (home r) (count % 64) (home r) (home r) ]
+-- FMOV D16, Xn; CNT; ADDV; FMOV Xd, D16.
+words_of (Bits Popcnt r from) = [ fields 0x4F3 7 0 (home from) 16, 0x0E205A10, 0x0E31BA10, fields 0x4F3 6 0 16 (home r) ]
+words_of (Bits Lzcnt r from) = [ fields 0x6D6 0 4 (home from) (home r) ]
+-- RBIT and CLZ.
+words_of (Bits Tzcnt r from) = [ fields 0x6D6 0 0 (home from) 17, fields 0x6D6 0 4 17 (home r) ]
 words_of (Cmov c r from) = [ 0x9A800000 + 65537 * home r + 4096 * code_of c + 32 * home from ]
 words_of (Relative (JumpIf c) distance) = [ 0x54000000 + (distance + 4) % 2 ^ 21 / 4 * 32 + code_of c ]
 words_of (Relative Call distance) = [ 0x100000B1, 0xD10023FF, 0x910003F0, 0xF9000211, 0x94000000 + (distance + 4) % 2 ^ 28 / 4 ]
 words_of (CallIndirect r) = [ 0x100000B1, 0xD10023FF, 0x910003F0, 0xF9000211, 0xD63F0000 + 32 * home r ]
 words_of Ret = [ 0x910003F0, 0xF940021E, 0x910023FF, 0xD65F03C0 ]
+-- ADR has its two lowest bits at 29.
+words_of (Relative (LoadAddress r) distance) =
+    let field = (distance + 4) % 2 ^ 21 in
+    [ 0x10000000 + 2 ^ 29 * (field % 4) + 32 * (field / 4) + home r ]
+words_of (JumpIndirect r) = [ 0xD61F0000 + 32 * home r ]
+-- UDF, and ISB SY.
+words_of Ud2 = [ 0 ]
+words_of Pause = [ 0xD5033FDF ]
 words_of (Relative _ distance) = [ 0x14000000 + (distance + 4) % 2 ^ 28 / 4 ]
-words_of (Load r width a) = [ transfer 1 width r a ]
-words_of (Store width a r) = [ transfer 0 width r a ]
+words_of (Load r width a) = access_words 1 width (in_reach r 16) a (writes_sp r [])
+words_of (Store width a r) = reads_sp r 16 (access_words 0 width (in_reach r 16) a [])
 -- UMULH X16, X6, Xr; MUL X6, X6, Xr; MOV X2, X16.
 words_of (Mul r) = [ 0x9BC07CD0 + 65536 * home r, 0x9B007CC6 + 65536 * home r, 0xAA1003E2 ]
+words_of (LoadAcquire r width a) = [ ordered 1 width r a ]
+words_of (StoreRelease width a r) = [ ordered 0 width r a ]
 words_of _ = []
 
 abbrev pub in_memory : List ℕ → Bytes

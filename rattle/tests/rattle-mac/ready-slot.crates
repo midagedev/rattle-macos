@@ -1,0 +1,2 @@
+# The program that races to build generic tables (Bazel: compiler/backend/abi/tables/tests/races).
+races ../../compiler/backend/abi/tables/tests/races/src/main.rt std

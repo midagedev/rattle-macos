@@ -1,0 +1,623 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The original's contract for the integer forms.
+from Prim.Native.Nat use ℕ, zero, suc, bit_and, bit_or, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from RattleFunction.Processor use Image, plain
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from Rattle.assembler.specs.Assembler use Is, Placement
+from Rattle.assembler.specs.Arm64 use
+    AreSmall, Has, Leaves, Means, Registers, agrees, chip, decodes, ends_at, fetches, has_first, has_next, home-back, inverted, is_calm, load_lt, plain-low, small_size, writes_one, wrote
+from Rattle.assembler.specs.Encoding use
+    IsOperand, IsShort, access_words, address_words, far_transfer, fields, fits_sum, home, in_reach, is_near, is_plain,
+    operand, operand_words, reads_sp, short_words, size_of, sum_immediate, sum_word, sum_words, transfer, words_of, writes_sp
+from Rattle.assembler.specs.Loaded use displace, sign_extend
+from Rattle.assembler.specs.Follows use Allows, HasCode, Shows
+from Rattle.assembler.specs.Instructions use
+    Adc, Add, Address, Alu, And, Below, Bits16, Bits32, Bits64, Bits8, Cmp, Imm, Instruction, Lea, LeaWide, Load, Mem, Mov, Or, Reg, Register, Rsp, Sbb, Source,
+    Store, Sub, Width, Xor
+from Rattle.assembler.specs.Integers use Nzcv, arithmetic, but_zero, inverse_of, or_zero, put, signed_part, summed, top
+from Rattle.assembler.specs.Machine use
+    CanExecute, Core, Flags, MayGive, access_of, bit, borrowed, byte_count, carried, destination, effective, execute, flip_sign,
+    exchanged, immediate_word, is_known, load, negate, set_flags, set_register, source_access, source_word, stored, test, unknown_flags, wrap
+from Rattle.assembler.specs.Operands use
+    Same, aims_at, gets_operand, gets_short, gets_sp, home_of_sp, loads_word, put_here, puts_back, still, stores_at
+from Rattle.assembler.specs.Steps use
+    Acts, Ends, Goes, Left, Run, adds_carry, adds_half, adds_offset, ands, at_end, carries_one, compares_words, does, ending, inverts, lends, puts, moves_in, moves_sp, moves_zero, sets_by_put,
+    now, ors, subtracts_carry, sum_flags, sum_value, sums, sums_number, unordered, xors
+from native.Bits use bit_and-le_left, bit_and_self, bit_or-lt-two-pow, bit_xor-lt-two-pow
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, ap, sym, subst, subst⁻¹, ◌∙◌
+
+-- An instruction that the small machine is about to do, on the chip.
+pub record Setting (i : Instruction) : Type 1 where
+  pub image : Image
+  pub at : Placement
+  pub readable : ℕ → Bool
+  pub writable : ℕ → Bool
+  pub from : ℕ
+  pub to : ℕ
+  pub registers : Registers
+  pub s : Core
+  pub has : HasCode image at.image
+  pub is : Is i at from to
+  pub shows : Shows chip registers from s
+  pub can : CanExecute i to s
+  pub allows : Allows (plain readable writable) (access_of i s)
+
+abbrev pub run_of : {i : Instruction} → Setting i → Run
+run_of {i} g = record {
+  image = g.image; readable = g.readable; writable = g.writable; End = Leaves i g.to g.s; rest = g.registers; stop = g.to;
+  near = rw g.is.ends g.is.has_text.in_user_space;
+}
+
+abbrev pub Works : Instruction → Type 1
+Works i = (g : Setting i) → Goes (run_of g) g.registers.x g.registers.flags g.registers.pc g.s.bytes
+
+pub begin : {i : Instruction} (g : Setting i) → AreSmall (words_of i)
+    → (Same g.registers.x g.s → Left (run_of g) g.from (words_of i) → Goes (run_of g) g.registers.x g.registers.flags g.from g.s.bytes)
+    → Goes (run_of g) g.registers.x g.registers.flags g.registers.pc g.s.bytes
+begin {i} g small rest =
+    subst (λ pc. Goes (run_of g) g.registers.x g.registers.flags pc g.s.bytes) (sym g.shows.is_at)
+      (rest (λ q. ap (λ (f : Register → ℕ). f q) g.shows.register)
+        (record { code = fetches g.image g.at i g.from g.to small g.has g.is; ends = sym (ends_at g.at i g.from g.to g.is) }))
+
+-- The end of an instruction that sets one register, and the flags.
+pub leaves : {i : Instruction} (g : Setting i) (r : Register) (v result : ℕ) (flags : Flags) {z : ℕ → ℕ} {f : Nzcv}
+    → Has z g.s r v → MayGive i g.s result → destination i g.to g.s ≡ g.to
+    → execute i g.to result g.s ≡ set_flags flags (set_register r v g.s) → Means f flags
+    → Leaves i g.to g.s (now g.registers z f g.to g.s.bytes)
+leaves g r v result flags has may goes does means =
+    (result, may, rw (goes, does) (record { is_at = refl; register = λ j q. has q j; xmm = g.shows.xmm; wide = g.shows.wide;
+      flags = means }), rw does refl)
+
+-- ## The words are small
+
+pub small_sp : (r : Register) (scratch : ℕ) (rest : List ℕ) → scratch < 31 → AreSmall rest → AreSmall (reads_sp r scratch rest)
+small_sp r scratch rest low small = go (is_plain r)
+  where
+    go : (p : Bool) → AreSmall (cond p rest (fields 0x488 0 0 31 scratch ∷ rest))
+    go true = small
+    go false = (omega, small)
+
+pub small_back : (r : Register) (rest : List ℕ) → AreSmall rest → AreSmall (writes_sp r rest)
+small_back r rest small = go (is_plain r)
+  where
+    go : (p : Bool) → AreSmall (cond p rest (fields 0x488 0 0 16 31 ∷ rest))
+    go true = small
+    go false = (omega, small)
+
+pub small_short : (d : ℕ) (n : ℤ) (rest : List ℕ) → d < 31 → IsShort n → AreSmall rest → AreSmall (short_words d n rest)
+small_short d (pos n) rest low short small = go (ltb n 65536) (eqb (n % 65536) 0) refl
+  where
+    go : (b c : Bool) → ltb n 65536 ≡ b → AreSmall (cond b ((0xD2800000 + 32 * n + d) ∷ rest)
+      (cond c ((0xD2A00000 + 32 * (n / 65536) + d) ∷ rest)
+        ((0xD2800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (n / 65536) + d) ∷ rest)))
+    go true c e = (let h : n < 65536 = grind in omega (h, low), small)
+    go false true e = (omega, small)
+    go false false e = (omega, (omega, small))
+small_short d (negsuc n) rest low short small = go (ltb n 65536) (eqb (n % 65536) 0) refl
+  where
+    go : (b c : Bool) → ltb n 65536 ≡ b → AreSmall (cond b ((0x92800000 + 32 * n + d) ∷ rest)
+      (cond c ((0x92A00000 + 32 * (n / 65536) + d) ∷ rest)
+        ((0x92800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (65535 - n / 65536) + d) ∷ rest)))
+    go true c e = (let h : n < 65536 = grind in omega (h, low), small)
+    go false true e = (omega, small)
+    go false false e = (omega, (omega, small))
+
+pub reach_low : (r : Register) (scratch : ℕ) → scratch < 31 → in_reach r scratch < 31
+reach_low r scratch low = go (is_plain r) refl
+  where
+    go : (p : Bool) → is_plain r ≡ p → cond p (home r) scratch < 31
+    go true e = plain-low r e
+    go false e = low
+
+pub small_access : (op : ℕ) (width : Width) (t : ℕ) (a : Address) (rest : List ℕ) → op < 2 → t < 31 → IsShort a.offset
+    → AreSmall rest → AreSmall (access_words op width t a rest)
+small_access op width t a rest op_low low short small =
+    small_sp a.base 16 _ omega (go (is_near width a.offset) refl)
+  where
+    n : ℕ
+    n = in_reach a.base 16
+    n_low : n < 31
+    n_low = reach_low a.base 16 omega
+    size : size_of width < 4
+    size = small_size width
+    go : (b : Bool) → is_near width a.offset ≡ b → AreSmall (cond b (transfer op width t n a.offset ∷ rest)
+        (short_words 17 a.offset (far_transfer op width t n ∷ rest)))
+    go true e = ((decodes op width t n a.offset op_low low n_low e).fits, small)
+    go false e = small_short 17 a.offset _ omega short (omega (n_low, size), small)
+
+pub small_operand : (from : Source) (rest : List ℕ) → IsOperand from → AreSmall rest → AreSmall (operand_words from rest)
+small_operand (Reg q) rest fits small = small_sp q 17 rest omega small
+small_operand (Mem a) rest fits small = small_access 1 Bits64 17 a rest omega omega fits small
+small_operand (Imm (pos zero)) rest fits small = small
+small_operand (Imm (pos (suc n))) rest fits small = small_short 17 (pos (suc n)) rest omega fits small
+small_operand (Imm (negsuc n)) rest fits small = small_short 17 (negsuc n) rest omega fits small
+
+pub operand_low : (from : Source) → operand from < 32
+operand_low (Reg q) = omega (reach_low q 17 omega)
+operand_low (Mem a) = omega
+operand_low (Imm (pos zero)) = omega
+operand_low (Imm (pos (suc n))) = omega
+operand_low (Imm (negsuc n)) = omega
+
+small_number : (group size n d : ℕ) → group < 512 → n < 32 → d < 32 → fits_sum size ≡ true → sum_immediate group size n d < 2 ^ 32
+small_number group size n d a b c fits = grind
+
+small_sum : (is_sum : Bool) (r : Register) (m d : ℕ) → m < 32 → d < 32 → sum_word (cond is_sum 0x558 0x758) r m d < 2 ^ 32
+small_sum is_sum r m d low small = go is_sum (is_plain r) refl
+  where
+    go : (is_sum p : Bool) → is_plain r ≡ p →
+        cond p (fields (cond is_sum 0x558 0x758) m 0 (home r) d) (fields (cond is_sum 0x558 0x758 + 1) m 24 31 d) < 2 ^ 32
+    go true true e = omega (plain-low r e, low, small)
+    go false true e = omega (plain-low r e, low, small)
+    go true false e = omega (low, small)
+    go false false e = omega (low, small)
+
+pub small_sums : (is_sum : Bool) (r : Register) (from : Source) (d : ℕ) (rest : List ℕ) → IsOperand from → d < 32 → AreSmall rest
+    → AreSmall (sum_words is_sum r from d rest)
+small_sums is_sum r (Reg q) d rest fits low small =
+    small_operand (Reg q) _ fits (small_sum is_sum r _ d (operand_low (Reg q)) low, small)
+small_sums is_sum r (Mem a) d rest fits low small = small_operand (Mem a) _ fits (small_sum is_sum r 17 d omega low, small)
+small_sums is_sum r (Imm (pos n)) d rest fits low small = go (fits_sum n) refl
+  where
+    group : (b : Bool) → cond b 0x162 0x1E2 < 512
+    group true = omega
+    group false = omega
+    go : (b : Bool) → fits_sum n ≡ b → AreSmall (cond b (sum_immediate (cond is_sum 0x162 0x1E2) n (home r) d ∷ rest)
+        (operand_words (Imm (pos n)) (sum_word (cond is_sum 0x558 0x758) r (operand (Imm (pos n))) d ∷ rest)))
+    go true e = (small_number _ n (home r) d (group is_sum) (home-back r) low e, small)
+    go false e = small_operand (Imm (pos n)) _ fits (small_sum is_sum r _ d (operand_low (Imm (pos n))) low, small)
+small_sums is_sum r (Imm (negsuc n)) d rest fits low small = go (fits_sum (suc n)) refl
+  where
+    group : (b : Bool) → cond b 0x1E2 0x162 < 512
+    group true = omega
+    group false = omega
+    go : (b : Bool) → fits_sum (suc n) ≡ b → AreSmall (cond b (sum_immediate (cond is_sum 0x1E2 0x162) (suc n) (home r) d ∷ rest)
+        (operand_words (Imm (negsuc n)) (sum_word (cond is_sum 0x558 0x758) r 17 d ∷ rest)))
+    go true e = (small_number _ (suc n) (home r) d (group is_sum) (home-back r) low e, small)
+    go false e = small_operand (Imm (negsuc n)) _ fits (small_sum is_sum r 17 d omega low, small)
+
+-- ## Sums
+
+mod _ (run : Run) where
+  gets_sum : (is_sum : Bool) (r : Register) (from : Source) (d : ℕ) (rest : List ℕ) (s : Core) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ}
+      → IsOperand from → d < 32 → Same x s → Left run pc (sum_words is_sum r from d rest)
+      → Allows (plain run.readable run.writable) (source_access from s)
+      → ((y : ℕ → ℕ) (next : ℕ) → Same y s → Left run next rest
+          → Ends run (but_zero y d (sum_value is_sum (s.register r) (source_word from s)))
+              (sum_flags is_sum (s.register r) (source_word from s)) next s.bytes)
+      → Goes run x f pc s.bytes
+  gets_sum is_sum r from d rest s {x} {f} {pc} fits low same left allowed more = by from fits left allowed more
+    where
+      Next : Bool → Source → Type 0
+      Next is_sum from = (y : ℕ → ℕ) (next : ℕ) → Same y s → Left run next rest
+          → Ends run (but_zero y d (sum_value is_sum (s.register r) (source_word from s)))
+              (sum_flags is_sum (s.register r) (source_word from s)) next s.bytes
+      in_register : (is_sum : Bool) (from : Source) → operand from < 31 → IsOperand from
+          → Left run pc (operand_words from (sum_word (cond is_sum 0x558 0x758) r (operand from) d ∷ rest))
+          → Allows (plain run.readable run.writable) (source_access from s) → Next is_sum from → Goes run x f pc s.bytes
+      in_register is_sum from low_too fits left allowed more =
+          gets_operand run from _ s fits same left allowed λ y next same_y is _ left.
+            let not_zero : eqb (operand from) 31 ≡ false = grind in
+            let value : y (operand from) % 2 ^ 64 ≡ source_word from s = subst (λ b. cond b 0 (y (operand from) % 2 ^ 64) ≡ source_word from s) not_zero is in
+            does run left (sums is_sum r (operand from) d y f low_too low) λ left.
+              rw (same_y r, value) (more y (next + 4) same_y left)
+      -- A number in the word, where `kind` is 1 for ADDS and 3 for SUBS.
+      in_word : (is_sum : Bool) (from : Source) (kind group size : ℕ)
+          → ((group ≡ 0x122) × (kind ≡ 0)) ⊎ (((group ≡ 0x162) × (kind ≡ 1)) ⊎ (((group ≡ 0x1A2) × (kind ≡ 2)) ⊎ ((group ≡ 0x1E2) × (kind ≡ 3))))
+          → fits_sum size ≡ true
+          → arithmetic kind d (s.register r) size x f ≡ some (record {
+              x = but_zero x d (sum_value is_sum (s.register r) (source_word from s)); flags = sum_flags is_sum (s.register r) (source_word from s) })
+          → Left run pc (sum_immediate group size (home r) d ∷ rest) → Next is_sum from → Goes run x f pc s.bytes
+      in_word is_sum from kind group size which small gives_it left more =
+          does run left (sums_number group kind size (home r) d (home-back r) low small which (rw (same r) gives_it)) λ left. more x (pc + 4) same left
+      by : (from : Source) → IsOperand from → Left run pc (sum_words is_sum r from d rest)
+          → Allows (plain run.readable run.writable) (source_access from s) → Next is_sum from → Goes run x f pc s.bytes
+      by (Reg q) fits left allowed more = in_register is_sum (Reg q) (reach_low q 17 omega) fits left allowed more
+      by (Mem a) fits left allowed more = in_register is_sum (Mem a) omega fits left allowed more
+      by (Imm (pos n)) fits left allowed more = go is_sum (fits_sum n) refl left more
+        where
+          far : (n : ℕ) → fits_sum n ≡ false → operand (Imm (pos n)) < 31
+          far zero e = absurd grind
+          far (suc n) e = omega
+          go : (is_sum b : Bool) → fits_sum n ≡ b
+              → Left run pc (cond b (sum_immediate (cond is_sum 0x162 0x1E2) n (home r) d ∷ rest)
+                  (operand_words (Imm (pos n)) (sum_word (cond is_sum 0x558 0x758) r (operand (Imm (pos n))) d ∷ rest)))
+              → Next is_sum (Imm (pos n)) → Goes run x f pc s.bytes
+          go true true e left more = in_word true (Imm (pos n)) 1 0x162 n (inr (inl (refl, refl))) e refl left more
+          go false true e left more = in_word false (Imm (pos n)) 3 0x1E2 n (inr (inr (inr (refl, refl)))) e refl left more
+          go is_sum false e left more = in_register is_sum (Imm (pos n)) (far n e) fits left allowed more
+      by (Imm (negsuc n)) fits left allowed more = go is_sum (fits_sum (suc n)) refl left more
+        where
+          a : ℕ
+          a = s.register r
+          b : ℕ
+          b = 2 ^ 64 - (n + 1)
+          a_low : a < 2 ^ 64
+          a_low = rw (← same r) omega
+          go : (is_sum p : Bool) → fits_sum (suc n) ≡ p
+              → Left run pc (cond p (sum_immediate (cond is_sum 0x1E2 0x162) (suc n) (home r) d ∷ rest)
+                  (operand_words (Imm (negsuc n)) (sum_word (cond is_sum 0x558 0x758) r 17 d ∷ rest)))
+              → Next is_sum (Imm (negsuc n)) → Goes run x f pc s.bytes
+          go true true e left more = in_word true (Imm (negsuc n)) 3 0x1E2 (suc n) (inr (inr (inr (refl, refl)))) e
+              (λ i. some (record { x = but_zero x d (let v : (a + 2 ^ 64 - suc n) % 2 ^ 64 ≡ (a + b) % 2 ^ 64 = omega in v i);
+                flags = (sym (carries_one a (inverse_of (suc n)) grind) ∙ ap (λ k. summed a k 0) (let k : inverse_of (suc n) + 1 ≡ b = omega in k)) i })) left more
+          go false true e left more = in_word false (Imm (negsuc n)) 1 0x162 (suc n) (inr (inl (refl, refl))) e
+              (λ i. some (record { x = but_zero x d (let v : (a + suc n) % 2 ^ 64 ≡ (a + 2 ^ 64 - b) % 2 ^ 64 = omega in v i);
+                flags = (ap (λ k. summed a k 0) (let k : suc n ≡ n + 1 = omega in k) ∙ carries_one a n grind ∙ ap (λ k. summed a k 1) (let k : n ≡ inverse_of b = omega in k)) i })) left more
+          go is_sum false e left more = in_register is_sum (Imm (negsuc n)) omega fits left allowed more
+
+pub word_low : {i : Instruction} (g : Setting i) (r : Register) → g.s.register r < 2 ^ 64
+word_low g r = rw (← ap (λ (f : Register → ℕ). f r) g.shows.register) omega
+
+pub source_low : (from : Source) (s : Core) → IsOperand from → ((r : Register) → s.register r < 2 ^ 64) → source_word from s < 2 ^ 64
+source_low (Reg r) s fits low = low r
+source_low (Mem a) s fits low = omega (load_lt 8 (effective a s) s.bytes)
+source_low (Imm (pos n)) s fits low = omega fits
+source_low (Imm (negsuc n)) s fits low = omega
+
+pub adds_any : (r : Register) (from : Source) → Works (Alu Add r from)
+adds_any r from g =
+    let s = g.s in
+    let a = s.register r in
+    let b = source_word from s in
+    let fits = g.is.in_range in
+    begin g (small_sums true r from (in_reach r 16) _ fits (omega (reach_low r 16 omega)) (small_back r _ (omega, tt))) λ same left.
+      gets_sum (run_of g) true r from (in_reach r 16) _ s fits (omega (reach_low r 16 omega)) same left g.allows λ y next same_y left.
+        rw (puts y (in_reach r 16) ((a + b) % 2 ^ 64) (reach_low r 16 omega))
+          (puts_back (run_of g) r ((a + b) % 2 ^ 64) _ s same_y omega left λ z next has left.
+            ending (run_of g) (does (run_of g) left (inverts z (summed a b 0)) λ left.
+              at_end (run_of g) left (leaves g r _ 0 (carried (leb (2 ^ 64) (a + b + 0))) has tt refl
+                (ap (λ v. set_flags (carried (leb (2 ^ 64) (a + b + 0))) (set_register r v s)) (let e : wrap (a + b + 0) ≡ (a + b) % 2 ^ 64 = omega in e)) refl)))
+
+pub subtracts_any : (r : Register) (from : Source) → Works (Alu Sub r from)
+subtracts_any r from g =
+    let s = g.s in
+    let a = s.register r in
+    let b = source_word from s in
+    let fits = g.is.in_range in
+    let a_low = word_low g r in
+    let b_low = source_low from s fits (word_low g) in
+    begin g (small_sums false r from (in_reach r 16) _ fits (omega (reach_low r 16 omega)) (small_back r _ tt)) λ same left.
+      gets_sum (run_of g) false r from (in_reach r 16) _ s fits (omega (reach_low r 16 omega)) same left g.allows λ y next same_y left.
+        rw (puts y (in_reach r 16) ((a + 2 ^ 64 - b) % 2 ^ 64) (reach_low r 16 omega))
+          (puts_back (run_of g) r ((a + 2 ^ 64 - b) % 2 ^ 64) _ s same_y omega left λ z next has left.
+            at_end (run_of g) left (leaves g r _ 0 (carried (ltb a (b + 0))) has tt refl
+              (ap (λ v. set_flags (carried (ltb a (b + 0))) (set_register r v s))
+                (let e : wrap (a + negate (b + 0)) ≡ (a + 2 ^ 64 - b) % 2 ^ 64 = omega (a_low, b_low) in e))
+              (lends a b 0 a_low b_low omega).0))
+
+pub compares_any : (r : Register) (from : Source) → Works (Alu Cmp r from)
+compares_any r from g =
+    let s = g.s in
+    let fits = g.is.in_range in
+    begin g (small_sums false r from 31 _ fits omega tt) λ same left.
+      gets_sum (run_of g) false r from 31 _ s fits omega same left g.allows λ y next same_y left.
+        at_end (run_of g) left (0, tt, record { is_at = refl; register = λ j q. same_y q j; xmm = g.shows.xmm; wide = g.shows.wide;
+          flags = compares_words (s.register r) (source_word from s) (word_low g r) (source_low from s fits (word_low g)) }, refl)
+
+-- ## And, Or, Xor, Adc and Sbb
+
+pub zero_reads : (y : ℕ → ℕ) (s : Core) (r : Register) → is_plain r ≡ true → Same y s → or_zero y (home r) ≡ s.register r
+zero_reads y s r plain_r same = let low = plain-low r plain_r in let k : eqb (home r) 31 ≡ false = grind in rw k (same r)
+
+-- TST of what `r` holds.
+tests : (r : Register) (y : ℕ → ℕ) (f : Nzcv) (v : ℕ) → home r < 31 → v < 2 ^ 64 →
+    Acts (fields 0x750 (home r) 0 (home r) 31) (put y (home r) v) f (put y (home r) v)
+      (record { n = top v; z = eqb v 0; c = false; o = false })
+tests r y f v low small =
+    let k : eqb (home r) 31 ≡ false = grind in
+    let holds_v : or_zero (put y (home r) v) (home r) ≡ v = rw k (rw (put_here y (home r) v) omega) in
+    let whole : bit_and (or_zero (put y (home r) v) (home r)) (or_zero (put y (home r) v) (home r)) ≡ v =
+        ap (λ w. bit_and w w) holds_v ∙ bit_and_self v in
+    subst (λ w. Acts (fields 0x750 (home r) 0 (home r) 31) (put y (home r) v) f (put y (home r) v)
+        (record { n = top w; z = eqb w 0; c = false; o = false })) whole
+      (ands (home r) (home r) 31 (put y (home r) v) f (omega low) (omega low) omega)
+
+pub masks : (r : Register) (from : Source) → Works (Alu And r from)
+masks r from g =
+    let s = g.s in
+    let low = plain-low r g.is.in_range.0 in
+    let v = bit_and (s.register r) (source_word from s) in
+    let m = operand_low from in
+    begin g (small_operand from _ g.is.in_range.1 (omega (low, m), tt)) λ same left.
+      gets_operand (run_of g) from _ s g.is.in_range.1 same left g.allows λ y next same_y is _ left.
+        does (run_of g) left (ands (operand from) (home r) (home r) y g.registers.flags m (omega low) (omega low)) λ left.
+          rw (zero_reads y s r g.is.in_range.0 same_y, is, puts y (home r) v low)
+            (at_end (run_of g) left (leaves g r v 0 (exchanged (eqb v 0))
+              (has_first y s r v (λ j q. same_y q j) (omega (word_low g r, bit_and-le_left (s.register r) (source_word from s)))) tt refl refl refl))
+
+pub joins : (r : Register) (from : Source) → Works (Alu Or r from)
+joins r from g =
+    let s = g.s in
+    let low = plain-low r g.is.in_range.0 in
+    let v = bit_or (s.register r) (source_word from s) in
+    let m = operand_low from in
+    let small = bit_or-lt-two-pow 64 (s.register r) (source_word from s) (word_low g r) (source_low from s g.is.in_range.1 (word_low g)) in
+    begin g (small_operand from _ g.is.in_range.1 (omega (low, m), (omega low, tt))) λ same left.
+      gets_operand (run_of g) from _ s g.is.in_range.1 same left g.allows λ y next same_y is _ left.
+        does (run_of g) left (ors (operand from) (home r) (home r) y g.registers.flags m low low) λ left.
+          rw (zero_reads y s r g.is.in_range.0 same_y, is)
+            (ending (run_of g) (does (run_of g) left (tests r y g.registers.flags v low small) λ left.
+              at_end (run_of g) left (leaves g r v 0 (exchanged (eqb v 0)) (has_first y s r v (λ j q. same_y q j) small) tt refl refl refl)))
+
+pub differs : (r : Register) (from : Source) → Works (Alu Xor r from)
+differs r from g =
+    let s = g.s in
+    let low = plain-low r g.is.in_range.0 in
+    let v = bit_xor (s.register r) (source_word from s) in
+    let m = operand_low from in
+    let small = bit_xor-lt-two-pow 64 (s.register r) (source_word from s) (word_low g r) (source_low from s g.is.in_range.1 (word_low g)) in
+    begin g (small_operand from _ g.is.in_range.1 (omega (low, m), (omega low, tt))) λ same left.
+      gets_operand (run_of g) from _ s g.is.in_range.1 same left g.allows λ y next same_y is _ left.
+        does (run_of g) left (xors (operand from) (home r) (home r) y g.registers.flags m (omega low) low) λ left.
+          rw (zero_reads y s r g.is.in_range.0 same_y, is)
+            (ending (run_of g) (does (run_of g) left (tests r y g.registers.flags v low small) λ left.
+              at_end (run_of g) left (leaves g r v 0 unknown_flags (has_first y s r v (λ j q. same_y q j) small) tt refl refl tt)))
+
+-- C is the inverse of the small machine's carry.
+pub carry_in : {i : Instruction} (g : Setting i) → is_known Below g.s.flags ≡ true → not g.registers.flags.c ≡ test Below g.s.flags
+carry_in g known = agrees Below g.registers.flags g.s.flags g.shows.flags known
+
+pub adds_with_carry : (r : Register) (from : Source) → Works (Alu Adc r from)
+adds_with_carry r from g =
+    let s = g.s in
+    let low = plain-low r g.is.in_range.0 in
+    let a = s.register r in
+    let b = source_word from s in
+    let f = g.registers.flags in
+    let m = operand_low from in
+    begin g (small_operand from _ g.is.in_range.1 (omega, (omega (low, m), (omega, tt)))) λ same left.
+      gets_operand (run_of g) from _ s g.is.in_range.1 same left g.allows λ y next same_y is _ left.
+        does (run_of g) left (inverts y f) λ left.
+          ending (run_of g) (does (run_of g) left (adds_carry (operand from) (home r) (home r) y (inverted f) m (omega low) low) λ left.
+            rw (zero_reads y s r g.is.in_range.0 same_y, is, carry_in g g.can)
+              (ending (run_of g) (does (run_of g) left (inverts _ _) λ left.
+                at_end (run_of g) left (leaves g r (wrap (a + b + bit (test Below s.flags))) 0 (carried (leb (2 ^ 64) (a + b + bit (test Below s.flags))))
+                  (has_first y s r _ (λ j q. same_y q j) omega) tt refl refl refl))))
+
+pub subtracts_with_borrow : (r : Register) (from : Source) → Works (Alu Sbb r from)
+subtracts_with_borrow r from g =
+    let s = g.s in
+    let low = plain-low r g.is.in_range.0 in
+    let a = s.register r in
+    let b = source_word from s in
+    let f = g.registers.flags in
+    let m = operand_low from in
+    let a_low = word_low g r in
+    let b_low = source_low from s g.is.in_range.1 (word_low g) in
+    begin g (small_operand from _ g.is.in_range.1 (omega (low, m), tt)) λ same left.
+      gets_operand (run_of g) from _ s g.is.in_range.1 same left g.allows λ y next same_y is _ left.
+        does (run_of g) left (subtracts_carry (operand from) (home r) (home r) y f m (omega low) low) λ left.
+          rw (zero_reads y s r g.is.in_range.0 same_y, is)
+            (rw (as_borrow f.c (test Below s.flags) (carry_in g g.can)) 
+              (at_end (run_of g) left (leaves g r _ 0 (borrowed (ltb a (b + bit (test Below s.flags))) (ltb (flip_sign a) (flip_sign b + bit (test Below s.flags))))
+                (subst (λ v. Has (put y (home r) v) s r (wrap (a + negate (b + bit (test Below s.flags))))) (same_value (test Below s.flags) a b a_low b_low)
+                  (has_first y s r _ (λ j q. same_y q j) omega)) tt refl refl
+                (lends a b (bit (test Below s.flags)) a_low b_low (one_bit (test Below s.flags))))))
+  where
+    as_borrow : (c borrow : Bool) → not c ≡ borrow → cond c 1 0 ≡ 1 - bit borrow
+    as_borrow c borrow e = grind
+    one_bit : (borrow : Bool) → bit borrow < 2
+    one_bit true = omega
+    one_bit false = omega
+    same_value : (borrow : Bool) (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+        wrap (a + negate (b + bit borrow)) ≡ (a + inverse_of b + (1 - bit borrow)) % 2 ^ 64
+    same_value true a b h k = grind
+    same_value false a b h k = grind
+
+-- ## Mov, Load, Store, Lea and LeaWide
+
+pub moves_register : (q r : Register) (x : ℕ → ℕ) (f : Nzcv) → home q < 31 → home r < 31 →
+    Acts (0xAA0003E0 + 65536 * home q + home r) x f (put x (home r) (x (home q))) f
+moves_register q r x f up low =
+    let word = 0xAA0003E0 + 65536 * home q + home r in
+    let calm = is_calm word omega omega omega in
+    record { is_calm = calm.0; is_free = unordered word omega; acts = λ g pc bytes. rw (calm.0, calm.1, writes_one word 0x550 0 31 (home q) (home r) (x (home q)) (now g x f pc bytes)
+      omega omega omega omega omega up low (omega, omega) refl) refl }
+
+pub moves_any : (r q : Register) → Works (Mov r (Reg q))
+moves_any r q g = begin g (small (is_plain r) (is_plain q) refl refl) (go (is_plain r) (is_plain q) refl refl)
+  where
+    words : (a b : Bool) → List ℕ
+    words a b = cond (a && b) [ 0xAA0003E0 + 65536 * home q + home r ] [ fields 0x488 0 0 (home q) (home r) ]
+    small : (a b : Bool) → is_plain r ≡ a → is_plain q ≡ b → AreSmall (words a b)
+    small true true h k = (omega (plain-low r h, plain-low q k), tt)
+    small true false h k = (omega (home-back r, home-back q), tt)
+    small false b h k = (omega (home-back r, home-back q), tt)
+    ends : {next : ℕ} (v : ℕ) → v % 2 ^ 64 ≡ g.s.register q → Same g.registers.x g.s → Left (run_of g) next []
+        → Ends (run_of g) (put g.registers.x (home r) v) g.registers.flags next g.s.bytes
+    ends v is same left = at_end (run_of g) left
+        (0, tt, record { is_at = refl; register = wrote r g.registers.x g.s v (g.s.register q) (λ j o. same o j) is;
+          xmm = g.shows.xmm; wide = g.shows.wide; flags = g.shows.flags }, refl)
+    by_sp : Same g.registers.x g.s → Left (run_of g) g.from [ fields 0x488 0 0 (home q) (home r) ]
+        → Goes (run_of g) g.registers.x g.registers.flags g.from g.s.bytes
+    by_sp same left = does (run_of g) left (moves_sp (home q) (home r) _ _ (home-back q) (home-back r)) (ends _ (omega (same q)) same)
+    go : (a b : Bool) → is_plain r ≡ a → is_plain q ≡ b → Same g.registers.x g.s → Left (run_of g) g.from (words a b)
+        → Goes (run_of g) g.registers.x g.registers.flags g.from g.s.bytes
+    go true true h k same left =
+        does (run_of g) left (moves_register q r _ _ (plain-low q k) (plain-low r h)) (ends _ (same q) same)
+    go true false h k same left = by_sp same left
+    go false b h k same left = by_sp same left
+
+pub count_low : (width : Width) {n : ℕ} → n < 256 ^ byte_count width → n < 2 ^ 64
+count_low Bits8 h = omega
+count_low Bits16 h = omega
+count_low Bits32 h = omega
+count_low Bits64 h = omega
+
+pub loads_any : (r : Register) (width : Width) (a : Address) → Works (Load r width a)
+loads_any r width a g =
+    let s = g.s in
+    let v = load (byte_count width) (effective a s) s.bytes in
+    begin g (small_access 1 width (in_reach r 16) a _ omega (reach_low r 16 omega) g.is.in_range (small_back r _ tt)) λ same left.
+      loads_word (run_of g) width (in_reach r 16) a _ s (reach_low r 16 omega) g.is.in_range same left g.allows λ y next same_y left.
+        puts_back (run_of g) r v _ s same_y (count_low width (load_lt (byte_count width) (effective a s) s.bytes)) left λ z next has left.
+          at_end (run_of g) left (leaves g r v 0 s.flags has tt refl refl g.shows.flags)
+
+pub reads_word : (r : Register) (a : Address) → Works (Mov r (Mem a))
+reads_word r a g =
+    let s = g.s in
+    let v = load 8 (effective a s) s.bytes in
+    begin g (small_access 1 Bits64 (in_reach r 16) a _ omega (reach_low r 16 omega) g.is.in_range (small_back r _ tt)) λ same left.
+      loads_word (run_of g) Bits64 (in_reach r 16) a _ s (reach_low r 16 omega) g.is.in_range same left g.allows λ y next same_y left.
+        puts_back (run_of g) r v _ s same_y (omega (load_lt 8 (effective a s) s.bytes)) left λ z next has left.
+          at_end (run_of g) left (leaves g r v 0 s.flags has tt refl refl g.shows.flags)
+
+pub stores_any : (r : Register) (width : Width) (a : Address) → Works (Store width a r)
+stores_any r width a g =
+    let s = g.s in
+    let t = in_reach r 16 in
+    let low = reach_low r 16 omega in
+    begin g (small_sp r 16 _ omega (small_access 0 width t a [] omega low g.is.in_range tt)) λ same left.
+      gets_sp (run_of g) r 16 _ s (inl refl) omega same left λ x next same_x is _ left.
+        aims_at (run_of g) 0 width t a [] s omega low g.is.in_range same_x left λ word y next same_y aims how left.
+          let value : y t % 2 ^ 64 ≡ s.register r = kept (is_plain r) refl x y same_y is how in
+          stores_at (run_of g) width t (effective a s) aims left g.allows λ left.
+            at_end (run_of g) left (0, tt, record { is_at = refl; register = λ j q. same_y q j; xmm = g.shows.xmm; wide = g.shows.wide;
+              flags = g.shows.flags }, ap (λ v. stored (byte_count width) (effective a s) v s.bytes) value)
+  where
+    s_of : Register → ℕ
+    s_of = g.s.register
+    kept : (p : Bool) → is_plain r ≡ p → (x y : ℕ → ℕ) → Same y g.s → x (cond p (home r) 16) % 2 ^ 64 ≡ g.s.register r
+        → (eqb (cond p (home r) 16) 17 ≡ false → (y (cond p (home r) 16) ≡ x (cond p (home r) 16))
+            ⊎ ((cond p (home r) 16 ≡ 16) × (y (cond p (home r) 16) ≡ g.s.register Rsp)))
+        → y (cond p (home r) 16) % 2 ^ 64 ≡ g.s.register r
+    kept true h x y same_y is how = same_y r
+    kept false h x y same_y is how = elim (how refl) [
+      | inl e ↦ ap (λ v. v % 2 ^ 64) e ∙ is
+      | inr e ↦
+          let base : s_of Rsp ≡ s_of r = sym (same_y Rsp) ∙ ap (λ j. y j % 2 ^ 64) (sym (home_of_sp r h)) ∙ same_y r in
+          ap (λ v. v % 2 ^ 64) e.1 ∙ (let small : s_of Rsp % 2 ^ 64 ≡ s_of Rsp = omega (word_low g Rsp) in small) ∙ base ]
+
+small_address : (d n : ℕ) (offset : ℤ) → d < 32 → n < 32 → IsShort offset → AreSmall (address_words d n offset)
+small_address d n (pos k) a b short = go (fits_sum k) (ltb k (2 ^ 24)) refl refl
+  where
+    go : (p q : Bool) → fits_sum k ≡ p → ltb k (2 ^ 24) ≡ q → AreSmall (cond p [ sum_immediate 0x122 k n d ]
+        (cond q [ sum_immediate 0x122 (k / 4096 * 4096) n d, sum_immediate 0x122 (k % 4096) d d ]
+          (short_words 16 (pos k) [ fields 0x459 16 56 n d ])))
+    go true q e f = (small_number 0x122 k n d omega b a e, tt)
+    go false true e f = (small_number 0x122 (k / 4096 * 4096) n d omega b a grind, (small_number 0x122 (k % 4096) d d omega a a grind, tt))
+    go false false e f = small_short 16 (pos k) _ omega short (omega (a, b), tt)
+small_address d n (negsuc k) a b short = go (fits_sum (suc k)) (ltb (suc k) (2 ^ 24)) refl refl
+  where
+    go : (p q : Bool) → fits_sum (suc k) ≡ p → ltb (suc k) (2 ^ 24) ≡ q → AreSmall (cond p [ sum_immediate 0x1A2 (suc k) n d ]
+        (cond q [ sum_immediate 0x1A2 (suc k / 4096 * 4096) n d, sum_immediate 0x1A2 (suc k % 4096) d d ]
+          (short_words 16 (negsuc k) [ fields 0x459 16 56 n d ])))
+    go true q e f = (small_number 0x1A2 (suc k) n d omega b a e, tt)
+    go false true e f = (small_number 0x1A2 (suc k / 4096 * 4096) n d omega b a grind, (small_number 0x1A2 (suc k % 4096) d d omega a a grind, tt))
+    go false false e f = small_short 16 (negsuc k) _ omega short (omega (a, b), tt)
+
+pub finds_address : (r : Register) (a : Address) → Works (Lea r a)
+finds_address r a g =
+    begin g (small_address (home r) (home a.base) a.offset (home-back r) (home-back a.base) g.is.in_range) (λ same. by a.offset g.is.in_range same λ z next has left.
+      at_end (run_of g) left (leaves g r (v a.offset) 0 g.s.flags has tt refl refl g.shows.flags))
+  where
+    x : ℕ → ℕ
+    x = g.registers.x
+    f : Nzcv
+    f = g.registers.flags
+    d : ℕ
+    d = home r
+    n : ℕ
+    n = home a.base
+    b : ℕ
+    b = g.s.register a.base
+    b_low : b < 2 ^ 64
+    b_low = word_low g a.base
+    v : ℤ → ℕ
+    v offset = wrap (b + immediate_word offset)
+    Begins : List ℕ → Type 0
+    Begins words = Left (run_of g) g.from words → Goes (run_of g) x f g.from g.s.bytes
+    Done : ℤ → Type 0
+    Done offset = (z : ℕ → ℕ) (next : ℕ) → Has z g.s r (v offset) → Left (run_of g) next [] → Ends (run_of g) z f next g.s.bytes
+    -- A sum of one word.
+    one : (group kind size : ℕ) (offset : ℤ) → ((group ≡ 0x122) × (kind ≡ 0)) ⊎ (((group ≡ 0x162) × (kind ≡ 1)) ⊎ (((group ≡ 0x1A2) × (kind ≡ 2)) ⊎ ((group ≡ 0x1E2) × (kind ≡ 3))))
+        → fits_sum size ≡ true → Same x g.s → Done offset
+        → arithmetic kind d b size x f ≡ some (record { x = put x d (v offset); flags = f }) → Begins [ sum_immediate group size n d ]
+    one group kind size offset which fits same done gives_it left =
+        does (run_of g) left (sums_number group kind size n d (home-back a.base) (home-back r) fits which
+            (subst⁻¹ (λ w. arithmetic kind d w size x f ≡ some (record { x = put x d (v offset); flags = f })) (same a.base) gives_it))
+          (done _ _ (has_first x g.s r _ (λ j q. same q j) omega))
+    -- And of two, where the first gives `part`.
+    two : (group kind size part : ℕ) (offset : ℤ) → ((group ≡ 0x122) × (kind ≡ 0)) ⊎ (((group ≡ 0x162) × (kind ≡ 1)) ⊎ (((group ≡ 0x1A2) × (kind ≡ 2)) ⊎ ((group ≡ 0x1E2) × (kind ≡ 3))))
+        → size < 2 ^ 24 → part < 2 ^ 64 → Same x g.s → Done offset
+        → arithmetic kind d b (size / 4096 * 4096) x f ≡ some (record { x = put x d part; flags = f })
+        → arithmetic kind d part (size % 4096) (put x d part) f ≡ some (record { x = put (put x d part) d (v offset); flags = f })
+        → Begins [ sum_immediate group (size / 4096 * 4096) n d, sum_immediate group (size % 4096) d d ]
+    two group kind size part offset which small part_low same done first second left =
+        does (run_of g) left (sums_number group kind (size / 4096 * 4096) n d (home-back a.base) (home-back r) grind which
+            (subst⁻¹ (λ w. arithmetic kind d w (size / 4096 * 4096) x f ≡ some (record { x = put x d part; flags = f })) (same a.base) first)) λ left.
+          ending (run_of g) (does (run_of g) left (sums_number group kind (size % 4096) d d (home-back r) (home-back r) grind which
+              (subst⁻¹ (λ w. arithmetic kind d w (size % 4096) (put x d part) f ≡ some (record { x = put (put x d part) d (v offset); flags = f }))
+                (ap (λ w. w % 2 ^ 64) (put_here x d part) ∙ (let e : part % 2 ^ 64 ≡ part = omega in e)) second))
+            (done _ _ (has_next (put x d part) g.s r part _ (has_first x g.s r part (λ j q. same q j) part_low) omega)))
+    far : (offset : ℤ) → IsShort offset → Same x g.s → Done offset → Begins (short_words 16 offset [ fields 0x459 16 56 n d ])
+    far offset short same done left =
+        gets_short (run_of g) 16 offset _ omega short left λ y next set left.
+          let same_y = still g.s same set (inl refl) in
+          does (run_of g) left (adds_offset n d y f (home-back a.base) (home-back r)) λ left.
+            done _ _ (subst (λ w. Has (put y d w) g.s r (v offset)) (rw (same_y a.base, set.has) (within offset short))
+              (has_first y g.s r _ (λ j q. same_y q j) omega)) left
+      where
+        within : (offset : ℤ) → IsShort offset → v offset ≡ (b + immediate_word offset % 2 ^ 64) % 2 ^ 64
+        within (pos k) h = omega
+        within (negsuc k) h = omega
+    by : (offset : ℤ) → IsShort offset → Same x g.s → Done offset → Begins (address_words d n offset)
+    by (pos k) short same done = go (fits_sum k) (ltb k (2 ^ 24)) refl refl
+      where
+        part : ℕ
+        part = wrap (b + k / 4096 * 4096)
+        last : (part + k % 4096) % 2 ^ 64 ≡ wrap (b + k)
+        last = omega
+        go : (p q : Bool) → fits_sum k ≡ p → ltb k (2 ^ 24) ≡ q → Begins (cond p [ sum_immediate 0x122 k n d ]
+            (cond q [ sum_immediate 0x122 (k / 4096 * 4096) n d, sum_immediate 0x122 (k % 4096) d d ]
+              (short_words 16 (pos k) [ fields 0x459 16 56 n d ])))
+        go true q e h = one 0x122 0 k (pos k) (inl (refl, refl)) e same done refl
+        go false true e h = two 0x122 0 k part (pos k) (inl (refl, refl)) grind omega same done refl
+            (ap (λ w. some (record { x = put (put x d part) d w; flags = f })) last)
+        go false false e h = far (pos k) short same done
+    by (negsuc k) short same done = go (fits_sum (suc k)) (ltb (suc k) (2 ^ 24)) refl refl
+      where
+        part : ℕ
+        part = (b + 2 ^ 64 - suc k / 4096 * 4096) % 2 ^ 64
+        whole : (b + 2 ^ 64 - suc k) % 2 ^ 64 ≡ wrap (b + (2 ^ 64 - (k + 1)))
+        whole = omega short
+        last : (part + 2 ^ 64 - suc k % 4096) % 2 ^ 64 ≡ wrap (b + (2 ^ 64 - (k + 1)))
+        last = omega short
+        go : (p q : Bool) → fits_sum (suc k) ≡ p → ltb (suc k) (2 ^ 24) ≡ q → Begins (cond p [ sum_immediate 0x1A2 (suc k) n d ]
+            (cond q [ sum_immediate 0x1A2 (suc k / 4096 * 4096) n d, sum_immediate 0x1A2 (suc k % 4096) d d ]
+              (short_words 16 (negsuc k) [ fields 0x459 16 56 n d ])))
+        go true q e h = one 0x1A2 2 (suc k) (negsuc k) (inr (inr (inl (refl, refl)))) e same done
+            (ap (λ w. some (record { x = put x d w; flags = f })) whole)
+        go false true e h = two 0x1A2 2 (suc k) part (negsuc k) (inr (inr (inl (refl, refl)))) grind omega same done refl
+            (ap (λ w. some (record { x = put (put x d part) d w; flags = f })) last)
+        go false false e h = far (negsuc k) short same done
+
+displaces : (a n : ℕ) → n < 2 ^ 32 → (a + signed_part 32 (n % 2 ^ 64 % 2 ^ 32)) % 2 ^ 64 ≡ displace a n
+unfolding sign_extend
+displaces a n small = grind
+
+pub adds_wide : (r : Register) (n : ℕ) → Works (LeaWide r n)
+adds_wide r n g =
+    let s = g.s in
+    let low = plain-low r g.is.in_range.0 in
+    let small = g.is.in_range.1 in
+    let x = g.registers.x in
+    let one = put x 16 (n % 65536 * 2 ^ (16 * 0)) in
+    let old = one 16 % 2 ^ 64 in
+    let v = old - old / 2 ^ (16 * 1) % 65536 * 2 ^ (16 * 1) + n / 65536 * 2 ^ (16 * 1) in
+    let is : v ≡ n = grind in
+    begin g (omega, (omega small, (omega low, tt))) λ same left.
+      does (run_of g) left (moves_zero 0 (n % 65536) 16 x g.registers.flags omega omega omega) λ left.
+        ending (run_of g) (does (run_of g) left (moves_in 1 (n / 65536) 16 one g.registers.flags omega (omega small) omega) λ left.
+          ending (run_of g) (does (run_of g) left (adds_half (home r) (home r) (put one 16 v) g.registers.flags (omega low) (omega low)) λ left.
+            let same_y = still s (still s same (sets_by_put x 16 _) (inl refl)) (sets_by_put one 16 v) (inl refl) in
+            at_end (run_of g) left (leaves g r (displace (s.register r) n) 0 s.flags
+              (subst (λ w. Has (put (put one 16 v) (home r) w) s r (displace (s.register r) n))
+                (sym (rw (same_y r, is) (displaces (s.register r) n small)))
+                (has_first (put one 16 v) s r _ (λ j q. same_y q j) omega)) tt refl refl g.shows.flags)))

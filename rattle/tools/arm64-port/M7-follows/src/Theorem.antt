@@ -1,0 +1,137 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The original's contract, for the forms that `InRange` covers.
+from Prim.Native.Nat use ℕ
+from RattleFunction.Processor use Image, Rights, atomic, plain
+from Rattle.assembler.specs.Arm64 use
+    Leaves, Moves, Registers, acquired, branches, calls, calls_register, chip, chooses, jumps, moves_constant,
+    moves_wide, multiplies, released, returns
+from Rattle.assembler.specs.Assembler use Is, Placement
+from Rattle.assembler.specs.BitForms use
+    counts, divides_signed_by, extends_signs, extends_zeros, finds_code, goes_to, multiplies_by, pauses, rotates_by, sets,
+    shifts, shifts_by, spreads_sign
+from Rattle.assembler.specs.Follows use Allows, Follows, HasCode, Settles, Shows, Suits, is_brief, settles_at_once
+from Rattle.assembler.specs.Instructions use
+    Adc, Add, Alu, And, Bits, Call, CallIndirect, Cmov, Cmp, Cqo, Idiv, Imm, Imul, Instruction, Jump, JumpIf,
+    JumpIndirect, Lea, LeaWide, Load, LoadAcquire, LoadAddress, Mem, Mov, MovAbs, Mul, Or, Pause, Reg, Relative,
+    Ret, Rorx, Sbb, Set, Shift, ShiftImm, SignExtend, Store, StoreRelease, Sub, Ud2, Xor, ZeroExtend
+from Rattle.assembler.specs.IntegerForms use
+    Works, adds_any, adds_wide, adds_with_carry, compares_any, differs, finds_address, joins, loads_any, masks, moves_any,
+    reads_word, stores_any, subtracts_any, subtracts_with_borrow
+from Rattle.assembler.specs.Machine use CanExecute, Core, access_of
+from std.Bool use Bool, false
+from std.Path use ◌≡◌, refl
+
+abbrev Holds : Instruction → Rights → Type 0
+Holds i rights = (image : Image) (at : Placement) (from to : ℕ) (registers : Registers) (s : Core) →
+    HasCode image at.image → Is i at from to → Shows chip registers from s → CanExecute i to s → Allows rights (access_of i s) →
+    Moves image rights (Settles chip image rights i (Leaves i to s)) registers s
+
+at_once : (image : Image) (rights : Rights) (i : Instruction) (to : ℕ) (registers : Registers) (s : Core) →
+    Moves image rights (Leaves i to s) registers s → Moves image rights (Settles chip image rights i (Leaves i to s)) registers s
+at_once image rights i to registers s it = (it.0, λ after step. settles_at_once chip image rights i (it.1 after step))
+
+by_works : (i : Instruction) (readable writable : ℕ → Bool) → is_brief i ≡ false → Works i → Holds i (plain readable writable)
+by_works i readable writable slow works = λ image at from to registers s has is shows can allows.
+    let it = works (record { image = image; at = at; readable = readable; writable = writable; from = from; to = to;
+      registers = registers; s = s; has = has; is = is; shows = shows; can = can; allows = allows }) in
+    (it.0, λ after step. rw slow (it.1 after step))
+
+settles : (i : Instruction) (rights : Rights) → Suits rights i → Holds i rights
+settles (Mov r (Reg o)) (plain p q) suits = by_works (Mov r (Reg o)) p q refl (moves_any r o)
+settles (Mov r (Reg q)) (atomic _) suits = absurd suits
+settles (Mov r (Mem a)) (plain p q) suits = by_works (Mov r (Mem a)) p q refl (reads_word r a)
+settles (Mov r (Mem a)) (atomic _) suits = absurd suits
+settles (Load r width a) (plain p q) suits = by_works (Load r width a) p q refl (loads_any r width a)
+settles (Load r width a) (atomic _) suits = absurd suits
+settles (Store width a r) (plain p q) suits = by_works (Store width a r) p q refl (stores_any r width a)
+settles (Store width a r) (atomic _) suits = absurd suits
+settles (Lea r a) (plain p q) suits = by_works (Lea r a) p q refl (finds_address r a)
+settles (Lea r a) (atomic _) suits = absurd suits
+settles (LeaWide r n) (plain p q) suits = by_works (LeaWide r n) p q refl (adds_wide r n)
+settles (LeaWide r n) (atomic _) suits = absurd suits
+settles (Alu Add r o) (plain p q) suits = by_works (Alu Add r o) p q refl (adds_any r o)
+settles (Alu Add r q) (atomic _) suits = absurd suits
+settles (Alu Sub r o) (plain p q) suits = by_works (Alu Sub r o) p q refl (subtracts_any r o)
+settles (Alu Sub r q) (atomic _) suits = absurd suits
+settles (Alu Cmp r o) (plain p q) suits = by_works (Alu Cmp r o) p q refl (compares_any r o)
+settles (Alu Cmp r q) (atomic _) suits = absurd suits
+settles (Alu And r o) (plain p q) suits = by_works (Alu And r o) p q refl (masks r o)
+settles (Alu And r q) (atomic _) suits = absurd suits
+settles (Alu Or r o) (plain p q) suits = by_works (Alu Or r o) p q refl (joins r o)
+settles (Alu Or r q) (atomic _) suits = absurd suits
+settles (Alu Xor r o) (plain p q) suits = by_works (Alu Xor r o) p q refl (differs r o)
+settles (Alu Xor r q) (atomic _) suits = absurd suits
+settles (Alu Adc r o) (plain p q) suits = by_works (Alu Adc r o) p q refl (adds_with_carry r o)
+settles (Alu Adc r q) (atomic _) suits = absurd suits
+settles (Alu Sbb r o) (plain p q) suits = by_works (Alu Sbb r o) p q refl (subtracts_with_borrow r o)
+settles (Alu Sbb r q) (atomic _) suits = absurd suits
+settles (ZeroExtend r width) (plain p q) suits = by_works (ZeroExtend r width) p q refl (extends_zeros r width)
+settles (ZeroExtend r width) (atomic _) suits = absurd suits
+settles (SignExtend r width) (plain p q) suits = by_works (SignExtend r width) p q refl (extends_signs r width)
+settles (SignExtend r width) (atomic _) suits = absurd suits
+settles (Set c r) (plain p q) suits = by_works (Set c r) p q refl (sets c r)
+settles (Set c r) (atomic _) suits = absurd suits
+settles (Imul r o) (plain p q) suits = by_works (Imul r o) p q refl (multiplies_by r o)
+settles (Imul r q) (atomic _) suits = absurd suits
+settles Cqo (plain p q) suits = by_works Cqo p q refl spreads_sign
+settles Cqo (atomic _) suits = absurd suits
+settles (Idiv r) (plain p q) suits = by_works (Idiv r) p q refl (divides_signed_by r)
+settles (Idiv r) (atomic _) suits = absurd suits
+settles (Shift o r) (plain p q) suits = by_works (Shift o r) p q refl (shifts o r)
+settles (Shift o r) (atomic _) suits = absurd suits
+settles (ShiftImm o r n) (plain p q) suits = by_works (ShiftImm o r n) p q refl (shifts_by o r n)
+settles (ShiftImm o r n) (atomic _) suits = absurd suits
+settles (Rorx r n) (plain p q) suits = by_works (Rorx r n) p q refl (rotates_by r n)
+settles (Rorx r n) (atomic _) suits = absurd suits
+settles (Bits k r o) (plain p q) suits = by_works (Bits k r o) p q refl (counts k r o)
+settles (Bits o r q) (atomic _) suits = absurd suits
+settles (Relative (LoadAddress r) distance) (plain p q) suits = by_works (Relative (LoadAddress r) distance) p q refl (finds_code r distance)
+settles (Relative (LoadAddress r) distance) (atomic _) suits = absurd suits
+settles (JumpIndirect r) (plain p q) suits = by_works (JumpIndirect r) p q refl (goes_to r)
+settles (JumpIndirect r) (atomic _) suits = absurd suits
+settles Pause (plain p q) suits = by_works Pause p q refl pauses
+settles Pause (atomic _) suits = absurd suits
+settles (Mov r (Imm n)) (plain p q) suits = λ image at from to registers s has is shows can allows.
+    moves_constant image at p q r n from to registers s has is shows
+settles (Mov r (Imm n)) (atomic _) suits = absurd suits
+settles (MovAbs r n) (plain p q) suits = λ image at from to registers s has is shows can allows.
+    moves_wide image at p q r n from to registers s has is shows
+settles (MovAbs r n) (atomic _) suits = absurd suits
+settles (Mul r) (plain p q) suits = λ image at from to registers s has is shows can allows.
+    multiplies image at (plain p q) r from to registers s has is shows
+settles (Mul r) (atomic _) suits = absurd suits
+settles (Relative Call distance) (plain p q) suits = λ image at from to registers s has is shows can allows.
+    calls image at p q distance from to registers s has is shows can.1 allows
+settles (Relative Call distance) (atomic _) suits = absurd suits
+settles (CallIndirect r) (plain p q) suits = λ image at from to registers s has is shows can allows.
+    calls_register image at p q r from to registers s has is shows can.1 allows
+settles (CallIndirect r) (atomic _) suits = absurd suits
+settles Ret (plain p q) suits = λ image at from to registers s has is shows can allows.
+    returns image at p q from to registers s has is shows allows
+settles Ret (atomic _) suits = absurd suits
+settles (Cmov c r q) rights suits = λ image at from to registers s has is shows can allows.
+    at_once image rights (Cmov c r q) to registers s
+      (chooses image at rights c r q from to registers s has is shows can)
+settles (Relative Jump distance) rights suits = λ image at from to registers s has is shows can allows.
+    at_once image rights (Relative Jump distance) to registers s
+      (jumps image at rights distance from to registers s has is shows)
+settles (Relative (JumpIf c) distance) rights suits = λ image at from to registers s has is shows can allows.
+    at_once image rights (Relative (JumpIf c) distance) to registers s
+      (branches image at rights c distance from to registers s has is shows can.1)
+settles (LoadAcquire r width a) rights suits = λ image at from to registers s has is shows can allows.
+    at_once image rights (LoadAcquire r width a) to registers s
+      (acquired image at rights r width a from to registers s has is shows can allows)
+settles (StoreRelease width a r) rights suits = λ image at from to registers s has is shows can allows.
+    at_once image rights (StoreRelease width a r) to registers s
+      (released image at rights r width a from to registers s has is shows can allows)
+settles Ud2 rights suits = λ image at from to registers s has is shows can allows. absurd can
+settles i rights suits = λ image at from to registers s has is shows can allows. absurd is.in_range
+
+pub follows : Follows chip
+follows = record {
+  are_words = λ registers r. grind;
+  are_halves = λ registers x. grind;
+  has_unknown_flags = λ registers. tt;
+  executes = λ image at rights i from to registers s has is shows bytes_are image_is can allows suits.
+      settles i rights suits image at from to registers s has is shows can allows;
+}

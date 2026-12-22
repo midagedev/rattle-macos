@@ -5,8 +5,8 @@ The original proves its code generators on a
 [`Follows`](../../../compiler/backend/x86/assembler/specs/Follows.antt) says what
 a processor owes that machine. This experiment proves `Follows` for a chip that
 fetches and decodes ARM64 words. `check.py` replaces the instruction bytes in a
-private copy of the original specs. `Assembler`, `Machine` and `Running` stay as
-they are.
+private copy of the original specs, and adds LDAR and STLR to `Machine`. `Assembler`
+and `Running` stay as they are. It needs GNU awk.
 
 An x86 instruction is one step, but on ARM64 it can be several words. So
 [`Follows`](../../../compiler/backend/x86/assembler/specs/Follows.antt) now lets an
@@ -25,6 +25,7 @@ follows them. An atomic access is still one step.
 - constants of 64 bits, with MOVZ, MOVN and MOVK. One of 16 bits takes one word.
 - calls and returns
 - LDR, STR, LDUR and STUR of 1, 2, 4 and 8 bytes, where the offset fits in the word
+- LDAR and STLR of 1, 2, 4 and 8 bytes, without an offset
 
 `InRange` is false for every other instruction, so the theorem says nothing about
 them yet. It is also false for a branch or an offset out of reach.
@@ -44,17 +45,50 @@ instruction can't see those. Here C always means that nothing was borrowed, and
 ADDS is followed by CFINV. The compiler's assembler doesn't do this yet, so these
 are not all its bytes.
 
-**Memory shared by threads.** The original lets a plain load or store stand for an
-atomic access. That holds on x86. On ARM64 it takes LDAR and STLR, so `check.py`
-removes those three lines of `Suits`, and checks that the theorem fails with them.
-Three places in the original's proofs rely on them: two reads of the table cache
-(`abi/tables/lemmas/Running/Shared.antt`) and the store that clears a lock
-(`runtime/theory/lemmas/Locking.antt`).
+**Memory shared by threads.** The original let a plain load or store stand for an
+atomic access. That holds on x86. On ARM64 it takes LDAR and STLR. So `Suits` now
+asks the target's own `Targets.antt`: `IsShared` is MOV on x86 and only `LoadAcquire`
+and `StoreRelease` on ARM64. `check.py` uses ARM64's instruction type and `Targets.antt`
+here, and checks that the theorem fails if a plain load or store is let in.
+
+LDAR and STLR of 1, 2, 4 and 8 bytes are proved (`acquired` and `released`). The model
+covers these facts:
+
+- The word makes exactly one access, to the address and with the size that the small machine says.
+- That access is the instruction's only step.
+- A load gives the bytes that are there, and a store leaves the bytes that it should.
+
+The model does **not** cover ordering between threads. Its `Step` is one step of one
+thread, so nothing in it tells LDAR from LDR except the rule that we wrote: an atomic
+access needs LDAR or STLR. That rule takes these facts about ARM64 as given:
+
+- LDAR and STLR of an aligned address are single-copy atomic.
+- They order the thread's other accesses as an acquire and a release.
+
+Two conditions limit it:
+
+- The offset is 0. LDAR has none, so the assembler adds a SUB or ADD before it, and
+  `Settles` lets an atomic access take only one step. Most reads of a table's ready
+  slot have an offset, so they are not covered yet.
+- The address is aligned. The small machine doesn't ask that of an access by one
+  thread, so `CanExecute` asks it here. Code that uses these has to show it.
+
+These are the places in the original's proofs that use `Suits` for a shared access:
+
+| Where | What |
+| --- | --- |
+| `abi/tables/lemmas/Running/Shared.antt` | the reads of a table's slots, and the exchange that fills one |
+| `runtime/theory/lemmas/Locking.antt` | the store that zeroes a new thread's locals, and two locked instructions |
+| `codegen/baseline/refinement/lemmas/Intrinsics/Locked.antt` | every atomic operation of a program |
+| `bootstrap/proof/src/Control/Atomics` | the same in the bootstrap's own copy |
+| `x86/assembler/theory/lemmas/Chip.antt` | the proof that x86 follows |
+
+The locked instructions are not covered on ARM64. Their sequences have several words.
 
 What is left before the original's theorems can be used:
 
 - The other instruction forms.
-- LDAR and STLR for those three places. The compiler has both instructions already.
+- An atomic access with an offset, and the locked instructions.
 - `Div` divides 128 bits on x86. Our words divide only RAX, so they need RDX to be
   zero. The small machine doesn't ask for that.
 - The compiler's assembler has to emit the same bytes. It writes some constants in
