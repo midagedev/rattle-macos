@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Decode words with branches and comparisons. CMP keeps its two operands
+-- in pseudo registers 32 and 33, and CSET compares them. M7-flags proves
+-- that the ARM64 conditions decide the same unsigned comparisons.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl
+from A64Straight.Term use
+    Op, and, eq, ne, lt, le, Term, input, lit, low, node, Assign
+from A64Straight.Decode use decode, source
+from A64Straight.Control use Action, act, jump, branch
+
+abbrev pub narrow : Bool → Term → Term
+narrow wide t = cond wide t (low t)
+
+abbrev pub cmp : Bool → Term → Term → Action
+cmp wide a b = act [ record { target = 32; term = narrow wide a },
+    record { target = 33; term = narrow wide b } ]
+
+-- CSET encodes the inverted condition.
+abbrev pub cset : ℕ → Option Term
+cset cc =
+    let a = input 32 in
+    let b = input 33 in
+    cond (eqb cc 1) (some (node true eq a b))
+    (cond (eqb cc 0) (some (node true ne a b))
+    (cond (eqb cc 2) (some (node true lt a b))
+    (cond (eqb cc 3) (some (node true le b a))
+    (cond (eqb cc 9) (some (node true lt b a))
+    (cond (eqb cc 8) (some (node true le a b)) none)))))
+
+abbrev pub set : ℕ → Option Term → Option Action
+set d (some t) = cond (ltb d 18) (some (act [ record { target = d; term = t } ])) none
+set d none = none
+
+-- A signed word displacement of `bits` bits, relative to this word.
+abbrev pub reach : (bits here field : ℕ) → Option ℕ
+reach bits here field =
+    cond (ltb field (2 ^ (bits - 1))) (some (here + field))
+        (cond (ltb (2 ^ bits - field) (here + 1)) (some (here + field - 2 ^ bits)) none)
+
+abbrev pub to : Option ℕ → Option Action
+to (some t) = some (jump t)
+to none = none
+
+abbrev pub test-to : Option ℕ → (wide nonzero : Bool) → ℕ → Option Action
+test-to (some t) wide nonzero r = cond (ltb r 18) (some (branch wide nonzero r t)) none
+test-to none wide nonzero r = none
+
+abbrev pub plain : Option (List Assign) → Option Action
+plain (some code) = some (act code)
+plain none = none
+
+abbrev pub action : (here word : ℕ) → Option Action
+action here w =
+    let d = w % 32 in
+    let n = w / 32 % 32 in
+    let m = w / 65536 % 32 in
+    let six = w / 1024 % 64 in
+    let wide = eqb (w / 2147483648) 1 in
+    let top8 = w / 16777216 % 128 in
+    cond (eqb (w / 67108864) 5) (to (reach 26 here (w % 67108864)))
+    (cond (eqb top8 0x35) (test-to (reach 19 here (w / 32 % 524288)) wide true d)
+    (cond (eqb top8 0x34) (test-to (reach 19 here (w / 32 % 524288)) wide false d)
+    (cond (eqb (w / 2097152 % 1024) 0x358 && eqb six 0 && eqb d 31) (some (cmp wide (source n) (source m)))
+    (cond (eqb (w / 4194304 % 512) 0x1c4 && eqb d 31 && not (eqb n 31))
+        (some (cmp wide (input n) (lit (w / 1024 % 4096))))
+    (cond (eqb (w / 65536 % 32768) 0x1a9f && eqb (w % 4096 / 32) 0x3f) (set d (cset (w / 4096 % 16)))
+    (cond ((eqb (w / 1024) 0x14c007 || eqb (w / 1024) 0x34d007) && ltb d 18)
+        (some (act [ record { target = d; term = node true and (source n) (lit 255) } ]))
+        (plain (decode w))))))))
+
+abbrev pub push : Option Action → Option (List Action) → Option (List Action)
+push (some a) (some more) = some (a ∷ more)
+push _ _ = none
+
+abbrev pub actions-from : ℕ → List ℕ → Option (List Action)
+actions-from here [] = some []
+actions-from here (w ∷ rest) = push (action here w) (actions-from (here + 1) rest)
+
+abbrev pub actions : List ℕ → Option (List Action)
+actions = actions-from 0
+
+-- Words from Apple's assembler.
+pub samples :
+    (action 0 0xeb01001f ≡ some (cmp true (input 0) (input 1)))
+    × (action 0 0x9a9f97e2 ≡ set 2 (some (node true lt (input 33) (input 32))))
+    × (action 4 0x35000070 ≡ some (branch false true 16 7))
+    × (action 9 0x17fffffc ≡ some (jump 5))
+    × (action 1 0x17fffffc ≡ none) × (action 0 0x14000001 ≡ some (jump 1))
+    × (action 0 0x6b01001f ≡ some (cmp false (input 0) (input 1)))
+    × (action 0 0xd65f03c0 ≡ none) × (action 0 0xf9400000 ≡ none)
+samples = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
