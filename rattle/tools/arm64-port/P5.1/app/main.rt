@@ -3,7 +3,8 @@
 
 //! P5.1's driver of the executable writer, with no compiler around it: `macho-exec OUT OBJECT...`
 //! links the Mach-O objects with `link::link_macho_executable` into the signed executable OUT, whose
-//! signature names OUT's last path part. Four threads hash the pages. Exit 0, or 1 with the message.
+//! signature names OUT's last path part. Four threads hash the pages. Exit 0, perhaps with
+//! warnings, or 1 with the message.
 
 #![targets("aarch64-macos", "x86_64-linux")]
 
@@ -51,9 +52,12 @@ fn run(words: &[String]) -> Result<(), String> {
         None => out,
     };
     let pool = pool::Pool::new(THREADS);
-    let file = link::link_macho_executable(inputs.as_slice(), identifier.as_bytes(), &pool)?;
+    let linked = link::link_macho_executable(inputs.as_slice(), identifier.as_bytes(), &pool)?;
+    for warning in linked.warnings.iter() {
+        eprintln!("warning: {}", warning);
+    }
     let _ = std::fs::remove_file(out);
-    if std::fs::write(out, file.as_slice()).is_err() {
+    if std::fs::write(out, linked.bytes.as_slice()).is_err() {
         return Err(format!("can't write {}", out));
     }
     Ok(())

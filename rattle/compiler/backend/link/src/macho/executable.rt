@@ -31,7 +31,8 @@
 //!
 //! Nothing depends on the time or the paths: the UUID is a hash of the file's page hashes, and the
 //! signature's identifier is given. Unwind tables (`__LD,__compact_unwind`, `__eh_frame`) and debug
-//! sections are left out.
+//! sections are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
+//! object that has such functions gives a warning.
 
 use super::exports::{Export, put_sleb, put_uleb, trie};
 use super::format::{
@@ -135,6 +136,13 @@ const NONE: usize = usize::MAX;
 pub struct MachInput {
     pub name: String,
     pub bytes: Vec<u8>,
+}
+
+/// A signed executable, and what its user should know: at most one message for each object.
+#[derive(Drop)]
+pub struct MachExecutable {
+    pub bytes: Vec<u8>,
+    pub warnings: Vec<String>,
 }
 
 /// A section of the executable.
@@ -274,11 +282,26 @@ struct Fixups {
 
 /// Links `inputs` into an executable that starts at `_main` and is signed as `identifier`.
 #[partial]
-pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec<u8>, String> {
+pub fn write(
+    inputs: &[MachInput],
+    identifier: &[u8],
+    pool: &Pool,
+) -> Result<MachExecutable, String> {
     let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
+    let mut warnings = Vec::new();
     for input in inputs {
-        match reader::read(input.bytes.as_slice()) {
-            Ok(it) => parsed.push(it),
+        let bytes = input.bytes.as_slice();
+        match reader::read(bytes) {
+            Ok(it) => {
+                if reader::has_handlers(bytes, &it) {
+                    warnings.push(format!(
+                        "{} catches panics or exceptions, or cleans up after them, but this linker leaves out \
+                         unwind tables: one that unwinds through it ends the program",
+                        input.name
+                    ));
+                }
+                parsed.push(it);
+            }
             Err(error) => return Err(format!("{} {}", input.name, error)),
         }
     }
@@ -809,7 +832,7 @@ pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec
     if file.len() as u64 != file_bytes {
         return Err(String::from("internal: the signature's size is wrong"));
     }
-    Ok(file)
+    Ok(MachExecutable { bytes: file, warnings })
 }
 
 impl<'a> World<'a> {

@@ -7,11 +7,14 @@ on:
       - '.github/workflows/arm64-quick.yml'
       - 'rattle/tools/arm64-port/M5-quick/**'
       - 'rattle/tools/arm64-port/M6-o3/**'
+      - 'rattle/tools/arm64-port/M6-mir/**'
+      - 'rattle/tools/arm64-port/M6-native/**'
       - 'rattle/tools/arm64-port/M6-narrow/**'
       - 'rattle/tools/arm64-port/M7-shifts/**'
       - 'rattle/tools/arm64-port/M7-immediate/**'
       - 'rattle/compiler/backend/codegen/optimizing/**'
       - 'rattle/compiler/cli/src/arguments.rt'
+      - 'rattle/compiler/cli/src/steps.rt'
       - 'rattle/tools/arm64-port/M7-compact/**'
       - 'rattle/tools/release/build-native.sh'
       - 'rattle/tools/release/install.sh'
@@ -60,6 +63,8 @@ jobs:
           command -v rustc cargo
           cargo fetch --locked
           rustc -V
+      - name: Apply the native O3 scripts, which no workflow builds
+        run: rattle/tools/arm64-port/M6-native/stage-check.sh
       - name: Verify the stage 1b bootstrap compiler
         env:
           GH_TOKEN: ${{ github.token }}

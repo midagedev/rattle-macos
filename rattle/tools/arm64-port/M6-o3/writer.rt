@@ -33,5 +33,5 @@ pub fn finish(mut defs: Vec<Definition>) {
         MachInput { name: String::from("oracle.o"), bytes: fs::read("oracle.o").unwrap() },
     ];
     let exe = link::link_macho_executable(&inputs, b"m6-o3", &pool).unwrap();
-    fs::write("self-linked", exe.as_slice()).unwrap();
+    fs::write("self-linked", exe.bytes.as_slice()).unwrap();
 }
