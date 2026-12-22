@@ -54,6 +54,7 @@ x64_linking {B}codegen/common/linking core layout tables table_linking table_lis
 arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking base mir std
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory arm64_linking base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -64,6 +65,7 @@ THEOREMS = {
     "arm64_linking": ["arm64_implements"],
     "arm64_loading": ["linked_implements", "can_be_started"],
     "arm64_witness": ["a_host", "add_checked_implements"],
+    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
 }
 
 # The original's proofs about a whole process of x86's Linux. They don't hold here yet, so they and the lines
@@ -72,7 +74,7 @@ WAITS = "Compiled Functions Holes Loads Locals Recipes Runtime Serving Statics S
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
-LOGIC = [("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
+LOGIC = [("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
          ("RattleFunction", B + "refinement/function"), ("RattleThreads", B + "refinement/threads"),
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
@@ -111,6 +113,11 @@ def lay_out(tree):
         os.makedirs(os.path.dirname(to), exist_ok=True)
         os.symlink(f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}", to)
     call_table(tree)
+    # What computes a run of MIR is among the tests of the machine, and the rest of those isn't needed.
+    scripts = f"{tree}/rattle/build/scripts/src"
+    os.makedirs(scripts)
+    os.symlink(f"{REPO}/rattle/logic/semantics/machine/tests/src/Script.antt", scripts + "/Script.antt")
+    open(scripts + "/Lib.antt", "w").write("pub mod Script\n")
     listing = f"{B}abi/tables/listings"
     os.makedirs(f"{tree}/rattle/{listing}/src")
     printed = subprocess.run([ANTT, "nf", "--whole", "--no-cache", f"{REPO}/rattle/{B}abi/tables/assembly/src/Print.antt", "text"],
@@ -283,7 +290,7 @@ class Proof:
 
 
 def prove(proof):
-    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness") for f in
+    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness", "darwin") for f in
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")

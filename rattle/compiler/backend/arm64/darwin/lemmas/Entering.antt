@@ -1,0 +1,517 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The rest of the start code: it gives `main` a stack of its own, calls it, and ends the process with
+-- what it returned. It is run here on the model of the processor.
+--
+-- X4 is the stack pointer of compiled code, which never touches SP. So SP stays where `dyld` left it, and
+-- libSystem has the stack below it to itself. `main` has to keep X12 and X13, so SP and the address of
+-- `_exit` wait there, and nothing is read from memory after `main`.
+
+from Arm64.Decode use
+    Instr, add, add_stack, adr, bits64, br, branch, decode, decode_more, ldr, ldrsw_literal, movz,
+    str, sub, sum, unscaled
+use Arm64.Execute
+from Arm64.Execute use access_of, execute, is_predictable, signed
+from Arm64.Richer use decode_richer
+from Arm64.State use Registers, with_pc, with_reg
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, fill_words, start_words
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
+from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
+from Rattle.arm64_theory.specs.Lemmas.Steps use HasWords, ends, first_step, on, then, word_at
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use Allows, Runs
+from Rattle.assembler.specs.Lemmas.Bytes use load-lt
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
+from Rattle.object.types use
+    FirstLocal, LoadAddress, LocalsEnd, Marker, Near, PointersEnd, PointersStart, Runtime, Settings,
+    symbol-Symbol as Symbol
+from RattleFunction.Processor use Cpu, Image, plain
+from native.Bool use eqb
+from native.List use get_or, length
+from std.Bool use Bool, cond, not, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
+
+-- How much of its room `main`'s stack takes. A page for thread locals comes after it.
+abbrev pub stack_size : ℕ
+stack_size = 61440
+
+-- ## What is known of the registers
+
+abbrev pub AllOf : List (ℕ × ℕ) → (x : ℕ → ℕ) → Type 0
+AllOf [] _ = Unit
+AllOf ((number, word) ∷ rest) x = (x number % 2 ^ 64 ≡ word) × AllOf rest x
+
+abbrev pub is_free : (number : ℕ) → List (ℕ × ℕ) → Bool
+is_free _ [] = true
+is_free number ((other, _) ∷ rest) = not (eqb other number) && is_free number rest
+
+pub record Knows (pc sp : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) (now : Cpu Registers)
+    : Type 0 where
+  pub at : now.registers.pc ≡ pc
+  pub has_sp : now.registers.sp ≡ sp
+  pub has : AllOf known now.registers.x
+  pub has_ram : now.bytes ≡ ram
+
+still : (d word : ℕ) (known : List (ℕ × ℕ)) (x : ℕ → ℕ)
+    → is_free d known ≡ true
+    → AllOf known x
+    → AllOf known λ other. cond (eqb other d) word (x other)
+still _ _ [] _ _ _ = tt
+still d word ((number, _) ∷ rest) x free (first, others) =
+    (grind_qf only (free, first), still d word rest x (grind_qf only free) others)
+
+lands : (from to : ℕ)
+    → from < 2 ^ 47
+    → to < 2 ^ 47
+    → from < to + 2 ^ 31
+    → to < from + 2 ^ 31
+    → (from + signed 32 (distance from to) % 2 ^ 64 + 0) % 2 ^ 64 ≡ to
+lands from to a b c d = grind_qf only (a, b, c, d)
+
+-- ## Steps
+
+-- One of them, by its number.
+pub word_of : {image : Image} {address : ℕ} {words : List ℕ}
+    → HasWords image address words
+    → (k : ℕ) → k < length words
+    → HasWord image (address + 4 * k) (get_or words k 0)
+word_of ends _ never = absurd (omega only never)
+word_of {address} (then first _) zero _ = word_at (omega only) first
+word_of {address} (then _ rest) (suc k) inside =
+    word_at (omega only) (word_of rest k (omega only inside))
+
+-- Every place is an offset from `base`, so the offsets are plain numbers.
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
+    (base sp : ℕ) where
+  abbrev pub Goes : Cpu Registers → Type 0
+  Goes = Runs arm64_chip image (plain readable writable) Goal
+
+  pub step : {pc word : ℕ} {i : Instr} {now : Cpu Registers}
+      → now.registers.pc ≡ pc
+      → pc % 4 ≡ 0
+      → HasWord image pc word
+      → decode word ≡ some i
+      → is_predictable i ≡ true
+      → Allows (plain readable writable) (wanted (access_of i now.registers))
+      → Goes (cpu_of (execute i (machine_of now)))
+      → Goes now
+  step at whole word means settled allowed rest =
+      on (first_step (word_at at word) (rw at whole) means settled allowed rest)
+
+  abbrev pub At : (offset : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  At offset = Knows (base + offset) sp
+
+  -- An instruction that sets one register.
+  pub sets :
+      {word value : ℕ} {i : Instr} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      (offset next d result : ℕ)
+      → At offset known ram now
+      → (base % 4 ≡ 0) × (offset % 4 ≡ 0) × (base + offset + 4 < 2 ^ 64) × (next ≡ offset + 4)
+      → HasWord image (base + offset) word
+      → decode word ≡ some i
+      → is_predictable i ≡ true
+      → Allows (plain readable writable) (wanted (access_of i now.registers))
+      → cpu_of (execute i (machine_of now)) ≡ record {
+        registers = with_pc ((now.registers.pc + 4) % 2 ^ 64) (with_reg d result now.registers);
+        bytes = now.bytes;
+      }
+      → result % 2 ^ 64 ≡ value
+      → is_free d known ≡ true
+      → ((after : Cpu Registers) → At next ((d, value) ∷ known) ram after → Goes after)
+      → Goes now
+  sets {known} {now} offset next d result knows (whole, whole_too, low, is_next) word means settled
+        allowed does is free rest =
+      step knows.at (omega only (whole, whole_too)) word means settled allowed (
+        subst⁻¹ Goes does (
+          rest _ (record {
+            at = rw knows.at (omega only (low, is_next));
+            has_sp = knows.has_sp;
+            has = (grind_qf only is, still d result known now.registers.x free knows.has);
+            has_ram = knows.has_ram;
+          })))
+
+  pub keeping : {offset : ℕ} {known kept : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → (AllOf known now.registers.x → AllOf kept now.registers.x)
+      → At offset known ram now
+      → At offset kept ram now
+  keeping of knows = record {
+    at = knows.at;
+    has_sp = knows.has_sp;
+    has = of knows.has;
+    has_ram = knows.has_ram;
+  }
+
+  -- What it takes to load the address of `to`, for code at `offset`.
+  pub record CanFind (offset to : ℕ) (ram : ℕ → ℕ) : Type 0 where
+    pub is_aligned : (base % 4 ≡ 0) × (offset % 4 ≡ 0)
+    pub are_low : (base + offset + 20 < 2 ^ 47) × (to < 2 ^ 47)
+    pub are_close : (base + (offset + 20) < to + 2 ^ 31) × (to < base + (offset + 20) + 2 ^ 31)
+    pub has_distance : load 4 (base + (offset + 16)) ram ≡ distance (base + (offset + 20)) to
+    pub can_read :
+        Allows (plain readable writable) (wanted (some (Execute.reads (base + (offset + 16)) 4)))
+
+  -- Up to the branch, which is the only word that differs.
+  adds_distance : (offset : ℕ) {to : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → At offset known ram now
+      → CanFind offset to ram
+      → HasWord image (base + offset) 0x100000B0
+      → HasWord image (base + (offset + 4)) 0x98000071
+      → HasWord image (base + (offset + 8)) 0x8B110210
+      → (is_free 16 known ≡ true) × (is_free 17 known ≡ true)
+      → ((after : Cpu Registers) → At (offset + 12) ((16, to) ∷ known) ram after → Goes after)
+      → Goes now
+  unfolding decode
+  adds_distance offset {to} {known} {ram} {now} knows can first second third free rest =
+      let from = base + (offset + 20) in
+      let gap = distance from to in
+      let whole = can.is_aligned in
+      let low = can.are_low.0 in
+      sets {value = from} {i = adr 16 20} {known = known} offset (offset + 4) 16 _ knows
+        (whole.0, whole.1, omega only low, refl) first refl refl tt refl
+        (rw knows.at (omega only low)) free.0
+        λ one at_one.
+          let place : (one.registers.pc + signed 21 (4 * 3)) % 2 ^ 64 ≡ base + (offset + 16) =
+            rw at_one.at (omega only low) in
+          sets {value = signed 32 gap % 2 ^ 64} {i = ldrsw_literal 17 3} (offset + 4) (offset + 8)
+            17 _ at_one (whole.0, omega only whole, omega only low, omega only) second refl refl
+            (rw place can.can_read) refl
+            (ap (λ n. signed 32 n % 2 ^ 64)
+              (rw (place, at_one.has_ram)
+                (same_load 4 (base + (offset + 16)) ram ∙ can.has_distance)))
+            (grind_qf only free)
+            λ two at_two.
+              sets {i = sum add 16 16 17} (offset + 8) (offset + 12) 16 _
+                (keeping {known = (17, signed 32 gap % 2 ^ 64) ∷ (16, from) ∷ known} {kept = known}
+                  (λ all. all.1.1) at_two)
+                (whole.0, omega only whole, omega only low, omega only) third refl refl tt refl
+                (rw (at_two.has.0, at_two.has.1.0)
+                  (ap (◌% 2 ^ 64)
+                      (lands from to (omega only low) can.are_low.1 can.are_close.0 can.are_close.1)
+                    ∙ omega only can.are_low))
+                free.0 rest
+
+  pub finds : (offset : ℕ) {to : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → At offset known ram now
+      → CanFind offset to ram
+      → HasWord image (base + offset) 0x100000B0
+      → HasWord image (base + (offset + 4)) 0x98000071
+      → HasWord image (base + (offset + 8)) 0x8B110210
+      → HasWord image (base + (offset + 12)) 0x14000002
+      → (is_free 16 known ≡ true) × (is_free 17 known ≡ true)
+      → ((after : Cpu Registers) → At (offset + 20) ((16, to) ∷ known) ram after → Goes after)
+      → Goes now
+  unfolding decode
+  finds offset knows can first second third fourth free rest =
+      adds_distance offset knows can first second third free λ now at_branch.
+        step {i = branch 2} at_branch.at (omega only can.is_aligned) fourth refl refl tt (
+          rest _ (record {
+            at = rw at_branch.at (omega only can.are_low);
+            has_sp = at_branch.has_sp;
+            has = at_branch.has;
+            has_ram = at_branch.has_ram;
+          }))
+
+  jumps : (offset : ℕ) {to : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+      → At offset known ram now
+      → CanFind offset to ram
+      → HasWord image (base + offset) 0x100000B0
+      → HasWord image (base + (offset + 4)) 0x98000071
+      → HasWord image (base + (offset + 8)) 0x8B110210
+      → HasWord image (base + (offset + 12)) 0xD61F0200
+      → (is_free 16 known ≡ true) × (is_free 17 known ≡ true)
+      → ((after : Cpu Registers) → Knows to sp known ram after → Goes after)
+      → Goes now
+  unfolding decode
+  jumps offset knows can first second third fourth free rest =
+      adds_distance offset knows can first second third free λ now at_branch.
+        step {i = br 16} at_branch.at (omega only can.is_aligned) fourth refl refl tt (
+          rest _ (record {
+            at = at_branch.has.0;
+            has_sp = at_branch.has_sp;
+            has = at_branch.has.1;
+            has_ram = at_branch.has_ram;
+          }))
+
+  mod _ (table room locals main leave : ℕ) (ram : ℕ → ℕ)
+      (words : HasWords image base (
+        enter_words
+          (distance (base + 24) table)
+          (distance (base + 48) room)
+          (distance (base + 92) locals)
+          (distance (base + 124) main)))
+      (is_aligned : base % 4 ≡ 0) (is_low : base + 132 < 2 ^ 47) (stack_is_low : sp < 2 ^ 64)
+      (room_is_low : room + 65536 < 2 ^ 47) where
+    abbrev pub top : ℕ
+    top = room + 61432
+
+    -- With the address that `main` returns to on its stack.
+    abbrev pub with_return : ℕ → ℕ
+    with_return = stored 8 top (base + 124) ram
+
+    -- What `main` finds.
+    abbrev pub given : List (ℕ × ℕ)
+    given = [
+      (4, top),
+      (14, (room + 61440 + (2 ^ 64 - locals)) % 2 ^ 64),
+      (15, room + 4112),
+      (13, leave),
+      (12, sp),
+    ]
+
+    word : (k : ℕ)
+        → k < 33
+        → HasWord image (base + 4 * k) (
+            get_or
+              (enter_words
+                (distance (base + 24) table)
+                (distance (base + 48) room)
+                (distance (base + 92) locals)
+                (distance (base + 124) main))
+              k 0)
+    word k inside = word_of words k (omega only inside)
+
+    calls : {now : Cpu Registers}
+        → CanFind 104 main with_return
+        → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
+        → At 96 given ram now
+        → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
+        → Goes now
+    unfolding decode
+    calls can_find_main can_write knows rest =
+        sets {value = base + 124} {i = adr 16 28} 96 100 16 _ knows
+          (is_aligned, refl, omega only is_low, refl) (word 24 (omega only)) refl refl tt refl
+          (rw knows.at (omega only is_low)) refl
+          λ now at_store.
+            let place : (now.registers.x 4 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ top =
+              rw at_store.has.1.0 (omega only room_is_low) in
+            step {i = str bits64 unscaled 16 4 0} at_store.at (omega only is_aligned)
+              (word 25 (omega only)) refl refl (rw place can_write)
+              (jumps 104 {known = given} {ram = with_return}
+                (record {
+                  at = rw at_store.at (omega only is_low);
+                  has_sp = at_store.has_sp;
+                  has = at_store.has.1;
+                  has_ram =
+                      rw (place, at_store.has.0, at_store.has_ram)
+                        (same_store 8 top (base + 124) ram);
+                })
+                can_find_main (word 26 (omega only)) (word 27 (omega only)) (word 28 (omega only))
+                (word 29 (omega only)) (refl, refl) rest)
+
+    sets_locals : {now : Cpu Registers}
+        → CanFind 104 main with_return
+        → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
+        → locals < 2 ^ 47
+        → At 92
+            [ (16, locals), (14, room + 61440), (4, top), (15, room + 4112), (13, leave), (12, sp) ]
+            ram now
+        → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
+        → Goes now
+    unfolding decode
+    sets_locals can_find_main can_write locals_low knows rest =
+        sets {value = (room + 61440 + (2 ^ 64 - locals)) % 2 ^ 64} {i = sum sub 14 14 16}
+          {known = [ (4, top), (15, room + 4112), (13, leave), (12, sp) ]} 92 96 14 _
+          (keeping (λ all. all.1.1) knows) (is_aligned, refl, omega only is_low, refl)
+          (word 23 (omega only)) refl refl tt refl
+          (rw (knows.has.0, knows.has.1.0) (omega only (locals_low, room_is_low))) refl
+          λ now at_call.
+            calls can_find_main can_write (keeping (λ all. (all.1.0, (all.0, all.1.1))) at_call)
+              rest
+
+    sets_stack : {now : Cpu Registers}
+        → CanFind 72 locals ram
+        → CanFind 104 main with_return
+        → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
+        → At 48 [ (16, room), (13, leave), (12, sp) ] ram now
+        → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
+        → Goes now
+    unfolding decode
+    sets_stack can_find_locals can_find_main can_write knows rest =
+        sets {value = 4112} {i = movz 17 4112 0} 48 52 17 _ knows
+          (is_aligned, refl, omega only is_low, refl) (word 12 (omega only)) refl refl tt refl refl
+          refl
+          λ now a.
+            sets {value = room + 4112} {i = sum add 15 16 17} 52 56 15 _ a
+              (is_aligned, refl, omega only is_low, refl) (word 13 (omega only)) refl refl tt refl
+              (rw (a.has.0, a.has.1.0) (omega only room_is_low)) refl
+              λ now b.
+                sets {value = 61432} {i = movz 17 61432 0}
+                  {known = [ (15, room + 4112), (16, room), (13, leave), (12, sp) ]} 56 60 17 _
+                  (keeping (λ all. (all.0, all.1.1)) b) (is_aligned, refl, omega only is_low, refl)
+                  (word 14 (omega only)) refl refl tt refl refl refl
+                  λ now c.
+                    sets {value = top} {i = sum add 4 16 17} 60 64 4 _ c
+                      (is_aligned, refl, omega only is_low, refl) (word 15 (omega only)) refl refl
+                      tt refl (rw (c.has.0, c.has.1.1.0) (omega only room_is_low)) refl
+                      λ now d.
+                        sets {value = 61440} {i = movz 17 61440 0}
+                          {known = [
+                            (4, top),
+                            (15, room + 4112),
+                            (16, room),
+                            (13, leave),
+                            (12, sp),
+                          ]}
+                          64 68 17 _ (keeping (λ all. (all.0, all.1.1)) d)
+                          (is_aligned, refl, omega only is_low, refl) (word 16 (omega only)) refl
+                          refl tt refl refl refl
+                          λ now e.
+                            sets {value = room + 61440} {i = sum add 14 16 17} 68 72 14 _ e
+                              (is_aligned, refl, omega only is_low, refl) (word 17 (omega only))
+                              refl refl tt refl
+                              (rw (e.has.0, e.has.1.1.1.0) (omega only room_is_low)) refl
+                              λ now f.
+                                finds 72
+                                  {known = [
+                                    (14, room + 61440),
+                                    (4, top),
+                                    (15, room + 4112),
+                                    (13, leave),
+                                    (12, sp),
+                                  ]}
+                                  (keeping
+                                    (λ all. (all.0, (all.1.1.0, (all.1.1.1.0, all.1.1.1.1.1)))) f)
+                                  can_find_locals (word 18 (omega only)) (word 19 (omega only))
+                                  (word 20 (omega only)) (word 21 (omega only)) (refl, refl)
+                                  λ now g.
+                                    sets_locals can_find_main can_write can_find_locals.are_low.1 g
+                                      rest
+
+    reads_leave : {now : Cpu Registers}
+        → CanFind 28 room ram
+        → CanFind 72 locals ram
+        → CanFind 104 main with_return
+        → Allows (plain readable writable) (wanted (some (Execute.reads table 8)))
+        → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
+        → (load 8 table ram ≡ leave) × (table < 2 ^ 47)
+        → At 24 [ (16, table), (12, sp) ] ram now
+        → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
+        → Goes now
+    unfolding decode
+    reads_leave {now} can_find_room can_find_locals can_find_main can_read can_write
+          (has_leave, table_low) knows rest =
+        let place : (now.registers.x 16 % 2 ^ 64 + signed 9 0) % 2 ^ 64 ≡ table =
+          rw knows.has.0 (omega only table_low) in
+        sets {value = leave} {i = ldr bits64 unscaled 13 16 0} 24 28 13 _ knows
+          (is_aligned, refl, omega only is_low, refl) (word 6 (omega only)) refl refl
+          (rw place can_read) refl
+          (rw (place, knows.has_ram, same_load 8 table ram, has_leave)
+            (omega only (load-lt 8 table ram, has_leave)))
+          refl
+          λ now a.
+            finds 28 {known = [ (13, leave), (12, sp) ]} (keeping (λ all. (all.0, all.1.1)) a)
+              can_find_room (word 7 (omega only)) (word 8 (omega only)) (word 9 (omega only))
+              (word 10 (omega only)) (refl, refl)
+              λ now b. sets_stack can_find_locals can_find_main can_write b rest
+
+    -- With what it takes to load the four addresses, and to read the table and write to the stack.
+    pub enters : {now : Cpu Registers}
+        → CanFind 4 table ram
+        → CanFind 28 room ram
+        → CanFind 72 locals ram
+        → CanFind 104 main with_return
+        → Allows (plain readable writable) (wanted (some (Execute.reads table 8)))
+        → Allows (plain readable writable) (wanted (some (Execute.writes top 8)))
+        → load 8 table ram ≡ leave
+        → At 0 [] ram now
+        → ((after : Cpu Registers) → Knows main sp given with_return after → Goes after)
+        → Goes now
+    unfolding decode decode_more decode_richer
+    enters can_find_table can_find_room can_find_locals can_find_main can_read can_write has_leave
+          knows rest =
+        sets {value = sp} {i = add_stack 12 31 0} 0 4 12 _ knows
+          (is_aligned, refl, omega only is_low, refl) (word 0 (omega only)) refl refl tt refl
+          (rw knows.has_sp (omega only stack_is_low)) refl
+          λ now knows.
+            finds 4 {known = [ (12, sp) ]} (keeping (λ all. all) knows) can_find_table
+              (word 1 (omega only)) (word 2 (omega only)) (word 3 (omega only))
+              (word 4 (omega only)) (refl, refl)
+              λ now a.
+                reads_leave can_find_room can_find_locals can_find_main can_read can_write
+                  (has_leave, can_find_table.are_low.1) a rest
+
+    -- What `main` leaves behind: where it returned to, and the registers that it has to keep.
+    pub leaves : {now : Cpu Registers}
+        → now.registers.pc ≡ base + 124
+        → (now.registers.x 12 % 2 ^ 64 ≡ sp) × (now.registers.x 13 % 2 ^ 64 ≡ leave)
+        → ((after : Cpu Registers)
+            → after.registers.pc ≡ leave
+            → after.registers.sp ≡ sp
+            → after.registers.x 0 ≡ now.registers.x 0
+            → after.bytes ≡ now.bytes
+            → Goes after)
+        → Goes now
+    unfolding decode decode_more decode_richer
+    leaves at (has_sp, has_leave) rest =
+        step {i = add_stack 31 12 0} at (omega only is_aligned) (word 31 (omega only)) refl refl tt
+          (step {pc = base + 128} {i = br 13} (rw at (omega only is_low)) (omega only is_aligned)
+            (word 32 (omega only)) refl refl tt
+            (rest _ has_leave (rw has_sp (omega only stack_is_low)) refl refl))
+
+-- ## The code
+
+-- `main`'s stack, and a page for the thread locals.
+abbrev pub room_symbol : Symbol
+room_symbol = Symbol.Static 1
+
+abbrev pub main_symbol : Symbol
+main_symbol = Symbol.Function 0
+
+-- The linker puts the table of bound pointers at `LocalsEnd`. The room is an item of the runtime.
+abbrev pub start_code : (room main : Symbol) → Code
+start_code room main = record {
+  bytes = code_bytes (fill_words 0 0 0 (start_words 0 (enter_words 0 0 0 0)));
+  relocations = [
+    record { offset = 16; field = Near; target = Marker PointersStart },
+    record { offset = 40; field = Near; target = Marker PointersEnd },
+    record { offset = 64; field = Near; target = Marker LoadAddress },
+    record { offset = 116; field = Near; target = Runtime Settings },
+    record { offset = 160; field = Near; target = Marker LocalsEnd },
+    record { offset = 184; field = Near; target = room },
+    record { offset = 228; field = Near; target = Marker FirstLocal },
+    record { offset = 260; field = Near; target = main },
+  ];
+}
+
+pub start_is_whole : (room main : Symbol) → length (start_code room main).bytes ≡ 272
+unfolding code_bytes little_endian
+start_is_whole _ _ = refl
+
+-- The words after the loop. `at` is the first word of all.
+abbrev pub rest_words_at : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ) → List ℕ
+rest_words_at offset room main at = start_words (distance (at + 120) (offset (Runtime Settings))) (
+    enter_words (distance (at + 164) (offset (Marker LocalsEnd)))
+      (distance (at + 188) (offset room)) (distance (at + 232) (offset (Marker FirstLocal)))
+      (distance (at + 264) (offset main)))
+
+abbrev pub words_at : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ) → List ℕ
+words_at offset room main at =
+    fill_words (distance (at + 20) (offset (Marker PointersStart)))
+      (distance (at + 44) (offset (Marker PointersEnd)))
+      (distance (at + 68) (offset (Marker LoadAddress))) (rest_words_at offset room main at)
+
+-- What the linker makes of it.
+pub filled_in : (offset : Symbol → ℕ) (room main : Symbol) (at : ℕ)
+    → relocate offset at (start_code room main).relocations (start_code room main).bytes
+      ≡ code_bytes (words_at offset room main at)
+unfolding code_bytes little_endian overwrite
+filled_in offset room main at =
+    let to = λ (n : ℕ) (symbol : Symbol). distance n (offset symbol) in
+    let f : at + 16 + 4 ≡ at + 20 = omega only in
+    let g : at + 40 + 4 ≡ at + 44 = omega only in
+    let h : at + 64 + 4 ≡ at + 68 = omega only in
+    let a : at + 116 + 4 ≡ at + 120 = omega only in
+    let b : at + 160 + 4 ≡ at + 164 = omega only in
+    let c : at + 184 + 4 ≡ at + 188 = omega only in
+    let d : at + 228 + 4 ≡ at + 232 = omega only in
+    let e : at + 260 + 4 ≡ at + 264 = omega only in
+    λ i. code_bytes (
+      fill_words (to (f i) (Marker PointersStart)) (to (g i) (Marker PointersEnd))
+        (to (h i) (Marker LoadAddress))
+        (start_words (to (a i) (Runtime Settings)) (
+          enter_words (to (b i) (Marker LocalsEnd)) (to (c i) room) (to (d i) (Marker FirstLocal))
+            (to (e i) main))))

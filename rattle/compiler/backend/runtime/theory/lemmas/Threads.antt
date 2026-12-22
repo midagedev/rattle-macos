@@ -13,7 +13,7 @@ from Rattle.assembler.types use R10, Rax, Rdi, Rsp
 from Rattle.object.types use symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Built use IsBuilt, locals_size
 from Rattle.runtime_theory.specs.Lemmas.Asking use
-    IsWaiting, asks, asks_reading, gets, gets_reading, leaves
+    IsAsking, asks, asks_linux, asks_linux_reading, gets, gets_reading, leaves
 from Rattle.runtime_theory.specs.Lemmas.Bridge use At, shows_itself
 from Rattle.runtime_theory.specs.Lemmas.Locking use at_exchange, defaults, leaves_by_jump
 from Rattle.runtime_theory.specs.Lemmas.Regions use IsFirstCall, IsStack, Stack
@@ -162,7 +162,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
     scratch = stack_below build region (end_of region.stack)
 
     then_leaves : (cpu : Cpu chip.Registers)
-        → IsWaiting chip build.host.image scratch (λ _ next _. Exits build.host.image next) cpu
+        → IsAsking chip build.host.image scratch (λ _ next _. Exits build.host.image next) cpu
         → (result : ℤ) (after : chip.Registers)
         → build.host.kernel.Resumes cpu.registers result after
         → Leaves build after
@@ -212,7 +212,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
         → ChildEnds build.host.image linked (defaults built) (stack_of region) pc s
         → At chip (Finishes build 1 region unit) pc s
     child_ends _ s false differs ends registers shows = inl (
-        asks_reading built (λ address. scratch address || (defaults built).constant address) _
+        asks_linux_reading built (λ address. scratch address || (defaults built).constant address) _
           (λ _ wanted. grind_qf only wanted)
           (λ has_image. ends scratch false differs (built.has_default_size.1 s.bytes has_image))
           means_unmap then_leaves registers shows)
@@ -227,7 +227,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
               offers 0 (Offers build region 1 (UnmapsOwn build region)) omega
                 (λ _ _ runs. gets built _ runs (
                   offers 1 (UnmapsOwn build region) omega
-                    λ _ _ unmapping. asks built _ unmapping means_unmap then_leaves))
+                    λ _ _ unmapping. asks_linux built _ unmapping means_unmap then_leaves))
                 next last)
             registers shows)
 

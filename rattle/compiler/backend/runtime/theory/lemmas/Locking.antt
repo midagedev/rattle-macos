@@ -16,7 +16,7 @@ from Rattle.assembler.specs.Targets use store_release
 from Rattle.assembler.types use
     Bits64, CompareSwap, Equal, JumpIf, Locked, Rax, Relative, Swap
 from Rattle.runtime_theory.specs.Built use IsBuilt, settings_address
-from Rattle.runtime_theory.specs.Lemmas.Asking use asks_reading, gets, leaves, on_result
+from Rattle.runtime_theory.specs.Lemmas.Asking use asks_reading, gets, leaves, on_result_in
 from Rattle.runtime_theory.specs.Lemmas.Bridge use AreBytes, At, load_is_long, stored_byte
 from Rattle.runtime_theory.specs.Lemmas.Requests use Goal
 from Rattle.runtime_theory.specs.Lemmas.Runs use label_is_low
@@ -34,7 +34,8 @@ from RattleThreads.Build use ArePages, Build, kept_at, slot_at, slot_value
 from RattleThreads.Kernel use unmaps
 use RattleThreads.Stubs
 from RattleThreads.Stubs use
-    Clears, HasImage, IsAtLock, Leaves, OnResult, Releases, Requests, leaves_next, with_found
+    Clears, HasImage, IsAtLock, Leaves, OnResult, Releases, Requests, RunsWithin, leaves_next,
+    with_found
 from native.Bool use eqb
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.Option use some
@@ -207,7 +208,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
           registers (record s { bytes = bytes }) it.has_code is
           (shows_with (record s { bytes = bytes }) shows (refl, refl, refl, refl)) are_bytes
           built.has_bytes (rw target (label_is_low it.at it.label), rw it.is_taken) tt tt in
-      leaves_next (built.is_linux.is_not_run rights _ (runs (λ _. 0) λ _. omega).0)
+      leaves_next (built.is_system.is_not_run rights _ (runs (λ _. 0) λ _. omega).0)
         (λ bytes has_image. (runs bytes has_image.0).0)
         λ bytes after has_image step.
           leaves built it.exits after.registers
@@ -215,12 +216,13 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
 
   mod _ {scratch : ℕ → Bool} {Then : Goal} (Done : Stubs.Condition build)
       (afterwards : (pc : ℕ) (s : Core) → Then pc s → At chip Done pc s) where
-    pub releases : (index : ℕ)
-        → index < 2
+    pub releases :
+        ((cpu : Cpu chip.Registers) → RunsWithin build scratch (λ _. false) Done cpu → Done cpu)
+        → (index : ℕ) → index < 2
         → (pc : ℕ) (s : Core)
         → Releasing build.host.image scratch defaults (112 + 8 * index) Then pc s
         → At chip (Releases build scratch index Done) pc s
-    releases index below _ _ runs = gets built _ runs λ _ _ it.
+    releases early index below _ _ runs = gets built _ runs λ _ _ it.
         at_swap index Done
           (λ found.
             Requests build scratch (unmaps (kept_at build found))
@@ -236,7 +238,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
                       (built.has_default_size.1 last.bytes has_image))
                   (to_unmap are_pages.0 (omega only (are_pages.3, built.least_region_size)))
                   (λ _ waiting result.
-                    on_result built result Done waiting λ _ pc s _ _. afterwards pc s)
+                    on_result_in built result Done early waiting λ _ pc s _ _. afterwards pc s)
                   registers shows)
 
     pub clears : (count from : ℕ)

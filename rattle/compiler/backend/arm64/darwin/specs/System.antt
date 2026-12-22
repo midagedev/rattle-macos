@@ -1,0 +1,168 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the runtime needs of macOS: `IsDarwin`, in the place of `IsLinux`.
+--
+-- The structure is that of `runtime/theory/specs/Linux.antt`. The calls and their convention are from
+-- eugenebokhan/rattle ddc716f99, `refinement/darwin/src/LibSystem.antt`, changed for this port.
+--
+-- On macOS a program asks libSystem and not the kernel. So a service is due where a thread has jumped to
+-- one of libSystem's functions, as with the clock of Linux's vDSO. `../lemmas/System.antt` proves
+-- `IsDarwin` of a kernel. See `../README.md` for the assumptions in words.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.MachO use Name, page
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+use Rattle.assembler.specs.Lemmas.Running
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from RattleBehavior.Behavior use exited, overflowed, panicked
+from RattleFunction.Processor use Cpu, Image, Rights
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from RattleLanguage.Bytes use Range, end_of, range
+from RattleLanguage.Options use only_if
+from RattleThreads.Kernel use
+    Kernel, Service, ends_process, maps, transfers, unmaps, waits, wakes, yields
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, ◌&&◌
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌
+
+pub data Call : Type 0 where
+  exits maps_pages unmaps_pages reads_file writes_file waits_on wakes_one wakes_all gives_way : Call
+
+-- The names in the file have C's underscore in front.
+abbrev pub symbol_of : Call → Name
+symbol_of exits =  -- _exit
+    [ 95, 95, 101, 120, 105, 116 ]
+symbol_of maps_pages =  -- mmap
+    [ 95, 109, 109, 97, 112 ]
+symbol_of unmaps_pages =  -- munmap
+    [ 95, 109, 117, 110, 109, 97, 112 ]
+symbol_of reads_file =  -- read
+    [ 95, 114, 101, 97, 100 ]
+symbol_of writes_file =  -- write
+    [ 95, 119, 114, 105, 116, 101 ]
+symbol_of waits_on =  -- os_sync_wait_on_address
+    [ 95, 111, 115, 95, 115, 121, 110, 99, 95, 119, 97, 105, 116, 95, 111, 110, 95, 97, 100, 100,
+      114, 101, 115, 115 ]
+symbol_of wakes_one =  -- os_sync_wake_by_address_any
+    [ 95, 111, 115, 95, 115, 121, 110, 99, 95, 119, 97, 107, 101, 95, 98, 121, 95, 97, 100, 100,
+      114, 101, 115, 115, 95, 97, 110, 121 ]
+symbol_of wakes_all =  -- os_sync_wake_by_address_all
+    [ 95, 111, 115, 95, 115, 121, 110, 99, 95, 119, 97, 107, 101, 95, 98, 121, 95, 97, 100, 100,
+      114, 101, 115, 115, 95, 97, 108, 108 ]
+symbol_of gives_way =  -- sched_yield
+    [ 95, 115, 99, 104, 101, 100, 95, 121, 105, 101, 108, 100 ]
+
+abbrev int : ℕ → ℕ
+int word = word % 2 ^ 32
+
+-- The service that a call and its arguments in X0 to X5 ask for. `PROT_READ | PROT_WRITE` is 3 and
+-- `MAP_PRIVATE | MAP_ANON` is 0x1002.
+abbrev pub service_for : Call → (x : ℕ → ℕ) → Option Service
+service_for exits x = some (ends_process (exited (x 0 % 256)))
+service_for maps_pages x =
+    only_if
+      (eqb (x 0) 0
+        && ltb 0 (x 1)
+        && eqb (int (x 2)) 3
+        && eqb (int (x 3)) 0x1002
+        && eqb (int (x 4)) (2 ^ 32 - 1)
+        && eqb (x 5) 0)
+      (maps (x 1))
+service_for unmaps_pages x =
+    only_if (eqb (x 0 % page) 0 && ltb 0 (x 1) && eqb (x 1 % page) 0) (unmaps (range (x 0) (x 1)))
+-- More than `INT_MAX` bytes is an error.
+service_for reads_file x = only_if (ltb (x 2) (2 ^ 31)) (
+    transfers (record {
+      name = "read";
+      arguments = [ int (x 0), x 2 ];
+      sent = [];
+      unshown = 0;
+      filled = [ range (x 1) (x 2) ];
+      lent = none;
+    }))
+service_for writes_file x = only_if (ltb (x 2) (2 ^ 31)) (
+    transfers (record {
+      name = "write";
+      arguments = [ int (x 0), x 2 ];
+      sent = [ range (x 1) (x 2) ];
+      unshown = 0;
+      filled = [];
+      lent = none;
+    }))
+-- Four bytes, in this process only.
+service_for waits_on x =
+    only_if (eqb (x 0 % 4) 0 && ltb (x 1) (2 ^ 32) && eqb (x 2) 4 && eqb (int (x 3)) 0)
+      (waits (x 0) (x 1) none)
+service_for wakes_one x =
+    only_if (eqb (x 0 % 4) 0 && eqb (x 1) 4 && eqb (int (x 2)) 0) (wakes (x 0) (some 1))
+service_for wakes_all x =
+    only_if (eqb (x 0 % 4) 0 && eqb (x 1) 4 && eqb (int (x 2)) 0) (wakes (x 0) none)
+service_for gives_way _ = some yields
+
+abbrev pub argument : Registers → (number : ℕ) → ℕ
+argument registers number = registers.x number % 2 ^ 64
+
+-- C's convention: SP is at a multiple of 16, and libSystem may write anywhere below it. The program must
+-- keep nothing there, so this is a stack of its own.
+abbrev pub library_room : ℕ
+library_room = 2 ^ 16
+
+abbrev pub can_call : (stack : Range) → Registers → Bool
+can_call stack registers =
+    eqb (registers.sp % 16) 0
+    && leb (stack.start + library_room) registers.sp
+    && leb registers.sp (end_of stack)
+
+-- X0 once a service has given this result. A failure is -1 here, and its number is in `errno`, which
+-- isn't modelled.
+abbrev pub Gives : Service → (result : ℤ) (word : ℕ) → Type 0
+Gives (maps _) (pos start) word = (word ≡ start) × (start % page ≡ 0)
+Gives (maps _) (negsuc _) word = word ≡ 2 ^ 64 - 1
+Gives (transfers _) (pos count) word = word ≡ count
+Gives (transfers _) (negsuc _) word = word ≡ 2 ^ 64 - 1
+Gives (unmaps _) (pos _) word = int word ≡ 0
+Gives (unmaps _) (negsuc _) word = int word ≡ 2 ^ 32 - 1
+Gives _ _ _ = Unit
+
+-- X18 is the system's, and a function may change X0 to X17 and the high halves of V8 to V15.
+abbrev pub is_kept : (number : ℕ) → Bool
+is_kept number = leb 19 number && ltb number 30
+
+pub record Returns (service : Service) (before : Registers) (result : ℤ) (after : Registers)
+    : Type 0 where
+  pub to_caller : after.pc ≡ before.x 30 % 2 ^ 64
+  pub gives : Gives service result (after.x 0)
+  pub keeps_stack : after.sp ≡ before.sp
+  pub keeps : (number : ℕ) → is_kept number ≡ true → after.x number ≡ before.x number
+  pub keeps_doubles :
+      (number : ℕ) → 8 ≤ number → number < 16 → after.q number % 2 ^ 64 ≡ before.q number % 2 ^ 64
+
+-- `BRK #1`. The other trap, a word of zeros, is `UDF #0`.
+abbrev pub break_word : ℕ
+break_word = 0xD4200020
+
+pub record IsDarwin (abi : Running.Abi arm64_chip) (kernel : Kernel (processor_of arm64_chip abi))
+    (image : Image) (address_of : Name → ℕ) (stack : Range) : Type 0 where
+  pub is_not_run : (rights : Rights) (cpu : Cpu Registers)
+      → arm64_chip.MayRun image rights cpu
+      → kernel.service_at cpu.registers ≡ none
+  pub panics : (registers : Registers)
+      → HasWord image registers.pc 0
+      → kernel.service_at registers ≡ some (ends_process panicked)
+  pub overflows : (registers : Registers)
+      → HasWord image registers.pc break_word
+      → kernel.service_at registers ≡ some (ends_process overflowed)
+  pub serves : (registers : Registers) (call : Call) (service : Service)
+      → registers.pc ≡ address_of (symbol_of call)
+      → can_call stack registers ≡ true
+      → service_for call (argument registers) ≡ some service
+      → kernel.service_at registers ≡ some service
+  pub resumes : (before after : Registers) (call : Call) (service : Service) (result : ℤ)
+      → before.pc ≡ address_of (symbol_of call)
+      → service_for call (argument before) ≡ some service
+      → kernel.Resumes before result after
+      → Returns service before result after

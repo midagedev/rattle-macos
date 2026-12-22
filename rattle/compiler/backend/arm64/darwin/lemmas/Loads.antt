@@ -1,0 +1,229 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- There is a loaded process for every file from `Writing.antt`, at any slide up to 4 GiB. So `IsLoaded`
+-- isn't about nothing. Its stack is empty, and libSystem is beside it.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Dyld use
+    HasStrings, IsLoaded, Process, fill, fill_all, in_segments, mapped_byte, nowhere, pointer_of,
+    slid, stored_byte, user_end
+from Rattle.arm64_darwin.specs.Lemmas.Example use example_address
+from Rattle.arm64_darwin.specs.Lemmas.Parsing use parses
+from Rattle.arm64_darwin.specs.MachO use File, Fixup, Name, Segment, number, page, place_of
+from Rattle.arm64_darwin.specs.Writing use
+    IsWritten, Plan, binds_from, file_of, first_address, macho_of, segments_of
+from Rattle.base.specs.Text use Bytes
+from RattleLanguage.Bytes use Range, in_range, overlap, range
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+abbrev pub stack_there : Range
+stack_there = range (2 ^ 46 + 2 ^ 45) (2 ^ 23)
+
+-- With no arguments, there are two null pointers, one after the other.
+abbrev pub stack_pointer : ℕ
+stack_pointer = 2 ^ 46 + 2 ^ 45 + 2 ^ 22
+
+either_below : (test : Bool) (a b : ℕ) → a < 256 → b < 256 → cond test a b < 256
+either_below true _ _ is _ = is
+either_below false _ _ _ is = is
+
+mod _ (address_of : Name → ℕ) (start : ℕ) where
+  above : (place : ℕ) (names : List Name) (ram : ℕ → ℕ) (address : ℕ)
+      → start + place + 8 * length names ≤ address
+      → fill_all address_of start (binds_from place names) ram address ≡ ram address
+  above _ [] _ _ _ = refl
+  above place (name ∷ rest) ram address high =
+      let outside : in_range (range (start + place) 8) address ≡ false = grind_qf only high in
+      above (place + 8) rest _ address (omega only high) ∙ rw outside refl
+
+  filled_are_bytes : (all : List Fixup) (ram : ℕ → ℕ) (address : ℕ)
+      → ((at : ℕ) → ram at < 256)
+      → fill_all address_of start all ram address < 256
+  filled_are_bytes [] _ address are = are address
+  filled_are_bytes (it ∷ rest) ram address are =
+      filled_are_bytes rest (fill address_of start it ram) address λ at.
+        either_below _ (pointer_of address_of start it / 256 ^ (at - (start + place_of it)) % 256)
+          (ram at) omega (are at)
+
+mapped_are_bytes : (file : File) (slide : ℕ) (segments : List Segment) (address : ℕ)
+    → ((at : ℕ) → file.byte at < 256)
+    → mapped_byte file slide segments address < 256
+mapped_are_bytes _ _ [] _ _ = omega
+mapped_are_bytes file slide (s ∷ rest) address are =
+    either_below (in_range (slid slide s) address)
+      (stored_byte file s (address - (slide + s.address))) _
+      (either_below (ltb (address - (slide + s.address)) s.stored) _ 0 (are _) omega)
+      (mapped_are_bytes file slide rest address are)
+
+mapped_outside : (file : File) (slide : ℕ) (segments : List Segment) (address : ℕ)
+    → in_segments slide segments address ≡ false
+    → mapped_byte file slide segments address ≡ 0
+mapped_outside _ _ [] _ _ = refl
+mapped_outside file slide (s ∷ rest) address outside =
+    let split : (in_range (slid slide s) address ≡ false)
+        × (in_segments slide rest address ≡ false) =
+      grind_qf only outside in
+    rw split.0 (mapped_outside file slide rest address split.1)
+
+beyond : (slide : ℕ) (s : Segment) (address : ℕ)
+    → slide + s.address + s.size ≤ address
+    → in_range (slid slide s) address ≡ false
+beyond slide s address past = grind_qf only past
+
+mod _ (plan : Plan) (file : Bytes) (slide : ℕ) where
+  abbrev start : ℕ
+  start = slide + first_address
+
+  abbrev pub process_at : Process
+  process_at = record {
+    slide = slide;
+    address_of = λ name. 2 ^ 46 + example_address name;
+    bytes =
+        fill_all (λ name. 2 ^ 46 + example_address name) start (binds_from plan.end plan.imports)
+          (mapped_byte (file_of file) slide (segments_of plan));
+    may_read = λ _. true;
+    may_write = λ address.
+        in_range (range (start + plan.variables) (plan.end - plan.variables)) address
+        || in_range stack_there address;
+    may_execute = λ address.
+        in_range (range start page) address
+        || in_range (range (start + plan.text) (plan.variables - plan.text)) address;
+    registers = record {
+      x = λ k. cond (eqb k 1) stack_pointer (cond (eqb k 2) (stack_pointer + 8) 0);
+      sp = stack_pointer;
+      pc = start + plan.entry;
+      n = false;
+      z = false;
+      c = false;
+      v = false;
+      q = λ _. 0;
+    };
+    stack = stack_there;
+    arguments = [];
+    environment = [];
+  }
+
+  mod _ (body : Bytes) (written : IsWritten plan body file) (is_whole : slide % page ≡ 0)
+      (is_low : slide ≤ 2 ^ 32) (are_bytes : (at : ℕ) → get_or file at 0 < 256) where
+    far : (address : ℕ)
+        → 2 ^ 46 + 2 ^ 40 ≤ address
+        → in_segments slide (segments_of plan) address ≡ false
+    far address high =
+        let ordered = written.fits.are_in_order in
+        let linked = written.fits.has_links in
+        let out = λ (s : Segment) (past : slide + s.address + s.size ≤ address).
+          beyond slide s address past in
+        rw (out (get_or (segments_of plan) 0 nowhere) (omega only (high, is_low, ordered, linked)),
+            out (get_or (segments_of plan) 1 nowhere) (omega only (high, is_low, ordered, linked)),
+            out (get_or (segments_of plan) 2 nowhere) (omega only (high, is_low, ordered, linked)),
+            out (get_or (segments_of plan) 3 nowhere) (omega only (high, is_low, ordered, linked)),
+            out (get_or (segments_of plan) 4 nowhere) (omega only (high, is_low, ordered, linked)),
+            out (get_or (segments_of plan) 5 nowhere) (omega only (high, is_low, ordered, linked)))
+          refl
+
+    all_are_low : (s : Segment) (index : ℕ)
+        → index < 6
+        → slide
+            + (get_or (segments_of plan) index s).address
+            + (get_or (segments_of plan) index s).size
+          ≤ user_end
+    all_are_low s zero _ = omega only (is_low, written.fits.are_in_order, written.fits.has_links)
+    all_are_low s (suc zero) _ =
+        omega only (is_low, written.fits.are_in_order, written.fits.has_links)
+    all_are_low s (suc (suc zero)) _ =
+        omega only (is_low, written.fits.are_in_order, written.fits.has_links)
+    all_are_low s (suc (suc (suc zero))) _ =
+        omega only (is_low, written.fits.are_in_order, written.fits.has_links)
+    all_are_low s (suc (suc (suc (suc zero)))) _ =
+        omega only (is_low, written.fits.are_in_order, written.fits.has_links)
+    all_are_low s (suc (suc (suc (suc (suc zero))))) _ =
+        omega only (is_low, written.fits.are_in_order, written.fits.has_links)
+    all_are_low s (suc (suc (suc (suc (suc (suc _)))))) never = absurd (omega only never)
+
+    rights_there : (default : Segment) (index address : ℕ)
+        → index < 6
+        → let s = get_or (segments_of plan) index default in
+          in_range (slid slide s) address ≡ true
+          → (process_at.may_read address ≡ true)
+            × (process_at.may_write address ≡ cond (eqb s.first 3) (eqb s.flags 0) false)
+            × (process_at.may_execute address ≡ eqb s.first 5)
+    rights_there default zero address _ own = (refl,
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links),
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links))
+    rights_there default (suc zero) address _ own = (refl,
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links),
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links))
+    rights_there default (suc (suc zero)) address _ own = (refl,
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links),
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links))
+    rights_there default (suc (suc (suc zero))) address _ own = (refl,
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links),
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links))
+    rights_there default (suc (suc (suc (suc zero)))) address _ own = (refl,
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links),
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links))
+    rights_there default (suc (suc (suc (suc (suc zero))))) address _ own = (refl,
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links),
+        grind_qf only (own, is_low, written.fits.are_in_order, written.fits.has_links))
+    rights_there _ (suc (suc (suc (suc (suc (suc _)))))) _ never _ = absurd (omega only never)
+
+    is_apart : (default : Segment) (index : ℕ)
+        → index < 6
+        → overlap (slid slide (get_or (segments_of plan) index default)) stack_there ≡ false
+    is_apart default zero _ =
+        grind_qf only (is_low, written.fits.are_in_order, written.fits.has_links)
+    is_apart default (suc zero) _ =
+        grind_qf only (is_low, written.fits.are_in_order, written.fits.has_links)
+    is_apart default (suc (suc zero)) _ =
+        grind_qf only (is_low, written.fits.are_in_order, written.fits.has_links)
+    is_apart default (suc (suc (suc zero))) _ =
+        grind_qf only (is_low, written.fits.are_in_order, written.fits.has_links)
+    is_apart default (suc (suc (suc (suc zero)))) _ =
+        grind_qf only (is_low, written.fits.are_in_order, written.fits.has_links)
+    is_apart default (suc (suc (suc (suc (suc zero))))) _ =
+        grind_qf only (is_low, written.fits.are_in_order, written.fits.has_links)
+    is_apart _ (suc (suc (suc (suc (suc (suc _)))))) never = absurd (omega only never)
+
+    is_zero : (address : ℕ) → 2 ^ 46 + 2 ^ 40 ≤ address → process_at.bytes address ≡ 0
+    is_zero address high =
+        above process_at.address_of start plan.end plan.imports
+          (mapped_byte (file_of file) slide (segments_of plan)) address
+          (omega only (high, is_low, written.fits.are_in_order, written.fits.has_imports))
+        ∙ mapped_outside (file_of file) slide (segments_of plan) address (far address high)
+
+    are_zeros : (n at : ℕ) → 2 ^ 46 + 2 ^ 40 ≤ at → number n process_at.bytes at ≡ 0
+    are_zeros zero _ _ = refl
+    are_zeros (suc n) at high = rw (is_zero at high, are_zeros n (at + 1) (omega only high)) refl
+
+    no_strings : (at : ℕ) → 2 ^ 46 + 2 ^ 40 ≤ at → HasStrings process_at.bytes at []
+    no_strings at high = record {
+      place = λ _. 0;
+      points = λ _ never. absurd (omega only never);
+      ends = are_zeros 8 (at + 8 * 0) (omega only high);
+      byte = λ _ _ never _. absurd (omega only never);
+    }
+
+    pub is_loaded : IsLoaded (file_of file) process_at
+    is_loaded = record {
+      macho = macho_of plan;
+      parses = parses plan body file written;
+      slides = is_whole;
+      is_low = all_are_low;
+      are_bytes = λ address.
+          filled_are_bytes process_at.address_of start (binds_from plan.end plan.imports)
+            (mapped_byte (file_of file) slide (segments_of plan)) address
+            λ at. mapped_are_bytes (file_of file) slide (segments_of plan) at are_bytes;
+      has_bytes = λ _ _. refl;
+      has_rights = rights_there;
+      has_library = λ name. (omega, omega, far (2 ^ 46 + example_address name) omega);
+      starts = refl;
+      has_stack = (omega, omega, omega, omega, omega, omega);
+      stack_is_apart = is_apart;
+      stack_is_writable = λ address own. (refl, grind_qf only own);
+      has_arguments = (refl, no_strings stack_pointer omega, no_strings (stack_pointer + 8) omega,
+          omega, omega);
+    }

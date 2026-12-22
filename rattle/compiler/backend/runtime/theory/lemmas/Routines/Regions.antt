@@ -11,7 +11,8 @@ from Rattle.assembler.specs.Machine use Core
 from Rattle.assembler.types use Rdi, Rdx, Rsi
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbols
 from Rattle.runtime_theory.specs.Built use IsBuilt, settings_address
-from Rattle.runtime_theory.specs.Lemmas.Asking use asks, asks_reading, gets, gets_reading, on_result
+from Rattle.runtime_theory.specs.Lemmas.Asking use
+    asks, asks_linux, asks_reading, gets, gets_reading, joins, on_answer, on_result
 from Rattle.runtime_theory.specs.Lemmas.Bridge use At, Implies, shows_itself
 from Rattle.runtime_theory.specs.Lemmas.Locking use at_swap, clears, defaults, releases
 from Rattle.runtime_theory.specs.Lemmas.Regions use HasLocalsOnTop
@@ -40,7 +41,7 @@ from RattleMemory.Memory use pointer_into
 from RattleThreads.Build use ArePages, Build, IsRegion, Region, kept_at, region_in
 from RattleThreads.Stubs use
     Condition, DoesMap, DoesSpawn, HasImage, IsAtLock, Knowledge, MakesRoom, MapsRegion, Releases,
-    Reuses, StartsThread, Takes
+    Reuses, RunsWithin, StartsThread, Takes
 from native.Bool use eqb
 from std.Bool use Bool, false, true, ◌||◌
 from std.List use List, [], ◌∷◌
@@ -58,7 +59,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
   makes_room : {pc : ℕ} {s : Core} (Done : Condition build)
       → ((end : ℕ) (last : Core)
           → Returning build.host.image scratch first (λ word. word ≡ 0) end last
-          → At chip Done end last)
+          → At chip (RunsWithin build scratch (λ _. false) Done) end last)
       → Releasing build.host.image scratch
           (defaults built)
           112
@@ -67,9 +68,13 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
             120
             (Returning build.host.image scratch first λ word. word ≡ 0))
           pc s
-      → At chip (Releases build scratch 0 (Releases build scratch 1 Done)) pc s
+      → At chip
+          (Releases build scratch 0
+            (Releases build scratch 1 (RunsWithin build scratch (λ _. false) Done)))
+          pc s
   makes_room {pc} {s} Done afterwards =
-      releases built _ (releases built Done afterwards 1 omega) 0 omega pc s
+      releases built _ (releases built _ afterwards (joins built Done) 1 omega) (joins built _) 0
+        omega pc s
 
   pub does_map : (size : ℕ)
       → let arguments = [ int u64 (pos size) ] in
@@ -153,14 +158,14 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
       starts_thread new is_new _ _ clones =
           let (has_origin, is_function) = has_pointer Rdi is_called.1.has_arguments.0 in
           let (has_argument, is_public) = has_pointer Rsi is_called.1.has_arguments.1.0 in
-          asks built _ clones (to_clone (omega only (stack_fits built new is_new).0.0))
+          asks_linux built _ clones (to_clone (omega only (stack_fits built new is_new).0.0))
             λ cpu cloning.
               (λ number.
-                  on_result built (pos (suc number)) _ cloning λ it _ _ is_word is_thread after.
+                  on_answer built (pos (suc number)) _ cloning λ it _ _ is_word is_thread after.
                     let sign = sign_of it is_word (pos (suc number)) is_thread in
                     gives_bool [ in_word, in_word, in_word ] true
                       (after.succeeded (omega only sign) sign.1),
-                λ error. on_result built (negsuc error) _ cloning λ it _ _ is_word is_error after.
+                λ error. on_answer built (negsuc error) _ cloning λ it _ _ is_word is_error after.
                   asks built _ (after.failed (sign_of it is_word (negsuc error) is_error))
                     (unmaps_region built new is_new new.size refl)
                     λ _ unmapping result. on_result built result _ unmapping λ _ _ _ _ _. gives_up,

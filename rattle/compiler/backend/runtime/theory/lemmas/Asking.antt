@@ -5,7 +5,8 @@
 
 from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
 from Rattle.assembler.specs.Assembler use Is, Placement
-from Rattle.assembler.specs.Follows use Chip, Follows, HasCode, Shows, core_of
+from Rattle.assembler.specs.Follows use Chip, Finishes, Follows, HasCode, Shows, core_of, finished
+use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use Core, immediate_word, set_register
@@ -15,17 +16,17 @@ from Rattle.runtime_theory.specs.Lemmas.Bridge use AreBytes, At, Implies, before
 from Rattle.runtime_theory.specs.Lemmas.Requests use CallsLinux, Goal, IsRequest, resume
 from Rattle.runtime_theory.specs.Lemmas.Runs use Runs
 from Rattle.runtime_theory.specs.Lemmas.Spawn use Exits
-from Rattle.runtime_theory.specs.Linux use Means, Names, survives_call, to_end_thread
+from Rattle.runtime_theory.specs.Linux use IsDue, Means, Names, survives_call, to_end_thread
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for
 from RattleDenotation.Intrinsics use waiting
 from RattleFunction.Operations use is_readable
-from RattleFunction.Processor use Cpu, Image, plain
-from RattleIntegers.Integer use ℤ, pos
+from RattleFunction.Processor use Cpu, Image, Rights, plain
+from RattleIntegers.Integer use pos, ℤ
 from RattleLanguage.Options use is_some
 from RattleLanguage.Syntax use i64
 from RattleLanguage.Value use from_bits
 from RattleThreads.Build use Build
-from RattleThreads.Kernel use Service, ends_thread
+from RattleThreads.Kernel use Kernel, Service, ends_thread
 use RattleThreads.Stubs
 from RattleThreads.Stubs use
     HasImage, Leaves, OnResult, Requests, RunsTo, RunsWithin, has_left, has_run, knows_image,
@@ -36,8 +37,25 @@ from std.List use List, [], ◌∷◌
 from std.Option use some
 from std.Path use ap, fun_ext, refl, subst⁻¹, ◌∙◌, ◌≡◌
 
--- The thread is at a system call, and its code goes on as `Next` says.
-pub record IsWaiting (chip : Chip) (image : Image) (scratch : ℕ → Bool) (Next : (result : ℕ) → Goal)
+-- The service of a system call is due, and the code goes on as `Next` says once it has come back.
+pub record IsWaiting (chip : Chip) (abi : Running.Abi chip)
+    (kernel : Kernel (processor_of chip abi)) (image : Image) (scratch : ℕ → Bool)
+    (Next : (result : ℕ) → Goal) (cpu : Cpu chip.Registers) : Type 0 where
+  pub pc : ℕ
+  pub s : Core
+  pub words : List ℕ
+  pub request : IsRequest image scratch words Next pc s
+  pub same_bytes : cpu.bytes ≡ s.bytes
+  pub registers : chip.Registers
+  pub shows : Shows chip registers pc s
+  pub service : Service
+  pub is_due :
+      IsDue chip abi kernel image service
+        (record { registers = registers; bytes = s.bytes })
+        request.call.next cpu
+
+-- The thread is at a system call of Linux, where the service is due.
+pub record IsAsking (chip : Chip) (image : Image) (scratch : ℕ → Bool) (Next : (result : ℕ) → Goal)
     (cpu : Cpu chip.Registers) : Type 0 where
   pub pc : ℕ
   pub s : Core
@@ -112,6 +130,31 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
       gets_reading scratch scratch (λ _. false) Done Then pc s (λ _ wanted. rw wanted) (λ _. runs)
         λ end last _. afterwards end last
 
+  -- ## Runs, one after another
+
+  runs_on : {rights : Rights} {Then : Stubs.Condition build} {cpu : Cpu chip.Registers}
+      → Finishes chip image rights Then cpu
+      → RunsTo build rights Then cpu
+  runs_on (finished done) = has_run done
+  runs_on (Finishes.goes_on may_run next) = runs_one may_run λ after step. runs_on (next after step)
+
+  continues : {rights : Rights} {Then Other : Stubs.Condition build} {cpu : Cpu chip.Registers}
+      → RunsTo build rights Then cpu
+      → ((last : Cpu chip.Registers) → Then last → RunsTo build rights Other last)
+      → RunsTo build rights Other cpu
+  continues {cpu} (has_run done) more = more cpu done
+  continues (knows_image next) more = knows_image λ has_image. continues (next has_image) more
+  continues (runs_one may_run next) more =
+      runs_one may_run λ after step. continues (next after step) more
+
+  pub joins : {scratch also : ℕ → Bool} (Done : Stubs.Condition build) (cpu : Cpu chip.Registers)
+      → RunsWithin build scratch also (RunsWithin build scratch also Done) cpu
+      → RunsWithin build scratch also Done cpu
+  joins Done cpu within readable writable writes_less reads_less =
+      continues (within readable writable writes_less reads_less) λ last (kept, more).
+        continues (more readable writable writes_less reads_less) λ final (same, done).
+          has_run (λ address outside. same address outside ∙ kept address outside, done)
+
   pub asks_reading :
       {scratch : ℕ → Bool} {words : List ℕ} {Next : ℕ → Goal} {pc : ℕ} {s : Core}
       {service : Service} (readable : ℕ → Bool) (Done : Stubs.Condition build)
@@ -119,9 +162,109 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
       → (HasImage build s.bytes
           → Runs image readable scratch (IsRequest image scratch words Next) pc s)
       → Means words service
-      → ((cpu : Cpu chip.Registers) → IsWaiting chip image scratch Next cpu → Done cpu)
+      → ((cpu : Cpu chip.Registers)
+          → IsWaiting chip (abi_for chip interface) build.host.kernel image scratch Next cpu
+          → Done cpu)
       → At chip (Requests build scratch service Done) pc s
-  asks_reading {scratch} {words} {pc} {s} {service} readable Done is_readable runs means
+  asks_reading {scratch} {words} {pc} {s} {service} readable Done is_readable runs means afterwards
+        registers shows =
+      let Due : Stubs.Condition build =
+        λ cpu. (build.host.kernel.service_at cpu.registers ≡ some service) × Done cpu in
+      joins Due _ (
+        gets_reading readable scratch (λ _. false) (RunsWithin build scratch (λ _. false) Due) _ pc
+          s is_readable runs
+          (λ end last _ request at_call shows_last may_read may_write _ reads_less.
+            knows_image λ has_image.
+              continues
+                (runs_on (
+                  built.is_system.calls may_read may_write
+                    (record { registers = at_call; bytes = last.bytes }) end words service
+                    request.call (λ address found. reads_less address (grind_qf only found))
+                    has_image shows_last.is_at
+                    (subst⁻¹ (Names words) shows_last.register request.names) means))
+                λ due it. has_run (λ address _. ap (λ bytes. bytes address) it.same_bytes,
+                  (it.is_due,
+                  afterwards due (record {
+                    pc = end;
+                    s = last;
+                    words = words;
+                    request = request;
+                    same_bytes = it.same_bytes;
+                    registers = at_call;
+                    shows = shows_last;
+                    service = service;
+                    is_due = it;
+                  }))))
+          registers shows)
+
+  pub asks :
+      {scratch : ℕ → Bool} {words : List ℕ} {Next : ℕ → Goal} {pc : ℕ} {s : Core}
+      {service : Service} (Done : Stubs.Condition build)
+      → CallsLinux image scratch words Next pc s
+      → Means words service
+      → ((cpu : Cpu chip.Registers)
+          → IsWaiting chip (abi_for chip interface) build.host.kernel image scratch Next cpu
+          → Done cpu)
+      → At chip (Requests build scratch service Done) pc s
+  asks {scratch} Done runs = asks_reading scratch Done (λ _ wanted. rw wanted) λ _. runs
+
+  -- `Done` has to hold already where the code gets to it in a few steps.
+  pub on_result_in :
+      {scratch area also : ℕ → Bool} {Next : ℕ → Goal} {cpu : Cpu chip.Registers} (result : ℤ)
+      (Done : Stubs.Condition build)
+      → ((early : Cpu chip.Registers) → RunsWithin build area also Done early → Done early)
+      → IsWaiting chip (abi_for chip interface) build.host.kernel image scratch Next cpu
+      → ((word pc : ℕ) (s : Core)
+          → word < 2 ^ 64
+          → from_bits i64 word ≡ result
+          → Next word pc s
+          → At chip Done pc s)
+      → OnResult build scratch result Done cpu
+  on_result_in result _ early waiting afterwards after resumes same_bytes =
+      early after λ may_read may_write _ reads_less. knows_image λ has_image.
+        continues
+          (runs_on (
+            waiting.is_due.comes_back may_read may_write result after
+              (λ address found. reads_less address (grind_qf only found)) resumes has_image))
+          λ last back.
+            let other = core_of chip last in
+            let word = other.register Rax in
+            let is_word = built.follows.are_words last.registers Rax in
+            has_run (λ address _. ap (λ bytes. bytes address) back.same_bytes,
+              afterwards word waiting.request.call.next (resume word other waiting.s) is_word
+                back.has_result
+                (waiting.request.after word other is_word λ address inside.
+                  ap (λ bytes. bytes address) back.same_bytes
+                  ∙ same_bytes address inside
+                  ∙ ap (λ bytes. bytes address) waiting.same_bytes)
+                last.registers
+                (shows_resumed last built.follows waiting.shows back.is_next back.keeps))
+
+  pub on_result :
+      {scratch area also : ℕ → Bool} {Next : ℕ → Goal} {cpu : Cpu chip.Registers} (result : ℤ)
+      (Done : Stubs.Condition build)
+      → IsWaiting chip (abi_for chip interface) build.host.kernel image scratch Next cpu
+      → ((word pc : ℕ) (s : Core)
+          → word < 2 ^ 64
+          → from_bits i64 word ≡ result
+          → Next word pc s
+          → At chip (RunsWithin build area also Done) pc s)
+      → OnResult build scratch result (RunsWithin build area also Done) cpu
+  on_result {area} {also} result Done =
+      on_result_in {area = area} {also = also} result (RunsWithin build area also Done) (joins Done)
+
+  -- ## Of Linux only
+
+  pub asks_linux_reading :
+      {scratch : ℕ → Bool} {words : List ℕ} {Next : ℕ → Goal} {pc : ℕ} {s : Core}
+      {service : Service} (readable : ℕ → Bool) (Done : Stubs.Condition build)
+      → Implies readable (λ address. scratch address || is_some (image.bytes address) || false)
+      → (HasImage build s.bytes
+          → Runs image readable scratch (IsRequest image scratch words Next) pc s)
+      → Means words service
+      → ((cpu : Cpu chip.Registers) → IsAsking chip image scratch Next cpu → Done cpu)
+      → At chip (Requests build scratch service Done) pc s
+  asks_linux_reading {scratch} {words} {pc} {s} {service} readable Done is_readable runs means
         afterwards =
       gets_reading readable scratch (λ _. false)
         (λ cpu. (build.host.kernel.service_at cpu.registers ≡ some service) × Done cpu) _ pc s
@@ -138,26 +281,26 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
               request = request;
             }))
 
-  pub asks :
+  pub asks_linux :
       {scratch : ℕ → Bool} {words : List ℕ} {Next : ℕ → Goal} {pc : ℕ} {s : Core}
       {service : Service} (Done : Stubs.Condition build)
       → CallsLinux image scratch words Next pc s
       → Means words service
-      → ((cpu : Cpu chip.Registers) → IsWaiting chip image scratch Next cpu → Done cpu)
+      → ((cpu : Cpu chip.Registers) → IsAsking chip image scratch Next cpu → Done cpu)
       → At chip (Requests build scratch service Done) pc s
-  asks {scratch} Done runs = asks_reading scratch Done (λ _ wanted. rw wanted) λ _. runs
+  asks_linux {scratch} Done runs = asks_linux_reading scratch Done (λ _ wanted. rw wanted) λ _. runs
 
-  pub on_result :
+  pub on_answer :
       {scratch : ℕ → Bool} {Next : ℕ → Goal} {cpu : Cpu chip.Registers} (result : ℤ)
       (Done : Stubs.Condition build)
-      → IsWaiting chip image scratch Next cpu
+      → IsAsking chip image scratch Next cpu
       → ((word pc : ℕ) (s : Core)
           → word < 2 ^ 64
           → from_bits i64 word ≡ result
           → Next word pc s
           → At chip Done pc s)
       → OnResult build scratch result Done cpu
-  on_result {cpu} result _ waiting afterwards after resumes same_bytes =
+  on_answer {cpu} result _ waiting afterwards after resumes same_bytes =
       let (is_next, has_result, keeps) =
         built.is_linux.resumes cpu.registers after.registers waiting.pc result waiting.request.call
           waiting.shows.is_at resumes in
@@ -169,7 +312,7 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
           same_bytes address inside ∙ ap (λ bytes. bytes address) waiting.same_bytes)
         after.registers (shows_resumed after built.follows waiting.shows is_next keeps)
 
-  leaves_after : {at : Placement} {r : Register} {n : ℕ} {from to : ℕ}
+  leaves_after : {at : Placement} {r : Register} {n from to : ℕ}
       → n < 65536
       → HasCode image at.image
       → Is (Mov r (Imm (pos n))) at from to
@@ -196,10 +339,9 @@ mod _ {chip : Chip} {interface : Interface} {linked : Linked}
       leaves_next (built.is_linux.is_not_run rights _ (runs (λ _. 0) λ _. omega).0)
         (λ bytes has_image. (runs bytes has_image.0).0)
         λ bytes after has_image step.
-          next after.registers (core bytes) (
+          next after.registers (core bytes)
             let settled = (runs bytes has_image.0).1 after step in
-            let brief : ltb n 65536 ≡ true = grind only is_small in
-            (rw brief at settled).2)
+              let brief : ltb n 65536 ≡ true = grind only is_small in (rw brief at settled).2
 
   pub leaves : {pc : ℕ}
       → Exits image pc

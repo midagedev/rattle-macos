@@ -1,0 +1,76 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The `u8` that a function returned, as the word in a register.
+--
+-- From `runtime/theory/lemmas/Words.antt`, with only what a `u8` needs. That crate isn't checked for arm64.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.assembler.specs.Lemmas.Bytes use low_bytes-suc
+from Rattle.x64_refinement.specs.Convention use Holds, word_bytes
+from Rattle.x64_refinement.specs.Lemmas.Values use word_bytes-suc
+from RattleFunction.Agreement use Encodes
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use digits
+from RattleLanguage.Layout.Scalars use int_layout
+from RattleLanguage.Options use only_if
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Value use Provenance, eqb_IntTy, fits, int, no_provenance, to_bits
+from RattleMemory.Memory use Memory
+from std.Bool use true, ◌&&◌
+from std.Option use some
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+mod _ (Describes : Provenance → Type 0) (memory : Memory) where
+  same_low_bytes : (size n word : ℕ)
+      → ((i : ℕ)
+          → i < size
+          → Encodes Describes memory (digits n no_provenance i) (word_bytes word i))
+      → word % 256 ^ size ≡ n % 256 ^ size
+  same_low_bytes zero _ _ _ = omega
+  same_low_bytes (suc size) n word spells =
+      let rest = same_low_bytes size (n / 256) (word / 256) λ i inside.
+        subst (Encodes Describes memory _) (word_bytes-suc word i) (spells (suc i) omega) in
+      rw (low_bytes-suc size word, low_bytes-suc size n, rest) (omega only (spells 0 omega).0)
+
+  pub read_u8 : (declarations : Declarations)
+      → declarations.target ≡ x86_64
+      → (n word : ℕ)
+      → Holds declarations (Encodes Describes memory) (int u8 (pos n)) (word_bytes word)
+      → word % 2 ^ 8 ≡ n
+  read_u8 declarations is_for_x86 n word holds =
+      let same : holds.layout ≡ int_layout x86_64 u8 =
+        cc only (rw is_for_x86 at holds.has_layout) in
+      let encodes : only_if (eqb_IntTy u8 u8 && fits u8 (pos n))
+            (digits (to_bits u8 (pos n)) no_provenance)
+          ≡ some holds.bytes =
+        rw same at holds.encodes in
+      let passes : (eqb_IntTy u8 u8 && fits u8 (pos n)) ≡ true = grind_qf only encodes in
+      let bytes : digits (to_bits u8 (pos n)) no_provenance ≡ holds.bytes =
+        cc only (rw passes at encodes) in
+      let spells = same_low_bytes 1 (to_bits u8 (pos n)) word λ i inside.
+        subst⁻¹ (λ it. Encodes Describes memory (it i) (word_bytes word i)) bytes
+          (holds.each i (rw same inside)) in
+      grind_qf only (passes, spells)
+
+  -- The other way: a register with this number in its low byte holds the value.
+  pub holds_u8 : (declarations : Declarations)
+      → declarations.target ≡ x86_64
+      → (n : ℕ) → n < 256
+      → Holds declarations (Encodes Describes memory) (int u8 (pos n)) (word_bytes (n % 2 ^ 64))
+  holds_u8 declarations is_for_x86 n small = record {
+    layout = int_layout x86_64 u8;
+    has_layout = rw is_for_x86 refl;
+    nans = 0;
+    bytes = digits n no_provenance;
+    encodes = grind_qf only small;
+    each = only_byte;
+  }
+    where
+      only_byte : (i : ℕ)
+          → i < 1
+          → Encodes Describes memory (digits n no_provenance i) (word_bytes (n % 2 ^ 64) i)
+      only_byte zero _ = (omega only small, tt)
+      only_byte (suc _) never = absurd (omega only never)

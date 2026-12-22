@@ -103,7 +103,9 @@ pub begins_with :
     (Done : Stubs.Condition build)
     → CallsLinux build.host.image area words Next (chip.program_counter start.registers) first
     → Means words service
-    → ((cpu : Cpu chip.Registers) → IsWaiting chip build.host.image area Next cpu → Done cpu)
+    → ((cpu : Cpu chip.Registers)
+        → IsWaiting chip (abi_for chip interface) build.host.kernel build.host.image area Next cpu
+        → Done cpu)
     → Requests build area service Done start
 begins_with Done runs means afterwards =
     asks built Done runs means afterwards start.registers (shows_itself built.follows start)
@@ -130,7 +132,9 @@ gives parameters value runs is_result =
     }
 
 pub gives_unit : {Result : ℕ → ℕ → Type 0} {cpu : Cpu chip.Registers} (parameters : List Passing)
-    → IsWaiting chip build.host.image scratch
+    → IsWaiting chip
+        (abi_for chip interface)
+        build.host.kernel build.host.image scratch
         (λ result. Returning build.host.image scratch first (Result result))
         cpu
     → (result : ℤ)
@@ -176,7 +180,9 @@ has_pointer {p} r =
       (built.follows.are_words start.registers r)
 
 pub gives_pages : {cpu : Cpu chip.Registers} (parameters : List Passing)
-    → IsWaiting chip build.host.image scratch
+    → IsWaiting chip
+        (abi_for chip interface)
+        build.host.kernel build.host.image scratch
         (λ result.
           Returning build.host.image scratch first λ it. it ≡ cond (is_negative result) 0 result)
         cpu

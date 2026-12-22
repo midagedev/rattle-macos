@@ -1,0 +1,264 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `dyld` leaves of a file from `Writing.antt`: the body, where the linker put it, with zeros after
+-- it.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Dyld use
+    IsLoaded, Process, fill_all, in_segments, mapped_byte, nowhere, slid, stored_byte
+from Rattle.arm64_darwin.specs.Lemmas.Numbers use in_bytes
+from Rattle.arm64_darwin.specs.Lemmas.Parsing use parses
+from Rattle.arm64_darwin.specs.MachO use File, Name, Segment, page
+from Rattle.arm64_darwin.specs.Writing use
+    IsWritten, Plan, binds_from, file_of, first_address, macho_of, segment, segments_of
+from Rattle.base.specs.Text use Bytes
+from RattleLanguage.Bytes use in_range, range
+from native.Bool use eqb, ltb
+from native.List use drop, get_or, get_or-eq_default, length, take
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- Pointers from `place` on don't change what lies before them.
+pub unchanged :
+    (address_of : Name → ℕ) (start place : ℕ) (names : List Name) (ram : ℕ → ℕ) (address : ℕ)
+    → address < start + place
+    → fill_all address_of start (binds_from place names) ram address ≡ ram address
+unchanged _ _ _ [] _ _ _ = refl
+unchanged address_of start place (name ∷ rest) ram address low =
+    let outside : in_range (range (start + place) 8) address ≡ false = grind_qf only low in
+    unchanged address_of start (place + 8) rest _ address (omega only low) ∙ rw outside refl
+
+skips_segment : (file : File) (slide : ℕ) (s : Segment) (rest : List Segment) (address : ℕ)
+    → slide + s.address + s.size ≤ address
+    → mapped_byte file slide (s ∷ rest) address ≡ mapped_byte file slide rest address
+skips_segment file slide s rest address past =
+    let outside : in_range (slid slide s) address ≡ false = grind_qf only past in rw outside refl
+
+has_segment : (file : File) (slide : ℕ) (s : Segment) (rest : List Segment) (address index : ℕ)
+    → address ≡ slide + s.address + index
+    → index < s.size
+    → mapped_byte file slide (s ∷ rest) address ≡ stored_byte file s index
+has_segment file slide s rest address index place inside =
+    let own : in_range (slid slide s) address ≡ true = grind_qf only (place, inside) in
+    let same : address - (slide + s.address) ≡ index = omega only place in rw (own, same) refl
+
+below_or_not : (a b : ℕ) → (a < b) ⊎ (b ≤ a)
+below_or_not a b = grind_qf
+
+or_true : (a : Bool) → (a || true) ≡ true
+or_true true = refl
+or_true false = refl
+
+pub in_one :
+    (slide : ℕ) (before : List Segment) (s : Segment) (rest : List Segment) (address index : ℕ)
+    → address ≡ slide + s.address + index
+    → index < s.size
+    → in_segments slide (before ++ (s ∷ rest)) address ≡ true
+in_one slide [] s rest address index place inside =
+    let own : in_range (slid slide s) address ≡ true = grind_qf only (place, inside) in rw own refl
+in_one slide (first ∷ before) s rest address index place inside =
+    rw (in_one slide before s rest address index place inside)
+      (or_true (in_range (slid slide first) address))
+
+mod _ (plan : Plan) (body file : Bytes) (process : Process) (written : IsWritten plan body file)
+    (loaded : IsLoaded (file_of file) process) where
+  pub is_plan : loaded.macho ≡ macho_of plan
+  is_plan = some-injective _ _ (sym loaded.parses ∙ parses plan body file written)
+
+  abbrev pub base : ℕ
+  base = process.slide + first_address
+
+  file_byte : (offset : ℕ)
+      → page ≤ offset
+      → offset < plan.zeros
+      → in_bytes file offset ≡ in_bytes body (offset - page)
+  file_byte offset low high =
+      let place : page + (offset - page) ≡ offset = omega only low in
+      let inside : offset - page < length body = omega only (written.body_size, low, high) in
+      ap (in_bytes file) (sym place) ∙ written.has_body.byte (offset - page) inside
+
+  -- The byte at an offset that the segment `s` has.
+  byte_of : (s : Segment) (offset : ℕ)
+      → page ≤ offset
+      → s.offset ≤ offset
+      → (offset < s.offset + s.stored → offset < plan.zeros)
+      → (s.offset + s.stored ≤ offset → plan.zeros ≤ offset)
+      → stored_byte (file_of file) s (offset - s.offset) ≡ in_bytes body (offset - page)
+  byte_of s offset low from stored past = elim (below_or_not (offset - s.offset) s.stored) [
+    | inl inside ↦
+        let test : ltb (offset - s.offset) s.stored ≡ true = grind only inside in
+        let place : s.offset + (offset - s.offset) ≡ offset = omega only from in
+        rw (test, place) (file_byte offset low (stored (omega only (inside, from))))
+    | inr after ↦
+        let test : ltb (offset - s.offset) s.stored ≡ false = grind only after in
+        let over : length body ≤ offset - page =
+          omega only (past (omega only (after, from)), written.body_size, low) in
+        rw test (sym (get_or-eq_default body 0 over))
+  ]
+
+  abbrev HasOffset : (offset : ℕ) → Type 0
+  HasOffset offset =
+      (in_segments process.slide (segments_of plan) (base + offset) ≡ true)
+      × (mapped_byte (file_of file) process.slide (segments_of plan) (base + offset)
+          ≡ in_bytes body (offset - page))
+
+  in_constants : (offset : ℕ) → page ≤ offset → offset < plan.text → HasOffset offset
+  in_constants offset low high =
+      let ordered = written.fits.are_in_order in
+      let index = offset - page in
+      let f = file_of file in
+      let s = segment (first_address + page) (plan.text - page) page (plan.text - page) 1 0 in
+      let place : base + offset ≡ process.slide + s.address + index = omega only low in
+      let inside : index < s.size = omega only (low, high, ordered) in
+      let own =
+        has_segment f process.slide s (drop 2 (segments_of plan)) (base + offset) index place
+          inside in
+      let byte =
+        byte_of s offset low low (λ there. omega only (there, ordered, low, high))
+          λ there. omega only (there, ordered, low, high) in
+      (in_one process.slide (take 1 (segments_of plan)) s (drop 2 (segments_of plan))
+          (base + offset) index place inside,
+        skips_segment f process.slide (segment first_address page 0 page 5 0)
+            (drop 1 (segments_of plan)) (base + offset) (omega only (low, ordered))
+          ∙ own
+          ∙ byte)
+
+  in_code :
+      (offset : ℕ) → page ≤ offset → plan.text ≤ offset → offset < plan.variables → HasOffset offset
+  in_code offset low from high =
+      let ordered = written.fits.are_in_order in
+      let index = offset - plan.text in
+      let f = file_of file in
+      let s =
+        segment (first_address + plan.text) (plan.variables - plan.text) plan.text
+          (plan.variables - plan.text) 5 0 in
+      let place : base + offset ≡ process.slide + s.address + index = omega only from in
+      let inside : index < s.size = omega only (from, high, ordered) in
+      let own =
+        has_segment f process.slide s (drop 3 (segments_of plan)) (base + offset) index place
+          inside in
+      let byte =
+        byte_of s offset low from (λ there. omega only (there, ordered, from, high))
+          λ there. omega only (there, ordered, from, high) in
+      (in_one process.slide (take 2 (segments_of plan)) s (drop 3 (segments_of plan))
+          (base + offset) index place inside,
+        skips_segment f process.slide (segment first_address page 0 page 5 0)
+            (drop 1 (segments_of plan)) (base + offset) (omega only (from, low, ordered))
+          ∙ skips_segment f process.slide
+              (segment (first_address + page) (plan.text - page) page (plan.text - page) 1 0)
+              (drop 2 (segments_of plan)) (base + offset) (omega only (from, low, ordered))
+          ∙ own
+          ∙ byte)
+
+  in_variables :
+      (offset : ℕ) → page ≤ offset → plan.variables ≤ offset → offset < plan.end → HasOffset offset
+  in_variables offset low from high =
+      let ordered = written.fits.are_in_order in
+      let index = offset - plan.variables in
+      let f = file_of file in
+      let s =
+        segment (first_address + plan.variables) (plan.end - plan.variables) plan.variables
+          (plan.zeros - plan.variables) 3 0 in
+      let place : base + offset ≡ process.slide + s.address + index = omega only from in
+      let inside : index < s.size = omega only (from, high, ordered) in
+      let own =
+        has_segment f process.slide s (drop 4 (segments_of plan)) (base + offset) index place
+          inside in
+      let byte =
+        byte_of s offset low from (λ there. omega only (there, ordered, from, high))
+          λ there. omega only (there, ordered, from, high) in
+      (in_one process.slide (take 3 (segments_of plan)) s (drop 4 (segments_of plan))
+          (base + offset) index place inside,
+        skips_segment f process.slide (segment first_address page 0 page 5 0)
+            (drop 1 (segments_of plan)) (base + offset) (omega only (from, low, ordered))
+          ∙ skips_segment f process.slide
+              (segment (first_address + page) (plan.text - page) page (plan.text - page) 1 0)
+              (drop 2 (segments_of plan)) (base + offset) (omega only (from, low, ordered))
+          ∙ skips_segment f process.slide
+              (segment (first_address + plan.text) (plan.variables - plan.text) plan.text
+                (plan.variables - plan.text) 5 0)
+              (drop 3 (segments_of plan)) (base + offset) (omega only (from, low, ordered))
+          ∙ own
+          ∙ byte)
+
+  has_offset : (offset : ℕ) → page ≤ offset → offset < plan.end → HasOffset offset
+  has_offset offset low high = elim (below_or_not offset plan.text) [
+    | inl before ↦ in_constants offset low before
+    | inr after ↦ elim (below_or_not offset plan.variables) [
+      | inl before ↦ in_code offset low after before
+      | inr past ↦ in_variables offset low past high
+    ]
+  ]
+
+  pub has_body_byte : (offset : ℕ)
+      → page ≤ offset
+      → offset < plan.end
+      → process.bytes (base + offset) ≡ in_bytes body (offset - page)
+  has_body_byte offset low high =
+      let there : in_segments process.slide loaded.macho.segments (base + offset) ≡ true =
+        rw is_plan (has_offset offset low high).0 in
+      let before =
+        unchanged process.address_of base plan.end plan.imports
+          (mapped_byte (file_of file) process.slide (segments_of plan)) (base + offset)
+          (omega only high) in
+      loaded.has_bytes (base + offset) there ∙ rw is_plan (before ∙ (has_offset offset low high).1)
+
+  -- The rights of the segment at `index`, at an address of its own.
+  pub has_rights_of : (index i : ℕ)
+      → index < 6
+      → let s = get_or (segments_of plan) index nowhere in
+        i < s.size
+        → let address = process.slide + s.address + i in
+          (process.may_read address ≡ true)
+          × (process.may_write address ≡ cond (eqb s.first 3) (eqb s.flags 0) false)
+          × (process.may_execute address ≡ eqb s.first 5)
+  has_rights_of index i few inside =
+      let rights = rw is_plan at loaded.has_rights in
+      let s = get_or (segments_of plan) index nowhere in
+      let own : in_range (slid process.slide s) (process.slide + s.address + i) ≡ true =
+        grind_qf only inside in
+      rights nowhere index (process.slide + s.address + i) few own
+
+  pub may_execute : (offset : ℕ)
+      → plan.text ≤ offset
+      → offset < plan.variables
+      → process.may_execute (base + offset) ≡ true
+  may_execute offset low high =
+      let ordered = written.fits.are_in_order in
+      let place : process.slide + (first_address + plan.text) + (offset - plan.text)
+          ≡ base + offset =
+        omega only low in
+      rw place at (has_rights_of 2 (offset - plan.text) omega (omega only (low, high))).2
+
+  pub may_read : (offset : ℕ)
+      → plan.text ≤ offset
+      → offset < plan.variables
+      → process.may_read (base + offset) ≡ true
+  may_read offset low high =
+      let ordered = written.fits.are_in_order in
+      let place : process.slide + (first_address + plan.text) + (offset - plan.text)
+          ≡ base + offset =
+        omega only low in
+      rw place at (has_rights_of 2 (offset - plan.text) omega (omega only (low, high))).0
+
+  -- What stands before the code.
+  pub may_read_constants :
+      (offset : ℕ) → page ≤ offset → offset < plan.text → process.may_read (base + offset) ≡ true
+  may_read_constants offset low high =
+      let ordered = written.fits.are_in_order in
+      let place : process.slide + (first_address + page) + (offset - page) ≡ base + offset =
+        omega only low in
+      rw place at (has_rights_of 1 (offset - page) omega (omega only (low, high))).0
+
+  pub may_write : (offset : ℕ)
+      → plan.variables ≤ offset
+      → offset < plan.end
+      → process.may_write (base + offset) ≡ true
+  may_write offset low high =
+      let place : process.slide + (first_address + plan.variables) + (offset - plan.variables)
+          ≡ base + offset =
+        omega only low in
+      rw place at (has_rights_of 3 (offset - plan.variables) omega (omega only (low, high))).1

@@ -1,0 +1,441 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `parse` finds the plan in the bytes of `Writing.antt`.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Commands use
+    command, commands_there, finds_commands, finds_segments, header_long, header_word
+from Rattle.arm64_darwin.specs.Lemmas.Fixups use finds_chain, first_byte, has_later
+from Rattle.arm64_darwin.specs.Lemmas.Numbers use
+    in_bytes, long_words, number_here, word_at, words_length
+from Rattle.arm64_darwin.specs.MachO use
+    Command, File, Fixup, MachO, Name, Segment, are_in_order, chain, commands, fixups_at, has_name,
+    has_rights, in_segments, is_segment, library_name, loader_name, number, page, pages, parse,
+    parse_commands, segments_at
+from Rattle.arm64_darwin.specs.Writing use
+    Fits, IsWritten, Plan, binds_from, digits, file_of, first_address, header_words, high,
+    import_count, import_words, links_of, links_offset, links_start, longs, low, macho_of,
+    name_bytes, segment, segments_of, table_words, words
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Bytes use HasAt
+from Rattle.link.specs.Lemmas.Bytes use HasAt-move, HasAt-right
+from RattleLanguage.Options use any, bind, only_if, ◌>>=◌
+from native.Bool use eqb, leb, ltb
+from native.List use drop, get_or, length, take
+from std.Bool use cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use Option, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+skips :
+    (file : File) (imports names count starts at base : ℕ) (s : Segment) (rest : List Segment)
+    {found : List Fixup}
+    → number 4 file.byte at ≡ 0
+    → in_segments file imports names count starts (at + 4) base rest ≡ some found
+    → in_segments file imports names count starts at base (s ∷ rest) ≡ some found
+skips file imports names count starts at base s rest none_here later = rw (none_here, later) refl
+
+one_page : (file : File) (imports names count starts offset place : ℕ) {found : List Fixup}
+    → number 2 file.byte starts ≡ 0
+    → chain file imports names count 2048 (offset + 0) (place + 0) page ≡ some found
+    → pages file imports names count 1 starts offset place ≡ some found
+one_page file imports names count starts offset place {found} zero_first own =
+    let filled = λ (first : ℕ). cond (eqb first 0xffff) (some []) do
+      _ ← only_if (ltb first page) tt
+      chain file imports names count 2048 (offset + first) (place + first) (page - first)
+    in let alone = λ (it : Option (List Fixup)). bind it λ own. some (own ++ []) in
+      ap (λ first. alone (filled first)) zero_first ∙ ap alone own ∙ ap some (append-nil found)
+
+finds_pages :
+    (file : File) (imports names count starts at base info pages_here : ℕ) (s : Segment)
+    (rest : List Segment) {found : List Fixup}
+    → number 4 file.byte at ≡ info
+    → eqb info 0 ≡ false
+    → number 2 file.byte (starts + info + 4) ≡ page
+    → number 2 file.byte (starts + info + 6) ≡ 6
+    → number 8 file.byte (starts + info + 8) ≡ s.address - base
+    → number 2 file.byte (starts + info + 20) ≡ pages_here
+    → leb (pages_here * page) s.stored ≡ true
+    → s.first ≡ 3
+    → pages file imports names count pages_here (starts + info + 22) s.offset (s.address - base)
+      ≡ some found
+    → in_segments file imports names count starts (at + 4) base rest ≡ some []
+    → in_segments file imports names count starts at base (s ∷ rest) ≡ some found
+finds_pages file imports names count starts at base info pages_here s rest {found} here there size
+      format place counted stored writes own later =
+    let same : eqb (s.address - base) (s.address - base) ≡ true = grind in
+    rw (here, there, counted, size, format, place, same, stored, writes, own, later,
+        append-nil found)
+      refl
+
+finds_header :
+    (file : File) (c : Command) (at size starts imports names count : ℕ) (s : Segment)
+    (rest : List Segment) {found : List Fixup}
+    → number 4 file.byte (c.at + 8) ≡ at
+    → number 4 file.byte (c.at + 12) ≡ size
+    → leb (at + size) file.size ≡ true
+    → number 4 file.byte at ≡ 0
+    → number 4 file.byte (at + 4) ≡ starts
+    → number 4 file.byte (at + 8) ≡ imports
+    → number 4 file.byte (at + 12) ≡ names
+    → number 4 file.byte (at + 16) ≡ count
+    → number 4 file.byte (at + 20) ≡ 1
+    → number 4 file.byte (at + 24) ≡ 0
+    → number 4 file.byte (at + starts) ≡ suc (suc (length rest))
+    → number 4 file.byte (at + starts + 4) ≡ 0
+    → in_segments file
+        (at + imports)
+        (at + names)
+        count
+        (at + starts)
+        (at + starts + 8)
+        s.address
+        (s ∷ rest)
+      ≡ some found
+    → fixups_at file c (s ∷ rest) ≡ some found
+finds_header file c at size starts imports names count s rest is_at is_size inside a b d e f g h i j
+      own =
+    let same : eqb (suc (suc (length rest))) (suc (length (s ∷ rest))) ≡ true = grind in
+    rw (is_at, is_size, inside, a, b, d, e, f, g, h, i, j, same, own) refl
+
+pub import_words_length :
+    (at : ℕ) (names : List Name) → length (import_words at names) ≡ length names
+import_words_length _ [] = refl
+import_words_length at (name ∷ rest) = ap suc (import_words_length (at + length name + 1) rest)
+
+moved : (byte : ℕ → ℕ) (n p q : ℕ) {value : ℕ}
+    → number n byte p ≡ value
+    → p ≡ q
+    → number n byte q ≡ value
+moved byte n p q found same = ap (number n byte) (sym same) ∙ found
+
+mod _ (plan : Plan) (file : Bytes) (fits : Fits plan)
+    (has : HasAt file (links_offset plan) (links_of plan))
+    (has_table : HasAt file plan.zeros (longs (table_words 0 plan.imports))) where
+  abbrev after_words : Bytes
+  after_words = words (import_words 1 plan.imports) ++ (0 ∷ name_bytes plan.imports)
+
+  link_word : (i value : ℕ)
+      → i < 22
+      → get_or (links_start plan) i 0 ≡ value
+      → value < 2 ^ 32
+      → number 4 (in_bytes file) (links_offset plan + 4 * i) ≡ value
+  link_word i value inside same small =
+      word_at (links_start plan)
+        (words (import_words 1 plan.imports) ++ (0 ∷ name_bytes plan.imports)) has i inside
+        (rw same small)
+      ∙ same
+
+  link_word_at : (i q value : ℕ)
+      → i < 22
+      → get_or (links_start plan) i 0 ≡ value
+      → value < 2 ^ 32
+      → links_offset plan + 4 * i ≡ q
+      → number 4 (in_bytes file) q ≡ value
+  link_word_at i q value inside same small place =
+      moved (in_bytes file) 4 (links_offset plan + 4 * i) q (link_word i value inside same small)
+        place
+
+  finds_imports :
+      chain
+        (file_of file)
+        (links_offset plan + 88)
+        (links_offset plan + (88 + 4 * import_count plan))
+        (import_count plan)
+        2048
+        (plan.zeros + 0)
+        (first_address + plan.end - first_address + 0)
+        page
+      ≡ some (binds_from plan.end plan.imports)
+  finds_imports =
+      let at = links_offset plan in
+      let imported = import_words 1 plan.imports in
+      let few = fits.has_imports in
+      let has_words : HasAt file (at + 88 + 4 * 0)
+          (words imported ++ (0 ∷ name_bytes plan.imports)) =
+        HasAt-move
+          (HasAt-right (words (links_start plan)) (words imported ++ (0 ∷ name_bytes plan.imports))
+            has)
+          omega in
+      let size = import_words_length 1 plan.imports in
+      let has_names : HasAt file (at + (88 + 4 * import_count plan) + 1)
+          (name_bytes plan.imports ++ []) =
+        rw (append-nil (name_bytes plan.imports)) (
+          HasAt-move
+            (HasAt-right [ 0 ] (name_bytes plan.imports)
+              (HasAt-right (words imported) (0 ∷ name_bytes plan.imports) has_words))
+            (omega only (words_length imported, size))) in
+      let has_pointers : HasAt file (plan.zeros + 0) (longs (table_words 0 plan.imports) ++ []) =
+        rw (append-nil (longs (table_words 0 plan.imports))) (HasAt-move has_table omega) in
+      let place : first_address + plan.end - first_address + 0 ≡ plan.end = omega in
+      finds_chain file (at + 88) (at + (88 + 4 * import_count plan)) (import_count plan)
+        plan.imports 2048 (plan.zeros + 0) (first_address + plan.end - first_address + 0) page 0 1
+        (0 ∷ name_bytes plan.imports) [] [] few.0 has_words has_names has_pointers fits.are_names
+        (omega only fits.names_fit) omega few.1 few.1 (omega only few.1)
+      ∙ ap (λ from. some (binds_from from plan.imports)) place
+
+  finds_fixups : (c : Command)
+      → number 4 (in_bytes file) (c.at + 8) ≡ links_offset plan
+      → number 4 (in_bytes file) (c.at + 12) ≡ length (links_of plan)
+      → fixups_at (file_of file) c (segments_of plan) ≡ some (binds_from plan.end plan.imports)
+  finds_fixups c is_at is_size =
+      let f = file_of file in
+      let at = links_offset plan in
+      let few = fits.has_imports in
+      let names = 88 + 4 * import_count plan in
+      let n = import_count plan in
+      let ordered = fits.are_in_order in
+      let place : first_address + plan.end - first_address ≡ plan.end = omega in
+      let piece = λ (i : ℕ). words (drop i (links_start plan)) ++ after_words in
+      let has_format : HasAt file (at + 68) (piece 17) =
+        HasAt-right (words (take 17 (links_start plan))) (piece 17) has in
+      let has_count : HasAt file (at + 84) (piece 21) =
+        HasAt-right (words (take 21 (links_start plan))) (piece 21) has in
+      let after_format = drop 2 (piece 17) in
+      let after_count = drop 2 (piece 21) in
+      let size_there = number_here 2 page after_format has_format omega in
+      let format_there =
+        number_here 2 6 (drop 4 (piece 17)) (HasAt-right (digits 2 page) after_format has_format)
+          omega in
+      let count_there = number_here 2 1 after_count has_count omega in
+      let first_there =
+        number_here 2 0 (drop 4 (piece 21)) (HasAt-right (digits 2 1) after_count has_count)
+          omega in
+      let first_half = link_word 18 (low plan.end) omega refl omega in
+      let last_half =
+        link_word_at 19 (at + 72 + 4) (high plan.end) omega refl (omega only ordered) omega in
+      let end_there : number 8 (in_bytes file) (at + 72) ≡ plan.end =
+        long_words (in_bytes file) (at + 72) ∙ rw (first_half, last_half) omega in
+      let table = segment (first_address + plan.end) page plan.zeros page 3 0x10 in
+      let links = drop 5 (segments_of plan) in
+      let own =
+        one_page f (at + 88) (at + names) n (at + 32 + 32 + 22) plan.zeros
+          (first_address + plan.end - first_address)
+          (moved (in_bytes file) 2 (at + 84 + 2) (at + 32 + 32 + 22) first_there omega)
+          finds_imports in
+      let last =
+        skips f (at + 88) (at + names) n (at + 32) (at + 32 + 8 + 4 + 4 + 4 + 4 + 4) first_address
+          (segment (first_address + plan.end + page) plan.links_size at
+            (plan.signature + plan.signature_size - at) 1 0)
+          [] (link_word_at 15 (at + 32 + 8 + 4 + 4 + 4 + 4 + 4) 0 omega refl omega omega) refl in
+      let from_table =
+        finds_pages f (at + 88) (at + names) n (at + 32) (at + 32 + 8 + 4 + 4 + 4 + 4) first_address
+          32 1 table links (link_word_at 14 (at + 32 + 8 + 4 + 4 + 4 + 4) 32 omega refl omega omega)
+          refl (moved (in_bytes file) 2 (at + 68) (at + 32 + 32 + 4) size_there omega)
+          (moved (in_bytes file) 2 (at + 68 + 2) (at + 32 + 32 + 6) format_there omega)
+          (moved (in_bytes file) 8 (at + 72) (at + 32 + 32 + 8) end_there omega ∙ sym place)
+          (moved (in_bytes file) 2 (at + 84) (at + 32 + 32 + 20) count_there omega) refl refl own
+          last in
+      let segments = segments_of plan in
+      let all_of_them =
+        skips f (at + 88) (at + names) n (at + 32) (at + 32 + 8) first_address
+          (segment first_address page 0 page 5 0) (drop 1 segments)
+          (link_word_at 10 (at + 32 + 8) 0 omega refl omega omega)
+          (skips f (at + 88) (at + names) n (at + 32) (at + 32 + 8 + 4) first_address
+            (segment (first_address + page) (plan.text - page) page (plan.text - page) 1 0)
+            (drop 2 segments) (link_word_at 11 (at + 32 + 8 + 4) 0 omega refl omega omega)
+            (skips f (at + 88) (at + names) n (at + 32) (at + 32 + 8 + 4 + 4) first_address
+              (segment (first_address + plan.text) (plan.variables - plan.text) plan.text
+                (plan.variables - plan.text) 5 0)
+              (drop 3 segments) (link_word_at 12 (at + 32 + 8 + 4 + 4) 0 omega refl omega omega)
+              (skips f (at + 88) (at + names) n (at + 32) (at + 32 + 8 + 4 + 4 + 4) first_address
+                (segment (first_address + plan.variables) (plan.end - plan.variables) plan.variables
+                  (plan.zeros - plan.variables) 3 0)
+                (drop 4 segments)
+                (link_word_at 13 (at + 32 + 8 + 4 + 4 + 4) 0 omega refl omega omega)
+                from_table))) in
+      let holds_links : leb (at + length (links_of plan)) f.size ≡ true = grind only has.fits in
+      finds_header f c at (length (links_of plan)) 32 88 names n
+        (segment first_address page 0 page 5 0) (drop 1 segments) is_at is_size holds_links
+        (link_word_at 0 at 0 omega refl omega omega) (link_word 1 32 omega refl omega)
+        (link_word 2 88 omega refl omega) (link_word 3 names omega refl omega)
+        (link_word 4 n omega refl omega) (link_word 5 1 omega refl omega)
+        (link_word 6 0 omega refl omega) (link_word 8 7 omega refl omega)
+        (link_word_at 9 (at + 32 + 4) 0 omega refl omega omega) all_of_them
+
+name_there : {file rest : Bytes} (at : ℕ) (name : Name)
+    → HasAt file at (name ++ (0 ∷ rest))
+    → has_name (in_bytes file) at name ≡ true
+name_there at [] has = rw (first_byte has) refl
+name_there at (c ∷ name) has =
+    let same : eqb c c ≡ true = grind in
+    rw (first_byte has, same, name_there (at + 1) name (has_later has)) refl
+
+is_segment_there : (file : File) (address size offset stored rights flags : ℕ)
+    → (address % page ≡ 0) × (size % page ≡ 0) × (offset % page ≡ 0)
+    → (0 < size) × (stored ≤ size) × (offset + stored ≤ file.size)
+    → (has_rights file rights
+        && true
+        && any (eqb flags) [ 0, 0x10 ]
+        && (eqb flags 0 || eqb rights 3))
+      ≡ true
+    → is_segment file (segment address size offset stored rights flags) ≡ true
+is_segment_there file address size offset stored rights flags whole sizes allowed =
+    let a : eqb (address % page) 0 ≡ true = grind only whole in
+    let b : eqb (size % page) 0 ≡ true = grind only whole in
+    let c : eqb (offset % page) 0 ≡ true = grind only whole in
+    let d : ltb 0 size ≡ true = grind only sizes in
+    let e : leb stored size ≡ true = grind only sizes in
+    let g : leb (offset + stored) file.size ≡ true = grind only sizes in
+    let same : eqb rights rights ≡ true = grind in rw (a, b, c, d, e, g, same) allowed
+
+in_order_step : (file : File) (from : ℕ) (s : Segment) (rest : List Segment)
+    → from ≤ s.address
+    → is_segment file s ≡ true
+    → are_in_order file (s.address + s.size) rest ≡ true
+    → are_in_order file from (s ∷ rest) ≡ true
+in_order_step file from s rest low good later =
+    let first : leb from s.address ≡ true = grind only low in rw (first, good, later) refl
+
+reads_commands :
+    (file : File) (size stored : ℕ) (rest : List Segment) (entry : ℕ) {found : List Fixup}
+    → segments_at file (take 7 commands_there)
+      ≡ some (segment 0 first_address 0 0 0 0 ∷ segment first_address size 0 stored 5 0 ∷ rest)
+    → number 4 file.byte 664 ≡ 12
+    → has_name file.byte 668 loader_name ≡ true
+    → number 4 file.byte 744 ≡ 24
+    → has_name file.byte 760 library_name ≡ true
+    → number 8 file.byte 720 ≡ entry
+    → number 8 file.byte 728 ≡ 0
+    → are_in_order file first_address (segment first_address size 0 stored 5 0 ∷ rest) ≡ true
+    → ltb 0 stored ≡ true
+    → eqb (entry % 4) 0 ≡ true
+    → fixups_at file (command 0x80000034 536 16) (segment first_address size 0 stored 5 0 ∷ rest)
+      ≡ some found
+    → parse_commands file commands_there
+      ≡ some (record {
+        segments = segment first_address size 0 stored 5 0 ∷ rest;
+        entry = entry;
+        stack = 0;
+        fixups = found;
+      })
+reads_commands file size stored rest entry segments a b c d main stack ordered g aligned fixups =
+    rw (segments, a, b, c, d, main, stack, ordered, g, aligned, fixups) refl
+
+reads_header : (file : File) {found : MachO}
+    → leb 808 file.size ≡ true
+    → number 4 file.byte 0 ≡ 0xfeedfacf
+    → number 4 file.byte 4 ≡ 0x100000c
+    → number 4 file.byte 8 ≡ 0
+    → number 4 file.byte 12 ≡ 2
+    → number 4 file.byte 16 ≡ 15
+    → number 4 file.byte 20 ≡ 776
+    → number 4 file.byte 24 ≡ 0x200085
+    → commands file 15 32 808 ≡ some commands_there
+    → parse_commands file commands_there ≡ some found
+    → parse file ≡ some found
+reads_header file {found} size a b c d count end flags there rest =
+    let then = λ (end : ℕ). (do
+      _ ←
+          only_if
+            (leb (32 + end) file.size
+              && eqb (number 4 file.byte 0) 0xfeedfacf
+              && eqb (number 4 file.byte 4) 0x100000c
+              && eqb (number 4 file.byte 8) 0
+              && eqb (number 4 file.byte 12) 2
+              && eqb (number 4 file.byte 24) 0x200085)
+            tt
+      all_commands ← commands file (number 4 file.byte 16) 32 (32 + end)
+      parse_commands file all_commands) in
+    ap then end ∙ rw (size, a, b, c, d, count, flags, there) rest
+
+mod _ (plan : Plan) (body file : Bytes) (written : IsWritten plan body file) where
+  are_all_in_order : are_in_order (file_of file) first_address (segments_of plan) ≡ true
+  are_all_in_order =
+      let f = file_of file in
+      let a = written.fits.are_pages in
+      let b = written.fits.are_in_order in
+      let c = written.fits.has_links in
+      let e = written.size in
+      let links_low : 0 < length (links_of plan) = omega in
+      let all_of_it = segments_of plan in
+      in_order_step f first_address (segment first_address page 0 page 5 0) (drop 1 all_of_it)
+        (omega only b)
+        (is_segment_there f first_address page 0 page 5 0
+          (omega only (a, b), omega only (a, b), omega only (a, b))
+          (omega only (a, b, c, e, links_low), omega only (a, b, c, e, links_low),
+            omega only (a, b, c, e, links_low))
+          refl)
+        (in_order_step f (first_address + page)
+          (segment (first_address + page) (plan.text - page) page (plan.text - page) 1 0)
+          (drop 2 all_of_it) (omega only b)
+          (is_segment_there f (first_address + page) (plan.text - page) page (plan.text - page) 1 0
+            (omega only (a, b), omega only (a, b), omega only (a, b))
+            (omega only (a, b, c, e, links_low), omega only (a, b, c, e, links_low),
+              omega only (a, b, c, e, links_low))
+            refl)
+          (in_order_step f ((first_address + page) + (plan.text - page))
+            (segment (first_address + plan.text) (plan.variables - plan.text) plan.text
+              (plan.variables - plan.text) 5 0)
+            (drop 3 all_of_it) (omega only b)
+            (is_segment_there f (first_address + plan.text) (plan.variables - plan.text) plan.text
+              (plan.variables - plan.text) 5 0
+              (omega only (a, b), omega only (a, b), omega only (a, b))
+              (omega only (a, b, c, e, links_low), omega only (a, b, c, e, links_low),
+                omega only (a, b, c, e, links_low))
+              refl)
+            (in_order_step f ((first_address + plan.text) + (plan.variables - plan.text))
+              (segment (first_address + plan.variables) (plan.end - plan.variables) plan.variables
+                (plan.zeros - plan.variables) 3 0)
+              (drop 4 all_of_it) (omega only b)
+              (is_segment_there f (first_address + plan.variables) (plan.end - plan.variables)
+                plan.variables (plan.zeros - plan.variables) 3 0
+                (omega only (a, b), omega only (a, b), omega only (a, b))
+                (omega only (a, b, c, e, links_low), omega only (a, b, c, e, links_low),
+                  omega only (a, b, c, e, links_low))
+                refl)
+              (in_order_step f ((first_address + plan.variables) + (plan.end - plan.variables))
+                (segment (first_address + plan.end) page plan.zeros page 3 16) (drop 5 all_of_it)
+                (omega only b)
+                (is_segment_there f (first_address + plan.end) page plan.zeros page 3 16
+                  (omega only (a, b), omega only (a, b), omega only (a, b))
+                  (omega only (a, b, c, e, links_low), omega only (a, b, c, e, links_low),
+                    omega only (a, b, c, e, links_low))
+                  refl)
+                (in_order_step f ((first_address + plan.end) + page)
+                  (segment (first_address + plan.end + page) plan.links_size (links_offset plan)
+                    (plan.signature + plan.signature_size - links_offset plan) 1 0)
+                  (drop 6 all_of_it) (omega only b)
+                  (is_segment_there f (first_address + plan.end + page) plan.links_size
+                    (links_offset plan) (plan.signature + plan.signature_size - links_offset plan) 1
+                    0 (omega only (a, b), omega only (a, b), omega only (a, b))
+                    (omega only (a, b, c, e, links_low), omega only (a, b, c, e, links_low),
+                      omega only (a, b, c, e, links_low))
+                    refl)
+                  refl)))))
+
+  pub parses : parse (file_of file) ≡ some (macho_of plan)
+  parses =
+      let f = file_of file in
+      let word = header_word plan file written.has_headers in
+      let long = header_long plan file written.has_headers in
+      let has = written.has_headers in
+      let loader : HasAt file 668 (words (drop 167 (header_words plan))) =
+        HasAt-right (words (take 167 (header_words plan))) (words (drop 167 (header_words plan)))
+          has in
+      let library : HasAt file 760 (words (drop 190 (header_words plan))) =
+        HasAt-right (words (take 190 (header_words plan))) (words (drop 190 (header_words plan)))
+          has in
+      let ordered = written.fits.are_in_order in
+      let entry = written.fits.has_entry in
+      let segments = segments_of plan in
+      let aligned : eqb (plan.entry % 4) 0 ≡ true = grind only entry in
+      let inside : leb 808 f.size ≡ true = grind only has.fits in
+      let main =
+        reads_commands f page page (drop 1 segments) plan.entry
+          (finds_segments plan file has written.fits) (word 166 12 omega refl omega)
+          (name_there {rest = drop 14 (words (drop 167 (header_words plan)))} 668 loader_name
+            loader)
+          (word 186 24 omega refl omega)
+          (name_there {rest = drop 27 (words (drop 190 (header_words plan)))} 760 library_name
+            library)
+          (long 180 plan.entry omega refl refl (omega only (ordered, entry)))
+          (long 182 0 omega refl refl omega) are_all_in_order refl aligned
+          (finds_fixups plan file written.fits written.has_links written.has_table
+            (command 0x80000034 536 16)
+            (word 136 (links_offset plan) omega refl (omega only written.fits.has_links))
+            (word 137 (length (links_of plan)) omega refl (omega only written.fits.has_links))) in
+      reads_header f inside (word 0 0xfeedfacf omega refl omega) (word 1 0x100000c omega refl omega)
+        (word 2 0 omega refl omega) (word 3 2 omega refl omega) (word 4 15 omega refl omega)
+        (word 5 776 omega refl omega) (word 6 0x200085 omega refl omega)
+        (finds_commands plan file has) main
