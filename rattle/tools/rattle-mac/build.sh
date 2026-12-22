@@ -53,7 +53,8 @@
 #                          ARM64 backend at O3. Unsupported lowering fails instead of producing a stub.
 #   --unproved-o3          compile the Rattle crates' MIR with the same LLVM backend, without a proof, and link C
 #                          crates with it. No verdict covers the program, and LLVM isn't told of any proof's facts.
-#                          Only numbers and pointers may cross extern "C"; Rust crates are refused
+#                          Only numbers and pointers, and structs around one, may cross extern "C"; Rust crates
+#                          are refused
 # Environment: RATTLE_BIN (default: `rattle` on PATH), RUSTC (default Homebrew's rustc), CARGO, CC, OBJCOPY,
 #   MACHO_EXEC (the writer's driver, for --self-link with a `rattle` that has no `link --executable`),
 #   RATTLE_STORE and RATTLE_LIB (above),
@@ -175,6 +176,7 @@ say "program $program: $(q 'print(len(p["rattle"]))') Rattle crates, $n_rust Rus
 
 if [ "$quick" = 1 ]; then
   [ "$prove" = 0 ] || die "--quick cannot be combined with --prove or --o3"
+  [ "$unproved_o3" = 0 ] || die "--quick cannot be combined with --unproved-o3"
   [ "$n_rust" = 0 ] || die "--quick does not support Rust crates"
   [ "$self_link" = 0 ] && [ "$check" = 0 ] && [ "$slot" = none ] &&
     [ ${#axioms[@]} = 0 ] && [ ${#link_options[@]} = 0 ] || die "unsupported option with --quick"

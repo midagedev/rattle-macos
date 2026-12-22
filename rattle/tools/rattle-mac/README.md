@@ -120,8 +120,12 @@ machine-code generator. The checked theorem and verdict cover the MIR.
 links `c:` crates and libSystem with it. It is for programs that can't have a verdict on macOS, since they
 call C. No verdict covers the result, and LLVM is told none of the facts that `--o3` takes from one:
 arithmetic wraps and unreachable code traps. Only numbers, `bool`, `char` and pointers may cross
-`extern "C"`: a struct or a slice by value fails the build. Rust crates, `--self-link`, `--axiom` and
-`--link-option` are refused. `tests/rattle-mac/unproved-o3.sh` compares it with the baseline.
+`extern "C"`, and structs around one of these. Other structs, slices, enums and an `Option` of a pointer
+fail the build. So does code that needs type tables at run time, and the error names the function: a call of
+a `dyn`'s method does, and in std `thread::spawn`, files and `lock().unwrap()` do. Rust crates,
+`--quick`, `--prove`, `--self-link`, `--axiom` and `--link-option` are refused.
+[The LLVM backend](../variant-b-llvm/README.md) is a tested prototype: compare the program's results with a
+baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that calls C.
 
 **`--self-link`** links with Rattle's own Mach-O writer (P5.1) instead of `cc`: no cc, ld or codesign runs. If
 your `rattle` has `link --executable`, build.sh uses it; the release of 2026-12-19 predates P5.1 and does not,

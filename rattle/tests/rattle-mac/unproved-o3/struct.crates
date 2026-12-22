@@ -1,2 +1,0 @@
-native c:struct.c
-app struct.rs std
