@@ -48,6 +48,9 @@ demo runs in a separate host. AnTT checks the [migration model](hotswap/README.m
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with
 the answers compared. The package `rattle-native` is experimental, and proves nothing unless you ask for it.
 
+**[Notice flipped bits](rattle/library/redundant/README.md)** · Run a computation two or three times with the
+[`redundant`](rattle/library/redundant/README.md) library and compare the answers. The page lists what it can't catch.
+
 [Compare Apple Silicon ports](rattle/docs/MACOS-PORTS.md#apple-silicon-comparison) · Side-by-side table of installation, code generation, libraries and proof coverage.
 
 ## Apple Silicon TODO
