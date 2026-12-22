@@ -1,0 +1,72 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb, ltb
+from std.Bool use cond, beq
+from std.Path use refl, ◌≡◌
+
+abbrev pub unary : ℕ → ℕ → ℕ → ℕ → ℕ
+unary size op d n = 0x1e204000 + size * 4194304 + op * 32768 + n * 32 + d
+
+abbrev pub fused : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+fused size op d n m a = 0x1f000000 + size * 4194304 + op / 2 * 2097152 +
+    m * 65536 + op % 2 * 32768 + a * 1024 + n * 32 + d
+
+pub oneFields : (size op d n : ℕ) → size < 2 → op < 16 → d < 32 → n < 32 →
+    let w = unary size op d n in
+    (w / 4194304 % 2 ≡ size) × (w / 32768 % 16 ≡ op) ×
+    (w / 32 % 32 ≡ n) × (w % 32 ≡ d)
+oneFields size op d n s k r x = (omega, omega, omega, omega)
+
+pub threeFields : (size op d n m a : ℕ) → size < 2 → op < 4 →
+    d < 32 → n < 32 → m < 32 → a < 32 →
+    let w = fused size op d n m a in
+    (w / 4194304 % 2 ≡ size) × (w / 2097152 % 2 ≡ op / 2) × (w / 32768 % 2 ≡ op % 2) ×
+    (w / 65536 % 32 ≡ m) × (w / 1024 % 32 ≡ a) × (w / 32 % 32 ≡ n) × (w % 32 ≡ d)
+threeFields size op d n m a s k r x y z = (omega, omega, omega, omega, omega, omega, omega)
+
+abbrev pub flip : ℕ → ℕ → ℕ
+flip sign x = cond (ltb x sign) (x + sign) (x - sign)
+
+pub toggle : (sign x : ℕ) → x < 2 * sign →
+    (flip sign x < 2 * sign) × (flip sign (flip sign x) ≡ x)
+toggle sign x fits = (grind, grind)
+
+abbrev pub top : ℕ → ℕ
+top size = cond (eqb size 0) 0x80000000 0x8000000000000000
+
+-- The arithmetic unit is abstract. Parameters are precision, operation
+-- (0 sqrt, 1 format change, 2 integral round, 3 exact integral round),
+-- rounding direction and operand. 4 denotes ties away.
+abbrev pub unit : (ℕ → ℕ → ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+unit alu w mode x =
+    let size = w / 4194304 % 2 in
+    let op = w / 32768 % 16 in
+    let kind = cond (eqb op 3) 0 (cond (ltb op 8) 1 (cond (eqb op 14) 3 2)) in
+    let rounding = cond (ltb op 8) mode (cond (ltb op 13) (op - 8) mode) in
+    cond (eqb op 0) x (cond (eqb op 1) (x % top size)
+        (cond (eqb op 2) (flip (top size) x) (alu size kind rounding x)))
+
+-- Model one fused operation on three bit patterns. Apply sign changes
+-- before handing operands to the abstract unit.
+abbrev pub route : (ℕ → ℕ → ℕ → ℕ → ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+route fma w mode x y a =
+    let size = w / 4194304 % 2 in
+    let neg = eqb (w / 2097152 % 2) 1 in
+    let sub = eqb (w / 32768 % 2) 1 in
+    let left = cond (beq neg sub) x (flip (top size) x) in
+    let addend = cond neg (flip (top size) a) a in
+    fma size mode left y addend
+
+-- (1 + ulp)(1 - ulp) in units of ulp². A separately rounded
+-- nearest-even product is 1, losing the residue on cancellation.
+pub cancellation :
+    (((2 ^ 23) + 1) * ((2 ^ 23) - 1) + 1 ≡ 2 ^ 46) ×
+    (((2 ^ 52) + 1) * ((2 ^ 52) - 1) + 1 ≡ 2 ^ 104)
+cancellation = (refl, refl)
+
+abbrev pub fromOne : (ℕ → ℕ → ℕ → ℕ → ℕ) → ℕ → ℕ → (ℕ → ℕ) → ℕ
+fromOne alu w mode regs = unit alu w mode (regs (w / 32 % 32))
+
+abbrev pub fromThree : (ℕ → ℕ → ℕ → ℕ → ℕ → ℕ) → ℕ → ℕ → (ℕ → ℕ) → ℕ
+fromThree fma w mode regs = route fma w mode
+    (regs (w / 32 % 32)) (regs (w / 65536 % 32)) (regs (w / 1024 % 32))

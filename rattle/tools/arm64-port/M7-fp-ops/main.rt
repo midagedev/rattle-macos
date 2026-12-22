@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{float::{self, FloatOne, FloatThree}, Float};
+
+fn main() -> u8 {
+    for size in 0u32..2 {
+        let f = if size == 1 { Float::D } else { Float::S };
+        let precision = size * 4194304;
+        for n in 0u32..32 {
+            for d in 0u32..32 {
+                let pair = precision + n * 32 + d;
+                for k in 0u32..16 {
+                    let op = match k {
+                        0 => FloatOne::Mov, 1 => FloatOne::Abs, 2 => FloatOne::Neg,
+                        3 => FloatOne::Sqrt,
+                        4 if size == 1 => FloatOne::ToS,
+                        5 if size == 0 => FloatOne::ToD,
+                        8 => FloatOne::RoundN, 9 => FloatOne::RoundP,
+                        10 => FloatOne::RoundM, 11 => FloatOne::RoundZ,
+                        12 => FloatOne::RoundA, 14 => FloatOne::RoundX,
+                        15 => FloatOne::RoundI, _ => continue,
+                    };
+                    if float::float_one(f,op,d,n) != 0x1e204000 + pair + k * 32768 { return 1; }
+                }
+                for m in 0u32..32 {
+                    for a in 0u32..32 {
+                        for k in 0u32..4 {
+                            let op = match k {
+                                0 => FloatThree::Madd, 1 => FloatThree::Msub,
+                                2 => FloatThree::Nmadd, _ => FloatThree::Nmsub,
+                            };
+                            let bits = (k / 2) * 2097152 + (k % 2) * 32768;
+                            let w = 0x1f000000 + pair + m * 65536 + a * 1024 + bits;
+                            if float::float_three(f,op,d,n,m,a) != w { return 2; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    0
+}
