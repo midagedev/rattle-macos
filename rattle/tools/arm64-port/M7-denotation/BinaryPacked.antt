@@ -1,0 +1,7 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Copy 0 and Copy 1 feed local 2, followed by Return (Copy 2).
+abbrev pub binary-packed : ℕ → Bool → List ℕ
+binary-packed tag minus =
+    [ 0, 0, 3, 4, 0, 0, 0, 6, tag, 6, tag, 6, tag, 10, 11, 0, 0,
+      0, 6, tag, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 14, 0, 0,
+      0, 0, 2, 2, cond minus 1 0, 0, 6, tag, 0, 0, 0, 1, 13, 0, 2 ]

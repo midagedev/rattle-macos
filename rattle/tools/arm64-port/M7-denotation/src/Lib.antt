@@ -2,3 +2,4 @@
 pub mod Dispatch
 pub mod Leaves
 pub mod Wide
+pub mod Binary

@@ -19,7 +19,7 @@ def main():
         for path in (HERE / 'src').glob('*.antt'):
             (root / 'src' / path.name).write_bytes(path.read_bytes())
         cmd = [os.environ['ANTT'], 'check', '-j', '1', '--no-advice']
-        positive = [root / 'src/Dispatch.antt', root / 'src/Leaves.antt', root / 'src/Wide.antt']
+        positive = [root / 'src/Dispatch.antt', root / 'src/Leaves.antt', root / 'src/Wide.antt', root / 'src/Binary.antt']
         for source in positive:
             subprocess.run(cmd + ['--no-cache', source.relative_to(root)], cwd=root, timeout=180, check=True)
         for source, changes in zip(positive, [[
@@ -39,6 +39,11 @@ def main():
             ('binary (operation minus)', 'binary (operation false)', 'agree'),
             ('parameters = [ Ty.int ty ]', 'parameters = [ Ty.int u8 ]', 'agree'),
             ('return (copy 1)', 'return (copy 0)', 'agree'),
+        ], [
+            ('(copy 0) (copy 1)', '(copy 1) (copy 0)', 'agree'),
+            ('(copy 0) (copy 1)', '(copy 0) (copy 0)', 'reject'),
+            ('return (copy 2)', 'return (copy 1)', 'agree'),
+            ('parameters = [ Ty.int ty, Ty.int ty ]', 'parameters = [ Ty.int ty ]', 'agree'),
         ]]):
             text = source.read_text()
             for old, new, failure in changes:

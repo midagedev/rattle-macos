@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, or_fault,
+    run_body, run_statement, run_function, returned_value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use update, Locals
+from RattleLanguage.Syntax use Function, Ty, IntTy, u32, copy, local_types,
+    skip, assign, binary, add, sub, strict, return, ◌⨾◌
+from RattleLanguage.Value use Value, int, width
+from RattleLanguage.Operators use int_binary
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use node, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind
+from native.List use get_elem?
+from std.Bool use Bool, cond, true
+from std.List use [], ◌∷◌
+from RattleTrees.Node use fault
+from std.Option use none, some
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64Dispatch.Leaves use operation, op-strict
+from A64Dispatch.Wide use Unsigned, binary-ok, op-typed
+
+abbrev pub fn : IntTy → Bool → Function
+fn ty minus = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ Ty.int ty, Ty.int ty ];
+    result = Ty.int ty;
+    variables = [ Ty.int ty, Ty.non_null, Ty.non_null, Ty.usize, Ty.int u32, Ty.unit,
+                  Ty.raw_pointer, Ty.non_null, Ty.non_null ];
+    body = assign 2 (binary (operation minus) (Ty.int ty) (copy 0) (copy 1)) ⨾
+           return (copy 2) ⨾ skip;
+}
+
+pub agree : (ctx : Context) (ty : IntTy) (minus : Bool) (x y : ℕ) (v : Value) →
+    Unsigned ty → x < 2 ^ width ty → y < 2 ^ width ty →
+    int_binary (cond minus (sub strict) (add strict)) ty (pos x) (pos y) ≡ some v →
+    run_function ctx (fn ty minus) [ int ty (pos x), int ty (pos y) ] ≡ pure v
+agree ctx ty minus x y v lane xb yb eq =
+    let lhs = int ty (pos x) in
+    let rhs = int ty (pos y) in
+    let integer = Ty.int ty in
+    let left : has_type ctx lhs integer ≡ true = lane.2 ctx (pos x) (lane.1 x xb) in
+    let right : has_type ctx rhs integer ≡ true = lane.2 ctx (pos y) (lane.1 y yb) in
+    let result = op-typed ctx ty minus x y v lane eq in
+    let ts = local_types (fn ty minus) in
+    let initial : Locals = get_elem? [ lhs, rhs ] in
+    let next = update initial 2 v in
+    let tail = return (copy 2) ⨾ skip in
+    let stmt = assign 2 (binary (operation minus) integer (copy 0) (copy 1)) in
+    let first : run_statement ctx ts stmt initial ≡ pure (normally next) =
+        rw (left, binary-ok ty minus x y (some v) lane eq, op-strict minus)
+            (pure-bind v (finish_with ctx ts initial 2) ∙ rw result refl) in
+    let body : run_body ctx ts (fn ty minus).body initial ≡ pure (returning v) =
+        rw first (pure-bind (normally next) (and_then (run_body ctx ts tail)) ∙
+            pure-bind (returning v) (and_then (run_body ctx ts skip))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx integer flow) in
+    rw (left, right) (pure-bind initial (λ locals. run_body ctx ts (fn ty minus).body locals >>= finish)
+        ∙ rw body (pure-bind (returning v) finish ∙ rw result refl))
+
+pub reject : (ctx : Context) (ty : IntTy) (minus : Bool) (x y : ℕ) →
+    Unsigned ty → x < 2 ^ width ty → y < 2 ^ width ty →
+    int_binary (cond minus (sub strict) (add strict)) ty (pos x) (pos y) ≡ none →
+    run_function ctx (fn ty minus) [ int ty (pos x), int ty (pos y) ] ≡ node fault
+reject ctx ty minus x y lane xb yb eq =
+    let lhs = int ty (pos x) in
+    let rhs = int ty (pos y) in
+    let integer = Ty.int ty in
+    let left : has_type ctx lhs integer ≡ true = lane.2 ctx (pos x) (lane.1 x xb) in
+    let right : has_type ctx rhs integer ≡ true = lane.2 ctx (pos y) (lane.1 y yb) in
+    let ts = local_types (fn ty minus) in
+    let initial : Locals = get_elem? [ lhs, rhs ] in
+    let tail = return (copy 2) ⨾ skip in
+    let stmt = assign 2 (binary (operation minus) integer (copy 0) (copy 1)) in
+    let first : run_statement ctx ts stmt initial ≡ node fault =
+        rw (left, binary-ok ty minus x y none lane eq)
+            (fault-bind (finish_with ctx ts initial 2)) in
+    let body : run_body ctx ts (fn ty minus).body initial ≡ node fault =
+        rw first (fault-bind (and_then (run_body ctx ts tail))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx integer flow) in
+    rw (left, right) (pure-bind initial (λ locals. run_body ctx ts (fn ty minus).body locals >>= finish)
+        ∙ rw body (fault-bind finish))
