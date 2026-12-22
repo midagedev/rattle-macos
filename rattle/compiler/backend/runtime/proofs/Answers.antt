@@ -3,6 +3,7 @@
 
 pub mod Root
 pub mod Fills
+pub mod Darwin
 pub mod Futex
 pub mod Launch
 pub mod Pages

@@ -1,0 +1,125 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Lemmas for the macOS runtime's `Words`.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.runtime.specs.Words use
+    IsWhole, IsWholeView, View, all_land, extent, lands, put, puts, view
+from Rattle.runtime.types use
+    macos_arm64-words-Fixup as Fixup, macos_arm64-words-Reference as Reference,
+    macos_arm64-words-Words as Words
+from RattleLemmas.Proofs.Tests use le_of_leb
+from RattleLemmas.Quantifiers use All
+from native.Bool use leb
+from native.List use get_elem?, get_or, length, set, take
+from native.Numerals use add-one
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- One step after others.
+pub after : {before now start : View} (step : View → View)
+    → now ≡ step before
+    → before ≡ start
+    → now ≡ step start
+after step this earlier = this ∙ ap step earlier
+
+pub one_more_put : (count : ℕ) {before now start : View}
+    → now ≡ put before
+    → before ≡ puts count start
+    → now ≡ puts (count + 1) start
+one_more_put count {now} {start} this earlier =
+    subst (λ n. now ≡ puts n start) (sym (add-one count)) (after put this earlier)
+
+mod _ {A : Type 0} where
+  pub take_set : (items : List A) (index : ℕ) (it : A)
+      → index < length items
+      → take (index + 1) (set items index it) ≡ take index items ++ [ it ]
+  take_set items index it inside = rw (add-one index) (go items index inside)
+    where
+      go : (items : List A) (index : ℕ)
+          → index < length items
+          → take (suc index) (set items index it) ≡ take index items ++ [ it ]
+      go [] _ never = absurd (omega only never)
+      go (_ ∷ _) zero _ = refl
+      go (first ∷ rest) (suc index) inside = ap (first ∷◌) (go rest index (omega only inside))
+
+  pub take_more : (items : List A) (index : ℕ) (it : A)
+      → get_elem? items index ≡ some it
+      → take (index + 1) items ≡ take index items ++ [ it ]
+  take_more items index it found = rw (add-one index) (go items index found)
+    where
+      go : (items : List A) (index : ℕ)
+          → get_elem? items index ≡ some it
+          → take (suc index) items ≡ take index items ++ [ it ]
+      go [] _ never = absurd (cc only never)
+      go (_ ∷ _) zero found = cc only found
+      go (first ∷ rest) (suc index) found = ap (first ∷◌) (go rest index found)
+
+  pub taken : (items : List A) (count index : ℕ) (it : A)
+      → get_elem? items index ≡ some it
+      → index < count
+      → get_elem? (take count items) index ≡ some it
+  taken [] _ _ _ never _ = absurd (cc only never)
+  taken _ zero _ _ _ never = absurd (omega only never)
+  taken (_ ∷ _) (suc _) zero _ found _ = found
+  taken (_ ∷ rest) (suc count) (suc index) it found inside =
+      taken rest count index it found (omega only inside)
+
+  pub all_at : (P : A → Type 0) (items : List A) (index : ℕ) (it : A)
+      → get_elem? items index ≡ some it
+      → All P items
+      → P it
+  all_at _ [] _ _ never _ = absurd (cc only never)
+  all_at P (first ∷ _) zero _ found each = subst P (cc only found) (each 0 first omega)
+  all_at P (_ ∷ rest) (suc index) it found each =
+      all_at P rest index it found λ k default inside. each (suc k) default (omega only inside)
+
+  pub get_or_at : (items : List A) (index : ℕ) (it default : A)
+      → get_elem? items index ≡ some it
+      → get_or items index default ≡ it
+  get_or_at [] _ _ _ never = absurd (cc only never)
+  get_or_at (_ ∷ _) zero _ _ found = cc only found
+  get_or_at (_ ∷ rest) (suc index) it default found = get_or_at rest index it default found
+
+pub one_more_lands : (labels : List ℕ) (count : ℕ) (before : List Fixup) (last : Fixup)
+    → all_land labels count (before ++ [ last ])
+      ≡ all_land labels count before && lands labels count last
+one_more_lands labels count [] last = grind_qf
+one_more_lands labels count (first ∷ rest) last = grind_qf only (one_more_lands labels count rest last)
+
+-- ---- A routine that is known whole by running its steps
+
+abbrev pub are_inside : (bytes : ℕ) → List Reference → Bool
+are_inside _ [] = true
+are_inside bytes (first ∷ rest) =
+    leb (first.offset + extent first.field) bytes && are_inside bytes rest
+
+abbrev pub is_whole : View → Bool
+is_whole it = it.whole && are_inside (4 * it.count) it.references
+
+both : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+both true _ is = (refl, is)
+both false _ never = absurd (cc only never)
+
+each_inside : (bytes : ℕ) (references : List Reference)
+    → are_inside bytes references ≡ true
+    → All (λ r. r.offset + extent r.field ≤ bytes) references
+each_inside _ [] _ _ _ never = absurd (omega only never)
+each_inside bytes (first ∷ rest) is zero _ _ =
+    le_of_leb _ _ (both (leb (first.offset + extent first.field) bytes) (are_inside bytes rest) is).0
+each_inside bytes (first ∷ rest) is (suc k) default inside =
+    let (_, later) =
+      both (leb (first.offset + extent first.field) bytes) (are_inside bytes rest) is in
+    each_inside bytes rest later k default (omega only inside)
+
+pub whole_after : (it : Words) (known : View)
+    → view it ≡ known
+    → is_whole known ≡ true
+    → IsWhole it
+whole_after _ known same is = subst IsWholeView (sym same)
+      let (is_true, inside) =
+        both known.whole (are_inside (4 * known.count) known.references) is in
+      (is_true, each_inside (4 * known.count) known.references inside)

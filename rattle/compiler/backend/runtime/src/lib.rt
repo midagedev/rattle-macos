@@ -108,8 +108,8 @@ pub fn object(
 }
 
 /// The same for a link with no theorem, whose program libc may start. With the A64 `assembler`,
-/// that is the macOS runtime whatever `starter` is; with the x86 one, `Starter::MacosArm64` is a
-/// bug in the caller, since its tables would be x86 code among A64 words.
+/// that is the macOS runtime whatever `starter` is. With the x86 one, `Starter::MacosArm64` makes the
+/// tables with x86 relocations, so a link that needs tables is refused as `Malformed`.
 pub fn unproved_object(
     main: Declaration,
     starter: Starter,
@@ -142,7 +142,7 @@ pub fn unproved_object(
             reserve as i32,
             fills,
         ),
-        Starter::MacosArm64 => panic!("runtime: the macOS runtime needs the A64 assembler"),
+        Starter::MacosArm64 => return macos_arm64::object(main, calls, fills, defaults, reserve),
     };
     with_start(main, calls, fills, start, tables, reserve)
 }

@@ -1,0 +1,36 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The parts that the macOS runtime's routines share, as steps on a routine's `View`.
+
+from Rattle.runtime.types use
+    B, BCond, FirstLocal, LoadAddress, LocalsAlign, PointersEnd, PointersStart
+from Rattle.runtime.specs.Words use View, address, bind, jump, last_label, make_label, put, puts
+
+abbrev pub open_frame : View → View
+open_frame it = puts 4 (puts 5 it)
+
+abbrev pub close_frame : View → View
+close_frame it = puts 2 (puts 4 (puts 4 it))
+
+abbrev pub open_c_frame : View → View
+open_c_frame it = puts 5 (puts 2 it)
+
+abbrev pub close_c_frame : View → View
+close_c_frame it = puts 2 (puts 5 (puts 1 it))
+
+abbrev pub fill_in_pointers : View → View
+fill_in_pointers it =
+    let one = make_label it in
+    let two = make_label one in
+    let next = last_label one in
+    let done = last_label two in
+    let bound = bind next (
+          address PointersEnd (address PointersStart (address LoadAddress two))) in
+    bind done (jump B next (puts 6 (jump (BCond 0) done (put bound))))
+
+abbrev pub enter_code : View → View
+enter_code it =
+    close_c_frame (
+      puts 9 (address FirstLocal (
+          puts 5 (address LoadAddress (address LocalsAlign (puts 3 (open_c_frame it)))))))
