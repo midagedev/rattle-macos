@@ -124,6 +124,9 @@ arithmetic wraps and unreachable code traps. Only numbers, `bool`, `char` and po
 fail the build. So does code that needs type tables at run time, and the error names the function: a call of
 a `dyn`'s method does, and in std `thread::spawn`, files and `lock().unwrap()` do. Rust crates,
 `--quick`, `--prove`, `--self-link`, `--axiom` and `--link-option` are refused.
+The MIR of the library crates is made once and kept in the store, in `mir/` (`library_mir.py`): a change of
+the compiler, of a library source or of its path makes it again. The MIR of crates with other names is made
+every time. Old entries are not removed: `mir/` can be deleted at any time.
 [The LLVM backend](../variant-b-llvm/README.md) is a tested prototype: compare the program's results with a
 baseline build. `tests/rattle-mac/unproved-o3.sh` does so for a program that calls C.
 
@@ -169,6 +172,7 @@ not given to the driver.
 - `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
   `extern "C"` and of constants with the baseline.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
+- `tests/rattle-mac/library_mir_test.py` checks the store of the library's MIR with a stand-in compiler.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
   array constant, rejects a corrupted verdict MIR, and verifies that an invalid contract fails before a
   reused output is optimized.
