@@ -49,13 +49,13 @@ from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
 
 -- ## What the code refers to
 
-abbrev has_slot : Symbol → Bool
+abbrev pub has_slot : Symbol → Bool
 has_slot (Runtime Settings) = true
 has_slot (Runtime Overflow) = true
 has_slot (Runtime (Table index)) = ltb index 256
 has_slot _ = false
 
-abbrev have_slots : List (Relocation Symbol) → Bool
+abbrev pub have_slots : List (Relocation Symbol) → Bool
 have_slots [] = true
 have_slots (first ∷ rest) = has_slot first.target && have_slots rest
 
@@ -122,7 +122,7 @@ pick _ false _ _ _ is = is
 
 -- ## The items
 
-abbrev at_slot : (slot : ℕ) → Definition
+abbrev pub at_slot : (slot : ℕ) → Definition
 at_slot = definition_in add_checked_code is_compiled.0
 
 abbrev code_there : (slot : ℕ) → Code
@@ -291,7 +291,8 @@ their_number (suc count) = ap suc (their_number count)
 abbrev pub Slotted : List Definition
 Slotted = items add_checked_code is_compiled.0
 
-mod _ (start : Code) (start_fits : FitsSlot start) (start_is_closed : start.relocations ≡ []) where
+mod _ (start : Code) (start_fits : FitsSlot start)
+    (start_is_closed : have_slots start.relocations ≡ true) where
   abbrev pub start_item : Definition
   start_item = unnamed (Runtime Start) (Kinds.Code start)
 
@@ -361,7 +362,9 @@ mod _ (start : Code) (start_fits : FitsSlot start) (start_is_closed : start.relo
       (object : Object) → All (AllTargets (MayUse program object)) (definitions_of program)
   has_targets object =
       each_item (AllTargets (MayUse program object))
-        (rw start_is_closed λ _ _ never. absurd (omega only never),
+        (λ k default inside.
+            may_use object (get_or start.relocations k default).target
+              (each_has start.relocations k default start_is_closed inside),
           λ _ _ never. absurd (omega only never))
         λ slot _.
           (λ k default inside.
@@ -398,6 +401,11 @@ mod _ (start : Code) (start_fits : FitsSlot start) (start_is_closed : start.relo
           ∙ ap symbol_of (item_at j default within)) in
         omega only (slots, before, within, is_own_slot (263 - i) (omega only earlier),
           is_own_slot (263 - j) (omega only within))
+
+  pub settings_are_next : (default : Definition)
+      → (1 < length (definitions_of program))
+        × (get_or (definitions_of program) 1 default ≡ at_slot settings_slot)
+  settings_are_next default = (omega only number_of_items, item_at 0 default (omega only))
 
   pub is_small : IsSmall program
   is_small = record {

@@ -1,0 +1,190 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The start code of `Start.antt`, where the linker and the loader have put it, leaves memory that is
+-- `Started`. The constants of the program may hold no pointers.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Start use
+    filled_in, start_code, start_is_whole, start_runs, start_words, then_also, words_there
+use Rattle.arm64_loading.specs.Image as Loaded
+from Rattle.arm64_loading.specs.Image use address_in
+from Rattle.arm64_loading.specs.Lemmas.Mapping use Item, is_below_end, item
+from Rattle.arm64_loading.specs.Lemmas.Starting use can_be_started
+from Rattle.arm64_loading.specs.Started use CanStart, Started, fill_all, fill_pointers
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use AllPass, Runs
+from Rattle.assembler.specs.Machine use load
+from Rattle.link.specs.Link use definitions_of
+from Rattle.link.specs.Memory use initial_bytes
+from Rattle.object.specs.Code use distance, little_endian
+from Rattle.object.specs.Contents use pointers_of, size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use
+    Runtime, Settings, Start, contents-Contents as Kinds, symbol-Symbol as Symbol
+from RattleFunction.Processor use Cpu, Image, plain
+from RattleLanguage.Bytes use in_range, range
+from RattleLemmas.Proofs.Quantifiers use All-tail
+from RattleLemmas.Quantifiers use All
+from RattleTables.Table use IsIn
+from native.List use get_or
+from std.Bool use Bool, cond, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+no_pointers : (address : Symbol → ℕ) (all : List Definition) (ram : ℕ → ℕ)
+    → All (λ it. pointers_of it.contents ≡ []) all
+    → fill_all address all ram ≡ ram
+no_pointers _ [] _ _ = refl
+no_pointers address (it ∷ rest) ram none_there =
+    ap
+      (λ pointers.
+        fill_all address rest (fill_pointers address (address (symbol_of it)) pointers ram))
+      (none_there 0 it (omega only))
+    ∙ no_pointers address rest ram
+        (All-tail (λ it. pointers_of it.contents ≡ []) it rest none_there)
+
+-- ## In a program
+
+mod _ {objects : List Object} (can : CanStart objects) (image : Loaded.Image objects)
+    (start : Definition) (is_listed : IsIn start (definitions_of objects))
+    (is_named : symbol_of start ≡ Runtime Start) (is_code : start.contents ≡ Kinds.Code start_code)
+    (has_tables : can.tables ≡ 4096)
+    (are_free : All (λ it. pointers_of it.contents ≡ []) (definitions_of objects)) where
+  abbrev pub entry : ℕ
+  entry = address_in image (Runtime Start)
+
+  abbrev pub settings_at : ℕ
+  settings_at = address_in image (Runtime Settings)
+
+  -- The part of the image that this code needs.
+  abbrev pub seen : Image
+  seen = record {
+    bytes = λ address. cond (in_range (range entry 44) address) (some (image.ram address)) none;
+    code = range entry 44;
+    entry = λ _. none;
+    static_address = λ _. 0;
+    thread_local_offset = λ _ _ _. none;
+    cache_words = range 0 0;
+    table_space = range 0 0;
+    instance = λ _. [];
+  }
+
+  gap : ℕ
+  gap = distance (entry + 20) settings_at
+
+  own : Item can image start
+  own = item can image start is_listed
+
+  is_at : image.base + image.offset (symbol_of start) ≡ entry
+  is_at = rw is_named refl
+
+  bytes_are : (i : ℕ) → i < 44 → image.ram (entry + i) ≡ get_or (code_bytes (start_words gap)) i 0
+  unfolding gap
+  bytes_are i within =
+      let offset = image.offset in
+      let size : size_of start.contents ≡ 44 = rw is_code start_is_whole in
+      let initial : initial_bytes offset start
+          ≡ code_bytes (start_words
+              (distance (offset (Runtime Start) + 20) (offset (Runtime Settings)))) =
+        rw (is_named, is_code) (filled_in offset (offset (Runtime Start))) in
+      let same_gap : distance (offset (Runtime Start) + 20) (offset (Runtime Settings)) ≡ gap =
+        grind_qf only tt in
+      ap image.ram (ap (◌+ i) (sym is_at))
+      ∙ own.holds.has_bytes i (omega only (within, size))
+      ∙ ap (λ bytes. get_or bytes i 0) (initial ∙ ap (λ n. code_bytes (start_words n)) same_gap)
+
+  places :
+      (entry % 4 ≡ 0)
+      × (entry + 44 < 2 ^ 47)
+      × (settings_at + 4224 < 2 ^ 47)
+      × (entry + 44 < settings_at + 2 ^ 31)
+      × (settings_at < entry + 2 ^ 31)
+  places =
+      let (settings_listed, settings_named, zeroed) = can.has_settings in
+      let settings = item can image can.settings settings_listed in
+      let settings_place : image.base + image.offset (symbol_of can.settings) ≡ settings_at =
+        rw settings_named refl in
+      let size : size_of start.contents ≡ 44 = rw is_code start_is_whole in
+      let whole : image.offset (symbol_of start) % 16 ≡ 0 = elim own.holds.starts_a_slot [
+        | inl (_, never) ↦ absurd (cc only (never, is_named))
+        | inr is ↦ is
+      ] in
+      let close = own.holds.reaches (rw is_code refl) in
+      let below = is_below_end can image start.contents _ _ own.holds.is_in_range in
+      let settings_below =
+        is_below_end can image can.settings.contents _ _ settings.holds.is_in_range in
+      omega only (settings_place, is_at, size, whole, close, below, settings_below,
+        ap size_of zeroed, has_tables, image.has_bounds.is_aligned, image.has_bounds.in_user_space)
+
+  are_words : AreWords (start_words gap)
+  unfolding gap
+  are_words = and_word (omega only) (
+      and_word (omega only) (
+        and_word (omega only) (
+          and_word (omega only) (
+            and_word (omega only) (
+              and_word (omega only) (
+                and_word (omega only) (
+                  and_word (omega only) (
+                    and_word (omega only)
+                      (and_word (omega only) (and_word (omega only) no_words))))))))))
+
+  gap_fits : gap < 2 ^ 32
+  unfolding gap
+  gap_fits = omega only
+
+  has_gap : load 4 (entry + 16) image.ram ≡ gap
+  unfolding load code_bytes little_endian
+  has_gap =
+      let fits : gap < 2 ^ 32 = gap_fits in
+      let at = λ (i place : ℕ) (few : i < 44) (is : place ≡ entry + i).
+        ap image.ram is ∙ bytes_are i few in
+      omega only (fits, at 16 (entry + 16) (omega only) refl,
+        at 17 (entry + 16 + 1) (omega only) (omega only),
+        at 18 (entry + 16 + 1 + 1) (omega only) (omega only),
+        at 19 (entry + 16 + 1 + 1 + 1) (omega only) (omega only))
+
+  words : HasWords seen entry (start_words gap)
+  words = words_there seen entry (start_words gap) are_words λ i few.
+      let inside : in_range (range entry 44) (entry + i) ≡ true = grind_qf only few in
+      (rw inside (ap some (bytes_are i few)), inside)
+
+  pub starts_program : (readable writable : (address : ℕ) → Bool)
+      → ((i : ℕ) → i < 44 → readable (entry + i) ≡ true)
+      → ((i : ℕ) → i < 16 → writable (settings_at + i) ≡ true)
+      → (now : Cpu Registers) → now.registers.pc ≡ entry
+      → now.bytes ≡ image.ram
+      → Runs arm64_chip seen
+          (plain readable writable)
+          (λ after. (after.registers.pc ≡ entry + 40) × Started can image after.bytes)
+          now
+  unfolding gap
+  starts_program readable writable can_read can_write now at same =
+      let reads : AllPass readable (range (entry + 16) 4) = record {
+        each = λ address low high.
+            subst (λ at. readable at ≡ true) {x = entry + (address - entry)} (omega only low)
+              (can_read (address - entry) (omega only (low, high)));
+        is_low = omega only places.1;
+      } in
+      let writes : (offset : ℕ) → offset ≤ 8 → AllPass writable (range (settings_at + offset) 8) =
+        λ offset few. record {
+          each = λ address low high.
+              subst (λ at. writable at ≡ true) {x = settings_at + (address - settings_at)}
+                (omega only low) (can_write (address - settings_at) (omega only (low, high, few)));
+          is_low = omega only (places.2, few);
+        } in
+      then_also
+        (λ after ready. (ready.is_there,
+          subst⁻¹ (Started can image)
+            (ready.has_ram
+              ∙ rw (has_tables,
+                    no_pointers (address_in image) (definitions_of objects) image.ram are_free)
+                  refl)
+            (can_be_started can image)))
+        (start_runs places.0 places.1 (omega only places) places.3 places.4 words has_gap reads
+          writes now at same)

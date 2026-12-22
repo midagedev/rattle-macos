@@ -232,6 +232,17 @@ mod _ (plan : Plan) (body file : Bytes) (process : Process) (written : IsWritten
         omega only low in
       rw place at (has_rights_of 2 (offset - plan.text) omega (omega only (low, high))).2
 
+  pub may_read : (offset : ℕ)
+      → plan.text ≤ offset
+      → offset < plan.variables
+      → process.may_read (base + offset) ≡ true
+  may_read offset low high =
+      let ordered = written.fits.are_in_order in
+      let place : process.slide + (first_address + plan.text) + (offset - plan.text)
+          ≡ base + offset =
+        omega only low in
+      rw place at (has_rights_of 2 (offset - plan.text) omega (omega only (low, high))).0
+
   pub may_write : (offset : ℕ)
       → plan.variables ≤ offset
       → offset < plan.end

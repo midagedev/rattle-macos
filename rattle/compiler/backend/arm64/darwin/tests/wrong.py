@@ -12,6 +12,7 @@ antt, project = os.environ["ANTT"], os.path.realpath(os.environ["PROJECT"]); src
 S, D, M = "specs/System.antt", "specs/Dyld.antt", "specs/MachO.antt"
 W, LC, LF = "specs/Writing.antt", "lemmas/Commands.antt", "lemmas/Fixups.antt"
 LP, LO, LL = "lemmas/Parsing.antt", "lemmas/Loading.antt", "lemmas/Linked.antt"
+LT = "lemmas/Start.antt"
 LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 
 # file changed, old text, new text, file checked, the declaration that has to be refused
@@ -39,6 +40,12 @@ wrong = {
     "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", LO, "byte_of"),
     "alignment past a page": (LL, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", LL, "holds_body"),
     "an entry point elsewhere": (LL, "address_in layout (Runtime Start)", "address_in layout (Runtime Start) + 4", LL, "starts_at_start"),
+    "start code that counts from a word too early": (LT, "0x100000B0", "0x10000090", LT, "by_words"),  # inside `start_runs`
+    "start code that stores the wrong register": (LT, "0xF8000211", "0xF8000210", LT, "stores_start"),
+    "start code with half the tables": (LT, "0xD2820011", "0xD2810011", LT, "takes_size"),
+    "start code that skips a word of the settings": (LT, "0xF8008211", "0xF8010211", LT, "stores_size"),
+    "settings a little too far below": (LT, "start + 44 < settings", "start < settings", LT, "lands"),
+    "a relocation of the wrong word": (LT, "offset = 16; field", "offset = 12; field", LT, "filled_in"),
 }
 controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!", LE)}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan"]; rings = ["finds_one"]

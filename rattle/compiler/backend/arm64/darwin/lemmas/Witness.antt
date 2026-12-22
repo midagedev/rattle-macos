@@ -3,64 +3,73 @@
 -- A whole program: its file, the process that loads it, the image, and a function that runs as its
 -- MIR says. No premise is left, so the theorems about linked programs are about something.
 --
--- The program is that of `arm64_witness` in roscopeco/rattle, commit da0d20e22, with start code. That
--- code is a stand-in: one `brk`. The memory at the start of `main` is `can_be_started`'s, not what
--- this code would leave.
+-- The program is that of `arm64_witness` in roscopeco/rattle, commit da0d20e22, with the start code of
+-- `Start.antt`. That code ends in a `brk` where `main` would be called: `source.main` isn't compiled here.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes
 from Rattle.arm64_darwin.specs.Lemmas.Complete use
-    IsSample, body_there, file_there, image_there, loaded_there, plan_there, process_there,
-    written_there
+    IsSample, body_there, code_may_run, file_there, image_there, loaded_there, plan_there,
+    process_there, ram_there, starts_there, variables_may_be_set, written_there
 from Rattle.arm64_darwin.specs.Lemmas.Sample use can_link, sample
-from Rattle.arm64_darwin.specs.Lemmas.Slots use Slotted, is_small, program
+from Rattle.arm64_darwin.specs.Lemmas.Slots use
+    Slotted, at_slot, is_small, program, settings_are_next, start_item
+from Rattle.arm64_darwin.specs.Lemmas.Start use start_code, start_is_whole
+from Rattle.arm64_darwin.specs.Lemmas.Starts use seen, starts_program
 from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of, name_bytes
 from Rattle.arm64_linking.specs.Objects use Defines, HoldsCode, HoldsFunction
-from Rattle.arm64_loading.specs.Image use Image
-from Rattle.arm64_loading.specs.Lemmas.Starting use can_be_started, first_ram
+from Rattle.arm64_loading.specs.Image use Image, address_in
 from Rattle.arm64_loading.specs.Lemmas.Theorem use image_implements
 from Rattle.arm64_loading.specs.Runs use AllImplement
 from Rattle.arm64_loading.specs.Started use CanStart, Started
+from Rattle.arm64_theory.specs.Chip use arm64_chip
 from Rattle.arm64_witness.specs.Lemmas.Function use add_checked, add_checked_code, is_compiled
 from Rattle.arm64_witness.specs.Lemmas.Layout use definition_in, is_listed, settings_slot, space
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
 from Rattle.arm64_witness.specs.Lemmas.Program use
     choices, fits, holds, region, sample_program, source
+from Rattle.assembler.specs.Encoding use code_bytes
+from Rattle.assembler.specs.Follows use Runs
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Link use definitions_of
-from Rattle.object.specs.Code use Code
+from Rattle.object.specs.Code use AreInside, little_endian
+from Rattle.object.specs.Contents use pointers_of
 from Rattle.object.specs.Object use Definition, Object
 from Rattle.object.specs.Types.Contents use Contents
-from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.object.types use Runtime, Start, symbol-Symbol as Symbol
 from Rattle.x64_linking.specs.Lemmas.Foreign use holds_no_foreign
+from RattleFunction.Processor use plain
+from RattleLanguage.Options use all
 from RattleLanguage.Syntax use FunctionId
+from RattleLemmas.Quantifiers use All
 from RattleTables.Table use IsIn
+from native.Bool use ltb
 from native.List use get_or, length
-from std.Bool use false
+from std.Bool use false, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr
 from std.Option use some
-from std.Path use refl, ◌≡◌
-
--- `brk #0`. The least significant byte comes first.
-abbrev pub start_code : Code
-start_code = record { bytes = [ 0, 0, 32, 212 ]; relocations = [] }
+from std.Path use refl, sym, ◌≡◌
 
 pub start_fits : FitsSlot start_code
+unfolding code_bytes little_endian
 start_fits = record {
   has_room = omega only;
   is_whole = refl;
-  are_inside = λ _ _ never. absurd (omega only never);
-  are_bytes = start_bytes;
+  are_inside = all_inside;
+  are_bytes = each_byte start_code.bytes refl;
 }
   where
-    start_bytes : (i : ℕ) → get_or [ 0, 0, 32, 212 ] i 0 < 256
-    start_bytes zero = omega only
-    start_bytes (suc zero) = omega only
-    start_bytes (suc (suc zero)) = omega only
-    start_bytes (suc (suc (suc zero))) = omega only
-    start_bytes (suc (suc (suc (suc _)))) = omega only
+    all_inside : AreInside start_code.relocations 44
+    all_inside zero _ _ = omega only
+    all_inside (suc _) _ never = absurd (omega only never)
+
+    each_byte : (bytes : Bytes) → all (λ n. ltb n 256) bytes ≡ true → AreBytes bytes
+    each_byte [] _ _ = omega only
+    each_byte (_ ∷ _) good zero = grind_qf only good
+    each_byte (_ ∷ rest) good (suc i) = each_byte rest (grind_qf only good) i
 
 abbrev pub objects : List Object
 objects = program start_code start_fits refl
@@ -82,6 +91,17 @@ can_start = record {
   has_settings = (is_among _ (is_listed add_checked_code is_compiled.0 settings_slot (omega only)),
       refl, refl);
 }
+
+pub has_tables : can_start.tables ≡ 4096
+unfolding can_start
+has_tables = refl
+
+pub start_listed : IsIn (start_item start_code start_fits refl) (definitions_of objects)
+start_listed = inl refl
+
+pub are_free : All (λ it. pointers_of it.contents ≡ []) (definitions_of objects)
+are_free k default inside =
+    ((is_small start_code start_fits refl).are_fine k default inside).has_no_pointers
 
 -- ## What the backend asks
 
@@ -161,6 +181,16 @@ mod _ (slide : ℕ) (is_whole : slide % page ≡ 0) (is_low : slide ≤ 2 ^ 32) 
       image_there objects the_sample names (omega only) (omega only) refl names_fit slide is_whole
         is_low
 
+  abbrev the_process : Process
+  the_process =
+      process_there objects the_sample names (omega only) (omega only) refl names_fit slide is_whole
+        is_low
+
+  next :
+      (1 < length (definitions_of objects))
+      × (get_or (definitions_of objects) 1 (at_slot settings_slot) ≡ at_slot settings_slot)
+  next = settings_are_next start_code start_fits refl (at_slot settings_slot)
+
   -- What a linked program is on macOS, from its file to its functions.
   pub record IsWhole : Type 1 where
     pub plan : Plan
@@ -171,8 +201,20 @@ mod _ (slide : ℕ) (is_whole : slide % page ≡ 0) (is_low : slide ≤ 2 ^ 32) 
     pub loaded : IsLoaded (file_of file) process
     -- The program isn't empty.
     pub has_function : sample_program.functions 0 ≡ some add_checked
-    pub memory : ℕ → ℕ
-    pub started : Started can_start the_image memory
+    pub code_may_run :
+        (i : ℕ) → i < 44 → process.may_execute (address_in the_image (Runtime Start) + i) ≡ true
+    -- From its entry point the process runs to where `main` would be called, and its memory is then as
+    -- `main` needs it. The rights are those that macOS gave.
+    pub starts :
+        Runs arm64_chip
+          (seen can_start the_image
+            (start_item start_code start_fits refl)
+            start_listed refl refl has_tables are_free)
+          (plain process.may_read process.may_write)
+          (λ after.
+            (after.registers.pc ≡ address_in the_image (Runtime Start) + 40)
+            × Started can_start the_image after.bytes)
+          (record { registers = process.registers; bytes = process.bytes })
     -- Every function's code does what its MIR does, in any memory that is started.
     pub implements : AllImplement source choices holds_there fits can_start region the_image
 
@@ -189,8 +231,28 @@ mod _ (slide : ℕ) (is_whole : slide % page ≡ 0) (is_low : slide ≤ 2 ^ 32) 
         loaded_there objects the_sample names (omega only) (omega only) refl names_fit slide
           is_whole is_low;
     has_function = refl;
-    memory = first_ram can_start the_image;
-    started = can_be_started can_start the_image;
+    code_may_run = λ i few.
+        (code_may_run objects the_sample names (omega only) (omega only) refl names_fit slide
+          is_whole is_low 0 (start_item start_code start_fits refl) (omega only next.0) refl i
+          (omega only (few, start_is_whole))).1;
+    starts =
+        starts_program can_start the_image (start_item start_code start_fits refl) start_listed refl
+          refl has_tables are_free the_process.may_read the_process.may_write
+          (λ i few.
+            (code_may_run objects the_sample names (omega only) (omega only) refl names_fit slide
+              is_whole is_low 0 (start_item start_code start_fits refl) (omega only next.0) refl i
+              (omega only (few, start_is_whole))).0)
+          (λ i few.
+            let set =
+              variables_may_be_set objects the_sample names (omega only) (omega only) refl names_fit
+                slide is_whole is_low 1 (at_slot settings_slot) next.0 in
+            (rw next.1 at set) refl i (omega only few))
+          _
+          (starts_there objects the_sample names (omega only) (omega only) refl names_fit slide
+            is_whole is_low)
+          (sym (
+            ram_there objects the_sample names (omega only) (omega only) refl names_fit slide
+              is_whole is_low));
     implements =
         image_implements source choices holds_there fits {uses_avx512 = false} (holds_no_foreign _)
           can_start region the_image;

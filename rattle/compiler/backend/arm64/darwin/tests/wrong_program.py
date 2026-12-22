@@ -10,23 +10,25 @@ sys.dont_write_bytecode = True
 crate = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 arm64 = os.path.realpath(os.environ["TREE"]) + "/rattle/compiler/backend/arm64"; there = arm64 + "/darwin"
 if there == crate: sys.exit("TREE has to be a copy")
-W, L, P = "lemmas/Witness.antt", "lemmas/Slots.antt", "lemmas/Sample.antt"
+W, L, S = "lemmas/Witness.antt", "lemmas/Slots.antt", "lemmas/Starts.antt"
 
 # file changed, old text, new text, the declaration that has to be refused
 wrong = {
-    "start code of three bytes": (W, "[ 0, 0, 32, 212 ]", "[ 0, 0, 32 ]", "start_fits"),
-    "start code with a byte too large": (W, "[ 0, 0, 32, 212 ]", "[ 0, 0, 32, 256 ]", "start_bytes"),
+    "tables twice as large": (S, "can.tables ≡ 4096", "can.tables ≡ 8192", "starts_program"),
+    "an entry point after the first word": (S, "now.registers.pc ≡ entry\n", "now.registers.pc ≡ entry + 4\n", "starts_program"),
+    "arriving a word early": (W, "(Runtime Start) + 40)", "(Runtime Start) + 36)", "is_whole_program"),
+    "the rights of another item": (W, "is_low 1 (at_slot", "is_low 0 (at_slot", "is_whole_program"),
     "less room for the tables": (W, "tables = space;", "tables = 4095;", "can_start"),
     "settings from another slot": (W, "add_checked_code is_compiled.0 settings_slot;", "add_checked_code is_compiled.0 262;", "can_start"),
     "a function that isn't there": (W, "sample_program.functions 0 ≡", "sample_program.functions 1 ≡", "is_whole_program"),
     "a name that isn't one": (W, "95, 95, 101", "0, 95, 101", "the_image"),
     "a slide of half a page": (W, "IsWhole 0 refl", "IsWhole 8192 refl", "a_whole_program"),
-    "a proof left out": (W, "started = can_be_started can_start the_image;", "started = ?left_out;", "is_whole_program"),
+    "a proof left out": (W, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (L, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (L, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
     "a program without start code": (L, "definitions = start_item ∷ Slotted;", "definitions = Slotted;", "number_of_items"),
 }
-controls = {"a comment": (W, "-- `brk #0`.", "-- `brk #0`!")}
+controls = {"a comment": (W, "-- Nothing is left to assume.", "-- Nothing is left to assume!")}
 
 def lay(change=None):
     shutil.rmtree(there, ignore_errors=True); shutil.copytree(crate, there)

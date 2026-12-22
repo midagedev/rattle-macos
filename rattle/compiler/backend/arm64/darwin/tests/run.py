@@ -21,8 +21,31 @@ def signature(data, name=b"small"):
     out += bytes([32, 2, 0, 12]) + bytes(16) + struct.pack(">4Q", 0, 0, PAGE, 1) + name + b"\0"
     return out + b"".join(hashlib.sha256(p).digest() for p in pieces)
 
+def normal(text, names):
+    """What these lists of numbers are, by AnTT."""
+    path = f"{project}/src/specs/Lemmas/Small.antt"; index = f"{project}/src/specs/Lemmas.antt"; old = open(index).read()
+    try:
+        open(path, "w").write(text); open(index, "a").write("pub mod Small\n")
+        out = []
+        for name in names:
+            r = subprocess.run([antt, "nf", path, name], cwd=project, capture_output=True, text=True)
+            if r.returncode: sys.exit(r.stdout + r.stderr)
+            out.append([int(n) for n in re.findall(r"\b\d+\b", r.stdout)])
+        return out
+    finally: os.remove(path); open(index, "w").write(old)
+
+def start_words(gap):
+    """The start code of `lemmas/Start.antt`, without its last word."""
+    return normal(f"""from Prim.Native.Nat use ℕ
+from Rattle.arm64_darwin.specs.Lemmas.Start use start_words
+from std.List use List
+
+there : List ℕ
+there = start_words {gap}
+""", ["there"])[0][:-1]
+
 def computed(imports, code, plan):
-    """The three parts of the file, by AnTT."""
+    """The three parts of the file."""
     names = ", ".join("[ " + ", ".join(map(str, n.encode())) + " ]" for n in imports)
     text = f"""from Rattle.arm64_darwin.specs.Writing use Plan, headers_of, links_of, longs, table_words
 from Rattle.base.specs.Text use Bytes
@@ -40,16 +63,7 @@ links = links_of plan
 table : Bytes
 table = longs (table_words 0 plan.imports)
 """
-    path = f"{project}/src/specs/Lemmas/Small.antt"; index = f"{project}/src/specs/Lemmas.antt"; old = open(index).read()
-    try:
-        open(path, "w").write(text); open(index, "a").write("pub mod Small\n")
-        out = []
-        for name in ("headers", "links", "table"):
-            r = subprocess.run([antt, "nf", path, name], cwd=project, capture_output=True, text=True)
-            if r.returncode: sys.exit(r.stdout + r.stderr)
-            out.append(bytes(int(n) for n in re.findall(r"\b\d+\b", r.stdout)))
-        return out
-    finally: os.remove(path); open(index, "w").write(old)
+    return [bytes(part) for part in normal(text, ("headers", "links", "table"))]
 
 def make(at, name, code, imports, changes=()):
     text, variables, zeros, end = 2 * PAGE, 3 * PAGE, 4 * PAGE, 6 * PAGE
@@ -74,10 +88,13 @@ def main():
     say = words(adr(16, table), 0xF9400610, adr(1, PAGE - 8), 0xD2800020, 0xD2800102, 0xD63F0200,  # write(1, variables, 8)
                 0xAA0003F3, adr(16, table - 28), 0xF9400210, adr(9, 3 * PAGE - 36), 0xF9400129, 0x8B090260, 0xD61F0200)
     # The last part: _exit(the count + a word past the file's bytes, which has to be 0).
+    # The settings are a page of zeros, 3 pages after the code. Then: _exit(the first word - its address + the second / 4096).
+    start = words(*start_words(3 * PAGE - 20), 0xF9400200, 0xCB100000, 0xF9400601, 0xD34CFC21, 0x8B010000,
+                  adr(16, table - 60), 0xF9400210, 0xD61F0200)
     bad = 0
     with tempfile.TemporaryDirectory() as at:
         cases = [("leave", leave, ["__exit"], (), (42, b"")), ("say", say, ["__exit", "_write"], (), (8, b"variable")),
-                 ("changed code", leave, ["__exit"], [(2 * PAGE + 8, words(0xD2800560))], (43, b"")),
+                 ("start", start, ["__exit"], (), (129, b"")), ("changed code", leave, ["__exit"], [(2 * PAGE + 8, words(0xD2800560))], (43, b"")),
                  ("unknown function", leave, ["__exiu"], (), None), ("no pointers", leave, ["__exit"], [(4 * PAGE, bytes(8))], None)]
         for name, code, imports, changes, want in cases:
             path = make(at, name.replace(" ", "_"), code, imports, changes)

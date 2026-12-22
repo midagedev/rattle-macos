@@ -14,6 +14,8 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Parsing.antt` | `parses`: `parse` finds the plan in those bytes | proved |
 | `lemmas/Linked.antt` | `linked_image`: what the linker laid out is an `Image` once such a file is loaded | proved |
 | `lemmas/Complete.antt` | Any plain program has such a file, a process that loads it, and an image | proved |
+| `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
+| `lemmas/Starts.antt` | `starts_program`: where the linker puts it, that code leaves memory that is `Started` | proved |
 | `lemmas/Witness.antt` | `a_whole_program`: one program, from its file to its functions, with no premise left | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
@@ -21,8 +23,10 @@ libSystem. It stands where upstream has the model of Linux.
 ## What the theorems leave open
 
 - `Writing.antt` describes the bytes. No Rattle code writes them yet; `tests/run.py` does so in Python.
-- The start code of `Witness.antt` is a single `brk`. The memory at the start of `main` is one that `Started`
-  allows, not one that start code is proved to leave.
+- The start code is for a program whose constants hold no pointers. It has no loop that fills them in.
+- It stops at a `brk` where `main` would be called. So nothing is proved yet about calling `main`, or about calling
+  libSystem from start code: the linker has no symbol for the table of libSystem's addresses. `tests/run.py` does
+  call by way of the table.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
   16 KiB. `Complete.antt` also wants no thread locals.
 - The signature's bytes are free in `IsWritten`, so nothing is proved about them.
@@ -91,7 +95,7 @@ to its `prove.py`, and run the steps `iface`, `contracts` and `theorem` for `arm
 `tests/wrong.py` makes wrong changes, each of which has to be refused at its own step, and lets `grind` look for a
 contradiction in the premises. `tests/wrong_program.py` does the first for `Slots.antt` and `Witness.antt`.
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
-says, and runs them.
+says, and runs them. One has the start code of `Start.antt`, and exits with a number made from what it stored.
 
 ## Origins
 

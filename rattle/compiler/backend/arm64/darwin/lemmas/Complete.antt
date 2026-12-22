@@ -11,7 +11,9 @@ from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use
     AreBytes, both, each_in, each_of, file_are, none_there, one_more, same_byte
 from Rattle.arm64_darwin.specs.Lemmas.Image use body, body_size
-from Rattle.arm64_darwin.specs.Lemmas.Linked use IsPlanOf, linked_image
+from Rattle.arm64_darwin.specs.Lemmas.Linked use
+    IsPlanOf, code_may_execute, code_may_read, linked_image, linked_ram, starts_at_start,
+    variables_may_change
 from Rattle.arm64_darwin.specs.Lemmas.Loads use is_loaded, process_at
 from Rattle.arm64_darwin.specs.Lemmas.Numbers use words_length
 from Rattle.arm64_darwin.specs.Lemmas.Parsing use import_words_length
@@ -21,7 +23,7 @@ from Rattle.arm64_darwin.specs.Lemmas.Written use file_for, is_written
 from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_darwin.specs.Writing use
     Fits, IsWritten, Plan, file_of, import_words, is_name, links_of, links_start, name_bytes, words
-from Rattle.arm64_loading.specs.Image use Image
+from Rattle.arm64_loading.specs.Image use Image, address_in as address_in_image
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Internal.Contents use IsContentsOf, filler, part_of, slot_of
 from Rattle.link.specs.Internal.Elf use padded
@@ -29,8 +31,8 @@ from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in, padding_in
 from Rattle.link.specs.Internal.Sections use
     in_pages, locals_end, same_section, section_of, start_of
 from Rattle.link.specs.Lemmas.Addresses use item_is_below_end, item_starts_a_slot
-from Rattle.link.specs.Link use CanLink, definitions_of, slot_size
-from Rattle.link.specs.Memory use initial_bytes, pointer_entry
+from Rattle.link.specs.Link use CanLink, definitions_of, is_code, slot_size
+from Rattle.link.specs.Memory use initial_bytes, pointer_entry, rights_of
 from Rattle.link.specs.TheConstants use contents-PADDING as PADDING
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.types use
@@ -247,6 +249,54 @@ mod _ (objects : List Object) (sample : IsSample objects) where
       pub image_there : Image objects
       image_there =
           linked_image objects is_layout (has_contents Pointers) (has_contents Rodata)
+            (has_contents Text) (has_contents Data)
+            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
+            is_plan_there written_there loaded_there
+
+      pub starts_there : process_there.registers.pc ≡ address_in_image image_there (Runtime Start)
+      unfolding image_there
+      starts_there =
+          starts_at_start objects is_layout (has_contents Pointers) (has_contents Rodata)
+            (has_contents Text) (has_contents Data)
+            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
+            is_plan_there written_there loaded_there
+
+      pub ram_there : image_there.ram ≡ process_there.bytes
+      unfolding image_there
+      ram_there =
+          linked_ram objects is_layout (has_contents Pointers) (has_contents Rodata)
+            (has_contents Text) (has_contents Data)
+            (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
+            is_plan_there written_there loaded_there
+
+      pub code_may_run : (k : ℕ) (default : Definition)
+          → k < length (definitions_of objects)
+          → let it = get_or (definitions_of objects) k default in
+            is_code it.contents ≡ true
+            → (i : ℕ) → i < size_of it.contents
+            → let at = image_there.base + image_there.offset (symbol_of it) + i in
+              (process_there.may_read at ≡ true) × (process_there.may_execute at ≡ true)
+      unfolding image_there
+      code_may_run k default inside is_it i within =
+          (code_may_read objects is_layout (has_contents Pointers) (has_contents Rodata)
+              (has_contents Text) (has_contents Data)
+              (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
+              is_plan_there written_there loaded_there k default inside is_it i within,
+            code_may_execute objects is_layout (has_contents Pointers) (has_contents Rodata)
+              (has_contents Text) (has_contents Data)
+              (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
+              is_plan_there written_there loaded_there k default inside is_it i within)
+
+      pub variables_may_be_set : (k : ℕ) (default : Definition)
+          → k < length (definitions_of objects)
+          → let it = get_or (definitions_of objects) k default in
+            (rights_of it.contents).may_write ≡ true
+            → (i : ℕ) → i < size_of it.contents
+            → process_there.may_write (image_there.base + image_there.offset (symbol_of it) + i)
+              ≡ true
+      unfolding image_there
+      variables_may_be_set =
+          variables_may_change objects is_layout (has_contents Pointers) (has_contents Rodata)
             (has_contents Text) (has_contents Data)
             (λ near. omega only (sample.can_link.reaches near, is_layout.sizes_of.in_total))
             is_plan_there written_there loaded_there

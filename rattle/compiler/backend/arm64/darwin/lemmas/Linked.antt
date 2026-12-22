@@ -7,7 +7,8 @@ from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, nowhere
 from Rattle.arm64_darwin.specs.Lemmas.Image use
     HoldsBody, body, has_image, image_base, image_offset, image_ram
-from Rattle.arm64_darwin.specs.Lemmas.Loading use has_body_byte, is_plan, may_execute, may_write
+from Rattle.arm64_darwin.specs.Lemmas.Loading use
+    has_body_byte, is_plan, may_execute, may_read, may_write
 from Rattle.arm64_darwin.specs.MachO use page
 from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of, first_address
 from Rattle.arm64_loading.specs.Image use Image, address_in as address_of
@@ -134,6 +135,21 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
       let there = rw is_in_text at place in
       rw (linked_at (symbol_of it) i) (
         may_execute plan whole file process written loaded (address_in layout (symbol_of it) + i)
+          (omega only (there, is_plan_of.text)) (omega only (there, within, is_plan_of.variables)))
+
+  pub code_may_read : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k default in
+        is_code it.contents ≡ true
+        → (i : ℕ) → i < size_of it.contents
+        → process.may_read (linked_image.base + linked_image.offset (symbol_of it) + i) ≡ true
+  code_may_read k default inside code i within =
+      let it = get_or (definitions_of objects) k default in
+      let place = item_is_in_section is_layout k default inside in
+      let is_in_text = (code_is_in_text it.contents code).0 in
+      let there = rw is_in_text at place in
+      rw (linked_at (symbol_of it) i) (
+        may_read plan whole file process written loaded (address_in layout (symbol_of it) + i)
           (omega only (there, is_plan_of.text)) (omega only (there, within, is_plan_of.variables)))
 
   pub variables_may_change : (k : ℕ) (default : Definition)
