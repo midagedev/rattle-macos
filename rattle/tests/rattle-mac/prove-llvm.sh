@@ -121,6 +121,67 @@ assert actual == expected
 PY
 printf 'PASS: verified large array constant has the expected LLVM byte layout\n'
 
+# A variant without fields has an empty list in a constant, and still needs its tag. The status is the
+# first check that fails, or 70.
+mkdir -p "$work/enums/src" "$work/enums/proofs"
+cp "$work/app/proofs/Lib.antt" "$work/enums/proofs/Lib.antt"
+printf 'llvm_enums enums/src/main.rt\n' > "$work/enums.crates"
+cat > "$work/enums/src/main.rt" <<'EOF'
+#![dialect(Rust)]
+#![targets("aarch64-macos")]
+
+use core::mem::discriminant;
+
+#[derive(PartialEq)]
+enum Side { Left, Right }
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum Class { Other, Vowel = 6, End = 200 }
+
+#[derive(Clone, Copy)]
+enum Gaps { Low = -5, High = 1000 }
+
+#[repr(i8)]
+enum Coded { Held(u8) = -3, Blank = 7 }
+
+enum Niche { Flag(bool), First, Second }
+
+static CLASSES: [Class; 4] = [Class::Other, Class::Vowel, Class::End, Class::Vowel];
+static SAME: [Class; 9] = [Class::End; 9];
+static GAPS: [Gaps; 2] = [Gaps::Low, Gaps::High];
+static CODED: [Coded; 2] = [Coded::Held(1), Coded::Blank];
+static NICHES: [Niche; 3] = [Niche::Flag(true), Niche::First, Niche::Second];
+static DEEP: [Option<Option<bool>>; 3] = [None, Some(None), Some(Some(false))];
+static MIXED: (u32, Side, Option<u8>) = (9, Side::Right, None);
+
+fn main() -> u8 {
+    let results = [
+        Side::Left != Side::Right,
+        CLASSES[0] as u8 == 0 && CLASSES[1] as u8 == 6 && CLASSES[2] as u8 == 200,
+        SAME[8] as u8 == 200,
+        GAPS[0] as i32 == -5 && GAPS[1] as i32 == 1000,
+        matches!(CODED[0], Coded::Held(1)) && matches!(CODED[1], Coded::Blank),
+        discriminant(&CODED[0]) != discriminant(&CODED[1]),
+        matches!(NICHES[0], Niche::Flag(true)) && matches!(NICHES[1], Niche::First),
+        matches!(NICHES[2], Niche::Second),
+        matches!(DEEP[0], None) && matches!(DEEP[1], Some(None)),
+        matches!(DEEP[2], Some(Some(false))),
+        MIXED.0 == 9 && MIXED.1 == Side::Right && MIXED.2.is_none(),
+    ];
+    for index in 0..results.len() {
+        if !results[index] {
+            return index as u8 + 1;
+        }
+    }
+    70
+}
+EOF
+"$build" "$work/enums.crates" --o3 --lib none --jobs 2 --work "$work/enums-build" \
+  -o "$work/enums-bin" > "$work/enums.log" 2>&1
+run70 "$work/enums-bin"
+printf 'PASS: constants keep the tags of variants without fields\n'
+
 # A corrupt file must be rejected before any LLVM IR can be emitted.
 python3 - "$mir" "$work/corrupt.mir" <<'PY'
 import sys

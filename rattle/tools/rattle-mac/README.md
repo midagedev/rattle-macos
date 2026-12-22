@@ -169,9 +169,9 @@ not given to the driver.
 - `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
   `extern "C"` and of constants with the baseline.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
-- `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
-  array constant, rejects a corrupted verdict MIR, and verifies that an invalid contract fails before a
-  reused output is optimized.
+- `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program, a large
+  array constant and enum constants, rejects a corrupted verdict MIR, and verifies that an invalid contract
+  fails before a reused output is optimized.
 
 ## What is proved and what is trusted
 
