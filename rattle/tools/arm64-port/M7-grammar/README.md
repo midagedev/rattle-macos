@@ -52,31 +52,47 @@ statements and their decoded body lengths are 31 and 23 bytes. The two
 item `0xB9CAE8C7B1528F83` with U8 literal 41, a strict U8 addition of 1,
 and both returns.
 
-[execution_source.py](execution_source.py) checks all 33 instruction words
-from the executable against the shared layout model. It stages the concrete
-CPU and fetch definitions from [Run.antt](../M7-execution/Run.antt), their
-branch and flag definitions, and the existing MIR projections and evaluator
-from [Payload.antt](../M7-mir-step/Payload.antt). It renames the comparison
-overflow predicate to avoid a collision with the trap bytes. The native
-`typed-agreement` theorem rewrites with both typed parser results. It checks
-that their literals equal the execution proof's projections, and that strict
-MIR evaluation agrees with X6 after 30 instructions at the fixed initial
-state. It also checks the return PC and restored SP, FP and LR. [Join.antt](Join.antt) composes this theorem with
-`selected-bodies`, proving that evaluation from the replay-checked wire
-decoder yields the returned X6 value.
+### Mach-O to CPU
+
+[execution_source.py](execution_source.py) requires the executable to equal
+the proof driver's output byte for byte. It supplies the entire file as
+1,024-byte pages. [Machine.antt](Machine.antt) decodes the ARM64 executable
+header, checks the load command sizes, locates the second segment and its
+first section, and checks the names, permissions, alignment, file range
+and VM range. The [M7-layout](../M7-layout) mapping theorem is instantiated
+on these decoded fields. This check expects the fixture's command order
+and `__TEXT,__text` layout.
+
+AnTT derives the three code ranges from the section address and file
+offset. The CPU and fetch definitions come from
+[Run.antt](../M7-execution/Run.antt), with the comparison overflow predicate
+renamed to avoid a collision with the trap bytes. `checked-sites` compares
+all 33 expected instruction words to both the CPU fetch and an independent
+RX-checked segment read at zero slide. The expected words come from the
+shared trace model. Python also checks symbol addresses via `nm`.
+
+The `typed-agreement` theorem rewrites with both typed parser results.
+It checks that their literals equal the [Payload.antt](../M7-mir-step/Payload.antt)
+projections and that strict MIR evaluation agrees with X6 after 30
+instructions at the fixed initial state. It checks the return PC and
+restored SP, FP and LR. [Join.antt](Join.antt) combines this result with
+`selected-bodies` and `machine-return`. A failed image or instruction check
+would make the machine result empty.
+
+### Scope and negative checks
 
 Omitting `--artifacts` selects recorded MIR fixtures and skips the machine
 proof. Use `--mutation` to require rejection of a wrong literal. With
 artifacts this also tests a one-byte Lease offset error, substitution of a
-replay declaration stream for functions, swapped wire records and a wrong
-MOVZ immediate after the Python instruction comparison. Fixture mode also
-tests a shortened statement frame.
+replay declaration stream for functions and swapped wire records. The last
+three mutations alter the executable pages directly, changing the initial
+RX permission, the section offset or the MOVZ immediate. Fixture mode
+also tests a shortened statement frame.
 
-Python reads files, proposes group sizes, filters the three large replay
-crates by verdict ID and reads the Mach-O text section. The theorem checks
-the selected replay streams. It assumes the file reads and extraction are
-faithful. File checksums are checked by the Python boundary code. AnTT checks
-the trailer layout and checksum length. This result
-is specific to the checked payloads and the static byte-addressed fetch in
-`Run.antt`. It leaves general input validity, implementation bodies, loader
-mapping, rebasing, runtime and hardware outside this theorem.
+Python supplies the input files, proposes group sizes and filters the
+three large replay crates by verdict ID. The theorem checks the selected
+replay streams. It assumes faithful file reads and extraction.
+Python verifies file checksums. AnTT checks the verdict trailer layout
+and checksum length. The theorem covers these specific inputs, addresses
+and initial state. It leaves the compiler implementation, loader behavior,
+rebasing, signature enforcement, runtime and hardware outside this result.

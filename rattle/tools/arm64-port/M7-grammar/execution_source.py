@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Embed M7-execution's unchanged concrete CPU definitions into the native MIR spec."""
 from pathlib import Path
-import re
-import subprocess
 import sys
 
 PORT = Path(__file__).resolve().parents[1]
@@ -14,22 +12,31 @@ def excerpt(path, start, end):
     return text[begin:text.index(end, begin)]
 
 
+def stage_image(work, path):
+    from coverage_pages import pages_source
+    binary = (path / 'p').read_bytes()
+    if binary != (path / 'p.build/prove/p').read_bytes():
+        raise ValueError('executable differs from proved driver output')
+    (work / 'Image.antt').write_text(pages_source(binary))
+    layout = '\n\n'.join([
+        (PORT / 'M7-layout/Lib.antt').read_text(),
+        (PORT / 'M7-layout/Segment.antt').read_text(),
+        excerpt('M7-execution/Coverage.antt', 'abbrev pub same :', '-- SHARED DECODERS'),
+        excerpt('M7-execution/Coverage.antt', 'abbrev pub page :', 'abbrev pub accepted :'),
+        excerpt('M7-execution/Coverage.antt', 'abbrev pub page-sizes :', 'abbrev pub stream :'),
+    ])
+    template = (PORT / 'M7-grammar/Machine.antt').read_text()
+    (work / 'Machine.antt').write_text(template.replace('LAYOUT_MODEL', layout))
+
+
 def program(path):
-    sys.path[:0] = [str(PORT / p) for p in ('M7-layout', 'M7-writes')]
+    sys.path.insert(0, str(PORT / 'M7-layout'))
     from macho_facts import trace_words
-    from measure import section
-    exe = path / 'p'
-    expected, _ = trace_words(exe)
-    text = section(exe.read_bytes())
-    layout = subprocess.check_output(['otool', '-l', exe], text=True)
-    base = int(re.search(r'sectname __text\s+segname __TEXT\s+addr (0x\w+)', layout)[1], 16)
+    from checked_layout import PCS
+    expected, _ = trace_words(path / 'p')
+    if tuple(sorted(expected)) != PCS:
+        raise ValueError('unexpected execution addresses')
     out = []
-    for name, pc, size in [('child', 0x100004010, 68), ('parent', 0x100004070, 60),
-                           ('overflow', 0x1000041A0, 4)]:
-        data = text[pc-base:pc-base+size]
-        if pc < base or data != b''.join(expected[p].to_bytes(4, 'little') for p in range(pc, pc+size, 4)):
-            raise ValueError(f'changed machine code at {pc:#x}')
-        out.append(f'abbrev pub {name} : Bytes\n{name} = [ {", ".join(map(str, data))} ]')
     arm = PORT.parents[1] / 'bootstrap/backend-a64/src/A64'
     out.extend([
         excerpt(arm / 'Instructions.antt', 'pub data Condition :', '\n\n'),
@@ -41,6 +48,8 @@ def program(path):
         excerpt('M7-mir-step/Payload.antt', 'abbrev pub same :', 'pub decoded-add :'),
         excerpt('M7-execution/Run.antt', 'abbrev pub Store :', 'pub agreement :'),
     ])
+    sites = ', '.join(f'({pc}, {expected[pc]})' for pc in PCS)
+    out.append(f'abbrev pub sites : List (ℕ × ℕ)\nsites = [ {sites} ]')
     return '\n\n'.join(out)
 
 

@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ◌/◌, ◌%◌, zero, suc
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, ◌&&◌
+from std.Option use Option, none, some
+from native.List use take, drop, length, get_or
+from native.Bool use ltb, leb
+from Rattle.mir.specs.Image use pages
+
+LAYOUT_MODEL
+
+abbrev pub file-byte : Bytes
+file-byte pos = get_or (page (pos / 1024)) (pos % 1024) 0
+
+abbrev pub word : ℕ → ℕ
+word = little file-byte
+
+abbrev pub wide : ℕ → ℕ
+wide pos = word pos + 4294967296 * word (pos + 4)
+
+abbrev pub commands-end : ℕ
+commands-end = 32 + word 20
+
+-- Check every command size against sizeofcmds, including exact exhaustion.
+abbrev pub commands : ℕ → ℕ → Bool
+commands zero pos = eqb pos commands-end
+commands (suc n) pos =
+    let size = word (pos + 4) in
+    leb 8 size && eqb (size % 8) 0 && leb (pos + size) commands-end &&
+    commands n (pos + size)
+
+-- The first segment is __PAGEZERO, the second is __TEXT. Its first
+-- section is __text. Only this linker layout is admitted.
+abbrev pub segment : ℕ
+segment = 32 + word 36
+
+abbrev pub section : ℕ
+section = segment + 72
+
+abbrev pub vm : ℕ
+vm = wide (segment + 24)
+abbrev pub vm-size : ℕ
+vm-size = wide (segment + 32)
+abbrev pub file : ℕ
+file = wide (segment + 40)
+abbrev pub file-bytes : ℕ
+file-bytes = wide (segment + 48)
+abbrev pub maximum : ℕ
+maximum = word (segment + 56)
+abbrev pub initial : ℕ
+initial = word (segment + 60)
+abbrev pub address : ℕ
+address = wide (section + 32)
+abbrev pub text-size : ℕ
+text-size = wide (section + 40)
+abbrev pub offset : ℕ
+offset = word (section + 48)
+
+abbrev pub text-label : List ℕ
+text-label = [ 95, 95, 84, 69, 88, 84, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+abbrev pub image-ok : Bool
+image-ok =
+    page-sizes pages && leb commands-end file-size && eqb (word 0) 0xFEEDFACF &&
+    eqb (word 4) 0x0100000C && eqb (word 8) 0 && eqb (word 12) 2 &&
+    eqb (word 16) 14 && commands (word 16) 32 &&
+    eqb (word 32) 0x19 && eqb (word 36) 72 &&
+    same (slice 40 16) [ 95, 95, 80, 65, 71, 69, 90, 69, 82, 79, 0, 0, 0, 0, 0, 0 ] &&
+    eqb (wide 56) 0 && eqb (wide 64) vm && eqb (wide 80) 0 &&
+    eqb (word segment) 0x19 && ltb 0 (word (segment + 64)) &&
+    eqb (word (segment + 4)) (72 + 80 * word (segment + 64)) &&
+    same (slice (segment + 8) 16) text-label && eqb initial 5 && eqb maximum 5 &&
+    same (slice section 16) [ 95, 95, 116, 101, 120, 116, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ] &&
+    same (slice (section + 16) 16) text-label &&
+    eqb (word (section + 52)) 14 && eqb (word (section + 64)) 0x80000400 &&
+    eqb (address % 16384) 0 && eqb (offset % 16384) 0 &&
+    leb commands-end offset && leb (file + file-bytes) file-size &&
+    leb file offset && leb (offset + text-size) (file + file-bytes) &&
+    leb file-bytes vm-size && leb (vm + vm-size) (2 ^ 64) &&
+    eqb (address + file) (vm + offset)
+
+pub mapped : Mapped file file-bytes vm vm-size offset address text-size
+mapped = map-section file file-bytes vm vm-size offset address text-size omega omega omega refl
+
+abbrev pub code : ℕ → ℕ → List ℕ
+code pc size = cond (leb address pc && leb (pc + size) (address + text-size))
+    (slice (offset + (pc - address)) size) []
+
+abbrev pub child : List ℕ
+child = code 0x100004010 68
+abbrev pub parent : List ℕ
+parent = code 0x100004070 60
+abbrev pub overflow : List ℕ
+overflow = code 0x1000041A0 4
+
+abbrev pub checked : ℕ → Option ℕ
+checked = checked-word file-byte file file-bytes vm initial maximum 0
+
+pub valid-image : image-ok ≡ true
+valid-image = refl

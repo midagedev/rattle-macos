@@ -10,7 +10,7 @@ from Rattle.mir.types use
     ty-IntTy as IntTy, ty-Ty as Ty
 from Rattle.mir.specs.Types.BodyStatement use Statement as Stmt
 from std.List use List, [], ◌∷◌
-from std.Path use refl, ◌≡◌
+from std.Path use refl, ◌≡◌, ap, sym, ◌∙◌
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, zero, suc
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, true, not, xor, ◌&&◌

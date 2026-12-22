@@ -3,5 +3,24 @@ abbrev pub checked-evaluation : Option (Bytes × Bytes) → Option Value
 checked-evaluation (some (x, y)) = evaluate (typed-arg (first-statement x)) (typed-inc (first-statement y))
 checked-evaluation none = none
 
-pub verdict-agreement : checked-evaluation selected ≡ some (int u8 (pos done.acc))
-verdict-agreement = rw selected-bodies typed-agreement.6
+abbrev pub agree-at : ℕ → ℕ → Option ℕ → Bool
+agree-at pc word (some actual) = eqb (fetch pc) word && eqb actual word
+agree-at _ _ none = false
+
+abbrev pub all-sites : List (ℕ × ℕ) → Bool
+all-sites [] = true
+all-sites ((pc, word) ∷ more) = agree-at pc word (checked pc) && all-sites more
+
+pub checked-sites : all-sites sites ≡ true
+checked-sites = refl
+
+abbrev pub image-result : Option Value
+image-result = cond (image-ok && all-sites sites) (some (int u8 (pos done.acc))) none
+
+pub machine-return : image-result ≡ some (int u8 (pos done.acc))
+machine-return =
+    ap (λ ok. cond ok (some (int u8 (pos done.acc))) none)
+       (ap (λ valid. valid && all-sites sites) valid-image ∙ checked-sites)
+
+pub verdict-agreement : checked-evaluation selected ≡ image-result
+verdict-agreement = rw selected-bodies (typed-agreement.6 ∙ sym machine-return)

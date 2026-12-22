@@ -46,6 +46,7 @@ def probe(path):
         # Keep the independent replay check, discard its record selections.
         verify(path / 'mylib.mir', path / 'p.build/prove/p.mir')
         imports = 'from Rattle.mir.specs.Verdict use caller, callee, selected, selected-bodies\n'
+        imports += 'from Rattle.mir.specs.Machine use child, parent, overflow, checked, image-ok, valid-image\n'
         text = imports + text[:text.index('abbrev pub caller :')] + text[text.index('abbrev pub body-of :'):]
         return text.replace('EXECUTION', program(path)) + '\n' + (HERE / 'Join.antt').read_text()
     from test_boundary import APP, LIB
@@ -57,9 +58,10 @@ def probe(path):
 def stage_modules(path, work, root, args):
     modules = ''
     if path:
-        from execution_source import stage_verdict
+        from execution_source import stage_image, stage_verdict
         stage_verdict(path, work)
-        for name in ('Pages', 'Coverage', 'Replay', 'Verdict'):
+        stage_image(work, path)
+        for name in ('Pages', 'Coverage', 'Replay', 'Verdict', 'Image', 'Machine'):
             args.extend(['--antt', f'{name}.antt={work}/{name}.antt'])
             modules += f'pub mod {name}\n'
     (work / 'Lib.antt').write_text(root.read_text() + '\n' + modules + 'pub mod Probe\n')
@@ -78,8 +80,14 @@ def reject_changes(work, command):
             (work / 'Replay.antt', 'equal-records (from-groups fn10) heap-functions',
              'equal-records (from-groups fn10) heap-declarations', ('replayed-all =',)),
             (envelope, 'some (x, y)', 'some (y, x)', ('selected-bodies =',)),
-            (probe_file, '32, 5, 128, 210', '64, 5, 128, 210',
-             ('typed-agreement =', '`43` (expected)', '`42` (found)')),
+            # Mutate the original image bytes. Do not change the expected words.
+            (work / 'Image.antt', '5, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0',
+             '5, 0, 0, 0, 1, 0, 0, 0, 6, 0, 0, 0', ('valid-image =', 'Machine.antt:')),
+            (work / 'Image.antt', '0, 0, 0, 0, 0, 64, 0, 0, 14, 0, 0, 0',
+             '0, 0, 0, 0, 0, 128, 0, 0, 14, 0, 0, 0', ('mapped =', 'Machine.antt:')),
+            (work / 'Image.antt', '223, 0, 0, 145, 32, 5, 128, 210',
+             '223, 0, 0, 145, 64, 5, 128, 210',
+             ('typed-agreement =', 'Probe.antt:', 'checked-sites =', '`43` (expected)', '`42` (found)')),
         ])
     else:
         cases.append((probe_file, '3, 31, 0, 0, 0, 4', '3, 30, 0, 0, 0, 4',
@@ -87,13 +95,18 @@ def reject_changes(work, command):
     for source, old, new, expected in cases:
         original = source.read_text()
         try:
+            if source.name == 'Image.antt':
+                if original.count(old) != 1:
+                    raise ValueError('ambiguous executable mutation')
+            else:
+                expected = (*expected, source.name + ':')
             changed = original.replace(old, new, 1)
             if changed == original:
                 raise ValueError(f'missing mutation target {old}')
             source.write_text(changed)
             result = subprocess.run(command, cwd=work, text=True, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT)
-            if result.returncode <= 0 or not all(part in result.stdout for part in (source.name + ':', *expected)):
+            if result.returncode <= 0 or not all(part in result.stdout for part in expected):
                 raise RuntimeError('missing the expected proof failure\n' + result.stdout)
             print('Rejected mutation in', expected[0].split()[0], flush=True)
         finally:
@@ -157,7 +170,7 @@ def main():
         roots[name] = work
     modules = ['types', 'specs.Internal.Grammar', 'specs.Probe']
     if a.artifacts:
-        modules.extend(['specs.Pages', 'specs.Coverage', 'specs.Replay', 'specs.Verdict'])
+        modules.extend(['specs.Pages', 'specs.Coverage', 'specs.Replay', 'specs.Verdict', 'specs.Image', 'specs.Machine'])
     for module in modules:
         path = work / 'mir.contracts.cache' / f'Rattle-mir-{module}.oantt'
         if path.stat().st_size == 0:
