@@ -63,7 +63,7 @@ linux_kernel _ _ clock image = record {
   Forks = Services.Forks;
 }
 
-at_syscall : {image : Image} {pc : ℕ} → IsCall image pc → IsAt image Syscall pc
+abbrev at_syscall : {image : Image} {pc : ℕ} → IsCall image pc → IsAt image Syscall pc
 at_syscall it = record { at = it.at; has_code = it.has_code; next = it.next; is = it.is }
 
 has_two_bytes : {image : Image} {i : Instruction} {pc : ℕ} (it : IsAt image i pc) (second : ℕ)
