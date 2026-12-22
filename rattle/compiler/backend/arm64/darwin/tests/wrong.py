@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """wrong.py: changes that have to be refused, and where; and the alarms in Alarm.antt.
 
-    RATTLE=... ANTT=... wrong.py OUT [NAME...]
+    RATTLE=... ANTT=... wrong.py OUT [NAME...]     (or `alarms`)
 
 OUT is where ../../check.sh has passed. The changes are made in its tree, and taken back."""
 import os, re, sys
@@ -18,7 +18,7 @@ LM, LG, LB = "lemmas/Entering.antt", "lemmas/Calling.antt", "lemmas/Binding.antt
 LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 LA, LI, LW, LX = "lemmas/Starts.antt", "lemmas/Slots.antt", "lemmas/Witness.antt", "lemmas/Words.antt"
 
-# file changed, old text, new text, a declaration that has to be refused
+# file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
 wrong = {
     "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", "traps"),
     "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", "is_darwin"),
@@ -44,9 +44,9 @@ wrong = {
     "alignment past a page": (LL, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", "holds_body"),
     "an entry point elsewhere": (LL, "address_in layout (Runtime Start)", "address_in layout (Runtime Start) + 4", "starts_at_start"),
     "start code that counts from a word too early": (LX, "0x100000B0", "0x10000090", "by_words"),  # inside `start_runs`
-    "start code that stores the wrong register": (LX, "0xF8000211", "0xF8000210", "stores_start"),
-    "start code with half the tables": (LX, "0xD2820011", "0xD2810011", "takes_size"),
-    "start code that skips a word of the settings": (LX, "0xF8008211", "0xF8010211", "stores_size"),
+    "start code that stores the wrong register": (LX + " " + LT, "0xF8000211", "0xF8000210", "stores_start"),
+    "start code with half the tables": (LX + " " + LT, "0xD2820011", "0xD2810011", "takes_size"),
+    "start code that skips a word of the settings": (LX + " " + LT, "0xF8008211", "0xF8010211", "stores_size"),
     "settings a little too far below": (LT, "start + 44 < settings", "start < settings", "lands"),
     "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 ≤", "process.stack.start + 2 ^ 24 ≤", "is_loaded"),
     "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", "filled_in"),
@@ -119,18 +119,20 @@ def refused(said, texts):
 def read(file): return open(f"{crate}/{file}").read()
 
 for name, (path, old, *_) in {**wrong, **controls}.items():
-    if old not in read(path): sys.exit(f"{name}: not found in {path}: {old!r}")
+    for file in path.split():
+        if old not in read(file): sys.exit(f"{name}: not found in {file}: {old!r}")
 bad = 0
-for name in sys.argv[2:] or [*controls, *wrong]:
+for name in [n for n in sys.argv[2:] if n != "alarms"] or [*controls, *(wrong if not sys.argv[2:] else [])]:
     path, old, new, *step = controls.get(name) or wrong[name]
-    code, said, found = check({path: read(path).replace(old, new)})
+    code, said, found = check({file: read(file).replace(old, new) for file in path.split()})
     if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
     else: good = code != 0 and step[0] in found; text = f"refused in {', '.join(found)}" if code else "ACCEPTED"
     bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
-if not sys.argv[2:]:
+if not sys.argv[2:] or "alarms" in sys.argv[2:]:
     code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
     # It must be `grind` that gives up at each, and nothing else that is refused.
-    good = set(found) == set(alarms) and said.count("error: ") == len(alarms) == said.count("error: `grind`")
+    errors = re.split(r"(?m)^error: ", said)[1:]
+    good = set(found) == set(alarms) and len(errors) == len(alarms) and all("`grind`" in e for e in errors)
     for name in alarms: print(f"{'silent' if name in found else 'ALARM'}: {name}")
     for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
     if not good: print(said[:6000]); bad += 1

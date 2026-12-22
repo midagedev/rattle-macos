@@ -54,6 +54,12 @@ calls it. Then it puts SP back and goes to `_exit`, with what `main` returned in
   calls of libSystem: memory, threads and waiting.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
   16 KiB. `Complete.antt` also wants no thread locals.
+- An alignment above 16 KiB can't be promised, since `dyld` slides by whole pages. So `IsPlanOf` asks for at most a
+  page (`is_aligned`). `parse` doesn't read a section's alignment, and `IsLoaded` promises none beyond a page.
+- A written file is an executable, with no relocations left. The linker's own have no addend, only a place, a kind and
+  a target. A pointer in a constant does have one.
+- `Call` and `Jump` hold 26 bits, so 128 MiB each way, but the linker's specification only asks that they be within
+  2 GiB, and it takes the distance modulo what fits. No code here has them.
 - The signature's bytes are free in `IsWritten`, so nothing is proved about them.
 - `arm64_loading`'s `linked_implements` takes `HasProgram`, which is about a process of x86's Linux. On macOS
   `linked_image` stands in its place, and `image_implements` does the rest.
