@@ -179,6 +179,10 @@ class _Job:
             self.places.append(self.total)
             self.total += (size + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
 
+    def is_unchanged(self):
+        """Whether the caller's memory still has what the checksums were made of."""
+        return not self.sums or [zlib.crc32(_memory(a, s)) for a, s, _ in self.memory] == self.sums
+
     def changed(self):
         return [(i, a, s) for i, (a, s, mutable) in enumerate(self.memory) if mutable]
 
@@ -452,6 +456,8 @@ class _Pool:
         self.stop(index)
         if data is None:
             return ResultMismatch(f"{label}: the checksum of the answer is wrong", "result")
+        if not job.is_unchanged():
+            return _changed(label, "during the call")
         return ResultMismatch(f"{label}: the checksum of what the worker got is wrong", "input")
 
     def outputs(self, job, index):
@@ -473,13 +479,13 @@ class _Pool:
 
     def store(self, name, job, outputs):
         """Write the changed memory back to the caller's."""
-        if job.sums and [zlib.crc32(_memory(a, s)) for a, s, _ in job.memory] != job.sums:
-            raise _changed(name, "during the call")
+        if not job.is_unchanged():
+            raise _changed(name + "()", "during the call")
         for (_, address, size), (source, _) in zip(job.changed(), outputs):
             sums = job.sums and zlib.crc32(_memory(source, size))
             ctypes.memmove(address, source, size)
             if job.sums and zlib.crc32(_memory(address, size)) != sums:
-                raise _changed(name, "while the result was copied")
+                raise _changed(name + "()", "while the result was copied")
 
     def tell(self, function, copy, reason, error=None):
         """Count a mismatch and tell the caller: through the callback, and an exception or a warning."""
@@ -610,9 +616,7 @@ class RemoteHandle(_runtime.Handle):
 
 
 def _changed(name, when):
-    text = (
-        f"{name}(): an argument in this process changed {when}. Another thread may have written it"
-    )
+    text = f"{name}: an argument in this process changed {when}. Another thread may have written it"
     return ResultMismatch(text, "caller")
 
 

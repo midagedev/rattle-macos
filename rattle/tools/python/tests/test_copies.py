@@ -7,6 +7,7 @@ import struct
 import threading
 import unittest
 import warnings
+from unittest import mock
 
 import support
 
@@ -275,14 +276,25 @@ class Copies(unittest.TestCase):
         self.assertTold((2, "result"))
 
     def test_an_argument_that_changes_during_the_call(self):
-        panics = self.load(self.panics, checksums=True)
-        data = bytearray(b"abcd")
-        timer = threading.Timer(0.15, data.__setitem__, (0, 9))
-        timer.start()
-        with self.assertRaisesRegex(ResultMismatch, "Another thread") as caught:
-            panics.rest_with(data, 500)
-        self.assertEqual(caught.exception.reason, "caller")
-        self.assertTold((None, "caller"))
+        def early(worker, job, fault=()):
+            data[0] = 9  # after the checksum, and before the worker's copy
+            return give(worker, job, fault)
+
+        give = _isolation._Worker.give
+        for when in ("early", "late"):
+            with self.subTest(when):
+                panics = self.load(self.panics, checksums=True)
+                panics.rest(0)
+                data = bytearray(b"abcd")
+                if when == "late":
+                    threading.Timer(0.3, data.__setitem__, (0, 9)).start()
+                with mock.patch.object(
+                    _isolation._Worker, "give", early if when == "early" else give
+                ):
+                    with self.assertRaisesRegex(ResultMismatch, "Another thread") as caught:
+                        panics.rest_with(data, 1500)
+                self.assertEqual(caught.exception.reason, "caller")
+                self.assertTold((None, "caller"))
 
     def test_a_panic_in_every_copy(self):
         for copies in (2, 3):
