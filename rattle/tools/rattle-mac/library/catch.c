@@ -17,7 +17,9 @@
 //    process as before. So does a panic on one of Rattle's own threads. std::process::abort() does
 //    come here: the compiler makes the same call for it as for a `panic!` that prints nothing.
 //
-// No destructor runs. Locks stay held, and memory, files and threads stay.
+// No destructor runs. Locks stay held, and memory, files and threads stay. The memory isn't unmapped:
+// threads of the library and pointers that it gave out may still use it, and since nobody can enter the
+// library again, it is lost only once.
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -183,10 +185,4 @@ HIDDEN int64_t rattle_catch_wait(uint64_t word, uint64_t expected, uint64_t has_
     int64_t answer = rattle_darwin_wait(word, expected, 1, slice);
     if (answer != -110) return answer;
   }
-}
-
-HIDDEN uint64_t rattle_catch_map_pages(uint64_t size) { return rattle_darwin_map_pages(size); }
-
-HIDDEN int64_t rattle_catch_unmap_pages(uint64_t start, uint64_t size) {
-  return rattle_darwin_unmap_pages(start, size);
 }

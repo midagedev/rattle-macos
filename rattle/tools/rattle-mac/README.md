@@ -284,7 +284,7 @@ that the panic left is never used. No destructor runs, and locks, memory,
 files and threads stay as they were.
 
 - It is not proved, and `--prove` says nothing about it. It changes one
-  instruction and seven imports in the linked Rattle object and adds
+  instruction and five imports in the linked Rattle object and adds
   [catch.c](library/catch.c) and [catch.s](library/catch.s), which say why this
   should be safe. The archive in the output is the ordinary one, and without
   the option nothing changes.

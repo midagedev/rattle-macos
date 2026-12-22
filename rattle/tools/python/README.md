@@ -145,12 +145,13 @@ This is a safety net, and not a way to report ordinary errors. **After a panic t
 again in this process.** Every later call raises `RattlePanic` with `error.refused` set, and so does one that
 waits for a lock at that moment. Other libraries go on working.
 
-- No destructor runs. The memory of the library is lost, its locks stay held, and its files and threads stay
+- No destructor runs. The memory of the library is lost, once, its locks stay held, and its files and threads stay
   open. Freeing one of its handles does nothing. A buffer that the call borrowed stays borrowed, so a
   `bytearray` can't be resized.
 - The message also goes to standard error. A crate that isn't in the Rust dialect prints none for `panic!`
   and `assert!`, and then the exception says only that it panicked.
 - `std::process::abort()` raises `RattlePanic` too, because it is the same machine code.
+- If you need the memory back, or the library again, use [isolated calls](#isolated-calls): a new worker has both.
 - A panic still ends the process, with SIGILL, on a thread that Rattle started, and in a call that came from
   a callback of another Rattle call.
 - Nothing about this is proved.

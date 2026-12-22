@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! `library.sh --catch-panics`: point a few symbols of the Rattle object at catch.c.
 //!
-//! The panic routine is one `udf`. It becomes a branch to `_rattle_catch_panic`. Seven imports get
+//! The panic routine is one `udf`. It becomes a branch to `_rattle_catch_panic`. Five imports get
 //! the names of their hooks. No other code changes. An object of another shape is refused.
 
-const HOOKS: [(&str, &str); 7] = [
+const HOOKS: [(&str, &str); 5] = [
     ("_write", "_rattle_catch_write"),
     ("_pthread_getspecific", "_rattle_catch_getspecific"),
     ("_pthread_key_create", "_rattle_catch_key_create"),
     ("_rattle_darwin_report", "_rattle_catch_report"),
     ("_rattle_darwin_wait", "_rattle_catch_wait"),
-    ("_rattle_darwin_map_pages", "_rattle_catch_map_pages"),
-    ("_rattle_darwin_unmap_pages", "_rattle_catch_unmap_pages"),
 ];
 /// The program has these only if its crates need them.
 const OPTIONAL: [&str; 1] = ["_write"];
