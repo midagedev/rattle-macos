@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Fixed-size little-endian blocks, independent of MIR record boundaries.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.List use length, get_or, take, drop
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+
+abbrev pub Blocks : Type 0
+Blocks = List (List (List (List ℕ)))
+
+abbrev pub block : Blocks → ℕ → ℕ
+block b i =
+    let x = get_or b (i / 4096) [] in
+    let y = get_or x ((i / 256) % 16) [] in
+    let z = get_or y ((i / 16) % 16) [] in
+    get_or z (i % 16) 0
+
+-- A field of at most 256 bytes crosses at most one block boundary.
+abbrev pub field : Blocks → ℕ → ℕ → ℕ
+field b pos size =
+    let i = pos / 256 in
+    let x = pos % 256 in
+    let pair = cond (leb (x + size) 256) (block b i) (block b i + 256 ^ 256 * block b (i + 1)) in
+    (pair / (256 ^ x)) % (256 ^ size)
+
+abbrev pub short-size : Blocks → ℕ → ℕ
+short-size b pos =
+    let n = field b (pos + 8) 1 in
+    cond (ltb n 255) (13 + n + field b (pos + 9 + n) 4) 0
+
+-- The byte count fixes the shape and upper bound of every block, including
+-- the short final block. No missing or extra leaves in the radix tree.
+abbrev pub grid : {A : Type 0} → (A → ℕ → Bool) → ℕ → List A → ℕ → Bool
+grid valid width [] n = eqb n 0
+grid valid width (x ∷ xs) n =
+    ltb 0 n && valid x (cond (leb n width) n width) && grid valid width xs (n - width)
+
+abbrev pub well-sized : Blocks → ℕ → Bool
+well-sized = grid (grid (grid (grid (λ x size. ltb x (256 ^ size)) 256) 4096) 65536) 1048576
+
+-- Record bytes are checked in small chunks even across block boundaries.
+abbrev pub pack : List ℕ → ℕ
+pack [] = 0
+pack (x ∷ xs) = x + 256 * pack xs
+
+abbrev pub equal-bytes : ℕ → Blocks → ℕ → List ℕ → Bool
+equal-bytes _ b pos [] = true
+equal-bytes zero b pos (_ ∷ _) = false
+equal-bytes (suc fuel) b pos (x ∷ xs) =
+    let chunk = x ∷ take 127 xs in
+    eqb (field b pos (length chunk)) (pack chunk) &&
+    equal-bytes fuel b (pos + 128) (drop 127 xs)
+
+-- The proposed lookup need only avoid false negatives. A false positive
+-- would force an extra record to be consumed from the exact replay stream.
+LOOKUP
+
+abbrev pub includes : List ℕ → Bool
+includes [] = true
+includes (x ∷ xs) = wanted x && includes xs
+
+abbrev pub front : Blocks → ℕ → ℕ → List (List ℕ) → Bool
+front b pos n [] = false
+front b pos n (record-bytes ∷ _) =
+    eqb n (length record-bytes) && equal-bytes (n / 128 + 1) b pos record-bytes
+
+abbrev pub scan : Blocks → ℕ → List ℕ → ℕ → List (List ℕ) → Bool
+scan b pos [] end records = eqb pos end && eqb (length records) 0
+scan b pos (n ∷ ns) end records =
+    let hit = wanted (field b pos 8) in
+    ltb 0 n && eqb n (short-size b pos) &&
+    cond hit (front b pos n records) true &&
+    scan b (pos + n) ns end (cond hit (drop 1 records) records)
+
+-- Proposals are an end position, a list of record sizes, and the number
+-- of records retained from this batch. Every field is checked against bytes.
+abbrev pub Batch : Type 0
+Batch = ℕ × List ℕ × ℕ
+
+abbrev pub batches : Blocks → ℕ → ℕ → ℕ → List Batch → List (List ℕ) → Bool
+batches b pos end left [] records =
+    eqb pos end && eqb left 0 && eqb (length records) 0
+batches b pos end left ((stop, sizes, keep) ∷ rest) records =
+    let count = length sizes in
+    ltb 0 count && leb count 16 && leb count left && leb keep (length records) &&
+    scan b pos sizes stop (take keep records) &&
+    batches b stop end (left - count) rest (drop keep records)
+
+abbrev pub stream-ok : Blocks → ℕ → ℕ → List Batch → List (List ℕ) → Bool
+stream-ok b pos end proposals records =
+    let tag = field b pos 1 in
+    let wide = eqb tag 255 in
+    let n = cond wide (field b (pos + 1) 4) tag in
+    cond wide (leb 255 n) true && batches b (pos + cond wide 5 1) end n proposals records
+
+abbrev pub unit-ok : Blocks → ℕ → ℕ → List Batch → List Batch →
+    List (List ℕ) → List (List ℕ) → Bool
+unit-ok b size middle functions declarations fn-bytes decl-bytes =
+    well-sized b size && leb 59 middle && leb (middle + 10) size &&
+    stream-ok b 58 middle functions fn-bytes &&
+    stream-ok b middle (size - 9) declarations decl-bytes &&
+    eqb (field b (size - 9) 1) 0

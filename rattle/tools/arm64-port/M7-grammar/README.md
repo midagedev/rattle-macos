@@ -39,6 +39,30 @@ six large streams and compares their 331 complete records with the heap,
 os and core replay inputs. The `covered` proof requires 340 distinct IDs
 across all units. Record selection depends on both coverage and replay.
 
+### Filtering the original crate files
+
+[Source.antt](Source.antt) checks the remaining six original replay inputs
+(heap, os, core, access, alloc and std). The driver serializes each complete
+file in fixed 256-byte little-endian blocks independently of the proposed
+record boundaries. AnTT checks the block tree dimensions and final short
+block against the byte count, compares each 58-byte header with the app
+header and reads both record counts. It checks every proposed record length
+from its name and payload sizes, requires contiguous streams and checks
+the final empty foreign-name list and checksum extent. This fixture uses
+one-byte name lengths and canonical one- or five-byte stream counts.
+
+A proposed lookup tree speeds up the scan. [Certified.antt](Certified.antt)
+requires the tree to accept every verdict ID. Any extra hit would have to
+consume a matching verdict record, including all of its original bytes.
+AnTT checks that the six scans consume exactly the proposed replay
+streams, preserving order and function versus declaration kind. For
+access, alloc and std the expected streams are empty. The execution proof
+uses the selected bodies only after each of these checks succeeds. This
+covers all 28,616 replay records in the tested build. It does not establish
+semantic correctness of code excluded from this verdict.
+
+### Typed functions
+
 AnTT computes the start of units 11–13 from the end of unit 8, the empty
 unit 9 and both unit 10 streams. It reads the name and payload sizes for the
 Lease declaration from those same pages. The `lease-aligned` proof checks the
@@ -83,16 +107,16 @@ would make the machine result empty.
 
 Omitting `--artifacts` selects recorded MIR fixtures and skips the machine
 proof. Use `--mutation` to require rejection of a wrong literal. With
-artifacts this also tests a one-byte Lease offset error, substitution of a
+artifacts this also tests a missing lookup key, a hidden duplicate in alloc,
+a changed heap body, a one-byte Lease offset error, substitution of a
 replay declaration stream for functions and swapped wire records. The last
 three mutations alter the executable pages directly, changing the initial
 RX permission, the section offset or the MOVZ immediate. Fixture mode
 also tests a shortened statement frame.
 
-Python supplies the input files, proposes group sizes and filters the
-three large replay crates by verdict ID. The theorem checks the selected
-replay streams. It assumes faithful file reads and extraction.
-Python verifies file checksums. AnTT checks the verdict trailer layout
+The theorem assumes Python reads and serializes the actual inputs faithfully.
+Python verifies file checksums and global ID uniqueness even for records
+outside the verdict. AnTT checks the verdict trailer layout
 and checksum length. The theorem covers these specific inputs, addresses
 and initial state. It leaves the compiler implementation, loader behavior,
 rebasing, signature enforcement, runtime and hardware outside this result.

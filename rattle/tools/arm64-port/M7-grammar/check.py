@@ -45,7 +45,8 @@ def probe(path):
         from execution_source import program
         # Keep the independent replay check, discard its record selections.
         verify(path / 'mylib.mir', path / 'p.build/prove/p.mir')
-        imports = 'from Rattle.mir.specs.Verdict use caller, callee, selected, selected-bodies\n'
+        imports = 'from Rattle.mir.specs.Verdict use caller, callee\n'
+        imports += 'from Rattle.mir.specs.Certified use backed-selection as selected, backed-bodies as selected-bodies\n'
         imports += 'from Rattle.mir.specs.Machine use child, parent, overflow, checked, image-ok, valid-image\n'
         text = imports + text[:text.index('abbrev pub caller :')] + text[text.index('abbrev pub body-of :'):]
         return text.replace('EXECUTION', program(path)) + '\n' + (HERE / 'Join.antt').read_text()
@@ -59,9 +60,11 @@ def stage_modules(path, work, root, args):
     modules = ''
     if path:
         from execution_source import stage_image, stage_verdict
+        import source_records
         stage_verdict(path, work)
         stage_image(work, path)
-        for name in ('Pages', 'Coverage', 'Replay', 'Verdict', 'Image', 'Machine'):
+        source_records.stage(path, work)
+        for name in ('Pages', 'Coverage', 'Replay', 'Verdict', 'Image', 'Machine', *source_records.modules()):
             args.extend(['--antt', f'{name}.antt={work}/{name}.antt'])
             modules += f'pub mod {name}\n'
     (work / 'Lib.antt').write_text(root.read_text() + '\n' + modules + 'pub mod Probe\n')
@@ -74,6 +77,8 @@ def reject_changes(work, command):
     cases = [(probe_file, 'IntTy.U8) 41', 'IntTy.U8) 42',
               ('call = refl', '`42` (expected)', '`41` (found)'))]
     if envelope.exists():
+        import source_records
+        cases.extend(source_records.negative_cases(work))
         cases.extend([
             (envelope, 'lease-position = length envelope + 2',
              'lease-position = length envelope + 3', ('lease-aligned =',)),
@@ -95,10 +100,9 @@ def reject_changes(work, command):
     for source, old, new, expected in cases:
         original = source.read_text()
         try:
-            if source.name == 'Image.antt':
-                if original.count(old) != 1:
-                    raise ValueError('ambiguous executable mutation')
-            else:
+            if source.name == 'Image.antt' and original.count(old) != 1:
+                raise ValueError('ambiguous executable mutation')
+            if not any(part.endswith('.antt:') for part in expected):
                 expected = (*expected, source.name + ':')
             changed = original.replace(old, new, 1)
             if changed == original:
@@ -170,6 +174,8 @@ def main():
         roots[name] = work
     modules = ['types', 'specs.Internal.Grammar', 'specs.Probe']
     if a.artifacts:
+        import source_records
+        modules.extend('specs.' + name for name in source_records.modules())
         modules.extend(['specs.Pages', 'specs.Coverage', 'specs.Replay', 'specs.Verdict', 'specs.Image', 'specs.Machine'])
     for module in modules:
         path = work / 'mir.contracts.cache' / f'Rattle-mir-{module}.oantt'
@@ -177,7 +183,7 @@ def main():
             raise ValueError(path)
     print('Checked native MIR Grammar on the caller and callee statements')
     if a.artifacts:
-        print('Matched both typed operands to the 30-step execution and restored registers')
+        print('Checked all nine replay files and matched typed operands to the 30-step execution')
 
 
 if __name__ == '__main__':

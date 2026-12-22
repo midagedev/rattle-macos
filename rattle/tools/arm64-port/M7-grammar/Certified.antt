@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.List use List
+from std.Bool use Bool, true, cond, ◌&&◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+from Rattle.mir.specs.Verdict use selected, selected-bodies, inventory, caller, callee
+from Rattle.mir.specs.Source use includes
+IMPORTS
+
+-- A key lookup that misses even one verdict ID is not a valid filter.
+pub all-wanted : includes inventory ≡ true
+all-wanted = refl
+
+abbrev pub backed : Bool
+backed = includes inventory && CHECKS
+
+-- Rewrite variables rather than expanding large concrete byte arrays.
+pub conjunction : {x y : Bool} → x ≡ true → y ≡ true → (x && y) ≡ true
+conjunction p q = rw (p, q) refl
+
+pub backed-ok : backed ≡ true
+backed-ok = CERTIFICATE
+
+abbrev pub backed-selection : Option (List ℕ × List ℕ)
+backed-selection = cond backed selected none
+
+pub backed-bodies : backed-selection ≡ some (caller, callee)
+backed-bodies = ap (λ ok. cond ok selected none) backed-ok ∙ selected-bodies
