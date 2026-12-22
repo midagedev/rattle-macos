@@ -1,0 +1,279 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Bind selected upstream IsVerified quotations to native VTyped proofs."""
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / 'M7-replay'))
+from retained import load
+from boundary import Reader, read_program, item_id, checked
+sys.path.pop(0)
+
+
+def require(condition, reason):
+    if not condition:
+        raise ValueError(reason)
+
+
+def printed(cache, name, checker, *, expand=True):
+    path = cache / (name + '.oantt')
+    cmd = [checker, 'print', '-j', '1']
+    info = json.loads(subprocess.check_output([*cmd, '--json', path]))
+    require(info['kind'] == 'module' and info['module'] == name and not
+            (info['axioms'] or info['holes'] or info['skipped_declarations']
+             or info['refused_declarations']), 'incomplete module ' + name)
+    if name == 'Program':
+        theorem, = [g for g in info['interface']['globals'] if g['name'] == 'theorem']
+        require(theorem['kind'] == 'def' and not theorem['private'] and not theorem['axiom']
+                and theorem['kernel'].get('sealed') == 'Program.theorem', 'missing verdict seal')
+    else:
+        code, = [g for g in info['interface']['globals'] if g['name'] == 'code']
+        require(code['kind'] == 'def' and not code['private'] and not code['axiom']
+                and code['kernel'].get('def') == name + '.code', 'missing quotation')
+    if not expand:
+        return
+    # Only Program and the two small, selected quotation modules need text.
+    text = subprocess.check_output([*cmd, path], text=True)
+    require('--@ seal ' + info['seal'] in text.splitlines(), 'inconsistent module seal')
+    return text
+
+
+def nat(n):
+    raw = n.to_bytes((n.bit_length() + 7) // 8, 'little')
+    return '(lit nat [' + raw.hex(' ') + '])'
+
+
+def terms(ty, values):
+    tail = f'((def "RattleGenerated.Terms.nil" 0) {ty})'
+    for value in reversed(values):
+        tail = f'((((def "RattleGenerated.Terms.cons" 0) {ty}) {value}) {tail})'
+    return tail
+
+
+def statement(names, depth, main, crate):
+    code = terms('(record "RattleGuarantees.Crates.CrateCode")',
+                 [f'(def "{name}.code")' for name in names])
+    target = '(def "RattleLanguage.Target.x86_64")'
+    instance = f'((def "RattleSpecs.ThisTarget.targeting") {target})'
+    claim = '(record "RattleGuarantees.Verified.IsVerified" 0 0)'
+    for arg in (target, f'(rec (max_type_depth {nat(depth)}))',
+                '(def "RattleLinux.SystemCalls.linux_calls")',
+                '(record "RattleLinuxInputs.Inputs.Inputs")',
+                '(def "RattleLinuxInputs.Inputs.linux_loader")', code, nat(main),
+                f'((def "Rattle-{crate}-contracts.main-guarantee" 𝓁) {instance})'):
+        claim = f'({claim} {arg})'
+    return (f'sealed "Program.theorem" {{𝓁}} : (Sub (let unnamed-variable '
+            f'(record "RattleSpecs.ThisTarget.ThisTarget") {instance} {claim}) '
+            '(sym "Program.@{theorem}") ((def "Program.theorem.@unfolding" 𝓁) *))')
+
+
+def group_keys(data, units):
+    # Slice with the proof driver's stable order. Lower layers are serialized
+    # before the main layer in the input and in reverse order in the verdict.
+    r = Reader(checked(data))
+    r.take(12)
+    require(r.count() == len(units), 'layer count')
+    groups = {}
+    names = []
+    for i, unit in enumerate(units):
+        crate = unit.path.stem
+        require(re.fullmatch('[A-Za-z0-9_-]+', crate), 'unsafe crate name')
+        base = 'Quoted-' + crate
+        if i and units[i-1].path == unit.path:
+            ordinal = sum(u.path == unit.path for u in units[i+1:])
+            base += '-lower' + str(ordinal)
+        require(base not in groups, 'ambiguous layer name')
+        rows, original = {}, {}
+        r.unit(rows)
+        src = Reader(unit.data)
+        src.unit(original)
+        src.finish()
+        require(list(rows.items()) == [(k, v) for k, v in original.items() if k in rows],
+                'changed retained layer ' + base)
+        groups[base] = [int.from_bytes(k, 'little') for k, v in rows.items() if v[0] == 'function']
+        names.append(base)
+    return names, groups
+
+
+def match_verdict(text, names, depth, main, crate):
+    line, = [s for s in text.splitlines() if s.startswith('sealed "Program.theorem" ')]
+    refs = re.findall(r'\(def "(Quoted-[^"]+)\.code"\)', line)
+    require(len(refs) == len(names), 'quoted layer count')
+    for ref, name in zip(refs, names):
+        require(re.fullmatch(re.escape(name) + r"(?:\.piece'[0-9]+)?", ref), 'quoted layer order')
+    require(line == statement(refs, depth, main, crate), 'unexpected IsVerified statement')
+    return dict(zip(names, refs))
+
+
+def quotation(text, module, keys, key):
+    def rhs(name):
+        prefix = f'"{module}.{name}" = '
+        result, = [s[len(prefix):] for s in text.splitlines() if s.startswith(prefix)]
+        return result
+    pair = '(Sg (0 (data "Prim.Native.Nat.ℕ")) (1 (record "RattleLanguage.Syntax.{}")))'
+    fields = []
+    for name, ty in [('types', 'TypeDefinition'), ('impls', 'Impl'), ('functions', 'Function'),
+                     ('statics', 'Static'), ('thread_locals', 'ThreadLocal')]:
+        entries = []
+        if name == 'functions':
+            entries = [f'(rec (0 {nat(k)}) (1 (def "{module}.function-{i}")))'
+                       for i, k in enumerate(keys)]
+        typ = '(record "RattleLanguage.Syntax.Static")' if name == 'statics' else pair.format(ty)
+        fields.append(f'({name} {terms(typ, entries)})')
+    require(rhs('code') == '(rec ' + ' '.join(fields) + ')', 'unexpected quoted code ' + module)
+    return rhs('function-' + str(keys.index(key)))
+
+
+def parse(text):
+    # Only literal, closed constructor trees. No variable, binder, arbitrary
+    # definition reference, implicit argument or escape is accepted.
+    tokens = iter(re.findall(r'\(|\)|\[[^\]]*\]|[^()\s\[]+', text))
+
+    def node(start, depth):
+        require(depth < 96 and start != ')', 'malformed quotation')
+        if start != '(':
+            return start
+        children = []
+        for tok in tokens:
+            if tok == ')':
+                return children
+            children.append(node(tok, depth + 1))
+        raise ValueError('unfinished quotation')
+
+    result = node(next(tokens), 0)
+    require(next(tokens, None) is None, 'trailing quotation data')
+    return result
+
+
+CONSTRUCTORS = {
+    'Ty': 'int non_null usize unit raw_pointer', 'IntTy': 'u8 u32',
+    'Body': 'seq skip', 'Statement': 'call assign return', 'Operand': 'constant copy',
+    'FunctionRef': 'function', 'BinaryOp': 'add sub', 'Mode': 'strict',
+    'Rvalue': 'binary',
+}
+
+
+def literal(t):
+    require(isinstance(t, list) and len(t) >= 2, 'expected constructor')
+    op = t[0]
+    if op == 'rec':
+        fields = [x[0] for x in t[1:]]
+        require(fields in (['generics', 'parameters', 'result', 'variables', 'body'],
+                           ['parameter_count', 'terms']), 'unexpected record')
+        return 'record { ' + ''.join(f'{k} = {literal(v)}; ' for k, v in t[1:]) + '}'
+    if op == 'lit':
+        require(len(t) == 3 and t[1] == 'nat', 'expected natural')
+        value = int.from_bytes(bytes.fromhex(t[2][1:-1]), 'little')
+        require(nat(value) == '(lit nat ' + t[2] + ')' and value < 2**64, 'invalid natural')
+        return str(value)
+    if op == 'con':
+        m = re.fullmatch(r'"RattleLanguage\.Syntax\.(\w+)"\."RattleLanguage\.Syntax\.(\w+)"', t[1])
+        require(m and m[2] in CONSTRUCTORS.get(m[1], '').split(), 'unsupported constructor')
+        args = [literal(arg) for arg in t[2:]]
+        if m[2] == 'seq':
+            a, b = args
+            return f'({a} ⨾ {b})'
+        name = ('Ty.' if m[1] == 'Ty' else '') + m[2]
+        return '(' + ' '.join([name, *args]) + ')'
+    values = []
+    while isinstance(t[0][0], list):
+        ((cons, element), head), t = t
+        require(cons == ['def', '"RattleGenerated.Terms.cons"', '0'], 'unexpected list cell')
+        values.append((element, literal(head)))
+    nil, end = t
+    require(nil == ['def', '"RattleGenerated.Terms.nil"', '0'] and end in
+            [['data', f'"RattleLanguage.Syntax.{ty}"'] for ty in ['Term', 'Operand', 'Ty', 'GenericArg']]
+            and all(element == end for element, _ in values), 'unexpected list type')
+    return '[ ' + ', '.join(x for _, x in values) + ' ]' if values else '[]'
+
+
+HEADER = """from RattleLanguage.Syntax use Function, Ty, u8, u32, copy, constant, skip, assign,
+    binary, add, sub, strict, return, call, function, ◌⨾◌
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+"""
+
+
+def selected(verdict, checker, units=None):
+    data = verdict.read_bytes()
+    depth, key, items = read_program(data)
+    names, keys = group_keys(data, load(verdict.parent) if units is None else units)
+    cache = verdict.with_name(verdict.name + '.cache')
+    kind, label, top = items[key]
+    crate = label.decode().split('::')[0]
+    require(kind == 'function' and label == (crate + '::main').encode()
+            and key == item_id(label), 'unexpected entry')
+    text = printed(cache, 'Program', checker)
+    main = int.from_bytes(key, 'little')
+    refs = match_verdict(text, names, int.from_bytes(depth, 'little'), main, crate)
+    require(len(top) in (58, 79), 'only one or two direct u8 calls supported')
+    at = 30 if len(top) == 58 else 32
+    target = top[at:at+8]
+    kind, leaf, body = items[target]
+    require(kind == 'function' and target == item_id(leaf) and len(body) == 56,
+            'expected direct u8 leaf')
+    for stem, module in refs.items():
+        if main not in keys[stem] and int.from_bytes(target, 'little') not in keys[stem]:
+            printed(cache, module, checker, expand=False)
+    out = {}
+    for name, ident in [('entry', key), ('leaf', target)]:
+        stem = 'Quoted-' + items[ident][1].decode().split('::')[0]
+        module = refs[stem]
+        k = int.from_bytes(ident, 'little')
+        term = quotation(printed(cache, module, checker), module, keys[stem], k)
+        out[name] = (k, literal(parse(term)), items[ident][2])
+    return out
+
+
+def declarations(out):
+    return ''.join(f'\nabbrev pub quoted-{name} : Function\nquoted-{name} = {term}\n'
+                   for name, (_, term, _) in out.items())
+
+
+def supports(report):
+    top = report.get('entry')
+    if not top or 'second' in top:
+        return False
+    return any(s['name'] == top['callee'] and s['bits'] == 8 and type(s['minus']) is bool
+               for s in report['functions'])
+
+
+def render(verdict, report, checker, *, units=None):
+    require(supports(report), 'expected one or two direct arithmetic u8 calls')
+    out = selected(verdict, checker, units)
+    top = report['entry']
+    i, child = next((n, s) for n, s in enumerate(report['functions']) if s['name'] == top['callee'])
+    require(type(top['result']) is int and 0 <= top['result'] < 256, 'invalid status')
+    proof = HEADER + f"""from Rattle.mir.specs.VLib use groups, verified-index, entry-evidence
+from Rattle.mir.specs.VLoad use program
+from Rattle.mir.specs.VBundle use same
+from Rattle.mir.specs.VLookup use resolved
+from Rattle.mir.specs.VTyped use selected-program, parsed-entry, parsed-{i}, only-result
+from Rattle.mir.specs.VUniqueResults use Unique
+from Rattle.mir.specs.Probe use decoded
+from RattleDenotation.Program use Program
+from RattleLanguage.Value use int
+from RattleIntegers.Integer use pos
+from std.Option use some
+""" + declarations(out)
+    for name, row, parser, evidence in [('entry', top, 'entry', '1'), ('leaf', child, i, '0.1')]:
+        key = out[name][0]
+        require(type(row['pos']) is int and row['pos'] >= 0 and
+                key == int.from_bytes(item_id(row['name'].encode()), 'little'), 'wrong selected key')
+        proof += f"""
+pub installed-{name} : selected-program.functions {key} ≡ some quoted-{name}
+installed-{name} =
+    ap (λ (p : Program). p.functions {key}) (same decoded) ∙
+    resolved decoded program groups {key} {row['pos']} quoted-{name}
+        verified-index entry-evidence.{evidence} refl parsed-{parser}.1
+"""
+    return proof + f"""
+pub quoted-outcome :
+    (selected-program.functions {out['entry'][0]} ≡ some quoted-entry) ×
+    (selected-program.functions {out['leaf'][0]} ≡ some quoted-leaf) ×
+    Unique selected-program {out['entry'][0]} (int u8 (pos {top['result']}))
+quoted-outcome = (installed-entry, installed-leaf, only-result)
+"""
