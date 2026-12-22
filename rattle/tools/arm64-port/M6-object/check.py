@@ -82,7 +82,7 @@ def inspect(obj, names, direct):
                 raise ValueError(('absorption', name, words))
         if name.startswith('product_'):
             _, ty, variant = name.split('_')
-            instruction = {'0': (0x531c6c01, 0xd37cec01), '1': (0x1b107c01, 0x9b107c01)}
+            instruction = {'0': (0x531c6c00, 0xd37cec00), '1': (0x1b107c00, 0x9b107c00)}
             if words.count(instruction[variant][ty.endswith('64')]) != 1:
                 raise ValueError(('scale or retained product', name, words))
             if words[-4] != (0x93407c06 if ty == 'i32' else 0xaa0003e6):
@@ -104,7 +104,7 @@ def inspect(obj, names, direct):
         dest = 6 if direct else 17
         mutate('cmp_'+name, BOOL['cset'](cc, dest), BOOL['cset'](cc ^ 1, dest), cc+1)
     mutate('keep_and64', 0xaa0003e0, 0xaa0103e0, 50)
-    mutate('product_i64_0', 0xd37cec01, 0xd37df001, 66)
+    mutate('product_i64_0', 0xd37cec00, 0xd37df000, 66)
     mutate('product_i32_1', 0x93407c06, 0x93403c06, 63)
 
 

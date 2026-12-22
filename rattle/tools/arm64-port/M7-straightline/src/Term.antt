@@ -1,0 +1,150 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, bit_and, bit_or, bit_xor
+from native.Bool use eqb, ltb
+from native.Bits use bit_not, bit_not-lt-two-pow, bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, two-pow-pos
+from native.Nat use mod-lt, div-le_self
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+
+pub data Op : Type 0 where
+  and or xor bic orn add sub mul shl shr : Op
+
+-- `low` keeps the low 32 bits. The flag of `node` is true for an X operation.
+pub data Term : Type 0 where
+  input lit : ℕ → Term
+  low : Term → Term
+  node : Bool → Op → Term → Term → Term
+
+abbrev pub Regs : Type 0
+Regs = ℕ → ℕ
+
+abbrev pub size : Bool → ℕ
+size wide = cond wide 64 32
+
+abbrev pub alu : ℕ → Op → ℕ → ℕ → ℕ
+alu w and a b = bit_and a b
+alu w or a b = bit_or a b
+alu w xor a b = bit_xor a b
+alu w bic a b = bit_and a (bit_not w b)
+alu w orn a b = bit_or a (bit_not w b)
+alu w add a b = (a + b) % 2 ^ w
+alu w sub a b = (a + 2 ^ w - b) % 2 ^ w
+alu w mul a b = a * b % 2 ^ w
+alu w shl a b = a * 2 ^ (b % w) % 2 ^ w
+alu w shr a b = a / 2 ^ (b % w)
+
+abbrev pub value : Regs → Term → ℕ
+value regs (input j) = regs j
+value regs (lit n) = n
+value regs (low t) = value regs t % 2 ^ 32
+value regs (node wide op a b) =
+    alu (size wide) op (value regs a % 2 ^ size wide) (value regs b % 2 ^ size wide)
+
+abbrev pub put : {A : Type 0} → (ℕ → A) → ℕ → A → ℕ → A
+put regs d x j = cond (eqb j d) x (regs j)
+
+abbrev pub subst : (ℕ → Term) → Term → Term
+subst env (input j) = env j
+subst env (lit n) = lit n
+subst env (low t) = low (subst env t)
+subst env (node wide op a b) = node wide op (subst env a) (subst env b)
+
+pub value-subst : (regs : Regs) (env : ℕ → Term) (t : Term) →
+    value regs (subst env t) ≡ value (λ j. value regs (env j)) t
+value-subst regs env (input j) = refl
+value-subst regs env (lit n) = refl
+value-subst regs env (low t) = ap (λ v. v % 2 ^ 32) (value-subst regs env t)
+value-subst regs env (node wide op a b) =
+    rw (value-subst regs env a, value-subst regs env b) refl
+
+pub record Assign : Type 0 where
+  pub target : ℕ
+  pub term : Term
+
+abbrev pub run : List Assign → Regs → Regs
+run [] regs = regs
+run (s ∷ rest) regs = run rest (put regs s.target (value regs s.term))
+
+abbrev pub symbolic : List Assign → (ℕ → Term) → ℕ → Term
+symbolic [] env = env
+symbolic (s ∷ rest) env = symbolic rest (put env s.target (subst env s.term))
+
+pub put-value : (regs : Regs) (env : ℕ → Term) (d : ℕ) (t : Term) →
+    (λ j. value regs (put env d t j)) ≡ put (λ j. value regs (env j)) d (value regs t)
+put-value regs env d t = fun_ext λ j. go (eqb j d) (env j)
+  where
+    go : (b : Bool) (u : Term) → value regs (cond b t u) ≡ cond b (value regs t) (value regs u)
+    go true u = refl
+    go false u = refl
+
+-- Running code agrees with evaluating the terms it builds.
+pub run-symbolic : (code : List Assign) (regs : Regs) (env : ℕ → Term) (j : ℕ) →
+    run code (λ i. value regs (env i)) j ≡ value regs (symbolic code env j)
+run-symbolic [] regs env j = refl
+run-symbolic (s ∷ rest) regs env j =
+    let t = subst env s.term in
+    ap (λ v. run rest (put (λ i. value regs (env i)) s.target v) j)
+        (sym (value-subst regs env s.term)) ∙
+    ap (λ r. run rest r j) (sym (put-value regs env s.target t)) ∙
+    run-symbolic rest regs (put env s.target t) j
+
+-- Registers at or above the bound are untouched.
+abbrev pub below : ℕ → List Assign → Bool
+below n [] = true
+below n (s ∷ rest) = ltb s.target n && below n rest
+
+pub preserved : (n : ℕ) (code : List Assign) (regs : Regs) (j : ℕ) →
+    below n code ≡ true → ltb j n ≡ false → run code regs j ≡ regs j
+preserved n [] regs j ok high = refl
+preserved n (s ∷ rest) regs j ok high =
+    let first : ltb s.target n ≡ true = grind in
+    let more : below n rest ≡ true = grind in
+    let other : eqb j s.target ≡ false = grind in
+    preserved n rest (put regs s.target (value regs s.term)) j more high ∙ rw other refl
+
+abbrev pub literals : Term → Bool
+literals (input j) = true
+literals (lit n) = ltb n (2 ^ 64)
+literals (low t) = literals t
+literals (node wide op a b) = literals a && literals b
+
+pub modulo-at : (w a : ℕ) → a % 2 ^ w < 2 ^ w
+modulo-at w a = mod-lt a (two-pow-pos w)
+
+pub alu-bound : (wide : Bool) (op : Op) (a b : ℕ) → a < 2 ^ size wide → b < 2 ^ size wide →
+    alu (size wide) op a b < 2 ^ size wide
+alu-bound wide and a b p q = omega (bit_and-le_left a b)
+alu-bound wide or a b p q = bit_or-lt-two-pow (size wide) a b p q
+alu-bound wide xor a b p q = bit_xor-lt-two-pow (size wide) a b p q
+alu-bound wide bic a b p q = omega (bit_and-le_left a (bit_not (size wide) b))
+alu-bound wide orn a b p q =
+    bit_or-lt-two-pow (size wide) a (bit_not (size wide) b) p (bit_not-lt-two-pow (size wide) b)
+alu-bound true add a b p q = omega
+alu-bound false add a b p q = omega
+alu-bound true sub a b p q = omega
+alu-bound false sub a b p q = omega
+alu-bound true mul a b p q = grind
+alu-bound false mul a b p q = grind
+alu-bound true shl a b p q = modulo-at 64 _
+alu-bound false shl a b p q = modulo-at 32 _
+alu-bound wide shr a b p q = omega (div-le_self a (2 ^ (b % size wide)))
+
+pub modulo : (wide : Bool) (a : ℕ) → a % 2 ^ size wide < 2 ^ size wide
+modulo true a = omega
+modulo false a = omega
+
+pub widen : (wide : Bool) (a : ℕ) → a < 2 ^ size wide → a < 2 ^ 64
+widen true a p = p
+widen false a p = omega
+
+pub bounded : (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) → (t : Term) →
+    literals t ≡ true → value regs t < 2 ^ 64
+bounded regs ok (input j) h = ok j
+bounded regs ok (lit n) h = grind
+bounded regs ok (low t) h = omega
+bounded regs ok (node wide op a b) h =
+    let w = size wide in
+    widen wide (value regs (node wide op a b))
+        (alu-bound wide op (value regs a % 2 ^ w) (value regs b % 2 ^ w)
+            (modulo wide (value regs a)) (modulo wide (value regs b)))

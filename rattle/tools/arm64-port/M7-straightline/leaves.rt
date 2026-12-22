@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: Apache-2.0
+// Straight-line leaves for the native O3 selector. The driver adds main.
+fn absorb32(x: u32, y: u32) -> u32 { x & (x | y) }
+fn absorb64(x: u64, y: u64) -> u64 { x | (x & y) }
+fn clear32(x: u32, y: u32) -> u32 { x & (x ^ y) }
+fn clear64(x: u64, y: u64) -> u64 { x & (x ^ y) }
+fn other32(x: u32, y: u32) -> u32 { y & (x ^ y) }
+fn union64(x: u64, y: u64) -> u64 { x | (x ^ y) }
+fn union32(x: u32, y: u32) -> u32 { x | (x ^ y) }
+fn mix64(x: u64, y: u64) -> u64 { ((x & 255) | (y ^ 4095)) ^ (x & y) }
+fn mix32(x: u32, y: u32) -> u32 { ((x & 255) | (y ^ 4660)) ^ (x & y) }
+fn blend64(x: u64, y: u64, m: u64) -> u64 { ((x ^ y) & m) ^ y }
+fn blend32(x: u32, y: u32, m: u32) -> u32 { ((x ^ y) & m) ^ y }
+fn six64(a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> u64 { ((a ^ b) & (c | d)) ^ (e & f) }
+fn sum64(x: u64, y: u64) -> u64 { (x + y) + 7 }
+fn sum32(x: u32, y: u32) -> u32 { (x + y) + 7 }
+fn scale32(x: u32, y: u32) -> u32 { x * y + 3 }
+fn less64(x: u64, y: u64) -> u64 { (x - y) + (x & 15) }
+fn less32(x: u32, y: u32) -> u32 { (x - y) + (x & 15) }
+fn wide64(x: u64, y: u64) -> u64 { (x & 18446744069414584320) | (y & 4294967295) }

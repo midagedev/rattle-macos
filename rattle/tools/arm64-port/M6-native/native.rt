@@ -43,6 +43,8 @@ fn choose(old: &object::Code, named: &crate::Named<mir::PackedFunction>, f: &mut
             return Ok((short, false));
         }
     }
+    // Copies and unused overflow tests are left over from Mid.
+    let words = match crate::tidy::tidy(&words) { Some(short) => short, None => words };
     Ok((words, function.result == Ty::Int(IntTy::I32)))
 }
 

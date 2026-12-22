@@ -1,0 +1,191 @@
+// SPDX-License-Identifier: Apache-2.0
+// Shorten a selected leaf without branches: forward register copies, drop
+// results nobody reads and compute the result in X0. One unknown word and
+// the whole leaf stays as it was.
+
+#[derive(Clone, Copy)]
+struct Form {
+    writes: bool, // Rd is a destination
+    n: bool,      // Rn is a register source
+    m: bool,      // Rm is a register source
+    keeps: bool,  // Rd is also a source
+    wide: bool,   // sources are read in full, not just their low words
+    sets: bool,   // writes the flags
+    tests: bool,  // reads the flags
+}
+
+const RET: u32 = 0xd65f03c0;
+
+fn form(w: u32) -> Option<Form> {
+    let wide = w >> 31 == 1;
+    let d = w & 31;
+    let mut f = Form { writes: true, n: false, m: false, keeps: false, wide, sets: false, tests: false };
+    let op = w & 0x7fe0fc00;
+    if op == 0x6b000000 { // CMP
+        if d != 31 { return None; }
+        f.writes = false;
+        f.n = true;
+        f.m = true;
+        f.sets = true;
+        return Some(f);
+    }
+    if d >= 18 { return None; }
+    match w & 0xff800000 {
+        0x92800000 | 0xd2800000 => return Some(f), // MOVN, MOVZ
+        0xf2800000 => { f.keeps = true; return Some(f); } // MOVK
+        _ => {}
+    }
+    if w & 0x7fff0fe0 == 0x1a9f07e0 { // CSET
+        f.tests = true;
+        return Some(f);
+    }
+    f.n = true;
+    let rn = (w >> 5) & 31;
+    match w & 0x7f800000 {
+        0x11000000 | 0x51000000 => return if rn == 31 { None } else { Some(f) }, // ADD, SUB
+        0x12000000 | 0x32000000 | 0x52000000 => return Some(f), // AND, ORR, EOR
+        _ => {}
+    }
+    match w & 0xffc00000 {
+        0x13000000 | 0x53000000 | 0x93400000 | 0xd3400000 => { // SBFM, UBFM
+            if matches!(w & 0xfffffc00, 0x93407c00 | 0xd3407c00) { f.wide = false; }
+            return Some(f);
+        }
+        _ => {}
+    }
+    match w & 0xfffffc00 {
+        0x5ac00800 | 0xdac00c00 => return Some(f), // REV
+        _ => {}
+    }
+    match w & 0x7ffffc00 {
+        0x5ac00000 | 0x5ac01000 => return Some(f), // RBIT, CLZ
+        _ => {}
+    }
+    f.m = true;
+    match op {
+        0x0a000000 | 0x0a200000 | 0x2a000000 | 0x2a200000 | 0x4a000000 // AND, BIC, ORR, ORN, EOR
+        | 0x0b000000 | 0x4b000000 | 0x1b007c00 // ADD, SUB, MUL
+        | 0x1ac02000 | 0x1ac02400 | 0x1ac02800 => Some(f), // LSLV, LSRV, ASRV
+        _ => None,
+    }
+}
+
+fn dst(w: u32) -> usize { (w & 31) as usize }
+fn src_n(w: u32) -> usize { ((w >> 5) & 31) as usize }
+fn src_m(w: u32) -> usize { ((w >> 16) & 31) as usize }
+
+// MOV Xd, Xm and MOV Wd, Wm. The second one clears the high word.
+fn move_wide(w: u32) -> bool { w & 0xffe0ffe0 == 0xaa0003e0 }
+fn move_low(w: u32) -> bool { w & 0xffe0ffe0 == 0x2a0003e0 }
+
+// full[r] holds the same 64 bits as r, and low[r] the same low 32 bits.
+fn forward(words: &mut Vec<u32>) -> Option<()> {
+    let mut full = [0usize; 32];
+    let mut low = [0usize; 32];
+    for r in 0..32 { full[r] = r; low[r] = r; }
+    for i in 0..words.len() {
+        let mut w = words[i];
+        let f = form(w)?;
+        if f.n {
+            let r = if f.wide { full[src_n(w)] } else { low[src_n(w)] };
+            w = (w & !(31u32 << 5)) | ((r as u32) << 5);
+        }
+        if f.m {
+            let r = if f.wide { full[src_m(w)] } else { low[src_m(w)] };
+            w = (w & !(31u32 << 16)) | ((r as u32) << 16);
+        }
+        words[i] = w;
+        if !f.writes { continue; }
+        let d = dst(w);
+        for r in 0..32 {
+            if full[r] == d { full[r] = r; }
+            if low[r] == d { low[r] = r; }
+        }
+        full[d] = d;
+        low[d] = d;
+        let from = src_m(w);
+        // Field 31 is SP in some forms, so a zero is never forwarded.
+        if from == d || from == 31 { continue; }
+        if move_wide(w) { full[d] = from; low[d] = low[from]; }
+        if move_low(w) { low[d] = low[from]; }
+    }
+    Some(())
+}
+
+// Walk back from the return, where all of X0 is read.
+fn prune(words: &[u32]) -> Option<Vec<u32>> {
+    let mut full = 1u32;
+    let mut low = 1u32;
+    let mut flags = false;
+    let mut kept = Vec::new();
+    let mut i = words.len();
+    while i > 0 {
+        i -= 1;
+        let w = words[i];
+        let f = form(w)?;
+        let bit = 1u32 << (w & 31);
+        if f.writes {
+            if (full | low) & bit == 0 { continue; }
+            if dst(w) == src_m(w) && (move_wide(w) || move_low(w) && full & bit == 0) { continue; }
+            // MOVK reads the lanes it keeps, so Rd stays live before it.
+            if !f.keeps {
+                full &= !bit;
+                low &= !bit;
+            }
+        } else {
+            if !flags { continue; }
+            flags = false;
+        }
+        if f.tests { flags = true; }
+        let mut read = 0u32;
+        if f.n { read |= 1u32 << ((w >> 5) & 31); }
+        if f.m { read |= 1u32 << ((w >> 16) & 31); }
+        low |= read;
+        if f.wide { full |= read; }
+        kept.push(w);
+    }
+    let mut out = Vec::new();
+    let mut j = kept.len();
+    while j > 0 { j -= 1; out.push(kept[j]); }
+    Some(out)
+}
+
+// Let the instruction that computes the result write X0 itself.
+fn retarget(words: &mut Vec<u32>) -> Option<()> {
+    if words.len() < 2 { return Some(()); }
+    let last = words.len() - 1;
+    let end = words[last];
+    let k = src_m(end);
+    if dst(end) != 0 || k == 0 || k == 31 || !(move_wide(end) || move_low(end)) { return Some(()); }
+    let mut i = last;
+    while i > 0 {
+        i -= 1;
+        let w = words[i];
+        let f = form(w)?;
+        if f.writes && dst(w) == k {
+            // A W result is already zero extended. An X result isn't.
+            if f.keeps || (move_low(end) && w >> 31 == 1) { return Some(()); }
+            words[i] = w & !31u32;
+            words.pop();
+            return Some(());
+        }
+        // X0 has to be free from the definition to the end, and K unread.
+        if f.writes && dst(w) == 0 { return Some(()); }
+        if f.n && (src_n(w) == 0 || src_n(w) == k) { return Some(()); }
+        if f.m && (src_m(w) == 0 || src_m(w) == k) { return Some(()); }
+    }
+    Some(())
+}
+
+pub fn tidy(input: &[u32]) -> Option<Vec<u32>> {
+    let n = input.len();
+    if n < 2 || n > 4096 || input[n-1] != RET { return None; }
+    let mut words = input[..n-1].to_vec();
+    forward(&mut words)?;
+    words = prune(&words)?;
+    retarget(&mut words)?;
+    // The adapter needs a body, and an empty one is just the return.
+    words.push(RET);
+    if words.len() >= n { return None; }
+    Some(words)
+}

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Compare experimental BIC selection with baseline and the prior O3 build."""
+"""Compare experimental BIC selection with baseline and an O3 build before M6-tidy."""
 import argparse
 from pathlib import Path
 import random
@@ -24,7 +24,7 @@ def run(work, old, current):
             ("union", "x | (x ^ y)", lambda x, y: x | y),
         ]:
             name = prefix + ("32" if width == 32 else "")
-            targets[name] = width if prefix == "changed" else None
+            targets[name] = width, prefix
             leaf = original.replace("pub fn changed", "fn " + name).replace("u64", f"u{width}")
             leaves.append("#[inline(never)]\n" + leaf.replace("x & (x ^ y)", expr))
             for x, y in pairs:
@@ -34,18 +34,16 @@ def run(work, old, current):
     build(work, current, "baseline", src, targets)
     before = build(work, old, "control", src, targets)
     after = build(work, current, "native", src, targets)
-    for name, width in targets.items():
+    for name, (width, prefix) in targets.items():
         a, b = before[name], after[name]
-        if width is None:
-            if a != b:
-                raise ValueError(("changed control", name))
-            continue
-        bic = 0x0a210000 if width == 32 else 0x8a210000
-        tail = [bic, 0x14000001, 0xaa0003e6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0]
+        # eor 2, 0, 1 and then and 0, 1, 2 or orr 0, 0, 2.
+        body = {"changed": [0x0a210000], "reverse": [0x4a010002, 0x0a020020],
+                "union": [0x4a010002, 0x2a020000]}[prefix]
+        tail = [w | (width == 64) << 31 for w in body] + [0x14000001, 0xaa0003e6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0]
         if a[:7] != b[:7] or b[7:] != tail or len(a) <= len(b):
             raise ValueError((name, list(map(hex, a)), list(map(hex, b))))
         print(name, len(a), "->", len(b), "words")
-    print(len(calls), "calls per mode, two BIC leaves and four unchanged controls")
+    print(len(calls), "calls per mode, two BIC leaves and four other controls")
 
 
 if __name__ == "__main__":

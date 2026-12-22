@@ -1,0 +1,331 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Decide that two terms have the same value for all 64-bit inputs. Bitwise
+-- terms are compared by truth table at every bit position. Arithmetic has
+-- to use the same operation on operands that agree.
+from Prim.Native.Nat use ℕ, zero, suc, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb, ltb
+from native.Bits use
+    test_bit, test_bit_def, eq_of_test_bit-eq_of_lt, test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor,
+    test_bit-bit_not, test_bit-mod-two-pow, bit_and_comm, bit_or_comm, bit_xor_comm
+from std.Bool use Bool, beq, cond, true, false, not, ◌&&◌, ◌||◌
+from native.Nat use mod-eq_of_lt
+from std.Logic use ◌⊎◌, inl, inr
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
+from A64Straight.Term use
+    Op, and, or, xor as eor, bic, orn, add, sub, mul, shl, shr, Term, input, lit, low, node, Regs, size,
+    alu, value, literals, bounded, alu-bound
+
+abbrev pub same-op : Op → Op → Bool
+same-op and and = true
+same-op or or = true
+same-op eor eor = true
+same-op bic bic = true
+same-op orn orn = true
+same-op add add = true
+same-op sub sub = true
+same-op mul mul = true
+same-op shl shl = true
+same-op shr shr = true
+same-op _ _ = false
+
+abbrev pub bitwise : Op → Bool
+bitwise add = false
+bitwise sub = false
+bitwise mul = false
+bitwise shl = false
+bitwise shr = false
+bitwise _ = true
+
+abbrev pub logical : Term → Bool
+logical (input j) = true
+logical (lit n) = true
+logical (low t) = logical t
+logical (node wide op a b) = bitwise op && logical a && logical b
+
+-- One result bit. The operands were already cleared outside the lane.
+abbrev pub digit : (inside : Bool) → Op → Bool → Bool → Bool
+digit r and a b = a && b
+digit r or a b = a || b
+digit r eor a b = not (beq a b)
+digit r bic a b = a && (r && not b)
+digit r orn a b = a || (r && not b)
+digit r _ a b = false
+
+-- `test_bit` doesn't compute on its own, so read literals by division.
+abbrev pub literal-bit : ℕ → ℕ → Bool
+literal-bit n i = eqb (n / 2 ^ i % 2) 1
+
+pub literal-value : (n i : ℕ) → test_bit n i ≡ literal-bit n i
+literal-value n i = test_bit_def n i
+
+abbrev pub bit : ℕ → (ℕ → Bool) → Term → Bool
+bit i bits (input j) = bits j
+bit i bits (lit n) = literal-bit n i
+bit i bits (low t) = ltb i 32 && bit i bits t
+bit i bits (node wide op a b) =
+    let r = ltb i (size wide) in digit r op (r && bit i bits a) (r && bit i bits b)
+
+pub digit-alu : (w : ℕ) (op : Op) (a b i : ℕ) → bitwise op ≡ true →
+    test_bit (alu w op a b) i ≡ digit (ltb i w) op (test_bit a i) (test_bit b i)
+unfolding std.Bool.xor
+digit-alu w and a b i h = test_bit-bit_and a b i
+digit-alu w or a b i h = test_bit-bit_or a b i
+digit-alu w eor a b i h = test_bit-bit_xor a b i ∙ grind_qf
+digit-alu w bic a b i h = test_bit-bit_and a _ i ∙ rw (test_bit-bit_not w b i) refl
+digit-alu w orn a b i h = test_bit-bit_or a _ i ∙ rw (test_bit-bit_not w b i) refl
+digit-alu w add a b i h = absurd grind
+digit-alu w sub a b i h = absurd grind
+digit-alu w mul a b i h = absurd grind
+digit-alu w shl a b i h = absurd grind
+digit-alu w shr a b i h = absurd grind
+
+pub bit-value : (regs : Regs) (i : ℕ) (t : Term) → logical t ≡ true →
+    test_bit (value regs t) i ≡ bit i (λ j. test_bit (regs j) i) t
+bit-value regs i (input j) h = refl
+bit-value regs i (lit n) h = literal-value n i
+bit-value regs i (low t) h =
+    test_bit-mod-two-pow 32 (value regs t) i ∙ rw (bit-value regs i t h) refl
+bit-value regs i (node wide op a b) h =
+    let w = size wide in
+    let ho : bitwise op ≡ true = grind in
+    let ha : logical a ≡ true = grind in
+    let hb : logical b ≡ true = grind in
+    digit-alu w op (value regs a % 2 ^ w) (value regs b % 2 ^ w) i ho ∙
+    rw (test_bit-mod-two-pow w (value regs a) i, test_bit-mod-two-pow w (value regs b) i,
+        bit-value regs i a ha, bit-value regs i b hb) refl
+
+-- Every assignment of bits to inputs 0 to n - 1. The others are false.
+abbrev pub with-bit : (ℕ → Bool) → ℕ → Bool → ℕ → Bool
+with-bit bits n b j = cond (eqb j n) b (bits j)
+
+abbrev pub every : ℕ → ((ℕ → Bool) → Bool) → Bool
+every zero test = test (λ _. false)
+every (suc n) test =
+    every n (λ bits. test (with-bit bits n true)) && every n (λ bits. test (with-bit bits n false))
+
+abbrev pub first : ℕ → (ℕ → Bool) → ℕ → Bool
+first n bits j = ltb j n && bits j
+
+pub first-suc : (n : ℕ) (bits : ℕ → Bool) (b : Bool) → bits n ≡ b →
+    with-bit (first n bits) n b ≡ first (suc n) bits
+first-suc n bits b h = fun_ext λ j. grind
+
+pub every-sound : (n : ℕ) (test : (ℕ → Bool) → Bool) (bits : ℕ → Bool) →
+    every n test ≡ true → test (first n bits) ≡ true
+every-sound zero test bits h = ap test (fun_ext λ j. grind) ∙ h
+every-sound (suc n) test bits h =
+    go (bits n) refl (every-sound n (λ s. test (with-bit s n true)) bits)
+        (every-sound n (λ s. test (with-bit s n false)) bits)
+  where
+    go : (b : Bool) → bits n ≡ b →
+        (every n (λ s. test (with-bit s n true)) ≡ true → test (with-bit (first n bits) n true) ≡ true) →
+        (every n (λ s. test (with-bit s n false)) ≡ true → test (with-bit (first n bits) n false) ≡ true) →
+        test (first (suc n) bits) ≡ true
+    go true e set clear = ap test (sym (first-suc n bits true e)) ∙ set grind
+    go false e set clear = ap test (sym (first-suc n bits false e)) ∙ clear grind
+
+abbrev pub scoped : ℕ → Term → Bool
+scoped n (input j) = ltb j n
+scoped n (lit _) = true
+scoped n (low t) = scoped n t
+scoped n (node _ _ a b) = scoped n a && scoped n b
+
+pub bit-first : (n i : ℕ) (bits : ℕ → Bool) (t : Term) → scoped n t ≡ true →
+    bit i (first n bits) t ≡ bit i bits t
+bit-first n i bits (input j) h = rw h refl
+bit-first n i bits (lit m) h = refl
+bit-first n i bits (low t) h = rw (bit-first n i bits t h) refl
+bit-first n i bits (node wide op a b) h =
+    let ha : scoped n a ≡ true = grind in
+    let hb : scoped n b ≡ true = grind in
+    rw (bit-first n i bits a ha, bit-first n i bits b hb) refl
+
+-- The positions below k.
+abbrev pub positions : ℕ → (ℕ → Bool) → Bool
+positions zero test = true
+positions (suc k) test = test k && positions k test
+
+pub positions-sound : (k : ℕ) (test : ℕ → Bool) → positions k test ≡ true →
+    (i : ℕ) → i < k → test i ≡ true
+positions-sound zero test h i l = absurd omega
+positions-sound (suc k) test h i l = go (eqb i k) refl (positions-sound k test grind i)
+  where
+    go : (b : Bool) → eqb i k ≡ b → (i < k → test i ≡ true) → test i ≡ true
+    go true e rest = let same : i ≡ k = grind in ap test same ∙ grind
+    go false e rest = rest grind
+
+abbrev pub fine : ℕ → Term → Bool
+fine n t = logical t && scoped n t && literals t
+
+abbrev pub table : ℕ → Term → Term → Bool
+table n t u = fine n t && fine n u
+    && positions 64 (λ i. every n (λ bits. beq (bit i bits t) (bit i bits u)))
+
+pub beq-sound : (a b : Bool) → beq a b ≡ true → a ≡ b
+beq-sound a b h = grind_qf
+
+abbrev pub Same : Term → Term → Type 0
+Same t u = (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) → value regs t ≡ value regs u
+
+pub table-sound : (n : ℕ) (t u : Term) → table n t u ≡ true → Same t u
+table-sound n t u h regs ok =
+    let ft : fine n t ≡ true = grind in
+    let fu : fine n u ≡ true = grind in
+    let rows : positions 64 (λ i. every n (λ bits. beq (bit i bits t) (bit i bits u))) ≡ true = grind in
+    let st : scoped n t ≡ true = grind in
+    let su : scoped n u ≡ true = grind in
+    eq_of_test_bit-eq_of_lt 64 (value regs t) (value regs u)
+        (bounded regs ok t grind) (bounded regs ok u grind) λ i l.
+        let bits = λ (j : ℕ). test_bit (regs j) i in
+        let row = positions-sound 64 (λ k. every n (λ s. beq (bit k s t) (bit k s u))) rows i l in
+        let same = every-sound n (λ s. beq (bit i s t) (bit i s u)) bits row in
+        bit-value regs i t grind ∙ sym (bit-first n i bits t st) ∙
+        beq-sound _ _ same ∙ bit-first n i bits u su ∙ sym (bit-value regs i u grind)
+
+-- An operand of a W operation can drop its own truncation.
+abbrev pub strip : Bool → Term → Term
+strip false (low t) = t
+strip _ t = t
+
+abbrev pub cut : Term → Term
+cut (low t) = low t
+cut (node false op a b) = node false op a b
+cut t = low t
+
+abbrev pub simplify : Term → Term
+simplify (input j) = input j
+simplify (lit n) = lit n
+simplify (low t) = cut (simplify t)
+simplify (node wide op a b) = node wide op (strip wide (simplify a)) (strip wide (simplify b))
+
+pub strip-value : (regs : Regs) (wide : Bool) (t : Term) →
+    value regs (strip wide t) % 2 ^ size wide ≡ value regs t % 2 ^ size wide
+strip-value regs true t = refl
+strip-value regs false (input j) = refl
+strip-value regs false (lit n) = refl
+strip-value regs false (low t) = omega
+strip-value regs false (node wide op a b) = refl
+
+pub cut-value : (regs : Regs) (t : Term) → value regs (cut t) ≡ value regs t % 2 ^ 32
+cut-value regs (input j) = refl
+cut-value regs (lit n) = refl
+cut-value regs (low t) = omega
+cut-value regs (node true op a b) = refl
+cut-value regs (node false op a b) =
+    let small = alu-bound false op (value regs a % 2 ^ 32) (value regs b % 2 ^ 32) omega omega in
+    sym (mod-eq_of_lt small)
+
+pub simplify-value : (regs : Regs) (t : Term) → value regs (simplify t) ≡ value regs t
+simplify-value regs (input j) = refl
+simplify-value regs (lit n) = refl
+simplify-value regs (low t) =
+    cut-value regs (simplify t) ∙ ap (λ v. v % 2 ^ 32) (simplify-value regs t)
+simplify-value regs (node wide op a b) =
+    rw (strip-value regs wide (simplify a), strip-value regs wide (simplify b),
+        simplify-value regs a, simplify-value regs b) refl
+
+abbrev pub commutes : Op → Bool
+commutes bic = false
+commutes orn = false
+commutes sub = false
+commutes shl = false
+commutes shr = false
+commutes _ = true
+
+pub alu-comm : (w : ℕ) (op : Op) (a b : ℕ) → commutes op ≡ true → alu w op a b ≡ alu w op b a
+alu-comm w and a b h = bit_and_comm a b
+alu-comm w or a b h = bit_or_comm a b
+alu-comm w eor a b h = bit_xor_comm a b
+alu-comm w bic a b h = absurd grind
+alu-comm w orn a b h = absurd grind
+alu-comm w add a b h = ap (λ v. v % 2 ^ w) omega
+alu-comm w sub a b h = absurd grind
+alu-comm w shl a b h = absurd grind
+alu-comm w shr a b h = absurd grind
+alu-comm w mul a b h = ap (λ v. v % 2 ^ w) omega
+
+pub op-sound : (w : ℕ) (op p : Op) (a b : ℕ) → same-op op p ≡ true → alu w op a b ≡ alu w p a b
+op-sound w op p a b h = grind_qf
+
+abbrev pub agree : ℕ → Term → Term → Bool
+agree n (node wide op a b) (node long p c d) =
+    beq wide long && same-op op p
+        && (agree n a c && agree n b d || commutes op && agree n a d && agree n b c)
+    || table n (node wide op a b) (node long p c d)
+agree n (low t) (low u) = agree n t u || table n (low t) (low u)
+agree n t u = table n t u
+
+pub either : (a b : Bool) → (a || b) ≡ true → (a ≡ true) ⊎ (b ≡ true)
+either true b h = inl refl
+either false b h = inr h
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both true b h = (refl, h)
+both false b h = absurd grind
+
+pub node-sound : (wide long : Bool) (op p : Op) (a b c d : Term) →
+    beq wide long ≡ true → same-op op p ≡ true →
+    (Same a c × Same b d) ⊎ ((commutes op ≡ true) × Same a d × Same b c) →
+    Same (node wide op a b) (node long p c d)
+node-sound wide long op p a b c d hw ho sides regs ok =
+    let w = size wide in
+    let x = value regs c % 2 ^ size long in
+    let y = value regs d % 2 ^ size long in
+    let widths : wide ≡ long = beq-sound wide long hw in
+    elim sides [
+      | inl s ↦ rw (s.0 regs ok, s.1 regs ok, widths) (op-sound (size long) op p x y ho)
+      | inr s ↦ rw (s.1 regs ok, s.2 regs ok, widths)
+          (alu-comm (size long) op y x s.0 ∙ op-sound (size long) op p x y ho) ]
+
+pub agree-sound : (n : ℕ) (t u : Term) → agree n t u ≡ true → Same t u
+agree-sound n (node wide op a b) (node long p c d) h =
+    let ac = agree-sound n a c in
+    let bd = agree-sound n b d in
+    let ad = agree-sound n a d in
+    let bc = agree-sound n b c in
+    elim (either _ _ h) [
+      | inr full ↦ table-sound n (node wide op a b) (node long p c d) full
+      | inl parts ↦
+          let outer = both _ _ parts in
+          let head = both _ _ outer.0 in
+          node-sound wide long op p a b c d head.0 head.1 (elim (either _ _ outer.1) [
+            | inl s ↦ let q = both _ _ s in inl (ac q.0, bd q.1)
+            | inr s ↦ let q = both _ _ s in
+                let r = both _ _ q.0 in inr (r.0, ad r.1, bc q.1) ]) ]
+agree-sound n (low t) (low u) h =
+    let inner = agree-sound n t u in
+    elim (either _ _ h) [
+      | inl s ↦ λ regs ok. ap (λ v. v % 2 ^ 32) (inner s regs ok)
+      | inr full ↦ table-sound n (low t) (low u) full ]
+agree-sound n (input j) u h = table-sound n (input j) u h
+agree-sound n (lit m) u h = table-sound n (lit m) u h
+agree-sound n (low t) (input j) h = table-sound n (low t) (input j) h
+agree-sound n (low t) (lit m) h = table-sound n (low t) (lit m) h
+agree-sound n (low t) (node wide op a b) h = table-sound n (low t) (node wide op a b) h
+agree-sound n (node wide op a b) (input j) h = table-sound n (node wide op a b) (input j) h
+agree-sound n (node wide op a b) (lit m) h = table-sound n (node wide op a b) (lit m) h
+agree-sound n (node wide op a b) (low u) h = table-sound n (node wide op a b) (low u) h
+
+abbrev pub check : ℕ → Term → Term → Bool
+check n t u = agree n (simplify t) (simplify u)
+
+pub check-sound : (n : ℕ) (t u : Term) → check n t u ≡ true → Same t u
+check-sound n t u h regs ok =
+    sym (simplify-value regs t) ∙ agree-sound n (simplify t) (simplify u) h regs ok ∙
+    simplify-value regs u
+
+-- What the rules decide without a proof per shape.
+pub examples :
+    (check 2 (node false and (input 0) (node false eor (input 0) (input 1)))
+        (node false bic (input 0) (input 1)) ≡ true)
+    × (check 2 (node true or (input 0) (node true eor (input 0) (input 1)))
+        (node true or (input 0) (input 1)) ≡ true)
+    × (check 2 (node true or (input 0) (node true and (input 0) (input 1))) (input 0) ≡ true)
+    × (check 2 (node false or (input 0) (node false and (input 0) (input 1))) (low (input 0)) ≡ true)
+    × (check 2 (node false or (input 0) (node false and (input 0) (input 1))) (input 0) ≡ false)
+    × (check 2 (node false add (low (input 1)) (input 0))
+        (node false add (input 0) (input 1)) ≡ true)
+    × (check 2 (node false sub (input 0) (input 1)) (node false sub (input 1) (input 0)) ≡ false)
+    × (check 1 (node true add (input 0) (lit 7)) (node true add (input 0) (lit 7)) ≡ true)
+    × (check 1 (node true add (input 0) (lit 7)) (node true add (input 0) (lit 6)) ≡ false)
+examples = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
