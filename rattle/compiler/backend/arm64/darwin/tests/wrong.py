@@ -10,6 +10,8 @@ sys.dont_write_bytecode = True
 here = os.path.dirname(os.path.realpath(__file__)); crate = os.path.dirname(here)
 antt, project = os.environ["ANTT"], os.path.realpath(os.environ["PROJECT"]); src = f"{project}/src"
 S, D, M = "specs/System.antt", "specs/Dyld.antt", "specs/MachO.antt"
+W, LC, LF = "specs/Writing.antt", "lemmas/Commands.antt", "lemmas/Fixups.antt"
+LP, LO, LL = "lemmas/Parsing.antt", "lemmas/Loading.antt", "lemmas/Linked.antt"
 LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 
 # file changed, old text, new text, file checked, the declaration that has to be refused
@@ -26,9 +28,20 @@ wrong = {
     "pages that aren't whole": (LE, "[ 2 ^ 42 ]", "[ 2 ^ 42 + 4096 ]", LE, "gets_pages"),
     "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", LE, "asks_for_pages"),
     "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", LE, "asks_for_pages"),
+    "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", LP, "parses"),
+    "a name one byte off": (W, "(1 + 512 * at) ∷", "(1 + 512 * (at + 1)) ∷", LF, "finds_chain"),
+    "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", LF, "finds_chain"),
+    "a table that isn't read-only later": (W, " 0x10\n", " 0\n", LC, "finds_segments"),
+    "code that may be written": (W, "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", LP, "are_all_in_order"),
+    "a stack size out of nowhere": (W, "stack = 0;", "stack = 8;", LP, "parses"),
+    "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", LO, "file_byte"),
+    "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", LO, "unchanged"),
+    "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", LO, "byte_of"),
+    "alignment past a page": (LL, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", LL, "holds_body"),
+    "an entry point elsewhere": (LL, "address_in layout (Runtime Start)", "address_in layout (Runtime Start) + 4", LL, "starts_at_start"),
 }
 controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!", LE)}
-alarms = ["is_loaded", "is_darwin", "has_library"]; rings = ["finds_one"]
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan"]; rings = ["finds_one"]
 
 def lay(change=None):
     for kind, to in (("specs", "specs"), ("lemmas", "specs/Lemmas")):

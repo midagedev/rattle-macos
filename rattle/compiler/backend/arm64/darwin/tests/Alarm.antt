@@ -6,12 +6,18 @@
 
 from Prim.Native.Nat use ℕ, ◌<◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Lemmas.Image use HoldsBody
+from Rattle.arm64_darwin.specs.Lemmas.Linked use IsPlanOf
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside
 from Rattle.arm64_darwin.specs.MachO use File, Name
 from Rattle.arm64_darwin.specs.System use IsDarwin
+from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.specs.Types.SectionSizes use Sizes
 from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use Range
 from RattleThreads.Kernel use Kernel
@@ -41,3 +47,14 @@ has_library : (address_of : Name → ℕ) (image : Image)
     → AreOutside address_of image
     → ⊥
 has_library _ _ distinct outside = grind (distinct, outside)
+
+is_written : (plan : Plan) (body file : Bytes) → IsWritten plan body file → ⊥
+is_written _ _ _ it =
+    grind (it, it.fits, it.size, it.has_headers, it.has_body, it.body_size, it.has_table, it.has_links)
+
+holds_body : (sizes : Sizes) (body : Bytes) (base : ℕ) (ram : ℕ → ℕ) → HoldsBody sizes body base ram → ⊥
+holds_body _ _ _ _ it =
+    grind (it, it.is_aligned, it.is_above_null, it.in_user_space, it.are_bytes, it.has_bytes)
+
+is_plan : (layout : Layout) (plan : Plan) → IsPlanOf layout plan → ⊥
+is_plan _ _ it = grind (it, it.text, it.variables, it.zeros, it.end, it.entry, it.is_aligned)

@@ -1,0 +1,155 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program that the linker laid out, in a file from `Writing.antt`, is an `Image` once macOS has loaded
+-- it. So `image_implements` is about it.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, nowhere
+from Rattle.arm64_darwin.specs.Lemmas.Image use
+    HoldsBody, body, has_image, image_base, image_offset, image_ram
+from Rattle.arm64_darwin.specs.Lemmas.Loading use has_body_byte, is_plan, may_execute, may_write
+from Rattle.arm64_darwin.specs.MachO use page
+from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of, first_address
+from Rattle.arm64_loading.specs.Image use Image, address_in as address_of
+from Rattle.base.specs.Text use Bytes
+from Rattle.limits.specs.TheConstants use MAX_OFFSET
+from Rattle.link.specs.Internal.Contents use IsContentsOf
+from Rattle.link.specs.Internal.Elf use rights_in
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in
+from Rattle.link.specs.Internal.Sections use locals_end, padded_total, section_of, start_of
+from Rattle.link.specs.Lemmas.Addresses use item_is_in_section
+from Rattle.link.specs.Lemmas.Alignment use aligned_for_less
+from Rattle.link.specs.Lemmas.Sections use code_is_in_text, end_of-last, rights_in-own
+from Rattle.link.specs.Link use all_relocations, definitions_of, is_code
+from Rattle.link.specs.Memory use rights_of
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.specs.Types.SectionSizes use Sizes
+from Rattle.link.types use
+    Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, section-Section as Section
+from Rattle.object.specs.Code use has_near
+from Rattle.object.specs.Contents use size_of
+from Rattle.object.specs.Object use Definition, Object, symbol_of
+from Rattle.object.types use Runtime, Start, symbol-Symbol as Symbol
+from native.List use get_or, length
+from native.Nat use add_assoc
+from std.Bool use true
+from std.List use List
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+-- The plan has the linker's sizes, and starts where its `Start` is.
+pub record IsPlanOf (layout : Layout) (plan : Plan) : Type 0 where
+  pub text : plan.text ≡ start_of layout.sizes Text
+  pub variables : plan.variables ≡ start_of layout.sizes Data
+  pub zeros : plan.zeros ≡ start_of layout.sizes Bss
+  pub end : plan.end ≡ locals_end layout.sizes
+  pub entry : plan.entry ≡ address_in layout (Runtime Start)
+  pub is_aligned : layout.sizes.align ≤ page
+
+writable_is_late : (sizes : Sizes) (section : Section)
+    → (rights_in section).may_write ≡ true
+    → start_of sizes Data ≤ start_of sizes section
+writable_is_late _ Pointers never = absurd (cc only never)
+writable_is_late _ Rodata never = absurd (cc only never)
+writable_is_late _ Text never = absurd (cc only never)
+writable_is_late _ Data _ = omega
+writable_is_late _ Bss _ = omega
+writable_is_late _ Tables _ = omega
+writable_is_late _ ThreadLocals _ = omega
+
+mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List Object)
+    (is_layout : IsLayoutOf layout (definitions_of objects))
+    (is_pointers : IsContentsOf layout Pointers (definitions_of objects) pointers)
+    (is_rodata : IsContentsOf layout Rodata (definitions_of objects) rodata)
+    (is_text : IsContentsOf layout Text (definitions_of objects) text)
+    (is_variables : IsContentsOf layout Data (definitions_of objects) variables)
+    (reaches : has_near (all_relocations (definitions_of objects)) ≡ true
+      → padded_total layout.sizes ≤ MAX_OFFSET)
+    {plan : Plan} {file : Bytes} {process : Process} (is_plan_of : IsPlanOf layout plan)
+    (written : IsWritten plan
+      (body objects is_layout is_pointers is_rodata is_text is_variables)
+      file)
+    (loaded : IsLoaded (file_of file) process) where
+  abbrev whole : Bytes
+  whole = body objects is_layout is_pointers is_rodata is_text is_variables
+
+  holds_body : HoldsBody layout.sizes whole (process.slide + first_address) process.bytes
+  holds_body =
+      let found = is_plan plan whole file process written loaded in
+      let is_low = rw found at loaded.is_low in
+      let table = is_low nowhere 4 omega in
+      record {
+        is_aligned = (omega only loaded.slides,
+            aligned_for_less (process.slide + first_address) layout.sizes.align page
+              layout.sizes.aligns.0 (omega, refl) is_plan_of.is_aligned (omega only loaded.slides));
+        is_above_null = omega;
+        in_user_space = omega only (table, is_plan_of.end);
+        are_bytes = loaded.are_bytes;
+        has_bytes = λ offset low high.
+            has_body_byte plan whole file process written loaded offset low
+              (omega only (high, is_plan_of.end));
+      }
+
+  pub linked_image : Image objects
+  linked_image =
+      has_image objects is_layout is_pointers is_rodata is_text is_variables reaches holds_body
+
+  pub starts_at_start : process.registers.pc ≡ address_of linked_image (Runtime Start)
+  unfolding linked_image
+  starts_at_start =
+      let found = is_plan plan whole file process written loaded in
+      let starts = rw found at loaded.starts in
+      rw
+        (image_base objects is_layout is_pointers is_rodata is_text is_variables reaches holds_body,
+          image_offset objects is_layout is_pointers is_rodata is_text is_variables reaches
+            holds_body)
+        (starts ∙ ap (λ entry. process.slide + first_address + entry) is_plan_of.entry)
+
+  pub linked_ram : linked_image.ram ≡ process.bytes
+  unfolding linked_image
+  linked_ram =
+      image_ram objects is_layout is_pointers is_rodata is_text is_variables reaches holds_body
+
+  linked_at : (symbol : Symbol) (i : ℕ)
+      → linked_image.base + linked_image.offset symbol + i
+        ≡ process.slide + first_address + (address_in layout symbol + i)
+  unfolding linked_image
+  linked_at symbol i =
+      rw
+        (image_base objects is_layout is_pointers is_rodata is_text is_variables reaches holds_body,
+          image_offset objects is_layout is_pointers is_rodata is_text is_variables reaches
+            holds_body)
+        (add_assoc (process.slide + first_address) (address_in layout symbol) i)
+
+  -- macOS lets the processor run the program's code, and write its variables.
+  pub code_may_execute : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k default in
+        is_code it.contents ≡ true
+        → (i : ℕ) → i < size_of it.contents
+        → process.may_execute (linked_image.base + linked_image.offset (symbol_of it) + i) ≡ true
+  code_may_execute k default inside code i within =
+      let it = get_or (definitions_of objects) k default in
+      let place = item_is_in_section is_layout k default inside in
+      let is_in_text = (code_is_in_text it.contents code).0 in
+      let there = rw is_in_text at place in
+      rw (linked_at (symbol_of it) i) (
+        may_execute plan whole file process written loaded (address_in layout (symbol_of it) + i)
+          (omega only (there, is_plan_of.text)) (omega only (there, within, is_plan_of.variables)))
+
+  pub variables_may_change : (k : ℕ) (default : Definition)
+      → k < length (definitions_of objects)
+      → let it = get_or (definitions_of objects) k default in
+        (rights_of it.contents).may_write ≡ true
+        → (i : ℕ) → i < size_of it.contents
+        → process.may_write (linked_image.base + linked_image.offset (symbol_of it) + i) ≡ true
+  variables_may_change k default inside writable i within =
+      let it = get_or (definitions_of objects) k default in
+      let place = item_is_in_section is_layout k default inside in
+      let late =
+        writable_is_late layout.sizes (section_of it.contents)
+          (rw (rights_in-own it.contents) writable) in
+      let last = end_of-last layout.sizes (section_of it.contents) in
+      rw (linked_at (symbol_of it) i) (
+        may_write plan whole file process written loaded (address_in layout (symbol_of it) + i)
+          (omega only (place, late, is_plan_of.variables))
+          (omega only (place, within, last, is_plan_of.end)))

@@ -4,5 +4,8 @@ pub mod System
 pub mod Commands
 pub mod Example
 pub mod Fixups
+pub mod Image
+pub mod Linked
+pub mod Loading
 pub mod Numbers
 pub mod Parsing
