@@ -1,0 +1,230 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from native.List use get_or
+from native.Bool use eqb, ltb, leb
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, ◌∙◌, ap
+from DarwinMemory use Bytes, load
+from Validate.Machine use word, wide, vm, vm-size, file-bytes, segment, address, text-size, checked
+from Validate.Startup use Fits, head, arguments, Bank, header
+from Validate.StartupData use constants, start, settings, bounds
+from Validate.Symbols use Named, certify
+from Validate.FetchSlide use shifted, sameWord, span, Span
+from Validate.Bridge use fetch, read-word
+from ValidateLeaf use branch, slideBranch
+from Validate.ObjectRecipes use sites, memory, const-base, const-size, data-size
+from Validate.StartupBindings use Bindings, bindings-ok, names, hit, bound, Small, ready, frame, settings-intact
+
+abbrev pub helper : ℕ
+helper = (head 0 (λ _. 0)).pc
+
+abbrev pub st : ℕ
+st = segment + 152
+
+abbrev pub got : ℕ
+got = constants + 72
+
+abbrev pub lower : ℕ
+lower = wide (st + 32)
+
+abbrev pub upper : ℕ
+upper = lower + wide (st + 40)
+
+abbrev pub sections : Bool
+sections =
+    eqb (wide st) 0x73627574735f5f && eqb (wide (st + 8)) 0 &&
+    eqb (wide (st + 16)) 0x545845545f5f && eqb (wide (st + 24)) 0 &&
+    eqb (wide (st + 40)) 1908 && eqb (word (st + 64)) 0x80000408 &&
+    eqb (word (st + 72)) 12 && eqb lower (vm + word (st + 48)) &&
+    leb (address + text-size) lower && leb upper (vm + file-bytes) &&
+    eqb (wide got) 0x746f675f5f && eqb (wide (got + 8)) 0 &&
+    eqb (wide (got + 16)) 0x435f415441445f5f && eqb (wide (got + 24)) 0x54534e4f &&
+    eqb (wide (got + 32)) const-base && eqb (wide (got + 40)) 1296 &&
+    eqb (word (got + 64)) 6 && eqb (word (got + 48)) (wide (constants + 40)) &&
+    leb 1296 const-size && eqb (const-base % 4096) 0
+
+-- Byte offset in helper, GOT index and exact import name.
+abbrev pub Call : Type 0
+Call = ℕ × ℕ × List ℕ
+
+abbrev pub calls : List Call
+calls = EXTERNAL_CALLS
+
+abbrev pub offsets : List Call → List ℕ
+offsets [] = []
+offsets (c ∷ cs) = c.0 ∷ offsets cs
+
+-- Include the complaint path, with the internal BL checked separately.
+abbrev pub direct : ℕ → List ℕ → List ℕ
+direct off [] = []
+direct off (w ∷ ws) =
+    let rest = direct (off + 4) ws in
+    cond (eqb (w / 67108864) 37)
+        (cond (eqb off 0x3f8) rest (off ∷ rest)) rest
+
+abbrev pub ins : ℕ → ℕ
+ins pc = read-word (checked pc)
+
+abbrev pub dest : Call → ℕ
+dest c = branch helper c.0 (ins (helper + c.0))
+
+abbrev pub row : Call → ℕ
+row c = c.1 + cond (ltb c.1 9) 0 1
+
+abbrev pub op : Call → ℕ
+op c = ins (dest c)
+
+-- The two observed ADRP X16 forms have immhi=1, immlo=2 or 3.
+abbrev pub loaded-address : ℕ → ℕ → ℕ → ℕ
+loaded-address pc adr ldr =
+    (pc / 4096 + adr / 536870912 % 4 + adr / 32 % 524288 * 4) * 4096 +
+    (ldr / 1024 % 4096) * 8
+
+abbrev pub admissible : Call → Bool
+admissible c =
+    let t = dest c in
+    leb lower t && leb (t + 12) upper && eqb ((t - lower) % 12) 0 &&
+    leb (t + 12) (vm + vm-size) && ltb c.1 162 &&
+    leb (const-base + 8 * c.1 + 8) start &&
+    eqb (ins (helper + c.0) / 67108864) 37 &&
+    eqb (op c) (cond (eqb (op c) 0xd0000030) 0xd0000030 0xf0000030)
+
+abbrev pub Certified : Call → Type 0
+Certified c =
+    let t = dest c in
+    (admissible c ≡ true) × (get_or names (row c) [] ≡ c.2) ×
+    (hit (8 * c.1) (row c) sites ≡ true) ×
+    (checked (helper + c.0) ≡ some (ins (helper + c.0))) ×
+    (checked t ≡ some (op c)) ×
+    (checked (t + 4) ≡ some (0xf9400210 + c.1 * 1024)) ×
+    (checked (t + 8) ≡ some 0xd61f0200) ×
+    (loaded-address t (op c) (0xf9400210 + c.1 * 1024) ≡ const-base + 8 * c.1)
+
+abbrev pub All : (Call → Type 0) → List Call → Type 0
+All P [] = true ≡ true
+All P (c ∷ cs) = P c × All P cs
+
+pub certified : All Certified calls
+certified = CERTIFICATES
+
+abbrev pub no-blr : List ℕ → Bool
+no-blr [] = true
+no-blr (w ∷ ws) = cond (eqb (w / 1024) (0xd63f0000 / 1024)) false (no-blr ws)
+
+abbrev pub Stubs : Type 0
+Stubs =
+    Bindings × (sections ≡ true) × All Certified calls ×
+    (direct 0 (fetch helper 291) ≡ offsets calls) ×
+    Named COMPLAIN_NAME (helper + 0x434) ×
+    (checked (helper + 0x3f8) ≡ some 0x9400000f) ×
+    (branch helper 0x3f8 0x9400000f ≡ helper + 0x434) ×
+    (no-blr (fetch helper 291) ≡ true) × Named HELPER_NAME helper
+
+pub stubs : Stubs
+stubs = (bindings-ok, refl, certified, refl,
+    certify COMPLAIN_NAME (helper + 0x434) COMPLAIN_ROW refl, refl, refl, refl, header.5)
+
+abbrev pub Route : ℕ → Bytes → (ℕ → ℕ) → Call → Type 0
+Route z m values c =
+    let t = dest c in
+    let a = const-base + z + 8 * c.1 in
+    (shifted z (helper + c.0 + z) ≡ some (ins (helper + c.0))) ×
+    (branch (helper + z) c.0 (ins (helper + c.0)) ≡ t + z) ×
+    (t + z + 12 ≤ 2 ^ 64) ×
+    (shifted z (t + z) ≡ some (op c)) ×
+    (shifted z (t + 4 + z) ≡ some (0xf9400210 + c.1 * 1024)) ×
+    (shifted z (t + 8 + z) ≡ some 0xd61f0200) ×
+    (loaded-address (t + z) (op c) (0xf9400210 + c.1 * 1024) ≡ a) ×
+    (load 8 (ready z m values) a ≡ values a)
+
+pub page-slide : (pc adr ldr z : ℕ) → z % 4096 ≡ 0 →
+    loaded-address (pc + z) adr ldr ≡ loaded-address pc adr ldr + z
+page-slide pc adr ldr z aligned =
+    let pages : (pc + z) / 4096 ≡ pc / 4096 + z / 4096 = omega in
+    rw pages omega
+
+pub route : (z : ℕ) (m : Bytes) (values : ℕ → ℕ) → Fits z → Small values →
+    (c : Call) → Certified c → Route z m values c
+route z m values fits small c proof =
+    let ok = proof.0 in
+    let even : z % 4 ≡ 0 = omega (fits.0) in
+    let t = dest c in
+    let limit : t + 12 ≤ vm + vm-size = grind in
+    let hi : const-base + 8 * c.1 + 8 ≤ start = grind in
+    (sameWord (helper + c.0) z even ∙ proof.3,
+     slideBranch helper c.0 (ins (helper + c.0)) z (omega (fits.1)),
+     omega (fits.1), sameWord t z even ∙ proof.4,
+     sameWord (t + 4) z even ∙ proof.5, sameWord (t + 8) z even ∙ proof.6,
+     page-slide t (op c) (0xf9400210 + c.1 * 1024) z fits.0 ∙ ap (λ p. p + z) proof.7 ∙ omega,
+     bound (8 * c.1) (row c) z sites (memory z m) values small hi proof.2)
+
+pub routes : (z : ℕ) (m : Bytes) (values : ℕ → ℕ) → Fits z → Small values →
+    (cs : List Call) → All Certified cs → All (Route z m values) cs
+routes z m values fits small [] ok = ok
+routes z m values fits small (c ∷ cs) ok =
+    (route z m values fits small c ok.0, routes z m values fits small cs ok.1)
+
+abbrev pub Dispatch : ℕ → Bytes → (ℕ → ℕ) → Type 0
+Dispatch z m values =
+    Stubs × All (Route z m values) calls ×
+    (shifted z (helper + 0x3f8 + z) ≡ some 0x9400000f) ×
+    (branch (helper + z) 0x3f8 0x9400000f ≡ helper + 0x434 + z) ×
+    Span helper 291 z × ((r : Bank) → (head z r).pc ≡ helper + z)
+
+pub dispatch : (z : ℕ) (m : Bytes) (values : ℕ → ℕ) → Fits z → Small values → Dispatch z m values
+dispatch z m values fits small =
+    (stubs, routes z m values fits small calls certified,
+     sameWord (helper + 0x3f8) z (omega (fits.0)) ∙ stubs.5,
+     slideBranch helper 0x3f8 0x9400000f z (omega (fits.1)) ∙ ap (λ p. p + z) stubs.6,
+     span helper 291 z omega omega refl (omega (fits.0)) fits.1,
+     λ r. (arguments z r fits.0 (omega (fits.1))).0)
+
+-- Map concrete addresses back to the raw bind names. The extra DATA
+-- binding of __tlv_bootstrap is inserted immediately before GOT row 9.
+abbrev pub Resolver : Type 0
+Resolver = List ℕ → ℕ
+
+abbrev pub function : ℕ → Resolver → ℕ → ℕ
+function z f a =
+    let i = (a - (const-base + z)) / 8 in
+    let at = cond (ltb a (start + z)) (i + cond (ltb i 9) 0 1) 9 in
+    f (get_or names at [])
+
+abbrev pub NamedCall : ℕ → Bytes → Resolver → Call → Type 0
+NamedCall z m f c =
+    Route z m (function z f) c ×
+    (load 8 (ready z m (function z f)) (const-base + z + 8 * c.1) ≡ f c.2)
+
+pub named-route : (z : ℕ) (m : Bytes) (f : Resolver) (c : Call) →
+    Certified c → Route z m (function z f) c → NamedCall z m f c
+named-route z m f c cert arrived =
+    let ok = cert.0 in
+    let hi : const-base + 8 * c.1 + 8 ≤ start = grind in
+    let yes : ltb (const-base + z + 8 * c.1) (start + z) ≡ true = grind in
+    let index : (const-base + z + 8 * c.1 - (const-base + z)) / 8 ≡ c.1 = omega in
+    let exact : function z f (const-base + z + 8 * c.1) ≡ f c.2 =
+        rw (yes, index) (ap f cert.1) in
+    (arrived, arrived.7 ∙ exact)
+
+pub named-routes : (z : ℕ) (m : Bytes) (f : Resolver) (cs : List Call) →
+    All Certified cs → All (Route z m (function z f)) cs → All (NamedCall z m f) cs
+named-routes z m f [] ok arrivals = ok
+named-routes z m f (c ∷ cs) ok arrivals =
+    (named-route z m f c ok.0 arrivals.0, named-routes z m f cs ok.1 arrivals.1)
+
+abbrev pub Linked : ℕ → Bytes → Resolver → Type 0
+Linked z m f =
+    Dispatch z m (function z f) × All (NamedCall z m f) calls ×
+    ((a : ℕ) → start + z + data-size ≤ a → ready z m (function z f) a ≡ m a) ×
+    ((i : ℕ) →
+        (ready z m (function z f) (settings + z + i) ≡ m (settings + z + i)) ×
+        (ready z m (function z f) (bounds + z + i) ≡ m (bounds + z + i)))
+
+pub linked : (z : ℕ) (m : Bytes) (f : Resolver) → Fits z →
+    ((name : List ℕ) → f name < 256 ^ 8) → Linked z m f
+linked z m f fits small =
+    let result = dispatch z m (function z f) fits (λ a. small _) in
+    (result, named-routes z m f calls certified result.1,
+     frame z m (function z f), settings-intact z m (function z f))

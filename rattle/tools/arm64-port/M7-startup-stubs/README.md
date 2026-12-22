@@ -1,0 +1,45 @@
+# Darwin startup imports on Apple Silicon
+
+```sh
+ANTT=/path/to/antt nice -n 10 python3 -B check.py /path/to/entry --mutations
+```
+
+Use a retained baseline entry with the ObjectLayout and ObjectRecipes
+profiles. After those two profiles are staged, `supports(binary)` selects
+the 159-stub, 162-GOT-entry layout. `limitation(binary)` describes a skip.
+`render(binary)` adds StartupBindings and StartupStubs. A match still
+requires successful checking. The standalone script checks all
+dependencies with one worker and no proof cache on the positive run.
+
+## What is checked
+
+The symbol names used to be external assumptions at calls in
+StartupHelper, StartupPrefix and StartupPolicy. The optional result here
+checks the helper PC from the same startup register state. It scans all
+291 words covering Darwin start and its local complaint routine, identifies
+all 28 direct calls and excludes ordinary BLR in that span. One BL reaches
+the named local complaint routine. The other 27 reach 12 distinct
+libSystem imports, including strlen, memcpy, mmap and write.
+
+For each of those 27 sites AnTT checks the call instruction and target,
+the executable bounds and alignment of its stub, and the fetched
+ADRP X16, LDR X16 and BR X16 words. It computes the page-relative slot
+address at every admitted slide. The checked GOT index determines a row
+of the binding stream. The stream is re-encoded from **all** proposed
+names and ObjectRecipes' decoded sites, including the extra DATA bind
+before GOT index 9. The dylib command and ordinal identify libSystem.
+The proof uses the instructions and bind stream directly. It does not
+depend on indirect-symbol annotations from a disassembler.
+
+`linked z m f fits small` uses an arbitrary resolver from import names
+to 64-bit addresses. The resulting GOT reads equal the resolver's value
+for the declared service, including after later binding writes. The
+modeled rebases and binds preserve the settings and input bounds, and
+every memory byte at or above the upper bound of file-backed DATA. A
+saved stack slot needs to lie in that range to use this last result.
+
+The address supplied by the system, its callability, interposition,
+the behavior of libSystem, and execution of the loader and CPU remain
+external assumptions. This is a translation check for the observed
+helper profile, independent of whether a particular input visits a call.
+A different SDK may need a different set of offsets and imports.

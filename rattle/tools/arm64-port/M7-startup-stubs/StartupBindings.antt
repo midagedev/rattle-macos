@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use ltb, leb, eqb
+from native.List use length
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Path use ◌≡◌, refl, ◌∙◌
+from Validate.Image use pages
+from Validate.Machine use word, wide, slice
+from Validate.Symbols use next
+
+from Validate.StartupData use start, settings, bounds
+from Validate.ObjectCall use part
+from Validate.ObjectRecipes use sites, Sites, const-base, const-size, data-size, data-file, bind-start, bind-size,
+    write-sites, memory, bounded, recipes, Recipes
+from DarwinMemory use Bytes, store, load, roundtrip, after, load_before
+from Validate.ObjectWrite use install, adjust
+
+-- The command list fixes ordinal 1 and excludes other import libraries.
+abbrev pub tags : ℕ → ℕ → List ℕ
+tags zero pos = []
+tags (suc k) pos = word pos ∷ tags k (next pos)
+
+abbrev pub command : ℕ → ℕ → ℕ
+command zero pos = pos
+command (suc n) pos = command n (next pos)
+
+abbrev pub dylib : ℕ
+dylib = command 12 32
+
+abbrev pub names : List (List ℕ)
+names = BIND_NAMES
+
+abbrev pub valid-name : List ℕ → Bool
+valid-name [] = true
+valid-name (x ∷ xs) = ltb 0 x && ltb x 256 && valid-name xs
+
+abbrev pub valid : List (List ℕ) → Sites → Bool
+valid [] [] = true
+valid (name ∷ ns) ((d, p) ∷ ps) =
+    ltb 0 (length name) && valid-name name && ltb p 16384 && valid ns ps
+valid _ _ = false
+
+abbrev pub uleb : ℕ → List ℕ
+uleb n = cond (ltb n 128) [ n ] [ 128 + n % 128, n / 128 ]
+
+abbrev pub wire : List (List ℕ) → Sites → List ℕ
+wire (name ∷ ns) ((d, p) ∷ ps) =
+    [ 0x40 ] ++ name ++ [ 0, 0x51, cond d 0x73 0x72 ] ++ uleb p ++ [ 0x90 ] ++ wire ns ps
+wire _ _ = [ 0, 0, 0 ]
+
+abbrev pub shape : ℕ → ℕ → Sites
+shape zero pos = []
+shape (suc n) pos =
+    let rest = (false, pos) ∷ shape n (pos + 8) in
+    cond (eqb pos 72) ((true, 36) ∷ rest) rest
+
+abbrev pub Bindings : Type 0
+Bindings =
+    Recipes ×
+    (tags (word 16) 32 ≡ [ 25, 25, 25, 25, 25, 0x80000022, 2, 11, 14, 27, 50, 0x80000028, 12, 29 ]) ×
+    (word (dylib + 4) ≡ 56) × (word (dylib + 8) ≡ 24) ×
+    (slice (dylib + 24) 27 ≡ SYSTEM_NAME) × (length names ≡ 163) ×
+    (sites ≡ shape 162 0) × (valid names sites ≡ true) × (part pages bind-start bind-size ≡ 0x11 ∷ wire names sites)
+
+pub bindings-ok : Bindings
+bindings-ok = (recipes, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- The k-th binding must write this GOT slot. Later writes must be
+-- beyond the slot. The separate DATA segment is higher than the GOT.
+abbrev pub later : ℕ → Sites → Bool
+later i [] = true
+later i ((true, p) ∷ ps) = later i ps
+later i ((false, p) ∷ ps) = leb (i + 8) p && later i ps
+
+abbrev pub hit : ℕ → ℕ → Sites → Bool
+hit i k [] = false
+hit i zero ((true, p) ∷ ps) = false
+hit i zero ((false, p) ∷ ps) = eqb i p && later i ps
+hit i (suc k) (p ∷ ps) = hit i k ps
+
+abbrev pub Small : (ℕ → ℕ) → Type 0
+Small values = (a : ℕ) → values a < 256 ^ 8
+
+pub preserved : (i z : ℕ) (ps : Sites) (m : Bytes) (f : ℕ → ℕ) →
+    const-base + i + 8 ≤ start → later i ps ≡ true →
+    let a = const-base + z + i in
+    load 8 (write-sites ps z f m) a ≡ load 8 m a
+preserved i z [] m f hi ok = refl
+preserved i z ((false, p) ∷ ps) m f hi ok =
+    let off = const-base + z + p in
+    preserved i z ps (store 8 m off (f off)) f hi grind ∙
+    load_before 8 8 m off (f off) (const-base + z + i) grind
+preserved i z ((true, p) ∷ ps) m f hi ok =
+    let off = start + z + p in
+    preserved i z ps (store 8 m off (f off)) f hi ok ∙
+    load_before 8 8 m off (f off) (const-base + z + i) omega
+
+pub bound : (i k z : ℕ) (ps : Sites) (m : Bytes) (f : ℕ → ℕ) →
+    Small f → const-base + i + 8 ≤ start → hit i k ps ≡ true →
+    let a = const-base + z + i in
+    load 8 (write-sites ps z f m) a ≡ f a
+bound i k z [] m f small hi ok = grind
+bound i zero z ((true, p) ∷ ps) m f small hi ok = grind
+bound i zero z ((false, p) ∷ ps) m f small hi ok =
+    let a = const-base + z + i in
+    let same : p ≡ i = grind in
+    let later-ok : later i ps ≡ true = grind in
+    rw same (preserved i z ps (store 8 m a (f a)) f hi later-ok ∙ roundtrip 8 m a (f a) (small a))
+bound i (suc k) z ((d, p) ∷ ps) m f small hi ok =
+    let off = cond d start const-base + z + p in
+    bound i k z ps (store 8 m off (f off)) f small hi ok
+
+-- The BSS settings and input bounds, and any saved slots above DATA,
+-- keep their old bytes through both descriptor writes and all binds.
+abbrev pub ready : ℕ → Bytes → (ℕ → ℕ) → Bytes
+ready z m f = write-sites sites z f (memory z m)
+
+pub unchanged : (ps : Sites) (z : ℕ) (f : ℕ → ℕ) (m : Bytes) (a : ℕ) →
+    bounded ps ≡ true → const-base + const-size ≤ start →
+    start + z + data-size ≤ a → write-sites ps z f m a ≡ m a
+unchanged [] z f m a ok sep hi = refl
+unchanged ((false, p) ∷ ps) z f m a ok sep hi =
+    let off = const-base + z + p in
+    unchanged ps z f (store 8 m off (f off)) a grind sep hi ∙
+    after 8 m off (f off) a grind
+unchanged ((true, p) ∷ ps) z f m a ok sep hi =
+    let off = start + z + p in
+    unchanged ps z f (store 8 m off (f off)) a grind sep hi ∙
+    after 8 m off (f off) a grind
+
+pub frame : (z : ℕ) (m : Bytes) (f : ℕ → ℕ) (a : ℕ) →
+    start + z + data-size ≤ a → ready z m f a ≡ m a
+frame z m f a hi =
+    let u = start + z in
+    let v = start + 16 + z in
+    let x = wide (data-file) in
+    let y = wide (data-file + 16) in
+    let raw = install m u v x y in
+    let first = adjust raw u z in
+    unchanged sites z f (memory z m) a recipes.13 omega hi ∙
+    after 8 first v ((load 8 first v + z) % (2 ^ 64)) a omega ∙
+    after 8 raw u ((load 8 raw u + z) % (2 ^ 64)) a omega ∙
+    after 8 (store 8 m u x) v y a omega ∙ after 8 m u x a omega
+
+pub settings-intact : (z : ℕ) (m : Bytes) (f : ℕ → ℕ) (i : ℕ) →
+    (ready z m f (settings + z + i) ≡ m (settings + z + i)) ×
+    (ready z m f (bounds + z + i) ≡ m (bounds + z + i))
+settings-intact z m f i = (frame z m f (settings + z + i) omega, frame z m f (bounds + z + i) omega)
