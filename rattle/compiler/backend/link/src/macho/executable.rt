@@ -24,6 +24,11 @@
 //! `LC_LOAD_DYLINKER`, `LC_LOAD_DYLIB` of libSystem, `LC_BUILD_VERSION` (the largest `minos` and `sdk`
 //! of the objects, else 13.0), `LC_UUID`, `LC_SYMTAB`, `LC_DYSYMTAB` and `LC_CODE_SIGNATURE`.
 //!
+//! An object that asks for what this can't do is refused, not linked wrongly: a relocation whose pair
+//! is missing or elsewhere, two relocations of the same bytes, an addend that its relocation can't
+//! take, an instruction that refers to an absolute symbol, `section$start$` and the like, which only
+//! `ld` defines, or an image over `MAX_IMAGE_BYTES`.
+//!
 //! Nothing depends on the time or the paths: the UUID is a hash of the file's page hashes, and the
 //! signature's identifier is given. Unwind tables (`__LD,__compact_unwind`, `__eh_frame`) and debug
 //! sections are left out.
@@ -38,8 +43,8 @@ use super::format::{
 };
 use super::reader;
 use super::reader::{
-    N_ABS, N_EXT, N_SECT, N_UNDF, Parsed, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES,
-    S_THREAD_LOCAL_ZEROFILL, Section, is_named, is_zerofill,
+    N_ABS, N_EXT, N_SECT, N_UNDF, N_WEAK_REF, Parsed, S_THREAD_LOCAL_REGULAR, S_THREAD_LOCAL_VARIABLES,
+    S_THREAD_LOCAL_ZEROFILL, Section, is_named, is_zerofill, text,
 };
 use super::sign;
 use crate::align::padding_at;
@@ -49,6 +54,13 @@ use std::collections::HashMap;
 const BASE: u64 = 0x1_0000_0000;
 const PAGE: u64 = 0x4000;
 const STUB_BYTES: u64 = 12;
+
+/// The most that the segments take in memory: an `adrp` reaches 4 GiB, so the code at the image's
+/// start can refer to all of it.
+const MAX_IMAGE_BYTES: u64 = 1 << 32;
+
+/// `n_sect` is a byte.
+const MAX_SECTIONS: usize = 255;
 
 const MH_EXECUTE: u32 = 2;
 /// `MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE`.
@@ -75,6 +87,8 @@ const ARM64_RELOC_TLVP_LOAD_PAGE21: u32 = 8;
 const ARM64_RELOC_TLVP_LOAD_PAGEOFF12: u32 = 9;
 
 const LOAD_ADDRESS: &[u8] = b"__mh_execute_header";
+/// The same address, as C++ and the destructors of C name it.
+const DSO_HANDLE: &[u8] = b"___dso_handle";
 const ENTRY: &[u8] = b"_main";
 const DYLINKER: &[u8] = b"/usr/lib/dyld";
 const LIBSYSTEM: &[u8] = b"/usr/lib/libSystem.B.dylib";
@@ -215,6 +229,8 @@ enum Resolution {
 #[derive(Clone, Copy)]
 enum Target {
     At(u64),
+    /// An absolute symbol's value, which doesn't move with the image.
+    Fixed(u64),
     Import(usize),
 }
 
@@ -268,7 +284,7 @@ pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec
     }
     let (mut outputs, places) = gather(inputs, parsed.as_slice())?;
     let defined = definitions(inputs, parsed.as_slice())?;
-    let imports = imports_of(inputs, parsed.as_slice(), &defined);
+    let (imports, is_weak) = imports_of(inputs, parsed.as_slice(), &defined)?;
     let mut import_index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(imports.len());
     for index in 0..imports.len() {
         import_index.insert(imports[index].clone(), index);
@@ -434,6 +450,9 @@ pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec
             count,
         });
         address = start + vm_size;
+        if address - BASE > MAX_IMAGE_BYTES {
+            return Err(String::from("the executable would take more than 4 GiB of memory"));
+        }
         file_at = start_file + file_size;
         first += count;
     }
@@ -513,12 +532,16 @@ pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec
         }
         for local in 0..locals.len() {
             let slot = got_imports.len() + local;
-            let Target::At(value) = world.target_of(locals[local])? else {
-                return Err(String::from("a GOT slot of a local is an import"));
-            };
             let at = 8 * slot;
+            let value = match world.target_of(locals[local])? {
+                Target::At(value) => {
+                    fixups.rebases.push(got.address + at as u64);
+                    value
+                }
+                Target::Fixed(value) => value,
+                Target::Import(_) => return Err(String::from("a GOT slot of a local is an import")),
+            };
             got.data[at..at + 8].copy_from_slice(&value.to_le_bytes());
-            fixups.rebases.push(got.address + at as u64);
         }
     }
     if stubs_output != NONE {
@@ -547,15 +570,15 @@ pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec
 
     // __LINKEDIT.
     let rebase = rebase_opcodes(&mut fixups.rebases, segments.as_slice())?;
-    let bind = bind_opcodes(&mut fixups.binds, imports.as_slice(), segments.as_slice())?;
+    let bind = bind_opcodes(&mut fixups.binds, imports.as_slice(), is_weak.as_slice(), segments.as_slice())?;
     let mut ordinal = vec![0u8; outputs.len()];
     for position in 0..order.len() {
         ordinal[order[position]] = (position + 1) as u8;
     }
-    if order.len() > 255 {
+    if order.len() > MAX_SECTIONS {
         return Err(String::from("the executable would have more than 255 sections"));
     }
-    let table = symbol_table(&world, outputs.as_slice(), ordinal.as_slice(), imports.as_slice());
+    let table = symbol_table(&world, outputs.as_slice(), ordinal.as_slice(), imports.as_slice(), is_weak.as_slice());
     let mut indirect: Vec<u8> = Vec::new();
     if stubs_output != NONE {
         outputs[stubs_output].reserved1 = 0;
@@ -612,7 +635,7 @@ pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool) -> Result<Vec
         sdk = minos;
     }
     let Target::At(entry) = world.target_of(Resolution::Defined(entry_input, entry_symbol))? else {
-        return Err(String::from("`_main` is an import"));
+        return Err(String::from("`_main` isn't in a section"));
     };
 
     // The header and load commands.
@@ -797,7 +820,7 @@ impl<'a> World<'a> {
                 let object = &self.parsed[number];
                 let symbol = object.symbols[index];
                 if symbol.type_bits() == N_ABS {
-                    return Ok(Target::At(symbol.value));
+                    return Ok(Target::Fixed(symbol.value));
                 }
                 let section = symbol.section as usize - 1;
                 if self.places[number][section].output == NONE {
@@ -822,15 +845,15 @@ impl<'a> World<'a> {
     }
 
     /// The GOT slot of what symbol `index` of object `number` stands for.
-    fn got_slot(&self, number: usize, index: u32) -> u64 {
+    fn got_slot(&self, number: usize, index: u32) -> Result<u64, String> {
         let slot = match self.resolutions[number][index as usize] {
             Resolution::Import(import) => self.got_of_import[import],
             resolution => match self.got_of_local.get(&local_key(resolution)) {
                 Some(&local) => self.first_local_slot + local,
-                None => 0,
+                None => return Err(String::from("a GOT load of a symbol of an unknown kind")),
             },
         };
-        self.got_address + 8 * slot as u64
+        Ok(self.got_address + 8 * slot as u64)
     }
 }
 
@@ -877,6 +900,9 @@ fn gather(inputs: &[MachInput], parsed: &[Parsed]) -> Result<(Vec<Output>, Vec<V
             }
             if found == NONE {
                 found = outputs.len();
+                if found == MAX_SECTIONS {
+                    return Err(String::from("the executable would have more than 255 sections"));
+                }
                 outputs.push(Output::new(segment, section.name, section.kind(), 0, found));
             }
             let output = &mut outputs[found];
@@ -945,13 +971,14 @@ fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8
     Ok(defined)
 }
 
-/// The undefined symbols that no object defines, sorted, each once.
+/// The undefined symbols that no object defines, sorted, each once, and whether all its references
+/// are weak: then the program runs without it, and its address is 0.
 fn imports_of(
     inputs: &[MachInput],
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
-) -> Vec<Vec<u8>> {
-    let mut names: Vec<Vec<u8>> = Vec::new();
+) -> Result<(Vec<Vec<u8>>, Vec<bool>), String> {
+    let mut names: Vec<(Vec<u8>, bool)> = Vec::new();
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
         for symbol in parsed[number].symbols.iter() {
@@ -959,27 +986,35 @@ fn imports_of(
                 continue;
             }
             let name = reader::symbol_name(bytes, symbol);
-            if name == LOAD_ADDRESS {
+            if name == LOAD_ADDRESS || name == DSO_HANDLE {
                 continue;
             }
             let key = name.to_vec();
             if !defined.contains_key(&key) {
-                names.push(key);
+                if name.starts_with(b"section$") || name.starts_with(b"segment$") {
+                    return Err(format!("{} refers to `{}`, which only ld defines", inputs[number].name, text(name)));
+                }
+                names.push((key, symbol.description & N_WEAK_REF != 0));
             }
         }
     }
-    names.sort_unstable_by(|a, b| a.cmp(b));
+    names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     let mut unique: Vec<Vec<u8>> = Vec::with_capacity(names.len());
-    for name in names.into_iter() {
+    let mut is_weak: Vec<bool> = Vec::with_capacity(names.len());
+    for (name, weak) in names.into_iter() {
         let is_new = match unique.last() {
             Some(last) => last.as_slice() != name.as_slice(),
             None => true,
         };
         if is_new {
             unique.push(name);
+            is_weak.push(weak);
+        } else if !weak {
+            let last = is_weak.len() - 1;
+            is_weak[last] = false;
         }
     }
-    unique
+    Ok((unique, is_weak))
 }
 
 fn resolutions_of(
@@ -1005,7 +1040,7 @@ fn resolutions_of(
                 let key = name.to_vec();
                 if let Some(&(other, at)) = defined.get(&key) {
                     Resolution::Defined(other, at)
-                } else if name == LOAD_ADDRESS {
+                } else if name == LOAD_ADDRESS || name == DSO_HANDLE {
                     Resolution::Header
                 } else if let Some(&import) = import_index.get(&key) {
                     Resolution::Import(import)
@@ -1035,8 +1070,11 @@ fn relocate(
     let object = &world.parsed[number];
     let section = &object.sections[index];
     let place = world.places[number][index];
-    let mut addend: i64 = 0;
-    let mut subtrahend: Option<u64> = None;
+    // What the relocation before this one says about it, and where that one was.
+    let mut pending: Option<(i64, u64)> = None;
+    let mut subtrahend: Option<(Target, u64, u32)> = None;
+    // The start and the end of each field that is filled in.
+    let mut fields: Vec<(u64, u64)> = Vec::with_capacity(section.relocation_count as usize);
     let mut count = 0;
     while count < section.relocation_count {
         let relocation = reader::relocation(bytes, section, count);
@@ -1044,9 +1082,16 @@ fn relocate(
         let at = (place.offset + relocation.offset) as usize;
         let here = output.address + place.offset + relocation.offset;
         let kind = relocation.kind;
+        if pending.is_some() && kind != ARM64_RELOC_BRANCH26 && kind != ARM64_RELOC_PAGE21 && kind != ARM64_RELOC_PAGEOFF12 {
+            return Err(refusal(input, section, "an ADDEND of a relocation that takes none"));
+        }
+        if subtrahend.is_some() && kind != ARM64_RELOC_UNSIGNED {
+            return Err(refusal(input, section, "a SUBTRACTOR with no UNSIGNED"));
+        }
         if kind == ARM64_RELOC_ADDEND {
             let value = relocation.symbol as i64;
-            addend = if value >= 0x80_0000 { value - 0x100_0000 } else { value };
+            let signed = if value >= 0x80_0000 { value - 0x100_0000 } else { value };
+            pending = Some((signed, relocation.offset));
             continue;
         }
         if kind == ARM64_RELOC_SUBTRACTOR {
@@ -1054,11 +1099,12 @@ fn relocate(
                 return Err(refusal(input, section, "a SUBTRACTOR of a section"));
             }
             match world.target(number, relocation.symbol)? {
-                Target::At(value) => subtrahend = Some(value),
                 Target::Import(_) => return Err(refusal(input, section, "a SUBTRACTOR of an import")),
+                value => subtrahend = Some((value, relocation.offset, relocation.length)),
             }
             continue;
         }
+        fields.push((relocation.offset, relocation.offset + (1u64 << relocation.length)));
         if kind == ARM64_RELOC_UNSIGNED {
             let width = if relocation.length == 3 {
                 8
@@ -1075,6 +1121,7 @@ fn relocate(
             let target = if relocation.is_extern {
                 match world.target(number, relocation.symbol)? {
                     Target::At(value) => Target::At(value.wrapping_add(stored)),
+                    Target::Fixed(value) => Target::Fixed(value.wrapping_add(stored)),
                     other => other,
                 }
             } else {
@@ -1085,12 +1132,17 @@ fn relocate(
                 let offset = stored.wrapping_sub(object.sections[other].address);
                 Target::At(world.starts[number][other].wrapping_add(offset))
             };
-            if let Some(minus) = subtrahend {
+            if let Some((minus, offset, length)) = subtrahend {
                 subtrahend = None;
-                let Target::At(value) = target else {
-                    return Err(refusal(input, section, "a difference to an import"));
+                if offset != relocation.offset || length != relocation.length {
+                    return Err(refusal(input, section, "a SUBTRACTOR and an UNSIGNED of different bytes"));
+                }
+                let difference = match (target, minus) {
+                    (Target::At(value), Target::At(minus)) => value.wrapping_sub(minus),
+                    (Target::Fixed(value), Target::Fixed(minus)) => value.wrapping_sub(minus),
+                    (Target::Import(_), _) => return Err(refusal(input, section, "a difference to an import")),
+                    _ => return Err(refusal(input, section, "a difference of an address and an absolute symbol")),
                 };
-                let difference = value.wrapping_sub(minus);
                 if width == 8 {
                     output.data[at..at + 8].copy_from_slice(&difference.to_le_bytes());
                 } else {
@@ -1119,6 +1171,7 @@ fn relocate(
                         fixups.rebases.push(here);
                     }
                 }
+                Target::Fixed(value) => output.data[at..at + 8].copy_from_slice(&value.to_le_bytes()),
                 Target::Import(import) => {
                     output.data[at..at + 8].copy_from_slice(&0u64.to_le_bytes());
                     fixups.binds.push((import, here, stored as i64));
@@ -1126,23 +1179,32 @@ fn relocate(
             }
             continue;
         }
-        if subtrahend.is_some() {
-            return Err(refusal(input, section, "a SUBTRACTOR with no UNSIGNED"));
-        }
         if !relocation.is_extern {
             return Err(refusal(input, section, "an instruction's relocation to a section"));
         }
         if relocation.length != 2 {
             return Err(refusal(input, section, "an instruction's relocation that isn't 4 bytes"));
         }
+        let addend = match pending {
+            Some((value, offset)) if offset == relocation.offset => value,
+            Some(_) => return Err(refusal(input, section, "an ADDEND and its relocation of different bytes")),
+            None => 0,
+        };
+        pending = None;
         let mut word = reader::u32_at(output.data.as_slice(), at);
         if kind == ARM64_RELOC_BRANCH26 {
             let destination = match world.target(number, relocation.symbol)? {
-                Target::Import(import) => world.stubs_address + STUB_BYTES * world.stub_of_import[import] as u64,
+                Target::Import(import) => {
+                    if addend != 0 {
+                        return Err(refusal(input, section, "a branch into an import"));
+                    }
+                    world.stubs_address + STUB_BYTES * world.stub_of_import[import] as u64
+                }
                 Target::At(value) => {
                     let steps = ((word & 0x03ff_ffff) ^ 0x0200_0000) as i64 - 0x0200_0000;
-                    value.wrapping_add((steps * 4) as u64)
+                    value.wrapping_add((steps * 4) as u64).wrapping_add(addend as u64)
                 }
+                Target::Fixed(_) => return Err(refusal(input, section, "a branch to an absolute symbol")),
             };
             let distance = destination.wrapping_sub(here) as i64;
             if distance % 4 != 0 || distance < -(1i64 << 27) || distance >= 1i64 << 27 {
@@ -1151,11 +1213,12 @@ fn relocate(
             word = (word & 0xfc00_0000) | ((distance >> 2) as u64 & 0x03ff_ffff) as u32;
         } else if kind == ARM64_RELOC_PAGE21 || kind == ARM64_RELOC_GOT_LOAD_PAGE21 || kind == ARM64_RELOC_TLVP_LOAD_PAGE21 {
             let destination = if kind == ARM64_RELOC_GOT_LOAD_PAGE21 {
-                world.got_slot(number, relocation.symbol)
+                world.got_slot(number, relocation.symbol)?
             } else {
                 match world.target(number, relocation.symbol)? {
                     Target::At(value) => value.wrapping_add(addend as u64),
                     Target::Import(_) => return Err(refusal(input, section, "an adrp of an import")),
+                    Target::Fixed(_) => return Err(refusal(input, section, "an adrp of an absolute symbol")),
                 }
             };
             let pages = (destination >> 12) as i64 - (here >> 12) as i64;
@@ -1166,11 +1229,12 @@ fn relocate(
             word = (word & 0x9f00_001f) | (bits & 3) << 29 | (bits >> 2) << 5;
         } else if kind == ARM64_RELOC_PAGEOFF12 || kind == ARM64_RELOC_GOT_LOAD_PAGEOFF12 || kind == ARM64_RELOC_TLVP_LOAD_PAGEOFF12 {
             let destination = if kind == ARM64_RELOC_GOT_LOAD_PAGEOFF12 {
-                world.got_slot(number, relocation.symbol)
+                world.got_slot(number, relocation.symbol)?
             } else {
                 match world.target(number, relocation.symbol)? {
                     Target::At(value) => value.wrapping_add(addend as u64),
                     Target::Import(_) => return Err(refusal(input, section, "a page offset of an import")),
+                    Target::Fixed(_) => return Err(refusal(input, section, "a page offset of an absolute symbol")),
                 }
             };
             let low = (destination & 0xfff) as u32;
@@ -1198,8 +1262,16 @@ fn relocate(
         } else {
             return Err(refusal(input, section, "a relocation of an unknown kind"));
         }
-        addend = 0;
         output.data[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    if pending.is_some() || subtrahend.is_some() {
+        return Err(refusal(input, section, "an ADDEND or SUBTRACTOR with nothing after it"));
+    }
+    fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for index in 1..fields.len() {
+        if fields[index].0 < fields[index - 1].1 {
+            return Err(refusal(input, section, "two relocations of the same bytes"));
+        }
     }
     Ok(())
 }
@@ -1271,14 +1343,20 @@ fn rebase_opcodes(rebases: &mut Vec<u64>, segments: &[Segment]) -> Result<Vec<u8
 }
 
 /// `BIND_OPCODE_*`: every import of libSystem, bound when the image loads.
-fn bind_opcodes(binds: &mut Vec<(usize, u64, i64)>, imports: &[Vec<u8>], segments: &[Segment]) -> Result<Vec<u8>, String> {
+fn bind_opcodes(
+    binds: &mut Vec<(usize, u64, i64)>,
+    imports: &[Vec<u8>],
+    is_weak: &[bool],
+    segments: &[Segment],
+) -> Result<Vec<u8>, String> {
     binds.sort_unstable_by(|a, b| if a.0 != b.0 { a.0.cmp(&b.0) } else { a.1.cmp(&b.1) });
     let mut out = Vec::new();
     out.push(0x11); // SET_DYLIB_ORDINAL_IMM, libSystem
     let mut last = NONE;
     for &(import, address, addend) in binds.iter() {
         if import != last {
-            out.push(0x40); // SET_SYMBOL_TRAILING_FLAGS_IMM
+            // SET_SYMBOL_TRAILING_FLAGS_IMM, with WEAK_IMPORT
+            out.push(if is_weak[import] { 0x41 } else { 0x40 });
             out.extend_from_slice(imports[import].as_slice());
             out.push(0);
             out.push(0x51); // SET_TYPE_IMM, a pointer
@@ -1319,7 +1397,13 @@ struct Table {
     exports: Vec<Export>,
 }
 
-fn symbol_table(world: &World<'_>, outputs: &[Output], ordinal: &[u8], imports: &[Vec<u8>]) -> Table {
+fn symbol_table(
+    world: &World<'_>,
+    outputs: &[Output],
+    ordinal: &[u8],
+    imports: &[Vec<u8>],
+    is_weak: &[bool],
+) -> Table {
     let mut names: Vec<u8> = Vec::new();
     names.extend_from_slice(b" \0");
     let mut entries: Vec<u8> = Vec::new();
@@ -1376,8 +1460,9 @@ fn symbol_table(world: &World<'_>, outputs: &[Output], ordinal: &[u8], imports: 
             });
         }
     }
-    for name in imports.iter() {
-        put_symbol(&mut entries, &mut names, name.as_slice(), N_UNDF | N_EXT, 0, 1 << 8, 0);
+    for index in 0..imports.len() {
+        let description = 1 << 8 | if is_weak[index] { N_WEAK_REF } else { 0 };
+        put_symbol(&mut entries, &mut names, imports[index].as_slice(), N_UNDF | N_EXT, 0, description, 0);
     }
     pad8(&mut names);
     let count = externals.len() as u32;
@@ -1428,13 +1513,4 @@ fn put_padded(out: &mut Vec<u8>, text: &[u8], size: u64) {
 
 fn rounded(value: u64, align: u64) -> u64 {
     value + padding_at(value, align)
-}
-
-/// A name for a message.
-fn text(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for &byte in bytes {
-        out.push(if byte >= 0x20 && byte < 0x7f { byte as char } else { '?' });
-    }
-    out
 }
