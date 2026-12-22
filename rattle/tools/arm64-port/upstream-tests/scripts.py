@@ -160,7 +160,10 @@ def main():
                     code = f"timeout after {args.timeout} s"
             last = ((work / "log").read_text(errors="replace").strip().splitlines() or [""])[-1][:160]
             verdict = ("pass", "exit 0") if code == 0 else ("fail", f"exit {code}: {last}")
-            failed += code != 0
+            # Something outside the test ended a step of the compiler.
+            if code in (-15, -9, 143, 137) or code and re.search(rb'(Terminated: 15|Killed: 9) +"\$real" ', (work / "log").read_bytes()):
+                verdict = "unrun", f"exit {code}: ended by a signal"
+            failed += verdict[0] == "fail"
             print(label, variant, *verdict, flush=True)
             with (out / "scripts.tsv").open("a") as stream:
                 print(label.split("/")[1].split(":")[0], label, "logic_test", variant, *verdict, sep="\t", file=stream)

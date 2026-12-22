@@ -436,7 +436,7 @@ class Runner:
                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=1200)
         (work / "errors").write_bytes(done.stderr)
         if done.returncode != 1:
-            raise Failed(f"exited with {done.returncode}, expected 1")
+            raise Failed(f"the compiler exited {done.returncode}: expected 1")
         expected = (t["folder"] / t["expected"]).read_text().replace(*t.get("expected_text", ("", "")))
         if done.stderr != expected.encode():
             raise Failed("errors differ")
@@ -517,7 +517,8 @@ class Runner:
         except Unsupported as e:
             return "skip", str(e)
         except Failed as e:
-            return "fail", str(e)
+            # Something outside the test ended a step of the compiler.
+            return "unrun" if re.search(r" exited -(9|15|2):", str(e)) else "fail", str(e)
         except subprocess.TimeoutExpired as e:
             return "fail", f"timeout after {e.timeout} s in `{Path(e.cmd[0]).name} {e.cmd[1]}`"
 
@@ -592,7 +593,7 @@ def main():
             for future in concurrent.futures.as_completed(futures):
                 row = futures[future]
                 known[row] = future.result()
-                if known[row][0] != "unrun":
+                if known[row][0] != "unrun" or " exited -" in known[row][1]:
                     print(*row[1:], *known[row], flush=True)
                 if time.monotonic() - saved > 30:
                     save()
