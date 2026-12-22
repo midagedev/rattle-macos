@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Validate.Directory use Groups, Stream, slice, payload, uint
+from std.List use ◌++◌
+
+PACKED_SOURCE
+
+-- A slice can cross one page boundary. Build arbitrary record spans
+-- in chunks of at most one page, preserving the ID and both lengths.
+abbrev pub span : ℕ → ℕ → ℕ → List ℕ
+span zero pos n = slice pos n
+span (suc k) pos n = slice pos 1024 ++ span k (pos + 1024) (n - 1024)
+
+abbrev pub rows : List ℕ → List (List ℕ)
+rows [] = []
+rows (at ∷ rest) =
+    let head = payload at in
+    let n = head + uint (head - 4) - at in
+    span (n / 1024) at n ∷ rows rest
+
+-- This is an exact packed codegen::Unit, without a per-crate MIR envelope.
+abbrev pub Layer : Type 0
+Layer = Blocks × ℕ × ℕ × List Batch × List Batch
+
+abbrev pub layer : Groups → ℕ → Layer → Bool
+layer directory i (bytes, size, middle, fs, ds) =
+    let empty : Stream = (0, 0, []) in
+    let pair = get_or directory i (empty, empty) in
+    well-sized bytes size && ltb 0 middle && ltb middle size &&
+    stream-ok bytes 0 middle fs (rows pair.0.2) &&
+    stream-ok bytes middle size ds (rows pair.1.2)
+
+abbrev pub matches : Groups → ℕ → List Layer → Bool
+matches directory i [] = eqb i (length directory)
+matches directory i (unit ∷ more) =
+    layer directory i unit && matches directory (i + 1) more
+
+pub both : {x y : Bool} → x ≡ true → y ≡ true → (x && y) ≡ true
+both p q = rw (p, q) refl

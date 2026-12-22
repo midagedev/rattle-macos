@@ -1,0 +1,28 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Validate.Directory use Groups, complete, ids
+from Validate.ReplayScan use Layer, includes, matches, layer, both
+from std.Bool use Bool, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+
+abbrev pub directory : Groups
+directory = DIRECTORY
+
+LAYERS
+
+abbrev pub inputs : List Layer
+inputs = INPUTS
+
+-- Completeness includes distinct IDs. Every indexed ID must be accepted
+-- by the filter. A second occurrence would need a second directory row.
+abbrev pub backed : Groups → Bool
+backed index = complete index && includes (ids index) && matches index 0 inputs
+
+pub lookup-covers : includes (ids directory) ≡ true
+lookup-covers = refl
+
+pub exact-streams : matches directory 0 inputs ≡ true
+exact-streams = MATCH_PROOF
+
+pub backed-ok : complete directory ≡ true → backed directory ≡ true
+backed-ok valid = both (both valid lookup-covers) exact-streams
