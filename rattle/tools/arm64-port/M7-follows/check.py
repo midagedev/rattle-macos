@@ -5,10 +5,15 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
+sys.dont_write_bytecode = True
+import hardware
+
 here = Path(__file__).resolve().parent
-mount = here.parents[2] / "build/mounts/assembler"
+package = here.parents[2]
+mount = package / "build/mounts/assembler"
 
 
 def between(text, start, end, new):
@@ -29,6 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copytree(mount / "src", root / "src")
     config = json.loads((mount / "antt-project.json").read_text())
     config["mounts"] = {k: "." if v == "." else str((mount / v).resolve()) for k, v in config["mounts"].items()}
+    config["mounts"].update({name: str(package / folder) for name, folder in (("RattleSep", "logic/sep"),)})
     (root / "antt-project.json").write_text(json.dumps(config))
     specs = root / "src/specs"
     # Only the bytes and the covered forms change here.
@@ -44,8 +50,9 @@ with tempfile.TemporaryDirectory() as tmp:
         text = text.replace(old, new)
     encoding = specs / "Encoding.antt"
     encoding.write_text(text)
-    shutil.copy(here / "src/Arm64.antt", specs)
-    shutil.copy(here / "src/Ordered.antt", specs)
+    modules = ("State", "FloatWords", "Arm64", "Ordered", "Floats")
+    for name in modules:
+        shutil.copy(here / f"src/{name}.antt", specs)
     # The ARM64 assembler has x86's instructions and a few more. Its own `Targets` says which make an atomic access.
     arm64 = here.parents[2] / "compiler/backend/arm64/assembler"
     awk = subprocess.run(["gawk", "-f", str(here.parents[2] / "bootstrap/mounts/types.awk")], check=True, text=True,
@@ -65,18 +72,28 @@ with tempfile.TemporaryDirectory() as tmp:
         "CanExecute Ud2 _ _", "CanExecute (LoadAcquire _ w a) _ s = effective a s % byte_count w ≡ 0\nCanExecute (StoreRelease w a _) _ s = effective a s % byte_count w ≡ 0\nCanExecute Ud2 _ _")
     machine.write_text(text_of)
     index = root / "src/specs.antt"
-    index.write_text(index.read_text() + "pub mod Arm64\npub mod Ordered\n")
+    index.write_text(index.read_text() + "".join(f"pub mod {name}\n" for name in modules))
 
     def check(name):
         run = subprocess.run([os.environ["ANTT"], "check", "--no-cache", "-j", "1", f"src/specs/{name}.antt"],
                              cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         return run.returncode, run.stdout
 
-    for name in ("Lemmas/Running", "Arm64"):
+    def breaks(name, file, text, old, new):
+        if text.count(old) != 1:
+            raise ValueError(old)
+        file.write_text(text.replace(old, new))
+        code, output = check(name)
+        if code != 1 or "rejected" not in output or " 0 rejected" in output:
+            raise SystemExit(f"accepted {new}")
+        print(f"Rejected {new}", flush=True)
+
+    for name in ("Lemmas/Running", "Arm64", "Floats"):
         code, output = check(name)
         if code or " 0 rejected, 0 with holes" not in output:
             raise SystemExit(output[:2000])
         print(f"Accepted {name}", flush=True)
+    hardware.main(root, os.environ["ANTT"])
     for old, new in [("65536 * home from + home r", "65536 * home r + home from"), ("0xAA0003E0", "0xAA2003E0"),
                      ("0x14000000 + (distance + 4) % 2 ^ 28", "0x14000000 + distance % 2 ^ 28"), ("home Rax = 6", "home Rax = 7"),
                      ("0x9BC07CD0", "0x9B407CD0"), ("0xAA1003E2", "0xAA1003E6"),
@@ -95,13 +112,16 @@ with tempfile.TemporaryDirectory() as tmp:
                      ("0xF940021E", "0xF9400210"), ("0x910023FF", "0x910043FF"),
                      ("ordered 1 width r a", "ordered 0 width r a"), ("ordered 0 width r a", "ordered 1 width r a"),
                      ("0x089FFC00", "0x089F7C00")]:
-        if text.count(old) != 1:
-            raise ValueError(old)
-        encoding.write_text(text.replace(old, new))
-        code, output = check("Arm64")
-        if code != 1 or "rejected" not in output:
-            raise SystemExit(f"accepted {new}")
-        print(f"Rejected {new}", flush=True)
+        breaks("Arm64", encoding, text, old, new)
+    for old, new in [("0x9E670000", "0x9E660000"), ("0x1E260000", "0x1E270000"), ("0x9E660000", "0x1E260000"),
+                     ("type_of Double = 0x400000", "type_of Double = 0xC00000"), ("0x1E202800", "0x1E203800"),
+                     ("0x1E203800", "0x1E202800"), ("0x1E200800", "0x1E208800"),
+                     ("0x1E201800 + 65536 * m + 33 * d", "0x1E201800 + 65536 * d + 32 * m + d"), ("0x1E21C000", "0x1E214000"),
+                     ("0x1E244000", "0x1E264000"), ("0x1E254000", "0x1E24C000"), ("0x1E24C000", "0x1E254000"),
+                     ("0x1E25C000", "0x1E27C000"), ("0x1F000000", "0x1F008000"),
+                     ("1025 * xmm_number sum + 32 * xmm_number x", "1024 * xmm_number x + 33 * xmm_number sum"),
+                     ("0x1E22C000", "0x1E224000"), ("0x1E624000", "0x1E62C000")]:
+        breaks("Floats", encoding, text, old, new)
     encoding.write_text(text)
     for old, new in [("IsShared (LoadAcquire _ _ _) = Unit", "IsShared (LoadAcquire _ _ _) = Unit\nIsShared (Load _ _ _) = Unit"),
                      ("IsShared (StoreRelease _ _ _) = Unit", "IsShared (StoreRelease _ _ _) = Unit\nIsShared (Store _ _ _) = Unit")]:

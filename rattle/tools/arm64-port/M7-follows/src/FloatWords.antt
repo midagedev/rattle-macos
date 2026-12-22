@@ -1,0 +1,276 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The scalar float and vector words of ARM64, and the integer words that go with them.
+--
+-- FPCR is 0, as macOS starts a program, and no word here changes it. So results round to nearest with
+-- ties to even, subnormals stay, nothing traps, and an operation on a NaN passes that NaN on.
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Option use Option, some, none
+from RattleFunction.Processor use Cpu
+use RattleIeee.Arithmetic
+from RattleIeee.Bits use of_bits, to_bits
+use RattleIeee.Compare
+use RattleIeee.Convert
+from RattleIeee.Float use Float, Format, binary32, binary64, canonical_nan, fin, inf, is_nan, nan
+from RattleLanguage.Syntax use i64
+use RattleLanguage.Value
+from RattleLemmas.Bits use count_leading_zeros
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.assembler.specs.State use Nzcv, Registers, put
+
+-- ## Vector registers
+
+abbrev pub vector : Registers → ℕ → ℕ
+vector r n =
+    cond (eqb n 30) (r.wide % 2 ^ 128) (cond (eqb n 31) (r.wide / 2 ^ 128 % 2 ^ 128) (r.v n % 2 ^ 128))
+
+-- The registers after a word that writes Vd. A shorter result clears the bits above it.
+abbrev pub fill : Registers → (d value : ℕ) → Registers
+fill r d value = record { x = r.x; pc = (r.pc + 4) % 2 ^ 64;
+  v = cond (ltb d 30) (put r.v d value) r.v;
+  wide = cond (eqb d 30) (value + 2 ^ 128 * (r.wide / 2 ^ 128))
+      (cond (eqb d 31) (r.wide % 2 ^ 128 + 2 ^ 128 * value) r.wide);
+  flags = r.flags }
+
+-- The registers after a word that writes Xd.
+abbrev pub fill_x : Registers → (d value : ℕ) → Registers
+fill_x r d value = record { x = put r.x d value; pc = (r.pc + 4) % 2 ^ 64; v = r.v; wide = r.wide; flags = r.flags }
+
+abbrev pub fill_flags : Registers → Nzcv → Registers
+fill_flags r f = record { x = r.x; pc = (r.pc + 4) % 2 ^ 64; v = r.v; wide = r.wide; flags = f }
+
+abbrev pub lanes : (low high : ℕ) → ℕ
+lanes low high = low + 2 ^ 64 * high
+
+abbrev pub lane : (index vector : ℕ) → ℕ
+lane index v = v / 2 ^ (64 * index) % 2 ^ 64
+
+-- ## Floats
+
+-- Bit 22 is 0 for S and 1 for D.
+abbrev pub format_in : (word : ℕ) → Format
+format_in word = cond (eqb (word / 2 ^ 22 % 2) 0) binary32 binary64
+
+abbrev pub bits_in : Format → ℕ
+bits_in binary32 = 32
+bits_in binary64 = 64
+
+abbrev pub float_at : Format → Registers → ℕ → Float
+float_at f r n = of_bits f (vector r n % 2 ^ bits_in f)
+
+abbrev pub signals : Float → Bool
+signals (nan _ quiet _) = not quiet
+signals (inf _) = false
+signals (fin _ _ _) = false
+
+abbrev pub quieted : Float → Float
+quieted (nan s _ p) = nan s true p
+quieted (inf s) = inf s
+quieted (fin s m e) = fin s m e
+
+-- The first signaling NaN of the operands wins, then the first quiet one.
+abbrev pub pass_one : (y result : Float) → Float
+pass_one y result = cond (is_nan y) (quieted y) result
+
+abbrev pub pass_two : (x y result : Float) → Float
+pass_two x y result =
+    cond (signals x) (quieted x) (cond (signals y) (quieted y) (cond (is_nan x) x (cond (is_nan y) y result)))
+
+-- FMADD looks at the addend first, but infinity times zero hides a quiet one.
+abbrev pub pass_three : Format → (x y z result : Float) → Float
+pass_three f x y z result =
+    cond (signals z) (quieted z) (cond (signals x) (quieted x) (cond (signals y) (quieted y)
+      (cond (is_nan z) (cond (not (is_nan x || is_nan y) && is_nan (Arithmetic.mul f x y)) canonical_nan z)
+        (cond (is_nan x) x (cond (is_nan y) y result)))))
+
+abbrev pub binary : (opcode : ℕ) → Format → (x y : Float) → Float
+binary opcode f x y =
+    cond (eqb opcode 0) (Arithmetic.mul f x y) (cond (eqb opcode 1) (Arithmetic.div f x y)
+      (cond (eqb opcode 2) (Arithmetic.add f x y) (Arithmetic.sub f x y)))
+
+-- FSQRT, FRINTN, FRINTP, FRINTM and FRINTZ.
+abbrev pub unary : (opcode : ℕ) → Format → Float → Option Float
+unary opcode f y =
+    cond (eqb opcode 3) (some (Arithmetic.sqrt f y))
+    (cond (eqb opcode 8) (some (Arithmetic.to_whole Arithmetic.ties_even f y))
+    (cond (eqb opcode 9) (some (Arithmetic.to_whole Arithmetic.toward_positive f y))
+    (cond (eqb opcode 10) (some (Arithmetic.to_whole Arithmetic.toward_negative f y))
+    (cond (eqb opcode 11) (some (Arithmetic.to_whole Arithmetic.toward_zero f y)) none))))
+
+-- FCVT keeps a NaN's sign and the top of its payload.
+abbrev pub convert_nan : (to : Format) → Float → Float → Float
+convert_nan binary64 (nan s _ p) _ = nan s true (p * 2 ^ 29)
+convert_nan binary32 (nan s _ p) _ = nan s true (p / 2 ^ 29)
+convert_nan _ (inf _) result = result
+convert_nan _ (fin _ _ _) result = result
+
+abbrev pub converted : (to : Format) → Float → Float
+converted to y = convert_nan to y (Convert.rounded to y)
+
+-- FCMP: less, equal, greater, unordered.
+abbrev pub ordering : (x y : Float) → Nzcv
+ordering x y =
+    cond (is_nan x || is_nan y) (record { n = false; z = false; c = true; o = true })
+      (cond (Compare.eq x y) (record { n = false; z = true; c = true; o = false })
+        (cond (Compare.lt x y) (record { n = true; z = false; c = false; o = false })
+          (record { n = false; z = false; c = true; o = false })))
+
+-- ## Words
+
+abbrev pub give : Cpu Registers → Registers → Option (Cpu Registers)
+give cpu r = some (record { registers = r; bytes = cpu.bytes })
+
+abbrev pub give_float : Cpu Registers → (d : ℕ) → Format → Option Float → Option (Cpu Registers)
+give_float cpu d f none = none
+give_float cpu d f (some x) = give cpu (fill cpu.registers d (to_bits f x))
+
+-- 0x1E. FADD, FSUB, FMUL, FDIV; those of `unary`; FCVT; FCMP; FMOV Wd, Sn.
+abbrev pub scalar : ℕ → Cpu Registers → Option (Cpu Registers)
+scalar word cpu =
+    let r = cpu.registers in
+    let d = word % 32 in
+    let n = word / 32 % 32 in
+    let m = word / 65536 % 32 in
+    let middle = word / 1024 % 64 in
+    let opcode = word / 2 ^ 15 % 64 in
+    let f = format_in word in
+    cond (eqb (word / 2 ^ 23) 0x3C && eqb (word / 2 ^ 21 % 2) 1)
+      (cond (eqb (middle % 4) 2 && ltb (middle / 4) 4)
+        (give_float cpu d f (some (pass_two (float_at f r n) (float_at f r m)
+          (binary (middle / 4) f (float_at f r n) (float_at f r m)))))
+      (cond (eqb (middle % 32) 16)
+        (cond (eqb opcode 4 && eqb (word / 2 ^ 22 % 2) 1)
+          (give_float cpu d binary32 (some (converted binary32 (float_at binary64 r n))))
+        (cond (eqb opcode 5 && eqb (word / 2 ^ 22 % 2) 0)
+          (give_float cpu d binary64 (some (converted binary64 (float_at binary32 r n))))
+        (give_float cpu d f (elim (unary opcode f (float_at f r n)) [ none ↦ none
+          | some x ↦ some (pass_one (float_at f r n) x) ]))))
+      (cond (eqb middle 8 && eqb d 0) (give cpu (fill_flags r (ordering (float_at f r n) (float_at f r m))))
+      (cond (eqb middle 0 && eqb m 6 && eqb (word / 2 ^ 22 % 2) 0 && ltb d 31)
+        (give cpu (fill_x r d (vector r n % 2 ^ 32))) none))))
+      none
+
+-- 0x1F. FMADD.
+abbrev pub fused : ℕ → Cpu Registers → Option (Cpu Registers)
+fused word cpu =
+    let r = cpu.registers in
+    let f = format_in word in
+    let x = float_at f r (word / 32 % 32) in
+    let y = float_at f r (word / 65536 % 32) in
+    let z = float_at f r (word / 1024 % 32) in
+    cond (eqb (word / 2 ^ 23) 0x3E && eqb (word / 2 ^ 21 % 2) 0 && eqb (word / 2 ^ 15 % 2) 0)
+      (give_float cpu (word % 32) f (some (pass_three f x y z (Arithmetic.mul_add f x y z)))) none
+
+-- 0x9E. SCVTF, FCVTZS and FMOV between Xn and a float.
+abbrev pub between : ℕ → Cpu Registers → Option (Cpu Registers)
+between word cpu =
+    let r = cpu.registers in
+    let d = word % 32 in
+    let n = word / 32 % 32 in
+    let m = word / 65536 % 32 in
+    let f = format_in word in
+    let is_double = eqb (word / 2 ^ 22 % 2) 1 in
+    cond (eqb (word / 2 ^ 23) 0x13C && eqb (word / 2 ^ 21 % 2) 1 && eqb (word / 1024 % 64) 0)
+      (cond (eqb m 2 && ltb n 31)
+        (give_float cpu d f (some (Convert.of_int f (Value.from_bits i64 (r.x n % 2 ^ 64)))))
+      (cond (eqb m 0x18 && ltb d 31)
+        (give cpu (fill_x r d (Value.to_bits i64 (Convert.to_signed 63 (float_at f r n)))))
+      (cond (eqb m 6 && is_double && ltb d 31) (give cpu (fill_x r d (vector r n % 2 ^ 64)))
+      (cond (eqb m 7 && is_double && ltb n 31) (give cpu (fill r d (r.x n % 2 ^ 64))) none))))
+      none
+
+-- 0x5E. FCMEQ of scalars.
+abbrev pub masked : ℕ → Cpu Registers → Option (Cpu Registers)
+masked word cpu =
+    let r = cpu.registers in
+    let f = format_in word in
+    cond (eqb (word / 2 ^ 23) 0xBC && eqb (word / 2 ^ 21 % 2) 1 && eqb (word / 1024 % 64) 57)
+      (give cpu (fill r (word % 32)
+        (cond (Compare.eq (float_at f r (word / 32 % 32)) (float_at f r (word / 65536 % 32))) (2 ^ bits_in f - 1) 0)))
+      none
+
+-- 0x6E, 0x6F and 0x4E. CMEQ and USHR of two lanes, DUP of lane 0 and UMOV of lane 1.
+abbrev pub in_lanes : ℕ → Cpu Registers → Option (Cpu Registers)
+in_lanes word cpu =
+    let r = cpu.registers in
+    let d = word % 32 in
+    let a = vector r (word / 32 % 32) in
+    let b = vector r (word / 65536 % 32) in
+    let same = λ (k : ℕ). cond (eqb (lane k a) (lane k b)) (2 ^ 64 - 1) 0 in
+    let by = 2 ^ (64 - word / 65536 % 64) in
+    cond (eqb (word / 2 ^ 21) 0x377 && eqb (word / 1024 % 64) 35) (give cpu (fill r d (lanes (same 0) (same 1))))
+    (cond (eqb (word / 2 ^ 22) 0x1BD && eqb (word / 1024 % 64) 1) (give cpu (fill r d (lanes (lane 0 a / by) (lane 1 a / by))))
+    (cond (eqb (word / 1024) 0x138201) (give cpu (fill r d (lanes (lane 0 a) (lane 0 a))))
+    (cond (eqb (word / 1024) 0x13860F && ltb d 31) (give cpu (fill_x r d (lane 1 a))) none)))
+
+-- 0xAD. LDP and STP of Q registers, at a base other than SP.
+abbrev pub is_pair : ℕ → Bool
+is_pair word = eqb (word / 2 ^ 24) 0xAD
+
+abbrev pub pair_at : (word : ℕ) → (ℕ → ℕ) → ℕ
+pair_at word x =
+    let base = x (word / 32 % 32) % 2 ^ 64 in
+    let field = word / 2 ^ 15 % 128 in
+    cond (ltb field 64) ((base + 16 * field) % 2 ^ 64) ((base + 2 ^ 64 + 16 * field - 2048) % 2 ^ 64)
+
+abbrev pub paired : ℕ → Cpu Registers → Option (Cpu Registers)
+paired word cpu =
+    let r = cpu.registers in
+    let a = word % 32 in
+    let b = word / 1024 % 32 in
+    let address = pair_at word r.x in
+    cond (eqb (word / 2 ^ 23) 0x15A && ltb (word / 32 % 32) 31)
+      (cond (eqb (word / 2 ^ 22 % 2) 0)
+        (some (record { registers = record { x = r.x; pc = (r.pc + 4) % 2 ^ 64; v = r.v; wide = r.wide; flags = r.flags };
+          bytes = stored 32 address (vector r a + 2 ^ 128 * vector r b) cpu.bytes }))
+        (cond (eqb a b) none
+          (give cpu (let first = fill r a (load 16 address cpu.bytes) in
+            let both = fill first b (load 16 ((address + 16) % 2 ^ 64) cpu.bytes) in
+            record { x = r.x; pc = (r.pc + 4) % 2 ^ 64; v = both.v; wide = both.wide; flags = r.flags }))))
+      none
+
+-- NOP, AXFLAG, RMIF without a rotation, CSETM on VS, EOR with 2 ^ 63 - 1, CLZ, LSR, SXTW, and ADD, AND,
+-- BIC and ORR with a register shifted left. Register 31 is XZR in these, and isn't covered.
+abbrev pub helping : ℕ → Cpu Registers → Option (Cpu Registers)
+helping word cpu =
+    let r = cpu.registers in
+    let f = r.flags in
+    let d = word % 32 in
+    let high = word / 2 ^ 21 in
+    let upper = word / 1024 in
+    let a = r.x (word / 32 % 32) % 2 ^ 64 in
+    let shift = word / 1024 % 64 in
+    let b = r.x (word / 65536 % 32) % 2 ^ 64 * 2 ^ shift % 2 ^ 64 in
+    let to = λ (value : ℕ). give cpu (fill_x r d value) in
+    cond (eqb word 0xD503201F) (give cpu (fill_flags r f))
+    (cond (eqb word 0xD500405F)
+      (give cpu (fill_flags r (record { n = false; z = f.z || f.o; c = f.c && not f.o; o = false })))
+    (cond (eqb upper 0x2E8001 && ltb d 16 && ltb (word / 32 % 32) 31)
+      (give cpu (fill_flags r (record {
+        n = cond (eqb (d / 8) 1) (eqb (a / 8 % 2) 1) f.n; z = cond (eqb (d / 4 % 2) 1) (eqb (a / 4 % 2) 1) f.z;
+        c = cond (eqb (d / 2 % 2) 1) (eqb (a / 2 % 2) 1) f.c; o = cond (eqb (d % 2) 1) (eqb (a % 2) 1) f.o })))
+    (cond (not (ltb d 31)) none
+    (cond (eqb (word / 32) 0x6D4FB9F) (to (cond f.o (2 ^ 64 - 1) 0))
+    (cond (not (ltb (word / 32 % 32) 31)) none
+    (cond (eqb upper 0x34903E) (to (bit_xor a (2 ^ 63 - 1)))
+    (cond (eqb upper 0x36B004) (to (count_leading_zeros 64 a))
+    (cond (eqb (word / 2 ^ 22) 0x34D && eqb shift 63) (to (a / 2 ^ (word / 65536 % 64)))
+    (cond (eqb upper 0x24D01F) (to (cond (ltb (a % 2 ^ 32) (2 ^ 31)) (a % 2 ^ 32) (a % 2 ^ 32 + (2 ^ 64 - 2 ^ 32))))
+    (cond (not (ltb (word / 65536 % 32) 31)) none
+    (cond (eqb high 0x458) (to ((a + b) % 2 ^ 64))
+    (cond (eqb high 0x450) (to (bit_and a b))
+    (cond (eqb high 0x451) (to (bit_and a (2 ^ 64 - 1 - b)))
+    (cond (eqb high 0x550) (to (bit_or a b)) none))))))))))))))
+
+-- By the top byte.
+abbrev pub floating : ℕ → Cpu Registers → Option (Cpu Registers)
+floating word cpu =
+    let kind = word / 2 ^ 24 in
+    cond (eqb kind 0x1E) (scalar word cpu)
+    (cond (eqb kind 0x1F) (fused word cpu)
+    (cond (eqb kind 0x9E) (between word cpu)
+    (cond (eqb kind 0x5E) (masked word cpu)
+    (cond (eqb kind 0xAD) (paired word cpu)
+    (cond (eqb kind 0x6E || (eqb kind 0x6F || eqb kind 0x4E)) (in_lanes word cpu)
+    (helping word cpu))))))

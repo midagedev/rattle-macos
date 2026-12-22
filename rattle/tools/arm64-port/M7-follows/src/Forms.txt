@@ -72,4 +72,9 @@ InRange Ret = Unit
 -- With an offset they take a second word, so the access isn't the only step.
 InRange (LoadAcquire r _ a) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × (a.offset ≡ pos 0)
 InRange (StoreRelease _ a r) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × (a.offset ≡ pos 0)
+InRange (ToXmm _ r) = is_plain r ≡ true
+InRange (FromXmm _ r _) = is_plain r ≡ true
+InRange (Float _ _ _ _) = Unit
+InRange (MulAdd _ _ _ _) = Unit
+InRange (FloatToFloat _ _ _) = Unit
 InRange _ = ⊥

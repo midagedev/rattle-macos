@@ -27,6 +27,12 @@ follows them. An atomic access is still one step.
 - LDR, STR, LDUR and STUR of 1, 2, 4 and 8 bytes, where the offset fits in the word
 - LDAR and STLR of 1, 2, 4 and 8 bytes, without an offset
 
+**Covered, for S and D registers.** XMM0 to XMM7 are V0 to V7.
+
+- FMOV to and from an X register, and from S to a W register
+- FADD, FSUB, FMUL, FDIV, FSQRT, FMADD, and FRINTN, FRINTM, FRINTP and FRINTZ
+- FCVT
+
 `InRange` is false for every other instruction, so the theorem says nothing about
 them yet. It is also false for a branch or an offset out of reach.
 
@@ -44,6 +50,26 @@ inverse, so its bytes depend on earlier instructions. A theorem about one
 instruction can't see those. Here C always means that nothing was borrowed, and
 ADDS is followed by CFINV. The compiler's assembler doesn't do this yet, so these
 are not all its bytes.
+
+**Floats.** `src/FloatWords.antt` decodes these words and `src/Floats.antt` has their
+proofs. Taken as given:
+
+- FPCR is 0. macOS starts a program so, and no word here writes it. So results round to
+  nearest with ties to even, subnormals are kept, nothing traps, and the default NaN
+  isn't forced.
+- For numbers, these instructions give what the small machine's own IEEE functions give.
+- An operation on a NaN gives a quiet copy of the first signaling operand, or else the
+  first quiet one. An invalid operation gives the positive default NaN. FMADD looks at
+  the addend first, but infinity times zero hides a quiet one.
+- A scalar result clears the bits above it.
+
+`MayGive` lets the result be any NaN where IEEE 754 gives a NaN, and says nothing about
+the bits above a single. So ARM64's NaNs are allowed, though x86 picks others.
+
+A model that is wrong in the same way as the words would prove nothing. So `hardware.py`
+takes the words from `clang`, runs them on this Mac from many states (NaNs of both kinds
+and signs, infinities, zeros, subnormals, values out of range), and has AnTT compute the
+same states with the decoder.
 
 **Memory shared by threads.** The original let a plain load or store stand for an
 atomic access. That holds on x86. On ARM64 it takes LDAR and STLR. So `Suits` now

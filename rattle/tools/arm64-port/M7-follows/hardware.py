@@ -1,0 +1,220 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Compare the float words and the chip's decoder with clang and with this Mac.
+
+clang assembles the mnemonics of each form, and AnTT checks that `words_of` gives those words. Then each
+sequence runs here from many states, and AnTT checks that the decoder goes to the same state."""
+import itertools
+import os
+from pathlib import Path
+import re
+import subprocess
+
+S = {"zero": 0, "-zero": 1 << 31, "one": 0x3F800000, "-1.5": 0xBFC00000, "least": 1, "-subnormal": 0x807FFFFF, "largest": 0x7F7FFFFF,
+     "inf": 0x7F800000, "-inf": 0xFF800000, "quiet": 0x7FC00001, "-quiet": 0xFFC00002, "signaling": 0x7F800003, "-signaling": 0xFF800004}
+D = {"zero": 0, "-zero": 1 << 63, "one": 0x3FF0000000000000, "-1.5": 0xBFF8000000000000, "least": 1, "-subnormal": 0x800FFFFFFFFFFFFF,
+     "largest": 0x7FEFFFFFFFFFFFFF, "inf": 0x7FF0000000000000, "-inf": 0xFFF0000000000000, "quiet": 0x7FF8000000000001,
+     "-quiet": 0xFFF8000000000002, "signaling": 0x7FF0000000000003, "-signaling": 0xFFF0000000000004}
+# Values that round or convert in different ways.
+S_MORE = [0x3EAAAAAB, 0x3F000000, 0x3FC00000, 0x40200000, 0xBF000000, 0xBE99999A, 0x4B000001, 0x5EFFFFFF, 0x5F000000, 0xDF000000, 0xDF000001, 0x5F800000,
+          0x3F800001, 0xBF7FFFFF]
+D_MORE = [0x3FD5555555555555, 0x3FE0000000000000, 0x4004000000000000, 0xBFE0000000000000, 0xBFD3333333333333, 0x4330000000000001, 0x43DFFFFFFFFFFFFF,
+          0x43E0000000000000, 0xC3E0000000000000, 0xC3E0000000000001, 0x43F0000000000000, 0x3FF0000010000000, 0x3FF0000030000000, 0x47EFFFFFF0000000,
+          0x380FFFFFFFFFFFFF, 0x36A0000000000000, 0x3690000000000000, 0x7FF8000020000001, 0x7FF0000000000001]
+WORDS = [0, 1, 5, 2 ** 24 + 1, 2 ** 53 + 1, 2 ** 53 + 3, 2 ** 63 - 1, 2 ** 63, 2 ** 63 + 1, 2 ** 64 - 1, 2 ** 64 - 2 ** 24 - 1, 0x123456789ABCDEF0]
+JUNK = 0xDEADBEEF << 32  # above a single in its register
+HIGH = 0x0123456789ABCDEF << 64  # above the low half
+PRECISIONS = (("Single", "s", [v | JUNK for v in S.values()], [v | JUNK for v in S_MORE]), ("Double", "d", list(D.values()), D_MORE))
+
+
+def cases():
+    """(form, lines, states), where a state gives some X and V registers and NZCV."""
+    for r, x in (("Rax", 6), ("R15", 27)):
+        yield f"ToXmm Xmm1 {r}", [f"fmov d1, x{x}"], [{"x": {x: w}, "v": {1: HIGH}} for w in WORDS]
+        yield f"FromXmm Double {r} Xmm1", [f"fmov x{x}, d1"], [{"x": {x: 7}, "v": {1: HIGH + w}} for w in WORDS]
+        yield f"FromXmm Single {r} Xmm1", [f"fmov w{x}, s1"], [{"x": {x: 2 ** 64 - 1}, "v": {1: HIGH + w}} for w in WORDS]
+    for p, c, special, more in PRECISIONS:
+        pairs = [{"v": {1: HIGH + a, 7: HIGH + b}} for a, b in itertools.product(special, special)]
+        pairs += [{"v": {1: HIGH + a, 7: HIGH + b}} for a, b in zip(more, more[1:] + more[:1])]
+        for op in ("Add", "Sub", "Mul", "Div"):
+            yield f"Float FloatOp.{op} {p} Xmm1 Xmm7", [f"f{op.lower()} {c}1, {c}1, {c}7"], pairs
+        single = [{"v": {1: HIGH + 5, 7: HIGH + a}} for a in special + more]
+        for op, name in (("FloatOp.Sqrt", "sqrt"), ("(FloatOp.Round TiesEven)", "rintn"), ("(FloatOp.Round TowardNegative)", "rintm"),
+                         ("(FloatOp.Round TowardPositive)", "rintp"), ("(FloatOp.Round TowardZero)", "rintz")):
+            yield f"Float {op} {p} Xmm1 Xmm7", [f"f{name} {c}1, {c}7"], single
+        few = special[:4] + special[7:]
+        yield f"MulAdd {p} Xmm3 Xmm1 Xmm2", [f"fmadd {c}3, {c}1, {c}2, {c}3"], [
+            {"v": {1: a, 2: b, 3: HIGH + z}} for a, b, z in itertools.product(few, few, few)] + [
+            {"v": {1: more[-2], 2: more[-1], 3: more[-2]}}]
+    yield "FloatToFloat Double Xmm1 Xmm7", ["fcvt d1, s7"], [{"v": {1: HIGH, 7: HIGH + a}} for a in PRECISIONS[0][2] + PRECISIONS[0][3]]
+    yield "FloatToFloat Single Xmm1 Xmm7", ["fcvt s1, d7"], [{"v": {1: HIGH, 7: HIGH + a}} for a in PRECISIONS[1][2] + PRECISIONS[1][3]]
+
+
+SAVED = [f"stp x{i}, x{i + 1}, [sp, #-16]!" for i in range(19, 31, 2)] + [f"stp d{i}, d{i + 1}, [sp, #-16]!" for i in range(8, 16, 2)]
+BACK = [f"ldp {a}, [sp], #16" for a in ([f"d{i}, d{i + 1}" for i in range(14, 7, -2)] + [f"x{i}, x{i + 1}" for i in range(29, 18, -2)])]
+GENERAL = [i for i in range(1, 30) if i != 18]
+
+
+def function(k, lines):
+    """Loads the state at x0, runs the lines between two labels, and stores the state."""
+    q = [f"{{}} q{i}, q{i + 1}, [x0, #{256 + 16 * i}]" for i in range(0, 32, 2)]
+    return "\n".join(
+        [f".globl _case{k}", ".p2align 2", f"_case{k}:"] + SAVED + ["sub sp, sp, #16", "str x0, [sp]", "ldr x1, [x0, #768]", "msr nzcv, x1"]
+        + [a.format("ldp") for a in q] + [f"ldr x{i}, [x0, #{8 * i}]" for i in GENERAL] + ["ldr x0, [x0]", f"begin{k}:"] + lines
+        + [f"finish{k}:", "str x0, [sp, #8]", "ldr x0, [sp]"] + [f"str x{i}, [x0, #{8 * i}]" for i in GENERAL] + [a.format("stp") for a in q]
+        + ["mrs x1, nzcv", "str x1, [x0, #768]", "ldr x1, [sp, #8]", "str x1, [x0]", "add sp, sp, #16"] + BACK + ["ret"])
+
+
+C = """
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+struct state { uint64_t x[32]; unsigned __int128 v[32]; uint64_t nzcv, pad; };
+_Alignas(64) unsigned char memory[256];
+%s
+static void (*cases[])(struct state *) = { %s };
+int main(void) {
+  uint64_t fpcr; __asm__("mrs %%0, fpcr" : "=r"(fpcr));
+  printf("%%llu %%llu\\n", (unsigned long long)fpcr, (unsigned long long)(uintptr_t)memory);
+  unsigned k, n, at; char kind; unsigned long long low, high;
+  while (scanf("%%u %%u", &k, &n) == 2) {
+    struct state s; memset(&s, 0, sizeof s);
+    for (int i = 0; i < 256; i++) memory[i] = (unsigned char)(i * 37 + (i >> 3));
+    memcpy(memory + 200, memory + 100, 8);
+    while (n--) {
+      scanf(" %%c %%u %%llu %%llu", &kind, &at, &high, &low);
+      if (kind == 'x') s.x[at] = low;
+      if (kind == 'm') s.x[at] = low + (uintptr_t)memory;
+      if (kind == 'v') s.v[at] = (unsigned __int128)high << 64 | low;
+      if (kind == 'f') s.nzcv = low << 28;
+    }
+    cases[k](&s);
+    for (int i = 0; i < 30; i++) printf("%%llu ", (unsigned long long)s.x[i]);
+    for (int i = 0; i < 32; i++) printf("%%llu %%llu ", (unsigned long long)(s.v[i] >> 64), (unsigned long long)s.v[i]);
+    printf("%%llu ", (unsigned long long)(s.nzcv >> 28));
+    for (int i = 0; i < 256; i++) printf("%%02x", memory[i]);
+    printf("\\n");
+  }
+}
+"""
+
+ANTT = """-- What clang and this Mac give.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌-◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_or
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl
+from RattleIntegers.Integer use pos, negsuc
+from RattleFunction.Processor use Cpu
+from Rattle.assembler.specs.Arm64 use Nzcv, Registers, act
+from Rattle.assembler.specs.Encoding use words_of
+from Rattle.assembler.specs.Instructions use
+    ClearHighHalves, Double, EqualWide, Float, FloatOp, FloatToFloat, FloatToInt, FromXmm, IntToFloat, LoadWide, MulAdd, R15, Rax,
+    SignsWide, Single, SpreadWide, StoreWide, TiesEven, ToXmm, TowardNegative, TowardPositive, TowardZero, Ucomis, Xmm1, Xmm2, Xmm3, Xmm7
+
+abbrev at : List (ℕ × ℕ) → ℕ → ℕ
+at [] i = 0
+at (p ∷ rest) i = cond (eqb p.0 i) p.1 (at rest i)
+
+abbrev flag : ℕ → Nzcv
+flag f = record { n = eqb (f / 8) 1; z = eqb (f / 4 % 2) 1; c = eqb (f / 2 % 2) 1; o = eqb (f % 2) 1 }
+
+abbrev bit : Bool → ℕ
+bit b = cond b 1 0
+
+abbrev run : List ℕ → Cpu Registers → Option (Cpu Registers)
+run [] cpu = some cpu
+run (word ∷ rest) cpu = elim (act word cpu) [ none ↦ none | some after ↦ run rest after ]
+
+-- The memory is 256 bytes at `base`.
+abbrev begin : (base : ℕ) → List ℕ → (x v : List (ℕ × ℕ)) → (wide f : ℕ) → Cpu Registers
+begin base memory x v wide f = record { registers = record { x = at x; pc = 4096; v = at v; wide = wide; flags = flag f };
+  bytes = λ a. get_or memory (a - base) 0 }
+
+abbrev look : List ℕ → (ℕ → ℕ) → List ℕ
+look [] f = []
+look (i ∷ rest) f = f i ∷ look rest f
+
+abbrev seen : (xs vs places : List ℕ) → Option (Cpu Registers) → List ℕ
+seen xs vs places none = []
+seen xs vs places (some cpu) =
+    let f = cpu.registers.flags in
+    look [ 0 ] (λ _. 8 * bit f.n + 4 * bit f.z + 2 * bit f.c + bit f.o) ++ look [ 0 ] (λ _. cpu.registers.pc)
+      ++ look [ 0 ] (λ _. cpu.registers.wide) ++ look xs cpu.registers.x ++ look vs cpu.registers.v ++ look places cpu.bytes
+"""
+
+
+def listed(values):
+    return "[ " + ", ".join(map(str, values)) + " ]" if values else "[]"
+
+
+def check(root, antt):
+    run = subprocess.run([antt, "check", "--no-cache", "-j", "1", "src/specs/Hardware.antt"], cwd=root, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    return run.returncode, run.stdout
+
+
+def main(root, antt):
+    all_cases = list(cases())
+    work = root / "hardware"
+    work.mkdir(exist_ok=True)
+    (work / "cases.s").write_text(".text\n.arch armv8.5-a\n" + "\n".join(function(k, c[1]) for k, c in enumerate(all_cases)) + "\n")
+    names = [f"case{k}" for k in range(len(all_cases))]
+    (work / "run.c").write_text(C % ("\n".join(f"extern void {n}(struct state *);" for n in names), ", ".join(names)))
+    subprocess.run(["clang", "-arch", "arm64", "-c", "cases.s"], cwd=work, check=True)
+    subprocess.run(["clang", "-arch", "arm64", "-O1", "run.c", "cases.o", "-o", "run"], cwd=work, check=True)
+    dump = subprocess.run(["objdump", "-d", "cases.o"], cwd=work, check=True, text=True, stdout=subprocess.PIPE).stdout
+    words, inside = [], False
+    for line in dump.splitlines():
+        if re.search(r"<begin\d+>:", line):
+            inside = True
+            words.append([])
+        elif re.search(r"<finish\d+>:", line):
+            inside = False
+        elif inside and (m := re.match(r"\s*[0-9a-f]+:\s+([0-9a-f]{8})\b", line)):
+            words[-1].append(int(m[1], 16))
+    if len(words) != len(all_cases) or any(len(w) != len(c[1]) for w, c in zip(words, all_cases)):
+        raise SystemExit("objdump gave other lines")
+    text = ""
+    for k, (_, _, states) in enumerate(all_cases):
+        for s in states:
+            items = [("x", i, 0, n) for i, n in s.get("x", {}).items()] + [("m", i, 0, n) for i, n in s.get("m", {}).items()]
+            items += [("v", i, n >> 64, n % 2 ** 64) for i, n in s.get("v", {}).items()] + [("f", 0, 0, s.get("f", 0))]
+            text += f"{k} {len(items)} " + " ".join(f"{a} {b} {c} {d}" for a, b, c, d in items) + "\n"
+    out = subprocess.run([str(work / "run")], check=True, text=True, input=text, stdout=subprocess.PIPE).stdout.splitlines()
+    fpcr, base = map(int, out[0].split())
+    if fpcr:
+        raise SystemExit(f"FPCR is {fpcr:#x} at the start")
+    memory = [(i * 37 + (i >> 3)) % 256 for i in range(256)]
+    memory[200:208] = memory[100:108]
+    source, line, runs = ANTT, 1, 0
+    source += f"\nabbrev memory : List ℕ\nmemory = {listed(memory)}\n"
+    for k, (form, lines, states) in enumerate(all_cases):
+        source += f"\nwords{k} : words_of ({form}) ≡ {listed(words[k])}\nwords{k} = refl\n"
+        for j, s in enumerate(states):
+            got = out[line].split()
+            line += 1
+            x = [int(n) for n in got[:30]]
+            v = [(int(got[30 + 2 * i]) << 64) + int(got[31 + 2 * i]) for i in range(32)]
+            after = bytes.fromhex(got[95])
+            touched = list(range(256)) if after != bytes(memory) or "store" in s else []
+            before_x = {**{i: n for i, n in s.get("x", {}).items()}, **{i: n + base for i, n in s.get("m", {}).items()}}
+            before_v = dict(s.get("v", {}))
+            wide = before_v.pop(30, 0) + (before_v.pop(31, 0) << 128)
+            xs = [i for i in range(30) if i != 18]
+            vs = list(range(30))
+            pairs = lambda d: listed([f"({i}, {n})" for i, n in d.items()])
+            seen = [int(got[94]), 4096 + 4 * len(lines), v[30] + (v[31] << 128)] + [x[i] for i in xs] + [v[i] for i in vs] + [after[i] for i in touched]
+            source += (f"run{k}_{j} : seen {listed(xs)} {listed(vs)} {listed([base + i for i in touched])}\n"
+                       f"    (run {listed(words[k])} (begin {base} memory {pairs(before_x)} {pairs(before_v)} {wide} {s.get('f', 0)}))\n"
+                       f"    ≡ {listed(seen)}\nrun{k}_{j} = refl\n")
+            runs += 1
+    (root / "src/specs/Hardware.antt").write_text(source)
+    index = root / "src/specs.antt"
+    if "pub mod Hardware" not in index.read_text():
+        index.write_text(index.read_text() + "pub mod Hardware\n")
+    code, output = check(root, antt)
+    if code or " 0 rejected, 0 with holes" not in output:
+        raise SystemExit(output[:4000])
+    print(f"Accepted {len(all_cases)} forms from clang and {runs} runs on this Mac", flush=True)

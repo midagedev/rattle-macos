@@ -19,8 +19,12 @@ from Rattle.assembler.specs.Follows use
     Allows, Chip, Finishes, Follows, HasCode, Settles, Shows, Suits, finished, goes_on, range_of, settles_at_once
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Ordered use Fields, acquires, fields, is_ordered
+from Rattle.assembler.specs.FloatWords use floating, is_pair, pair_at
+pub from Rattle.assembler.specs.State use Nzcv, Registers, put
 from Rattle.assembler.specs.Loaded use displace, sign_extend
 from Rattle.assembler.specs.Instructions use
+    ClearHighHalves, EqualWide, Float, FloatToFloat, FloatToInt, FromXmm, IntToFloat, LoadWide, MulAdd, SignsWide,
+    SpreadWide, StoreWide, ToXmm, Ucomis,
     Address, Bits16, Bits32, Bits64, Bits8, Load, LoadAcquire, Store, StoreRelease, Width,
     Above, AboveOrEqual, Add, Alu, Below, BelowOrEqual, Cmov, Cmp, Condition, Equal, Greater, GreaterOrEqual, JumpIf, Less,
     LessOrEqual, NoParity, NotEqual, Parity, Sub,
@@ -30,13 +34,7 @@ from Rattle.assembler.specs.Instructions use
 from Rattle.assembler.specs.Machine use
     CanExecute, Core, Flags, MayGive, borrowed, carried, compared, compared_floats, destination, exchanged, execute,
     access_of, byte_count, effective, flip_sign, immediate_word, is_known, load, negate, set_register, stored, test,
-    unknown_flags, wrap
-
-pub record Nzcv : Type 0 where
-  pub n : Bool
-  pub z : Bool
-  pub c : Bool
-  pub o : Bool  -- V
+    unknown_flags, wrap, xmm_number
 
 abbrev pub top : ℕ → Bool
 top a = leb (2 ^ 63) a
@@ -79,16 +77,6 @@ Means _ (compared_floats _ _) = ⊥
 Means f (carried carry) = f.c ≡ not carry
 Means f (borrowed carry less) = (f.c ≡ not carry) × (is_less f ≡ less)
 Means f (exchanged same) = f.z ≡ same
-
-pub record Registers : Type 0 where
-  pub x : ℕ → ℕ  -- 31 is SP
-  pub pc : ℕ
-  pub v : Xmm → ℕ
-  pub wide : ℕ
-  pub flags : Nzcv
-
-abbrev pub put : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
-put x d v j = cond (eqb j d) v (x j)
 
 abbrev pub Fetches : Image → (pc word : ℕ) → Type 0
 Fetches image pc word =
@@ -259,7 +247,8 @@ ordering word cpu =
       none
 
 abbrev pub act : ℕ → Cpu Registers → Option (Cpu Registers)
-act word cpu = cond (is_transfer word) (some (transferred word cpu)) (cond (is_wide word) (some (widen word cpu)) (or_else (perform word cpu) (or_else (linking word cpu) (ordering word cpu))))
+act word cpu = cond (is_transfer word) (some (transferred word cpu)) (cond (is_wide word) (some (widen word cpu))
+    (or_else (perform word cpu) (or_else (linking word cpu) (or_else (ordering word cpu) (floating word cpu)))))
 
 -- Plain loads and stores aren't ordered between threads, so they may not stand for atomic ones.
 abbrev pub Permits : Rights → Access → Type 0
@@ -274,11 +263,17 @@ abbrev pub unless_done : Option (Cpu Registers) → Type 0 → Type 0
 unless_done (some _) _ = Unit
 unless_done none Needs = Needs
 
+abbrev pub touched_pair : (word : ℕ) → (ℕ → ℕ) → Access
+touched_pair word x =
+    let part = range (pair_at word x) 32 in
+    cond (eqb (word / 2 ^ 22 % 2) 1) (reads part) (writes part)
+
 abbrev pub May : Rights → ℕ → Cpu Registers → Type 0
 May rights word cpu =
     cond (is_transfer word) (Permits rights (touched word cpu.registers.x))
       (cond (is_wide word) Unit (unless_done (or_else (perform word cpu) (linking word cpu))
-        (cond (is_ordered word) (PermitsOrdered rights (asked word cpu.registers.x)) Unit)))
+        (cond (is_ordered word) (PermitsOrdered rights (asked word cpu.registers.x))
+          (cond (is_pair word) (Permits rights (touched_pair word cpu.registers.x)) Unit))))
 
 abbrev pub chip : Chip
 chip = record {
@@ -289,7 +284,7 @@ chip = record {
   Step = λ image rights before after. (word : ℕ) × Fetches image before.registers.pc word
       × (act word before ≡ some after);
   register = λ r q. r.x (home q) % 2 ^ 64;
-  xmm = λ r q. r.v q % 2 ^ 64;
+  xmm = λ r q. r.v (xmm_number q) % 2 ^ 64;
   wide = λ r. r.wide;
   HasFlags = λ r flags. Means r.flags flags;
 }
@@ -748,6 +743,62 @@ one_act image rights Next word cpu after here does may rest =
     only : (a b : Cpu Registers) → some a ≡ some b → a ≡ b
     only a b e = ap (λ (o : Option (Cpu Registers)). elim o [ some k ↦ k | none ↦ a ]) e
 
+-- The top 11 bits of no word that `perform` knows.
+abbrev pub is_foreign : ℕ → Bool
+is_foreign high =
+    not (eqb (high / 32) 5 || (eqb high 0x6A8 || (eqb (high / 8) 0x54 || (eqb high 0x758 || (eqb high 0x558
+      || (eqb high 0x550 || (eqb high 0x4D8 || (eqb high 0x4DE || eqb high 0x4D4))))))))
+
+pub performs_none : (word : ℕ) (cpu : Cpu Registers) → is_foreign (word / 2 ^ 21) ≡ true → perform word cpu ≡ none
+performs_none word cpu foreign =
+    let a : eqb (word / 2 ^ 26) 5 ≡ false = grind in
+    let b : eqb word 0xD500401F ≡ false = grind in
+    let c : eqb (word / 2 ^ 24) 0x54 ≡ false = grind in
+    let d : eqb (word / 2 ^ 21) 0x758 ≡ false = grind in
+    let e : eqb (word / 2 ^ 21) 0x558 ≡ false = grind in
+    let f : eqb (word / 2 ^ 21) 0x550 ≡ false = grind in
+    let g : eqb (word / 2 ^ 21) 0x4D8 ≡ false = grind in
+    let h : eqb (word / 2 ^ 21) 0x4DE ≡ false = grind in
+    let i : eqb (word / 2 ^ 21) 0x4D4 ≡ false = grind in
+    rw (a, b, c, d, e, f, g, h, i) (never (ltb (word % 32) 31 && ltb (word / 65536 % 32) 31))
+  where
+    Nothing : Option (Cpu Registers)
+    Nothing = none
+    never : (k : Bool) → cond k Nothing Nothing ≡ Nothing
+    never true = refl
+    never false = refl
+
+-- Not a load, a store or a wide move, by its top bits.
+pub is_calm : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 0x39) → ¬ (word / 2 ^ 24 % 64 ≡ 0x38) →
+    ¬ (word / 2 ^ 23 % 64 ≡ 0x25) → (is_transfer word ≡ false) × (is_wide word ≡ false)
+is_calm word a b c = (grind, grind)
+
+-- The top 11 bits of a word that only `floating` knows.
+abbrev pub is_new : ℕ → Bool
+is_new high =
+    is_foreign high
+    && not (eqb (high / 8 % 64) 0x39 || (eqb (high / 8 % 64) 0x38 || (eqb (high / 4 % 64) 0x25 || (eqb (high / 8 % 32) 0x10
+      || (eqb (high / 2) 0x244 || (eqb (high / 2) 0x344 || (eqb (high / 32) 0x25 || (eqb high 0x6B1 || (eqb high 0x6B2 || eqb (high / 8 % 64) 8)))))))))
+
+pub only_floating : (word : ℕ) (cpu : Cpu Registers) → is_new (word / 2 ^ 21) ≡ true →
+    ((rights : Rights) → cond (is_pair word) (Permits rights (touched_pair word cpu.registers.x)) Unit → May rights word cpu)
+    × (act word cpu ≡ floating word cpu)
+only_floating word cpu new =
+    let nothing = performs_none word cpu grind in
+    let a : ¬ (word / 2 ^ 24 % 64 ≡ 0x39) = grind in
+    let b : ¬ (word / 2 ^ 24 % 64 ≡ 0x38) = grind in
+    let c : ¬ (word / 2 ^ 23 % 64 ≡ 0x25) = grind in
+    let calm = is_calm word a b c in
+    let d : eqb (word / 2 ^ 24 % 32) 0x10 ≡ false = grind in
+    let e : eqb (word / 2 ^ 22) 0x244 ≡ false = grind in
+    let f : eqb (word / 2 ^ 22) 0x344 ≡ false = grind in
+    let g : eqb (word / 2 ^ 26) 0x25 ≡ false = grind in
+    let h : eqb (word / 1024) 0x358FC0 ≡ false = grind in
+    let i : eqb (word / 1024) 0x3597C0 ≡ false = grind in
+    let j : ¬ (word / 2 ^ 24 % 64 ≡ 8) = grind in
+    let k : is_ordered word ≡ false = grind only (j) in
+    (λ rights allowed. rw (calm.0, calm.1, nothing, d, e, f, g, h, i, k) allowed, rw (calm.0, calm.1, nothing, d, e, f, g, h, i, k) refl)
+
 -- A word that leaves memory alone.
 pub one_word : (image : Image) (rights : Rights) (Next : Cpu Registers → Type 0) (word : ℕ)
     (cpu after : Cpu Registers) → (is_transfer word ≡ false) × (is_wide word ≡ false) →
@@ -763,11 +814,6 @@ pub another : (image : Image) (rights : Rights) (Done : Cpu Registers → Type 0
 another image rights Done word cpu after calm here does rest =
     let it = one_word image rights (Finishes chip image rights Done) word cpu after calm here does rest in
     goes_on it.0 it.1
-
--- Not a load, a store or a wide move, by its top bits.
-pub is_calm : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 0x39) → ¬ (word / 2 ^ 24 % 64 ≡ 0x38) →
-    ¬ (word / 2 ^ 23 % 64 ≡ 0x25) → (is_transfer word ≡ false) × (is_wide word ≡ false)
-is_calm word a b c = (grind, grind)
 
 -- Every condition that the small machine knows tests the same on NZCV.
 pub agrees : (c : Condition) (f : Nzcv) (flags : Flags) → Means f flags → is_known c flags ≡ true →
@@ -1490,7 +1536,7 @@ sets : (i : Instruction) (r : Register) (v to : ℕ) (registers last : Registers
     Leaves i to s (record { registers = last; bytes = s.bytes })
 sets i r v to registers last from s shows may goes does pc each floats wide flags =
     (0, may, rw (goes, does) (record { is_at = pc; register = λ j o. each o j;
-      xmm = subst⁻¹ (λ (f : Xmm → ℕ). (λ (q : Xmm). f q % 2 ^ 64) ≡ s.xmm) floats shows.xmm; wide = subst⁻¹ (λ (k : ℕ). k ≡ s.wide) wide shows.wide;
+      xmm = subst⁻¹ (λ (f : ℕ → ℕ). (λ (q : Xmm). f (xmm_number q) % 2 ^ 64) ≡ s.xmm) floats shows.xmm; wide = subst⁻¹ (λ (k : ℕ). k ≡ s.wide) wide shows.wide;
       flags = subst⁻¹ (λ f. Means f s.flags) flags shows.flags }), rw does refl)
 
 ends_at : (at : Placement) (i : Instruction) (from to : ℕ) → Is i at from to → to ≡ from + 4 * length (words_of i)
@@ -1821,7 +1867,8 @@ calls image at readable writable distance from to registers s has is shows room 
         let calm = is_calm word omega omega omega in
         let middle : word / 1024 % 2 ^ 20 / 2 ^ 16 ≡ 5 = omega in
         let plain_word : is_ordered word ≡ false = grind only (middle) in
-        rw (calm.0, calm.1, plain_word) (either (or_else (perform word cpu) (linking word cpu)))
+        let alone : is_pair word ≡ false = grind in
+        rw (calm.0, calm.1, plain_word, alone) (either (or_else (perform word cpu) (linking word cpu)))
 
 -- BLR has a fixed word for each register.
 calls_register : (image : Image) (at : Placement) (readable writable : ℕ → Bool) (r : Register) (from to : ℕ)
@@ -1951,9 +1998,33 @@ returns image at readable writable from to registers s has is shows allowed =
     each small R14 = held R14
     each small R15 = held R15
 
+-- The forms that `Floats` proves.
+abbrev pub is_float : Instruction → Bool
+is_float (ToXmm _ _) = true
+is_float (FromXmm _ _ _) = true
+is_float (Float _ _ _ _) = true
+is_float (MulAdd _ _ _ _) = true
+is_float (Ucomis _ _ _) = true
+is_float (IntToFloat _ _ _) = true
+is_float (FloatToInt _ _ _) = true
+is_float (FloatToFloat _ _ _) = true
+is_float (LoadWide _) = true
+is_float (EqualWide _) = true
+is_float (StoreWide _) = true
+is_float (SignsWide _) = true
+is_float (SpreadWide _) = true
+is_float ClearHighHalves = true
+is_float _ = false
+
+abbrev pub FloatsFollow : Type 0
+FloatsFollow =
+    (image : Image) (at : Placement) (rights : Rights) (i : Instruction) (from to : ℕ) (registers : Registers) (s : Core) →
+    is_float i ≡ true → HasCode image at.image → Is i at from to → Shows chip registers from s →
+    CanExecute i to s → Allows rights (access_of i s) → Suits rights i → Moves image rights (Settles chip image rights i (Leaves i to s)) registers s
+
 -- The original's contract, for the forms that `InRange` covers.
-pub follows : Follows chip
-follows = record {
+pub follows : FloatsFollow → Follows chip
+follows floats = record {
   are_words = λ registers r. grind;
   are_halves = λ registers x. grind;
   has_unknown_flags = λ registers. tt;
@@ -2013,4 +2084,32 @@ follows = record {
         at_once image rights (LoadAcquire r width q) to registers s (acquired image at rights r width q from to registers s has is shows can allows)
     settles image at rights (StoreRelease width q r) from to registers s has is shows can allows suits =
         at_once image rights (StoreRelease width q r) to registers s (released image at rights r width q from to registers s has is shows can allows)
+    settles image at rights (ToXmm a b) from to registers s has is shows can allows suits =
+        floats image at rights (ToXmm a b) from to registers s refl has is shows can allows suits
+    settles image at rights (FromXmm a b c) from to registers s has is shows can allows suits =
+        floats image at rights (FromXmm a b c) from to registers s refl has is shows can allows suits
+    settles image at rights (Float a b c d) from to registers s has is shows can allows suits =
+        floats image at rights (Float a b c d) from to registers s refl has is shows can allows suits
+    settles image at rights (MulAdd a b c d) from to registers s has is shows can allows suits =
+        floats image at rights (MulAdd a b c d) from to registers s refl has is shows can allows suits
+    settles image at rights (Ucomis a b c) from to registers s has is shows can allows suits =
+        floats image at rights (Ucomis a b c) from to registers s refl has is shows can allows suits
+    settles image at rights (IntToFloat a b c) from to registers s has is shows can allows suits =
+        floats image at rights (IntToFloat a b c) from to registers s refl has is shows can allows suits
+    settles image at rights (FloatToInt a b c) from to registers s has is shows can allows suits =
+        floats image at rights (FloatToInt a b c) from to registers s refl has is shows can allows suits
+    settles image at rights (FloatToFloat a b c) from to registers s has is shows can allows suits =
+        floats image at rights (FloatToFloat a b c) from to registers s refl has is shows can allows suits
+    settles image at rights (LoadWide a) from to registers s has is shows can allows suits =
+        floats image at rights (LoadWide a) from to registers s refl has is shows can allows suits
+    settles image at rights (EqualWide a) from to registers s has is shows can allows suits =
+        floats image at rights (EqualWide a) from to registers s refl has is shows can allows suits
+    settles image at rights (StoreWide a) from to registers s has is shows can allows suits =
+        floats image at rights (StoreWide a) from to registers s refl has is shows can allows suits
+    settles image at rights (SignsWide a) from to registers s has is shows can allows suits =
+        floats image at rights (SignsWide a) from to registers s refl has is shows can allows suits
+    settles image at rights (SpreadWide a) from to registers s has is shows can allows suits =
+        floats image at rights (SpreadWide a) from to registers s refl has is shows can allows suits
+    settles image at rights ClearHighHalves from to registers s has is shows can allows suits =
+        floats image at rights ClearHighHalves from to registers s refl has is shows can allows suits
     settles image at rights i from to registers s has is shows can allows suits = absurd is.in_range
