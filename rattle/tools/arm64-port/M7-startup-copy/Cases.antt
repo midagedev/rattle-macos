@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Both input vectors refer to the same "A" string at address 8192.
+abbrev pub fixture : Inputs
+fixture = [ (8192, 1) ]
+
+abbrev pub bank : Bank
+bank i = cond (ltb i 1) 1 (cond (ltb i 2) 4096 5000)
+
+abbrev pub contents : Bytes
+contents i = cond (ltb i 8192) 0 (cond (ltb i 8193) 65 0)
+
+abbrev pub seed : Bytes
+seed = store 8 (store 8 (store 8 contents 4096 8192) 5000 8192) 16420 171
+
+pub seed-ok : Valid seed
+seed-ok =
+    let valid : Valid contents = λ i. grind in
+    let av = store_valid 8 contents 4096 8192 valid in
+    let ev = store_valid 8 (store 8 contents 4096 8192) 5000 8192 av in
+    store_valid 8 (store 8 (store 8 contents 4096 8192) 5000 8192) 16420 171 ev
+
+pub input-ok : InputOK bank fixture fixture
+input-ok = record {
+    argc = refl; signed = omega;
+    argv = (omega, omega, tt); envp = (omega, omega, tt);
+    argv-live = λ bad. omega; env-live = λ bad. absurd omega;
+    argv-space = omega; env-space = omega; space = omega
+}
+
+abbrev pub address : ℕ
+address = (head 16384 bank).regs 3
+
+pub sources-ok : Sources (Regions address 16384 16420) seed fixture
+unfolding store
+sources-ok =
+    let a : (j : ℕ) → j < 1 → 0 < seed (8192 + j) = λ j h.
+        let eq : j ≡ 0 = omega in rw eq omega in
+    (λ j h. (omega, omega), a, refl, tt)
+
+pub checked : Checked 16384 bank seed fixture fixture 16384
+checked = verified 16384 bank seed fixture fixture 16384
+    (refl, omega, omega) seed-ok input-ok omega omega sources-ok sources-ok
+
+abbrev pub out : Bytes
+out = after-copy 16384 bank seed fixture fixture 16384
+
+pub original : Incoming bank out fixture fixture
+unfolding load store
+original = vectors 16384 bank seed fixture fixture 16384 checked
+    ((refl, tt), (refl, tt), inr refl)
+    (λ i lo hi. (omega, omega)) (λ h i lo hi. (omega, omega)) input-ok
+
+pub argv-ok : load 8 out 16384 ≡ 16416
+argv-ok = checked.3.argv.1.0
+
+pub envp-ok : load 8 out 16400 ≡ 16418
+envp-ok = checked.3.envp.1.0
+
+pub payload-ok : (out 16416 ≡ 65) × (out 16419 ≡ 0)
+unfolding store
+payload-ok = (checked.3.argv.1.1 0 omega, checked.3.envp.1.3)
+
+pub nulls-ok : (load 8 out 16392 ≡ 0) × (load 8 out 16408 ≡ 0)
+nulls-ok = (checked.3.argv.2, checked.3.envp.2)
+
+pub last-ok : out 16420 ≡ 171
+unfolding store
+last-ok = checked.4
+
+pub bounds-ok :
+    (load 8 out address ≡ 16416) × (load 8 out (address + 8) ≡ 16418) ×
+    Four out address 16420 16384 16400 16416
+bounds-ok = (checked.3.argv.0, checked.3.envp.0, checked.3.rest)
+
+-- Negative controls
+pub bad-stride : load 8 out 16400 ≡ 16417
+bad-stride = envp-ok
+
+pub bad-nul : out 16419 ≡ 65
+bad-nul = payload-ok.1
+
+pub bad-scratch : out 16420 ≡ 0
+bad-scratch = last-ok
+
+pub bad-count : load 8 out (address + 16) ≡ 16419
+bad-count = bounds-ok.2.0
+
+pub bad-pointer : load 8 out (address + 40) ≡ 16400
+bad-pointer = bounds-ok.2.3
+
+pub bad-alias : Separate 16385 16433 16384 16421
+bad-alias = omega
+
+pub bad-source : Regions address 16384 16420 16419
+bad-source = (omega, omega)

@@ -1,0 +1,363 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use true, false, cond
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ◌≡◌, refl, ◌∙◌, sym, ap
+from std.List use List, [], ◌∷◌
+from DarwinMemory use Bytes, load, store, roundtrip, after, before, Valid, store_valid
+from Validate.Startup use Bank, Fits, head, arguments
+from Validate.StartupPrefix use Inputs, InputOK, count, strings, required, measured, measured-ok, imm
+from Validate.StartupPolicy use Copy, trace, Exact, FullCode, linked, copies, env-start, data-start
+
+abbrev pub Miss : ℕ → ℕ → ℕ → Type 0
+Miss i lo hi = (i < lo) ⊎ (hi ≤ i)
+
+pub away : (m : Bytes) (a x i : ℕ) → Miss i a (a + 8) → store 8 m a x i ≡ m i
+away m a x i (inl lo) = before 8 m a x i lo
+away m a x i (inr hi) = after 8 m a x i hi
+
+pub same-load : (n : ℕ) (m t : Bytes) (a : ℕ) →
+    ((i : ℕ) → a ≤ i → i < a + n → t i ≡ m i) → load n t a ≡ load n m a
+unfolding load
+same-load zero m t a same = refl
+same-load (suc n) m t a same =
+    rw (same a omega omega, same-load n m t (a + 1) (λ i lo hi. same i omega omega)) refl
+
+-- The memcpy contract for the modeled memory: read from the RAM at
+-- call entry, write exactly len bytes, preserve all other locations.
+abbrev pub transfer : Bytes → Copy → Bytes
+transfer m e i = cond (ltb i e.dst) (m i)
+    (cond (ltb i (e.dst + e.len)) (m (e.src + (i - e.dst))) (m i))
+
+pub inside : (m : Bytes) (e : Copy) (j : ℕ) → j < e.len →
+    transfer m e (e.dst + j) ≡ m (e.src + j)
+inside m e j small =
+    let neg : ltb (e.dst + j) e.dst ≡ false = grind in
+    let pos : ltb (e.dst + j) (e.dst + e.len) ≡ true = grind in
+    let off : e.dst + j - e.dst ≡ j = omega in
+    rw (neg, pos, off) refl
+
+pub outside : (m : Bytes) (e : Copy) (i : ℕ) → Miss i e.dst (e.dst + e.len) → transfer m e i ≡ m i
+outside m e i (inl lo) = grind
+outside m e i (inr hi) = grind
+
+abbrev pub step : Bytes → Copy → Bytes
+step m e = store 8 (transfer m e) e.slot e.dst
+
+abbrev pub run : Bytes → List Copy → Bytes
+run m [] = m
+run m (e ∷ es) = run (step m e) es
+
+-- The source strings may share storage. Only the output regions
+-- need separation. Protected addresses include every source byte.
+abbrev pub Protected : Type 1
+Protected = ℕ → Type 0
+
+abbrev pub Kept : Protected → Bytes → Bytes → Type 0
+Kept keep old m = (i : ℕ) → keep i → m i ≡ old i
+
+abbrev pub Fresh : Protected → ℕ → ℕ → Type 0
+Fresh keep lo hi = (i : ℕ) → keep i → Miss i lo hi
+
+abbrev pub Sources : Protected → Bytes → Inputs → Type 0
+Sources keep old [] = Unit {0}
+Sources keep old (a ∷ xs) =
+    ((j : ℕ) → j ≤ a.1 → keep (a.0 + j)) ×
+    ((j : ℕ) → j < a.1 → 0 < old (a.0 + j)) × (old (a.0 + a.1) ≡ 0) × Sources keep old xs
+
+abbrev pub Table : Bytes → Bytes → Inputs → ℕ → ℕ → Type 0
+Table old out [] p d = Unit {0}
+Table old out (a ∷ xs) p d =
+    (load 8 out p ≡ d) × ((j : ℕ) → j ≤ a.1 → out (d + j) ≡ old (a.0 + j)) ×
+    ((j : ℕ) → j < a.1 → 0 < out (d + j)) × (out (d + a.1) ≡ 0) ×
+    Table old out xs (p + 8) (d + (a.1 + 1))
+
+pub valid-run : (m : Bytes) (es : List Copy) → Valid m → Valid (run m es)
+valid-run m [] ok = ok
+valid-run m (e ∷ es) ok =
+    let good : Valid (transfer m e) = λ i. grind (ok i, ok (e.src + (i - e.dst))) in
+    valid-run (step m e) es (store_valid 8 (transfer m e) e.slot e.dst good)
+
+pub apart : (xs : Inputs) (es : List Copy) (p d last end : ℕ) (m : Bytes) →
+    Exact xs p d last end es →
+    (i : ℕ) → Miss i p last → Miss i d end → run m es i ≡ m i
+apart [] [] p d last end m ok i a b = refl
+apart [] (e ∷ es) p d last end m ok i a b = absurd grind
+apart (x ∷ xs) [] p d last end m ok i a b = absurd grind
+apart (x ∷ xs) (e ∷ es) p d last end m ok i a b =
+    let tail = apart xs es (p + 8) (d + e.len) last end (step m e) ok.6 i omega omega in
+    tail ∙ away (transfer m e) e.slot e.dst i (omega (ok.3, ok.4)) ∙ outside m e i (omega (ok.1, ok.5))
+
+abbrev pub Same : Bytes → Bytes → ℕ → ℕ → Type 0
+Same m out p end = (i : ℕ) → p ≤ i → i < end → out i ≡ m i
+
+pub table : (xs : Inputs) (es : List Copy) (p d last end : ℕ)
+    (keep : Protected) (old m out : Bytes) →
+    Exact xs p d last end es → last ≤ d → end < 2 ^ 64 →
+    Sources keep old xs → Kept keep old m → Fresh keep p last → Fresh keep d end →
+    Same (run m es) out p last → Same (run m es) out d end →
+    Table old out xs p d
+table [] [] p d last end keep old m out ok sep fit src kept fp fd sp sd = tt
+table [] (e ∷ es) p d last end keep old m out ok sep fit src kept fp fd sp sd = absurd grind
+table (x ∷ xs) [] p d last end keep old m out ok sep fit src kept fp fd sp sd = absurd grind
+table (x ∷ xs) (e ∷ es) p d last end keep old m out ok sep fit src kept fp fd sp sd =
+    let next = step m e in
+    let rest = apart xs es (p + 8) (d + e.len) last end next ok.6 in
+    let safe : Kept keep old next = λ i k.
+        away (transfer m e) e.slot e.dst i (omega (ok.3, ok.4, fp i k)) ∙
+        outside m e i (omega (ok.1, ok.5, fd i k)) ∙ kept i k in
+    let pointer = same-load 8 next out e.slot (λ i lo hi.
+        sp i (omega (ok.3)) (omega (ok.3, ok.4)) ∙ rest i (omega (ok.3)) (omega (ok.3, ok.4))) ∙
+        roundtrip 8 (transfer m e) e.slot e.dst (omega (ok.5)) in
+    let ptr : load 8 out p ≡ d = ap (load 8 out) (sym ok.3) ∙ pointer ∙ ok.1 in
+    let payload : (j : ℕ) → j ≤ x.1 → out (d + j) ≡ old (x.0 + j) = λ j j-ok.
+        sd (d + j) omega (omega (ok.1, ok.2, ok.5)) ∙
+        rest (d + j) (omega (ok.4)) (omega (ok.2)) ∙
+        away (transfer m e) e.slot e.dst (d + j) (omega (ok.3, ok.4)) ∙
+        ap (transfer m e) (ap (λ a. a + j) (sym ok.1)) ∙
+        inside m e j (omega (ok.2)) ∙ ap m (ap (λ a. a + j) ok.0) ∙
+        kept (x.0 + j) (src.0 j j-ok) in
+    let tail = table xs es (p + 8) (d + e.len) last end keep old next out ok.6 omega fit src.3 safe
+        (λ i h. omega (fp i h)) (λ i h. omega (fd i h))
+        (λ i lo hi. sp i omega hi) (λ i lo hi. sd i omega hi) in
+    (ptr, payload, λ j h. rw (payload j omega) (src.1 j h), payload x.1 omega ∙ src.2,
+        rw (← ok.2) tail)
+
+-- Execute a bounds store, a copy loop, and its null pointer.
+abbrev pub phase : Bytes → ℕ → List Copy → ℕ → ℕ → Bytes
+phase m b es d last = store 8 (run (store 8 m b d) es) last 0
+
+pub stable : (xs : Inputs) (es : List Copy) (p d last end b : ℕ) (m : Bytes) →
+    Exact xs p d last end es → p ≤ last →
+    (i : ℕ) → Miss i b (b + 8) → Miss i p (last + 8) → Miss i d end →
+    phase m b es d last i ≡ m i
+stable xs es p d last end b m ok order i mb mp md =
+    away (run (store 8 m b d) es) last 0 i omega ∙
+    apart xs es p d last end (store 8 m b d) ok i omega md ∙ away m b d i mb
+
+abbrev pub Separate : ℕ → ℕ → ℕ → ℕ → Type 0
+Separate a b c d = (b ≤ c) ⊎ (d ≤ a)
+
+abbrev pub Ready : Bytes → Bytes → Inputs → ℕ → ℕ → ℕ → ℕ → Type 0
+Ready old out xs b p d last =
+    (load 8 out b ≡ d) × Table old out xs p d × (load 8 out last ≡ 0)
+
+pub copied : (xs : Inputs) (es : List Copy) (p d last end b : ℕ)
+    (keep : Protected) (old m out : Bytes) →
+    Exact xs p d last end es → p ≤ last → last + 8 ≤ d → d ≤ end → end < 2 ^ 64 →
+    Separate b (b + 8) p end → Sources keep old xs → Kept keep old m →
+    Fresh keep b (b + 8) → Fresh keep p end →
+    Same (phase m b es d last) out b (b + 8) →
+    Same (phase m b es d last) out p (last + 8) →
+    Same (phase m b es d last) out d end →
+    Ready old out xs b p d last
+copied xs es p d last end b keep old m out ok lp ld de fit sep src kept fb fp sb sp sd =
+    let init = store 8 m b d in
+    let body = run init es in
+    let saved : Kept keep old init = λ i k. away m b d i (fb i k) ∙ kept i k in
+    let bound = same-load 8 init out b (λ i lo hi.
+        sb i lo hi ∙ away body last 0 i omega ∙ apart xs es p d last end init ok i omega omega) ∙
+        roundtrip 8 m b d omega in
+    let strings = table xs es p d last end keep old init out ok omega fit src saved
+        (λ i k. omega (fp i k)) (λ i k. omega (fp i k))
+        (λ i lo hi. sp i lo omega ∙ before 8 body last 0 i hi)
+        (λ i lo hi. sd i lo hi ∙ after 8 body last 0 i omega) in
+    let zeroed = same-load 8 (phase m b es d last) out last (λ i lo hi. sp i omega hi) ∙
+        roundtrip 8 body last 0 omega in
+    (bound, strings, zeroed)
+
+-- Both STP pairs at +0x1fc/+0x210 are modeled low-word first.
+abbrev pub finish : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → Bytes
+finish m b end base p start =
+    let m1 = store 8 m (b + 16) end in
+    let m2 = store 8 m1 (b + 24) base in
+    let m3 = store 8 m2 (b + 32) p in
+    store 8 m3 (b + 40) start
+
+pub survives : (m : Bytes) (b end base p start i : ℕ) → Miss i (b + 16) (b + 48) →
+    finish m b end base p start i ≡ m i
+survives m b end base p start i miss =
+    let m1 = store 8 m (b + 16) end in
+    let m2 = store 8 m1 (b + 24) base in
+    let m3 = store 8 m2 (b + 32) p in
+    away m3 (b + 40) start i omega ∙ away m2 (b + 32) p i omega ∙
+    away m1 (b + 24) base i omega ∙ away m (b + 16) end i omega
+
+abbrev pub Four : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Four out b end base p start =
+    (load 8 out (b + 16) ≡ end) × (load 8 out (b + 24) ≡ base) ×
+    (load 8 out (b + 32) ≡ p) × (load 8 out (b + 40) ≡ start)
+
+pub finished : (m : Bytes) (b end base p start : ℕ) →
+    base ≤ p → p ≤ start → start ≤ end → end < 2 ^ 64 →
+    Four (finish m b end base p start) b end base p start
+finished m b end base p start bp pd de fit =
+    let m1 = store 8 m (b + 16) end in
+    let m2 = store 8 m1 (b + 24) base in
+    let m3 = store 8 m2 (b + 32) p in
+    let out = finish m b end base p start in
+    (same-load 8 m1 out (b + 16) (λ i lo hi.
+        before 8 m3 (b + 40) start i omega ∙ before 8 m2 (b + 32) p i omega ∙ before 8 m1 (b + 24) base i omega)
+        ∙ roundtrip 8 m (b + 16) end fit,
+     same-load 8 m2 out (b + 24) (λ i lo hi.
+        before 8 m3 (b + 40) start i omega ∙ before 8 m2 (b + 32) p i omega)
+        ∙ roundtrip 8 m1 (b + 24) base omega,
+     same-load 8 m3 out (b + 32) (λ i lo hi. before 8 m3 (b + 40) start i omega)
+        ∙ roundtrip 8 m2 (b + 32) p omega,
+     roundtrip 8 m3 (b + 40) start omega)
+
+abbrev pub Regions : ℕ → ℕ → ℕ → Protected
+Regions b base end i = Miss i b (b + 48) × Miss i base end
+
+abbrev pub execute : Bytes → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → List Copy → List Copy → Bytes
+execute m b base p d mid end tail argv envp =
+    let m1 = phase m b argv d (p - 8) in
+    let m2 = phase m1 (b + 8) envp mid (d - 8) in
+    finish m2 b end base p tail
+
+pub record Layout (m out : Bytes) (args env : Inputs) (b base p d mid end : ℕ) : Type 0 where
+    pub argv : Ready m out args b base d (p - 8)
+    pub envp : Ready m out env (b + 8) p mid (d - 8)
+    pub rest : Four out b end base p d
+    pub preserve : Kept (Regions b base end) m out
+    pub bytes : Valid out
+
+pub facts : (m : Bytes) (args env : Inputs) (b base p d mid end : ℕ) (argv envp : List Copy) →
+    Valid m → base + 8 ≤ p → p + 8 ≤ d → d ≤ mid → mid ≤ end → end < 2 ^ 64 →
+    Separate b (b + 48) base end →
+    Exact args base d (p - 8) mid argv → Exact env p mid (d - 8) end envp →
+    Sources (Regions b base end) m args → Sources (Regions b base end) m env →
+    Layout m (execute m b base p d mid end d argv envp) args env b base p d mid end
+facts m args env b base p d mid end argv envp valid bp pd dm me fit sep a e sa se =
+    let m1 = phase m b argv d (p - 8) in
+    let m2 = phase m1 (b + 8) envp mid (d - 8) in
+    let out = finish m2 b end base p d in
+    let keep = Regions b base end in
+    let first = stable args argv base d (p - 8) mid b m a omega in
+    let second = stable env envp p mid (d - 8) end (b + 8) m1 e omega in
+    let last = survives m2 b end base p d in
+    let kept : Kept keep m m1 = λ i k. first i (omega (k.0)) (omega (k.1)) (omega (k.1)) in
+    let f = copied args argv base d (p - 8) mid b keep m m out a omega omega dm omega omega
+        sa (λ i k. refl) (λ i k. omega (k.0)) (λ i k. omega (k.1))
+        (λ i lo hi. last i omega ∙ second i omega omega omega)
+        (λ i lo hi. last i omega ∙ second i omega omega omega)
+        (λ i lo hi. last i omega ∙ second i omega omega omega) in
+    let g = copied env envp p mid (d - 8) end (b + 8) keep m m1 out e omega omega me fit omega
+        se kept (λ i k. omega (k.0)) (λ i k. omega (k.1))
+        (λ i lo hi. last i omega) (λ i lo hi. last i omega) (λ i lo hi. last i omega) in
+    let v1 = store_valid 8 (run (store 8 m b d) argv) (p - 8) 0
+        (valid-run (store 8 m b d) argv (store_valid 8 m b d valid)) in
+    let v2 = store_valid 8 (run (store 8 m1 (b + 8) mid) envp) (d - 8) 0
+        (valid-run (store 8 m1 (b + 8) mid) envp (store_valid 8 m1 (b + 8) mid v1)) in
+    let v3 = store_valid 8 m2 (b + 16) end v2 in
+    let v4 = store_valid 8 (store 8 m2 (b + 16) end) (b + 24) base v3 in
+    let v5 = store_valid 8 (store 8 (store 8 m2 (b + 16) end) (b + 24) base) (b + 32) p v4 in
+    record {
+        argv = f; envp = g; rest = finished m2 b end base p d omega omega omega fit;
+        preserve = λ i k. last i (omega (k.0)) ∙ second i (omega (k.0)) (omega (k.1)) (omega (k.1)) ∙ kept i k;
+        bytes = store_valid 8 (store 8 (store 8 (store 8 m2 (b + 16) end) (b + 24) base) (b + 32) p) (b + 40) d v5
+    }
+
+-- Use the actual X3 argument for the six bounds words, the X27
+-- calculation from the measured lengths and both accepted loop traces.
+abbrev pub begin : Bank → Inputs → Inputs → ℕ → ℕ
+begin r args env base =
+    let fields = measured (r 0) (r 2) args env in
+    ((base + fields.0) % (2 ^ 64) + imm 58) % (2 ^ 64)
+
+abbrev pub after-copy : ℕ → Bank → Bytes → Inputs → Inputs → ℕ → Bytes
+after-copy z r m args env base =
+    let b = (head z r).regs 3 in
+    let p = env-start base args in
+    let d = begin r args env base in
+    let mid = d + strings args in
+    execute m b base p d mid (mid + strings env) (data-start p env)
+        (trace false args (count args) base d) (trace true env (count env) p mid)
+
+abbrev pub Checked : ℕ → Bank → Bytes → Inputs → Inputs → ℕ → Type 0
+Checked z r m args env base =
+    let b = (head z r).regs 3 in
+    let p = env-start base args in
+    let d = begin r args env base in
+    let mid = d + strings args in
+    let end = mid + strings env in
+    let out = after-copy z r m args env base in
+    FullCode z × (b + 48 ≤ 2 ^ 64) × (end + 1 ≡ base + required args env) ×
+    Layout m out args env b base p d mid end × (out end ≡ m end)
+
+pub verified : (z : ℕ) (r : Bank) (m : Bytes) (args env : Inputs) (base : ℕ) →
+    let b = (head z r).regs 3 in
+    let high = base + required args env in
+    let keep = Regions b base (high - 1) in
+    Fits z → Valid m → InputOK r args env → high ≤ 2 ^ 64 →
+    Separate b (b + 48) base high →
+    Sources keep m args → Sources keep m env → Checked z r m args env base
+verified z r m args env base fit valid ok room sep sa se =
+    let b = (head z r).regs 3 in
+    let p = env-start base args in
+    let d = begin r args env base in
+    let mid = d + strings args in
+    let end = mid + strings env in
+    let high = base + required args env in
+    let argv = trace false args (count args) base d in
+    let envp = trace true env (count env) p mid in
+    let a = arguments z r fit.0 (omega (fit.2)) in
+    let plan = copies r args env base ok room in
+    let measured-size = (measured-ok r args env ok).1 in
+    let total : end + 1 ≡ high = plan.5 ∙ ap (λ n. base + n) measured-size in
+    let eq : high - 1 ≡ end = omega in
+    let bound : b + 48 ≤ 2 ^ 64 = omega (a.6, fit.2) in
+    let arranged = facts m args env b base p d mid end argv envp valid
+        (omega (plan.2)) (omega (plan.3)) omega omega omega omega
+        plan.0 plan.1 (rw (← eq) sa) (rw (← eq) se) in
+    let out : Layout m (after-copy z r m args env base) args env b base p d mid end =
+        rw (plan.4) arranged in
+    (linked z fit, bound, total, out, out.preserve end (omega, omega))
+
+-- Bind the abstract pointer lists to the original C frame or other
+-- protected RAM. The lookahead needs the environment's null sentinel,
+-- whereas argv is counted. A null envp is valid with an empty list.
+abbrev pub Vectors : Bytes → ℕ → Inputs → Type 0
+Vectors m a [] = Unit {0}
+Vectors m a (x ∷ xs) = (load 8 m a ≡ x.0) × Vectors m (a + 8) xs
+
+abbrev pub Covered : Protected → ℕ → ℕ → Type 0
+Covered keep a n = (i : ℕ) → a ≤ i → i < a + n → keep i
+
+abbrev pub Incoming : Bank → Bytes → Inputs → Inputs → Type 0
+Incoming r m args env =
+    Vectors m (r 1) args × Vectors m (r 2) env ×
+    ((r 2 ≡ 0) ⊎ (load 8 m (r 2 + 8 * count env) ≡ 0))
+
+pub vectors-stable : (keep : Protected) (m out : Bytes) (a : ℕ) (xs : Inputs) →
+    Kept keep m out → Covered keep a (8 * count xs) → Vectors m a xs → Vectors out a xs
+vectors-stable keep m out a [] kept cover vec = tt
+vectors-stable keep m out a (x ∷ xs) kept cover vec =
+    (same-load 8 m out a (λ i lo hi. kept i (cover i lo omega)) ∙ vec.0,
+     vectors-stable keep m out (a + 8) xs kept (λ i lo hi. cover i omega omega) vec.1)
+
+pub vectors : (z : ℕ) (r : Bank) (m : Bytes) (args env : Inputs) (base : ℕ) →
+    let b = (head z r).regs 3 in
+    let keep = Regions b base (base + required args env - 1) in
+    Checked z r m args env base → Incoming r m args env →
+    Covered keep (r 1) (8 * count args) →
+    (0 < r 2 → Covered keep (r 2) (8 * (count env + 1))) →
+    InputOK r args env → Incoming r (after-copy z r m args env base) args env
+vectors z r m args env base proof src ca ce ok =
+    let out = after-copy z r m args env base in
+    let b = (head z r).regs 3 in
+    let keep = Regions b base (base + required args env - 1) in
+    let kept : Kept keep m out = λ i k. proof.3.preserve i (k.0, omega (k.1, proof.2)) in
+    let av = vectors-stable keep m out (r 1) args kept ca src.0 in
+    let test : (r 2 ≡ 0) ⊎ (0 < r 2) = omega in
+    elim test [
+      | inl zeroed ↦ (av, rw (ok.env-live zeroed) tt, inl zeroed)
+      | inr live ↦
+        let ev = vectors-stable keep m out (r 2) env kept (λ i lo hi. ce live i lo omega) src.1 in
+        let eof = same-load 8 m out (r 2 + 8 * count env) (λ i lo hi. kept i (ce live i omega omega)) in
+        elim src.2 [
+          | inl missing ↦ absurd omega
+          | inr end ↦ (av, ev, inr (eof ∙ end))
+        ]
+    ]
