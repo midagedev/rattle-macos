@@ -1,0 +1,183 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `parse` finds the plan in the bytes of `Writing.antt`: the commands.
+
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Numbers use in_bytes, long_words, word_at
+from Rattle.arm64_darwin.specs.MachO use Command, File, Segment, commands, number, page, segments_at
+from Rattle.arm64_darwin.specs.Writing use
+    Fits, Plan, file_of, first_address, header_words, headers_of, high, links_offset, low, segment,
+    segments_of, words
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Bytes use HasAt
+from native.Bool use eqb, leb
+from native.List use drop, get_or, take
+from native.Nat use zero-add
+from std.Bool use true, ◌&&◌
+from std.List use List, [], append-nil, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+commands_step : (file : File) (count at end kind size : ℕ) {rest : List Command}
+    → number 4 file.byte at ≡ kind
+    → number 4 file.byte (at + 4) ≡ size
+    → (leb 8 size && eqb (size % 8) 0 && leb (at + size) end) ≡ true
+    → commands file count (at + size) end ≡ some rest
+    → commands file (suc count) at end ≡ some (record { kind = kind; at = at; size = size } ∷ rest)
+commands_step file count at end kind size is_kind is_size right later =
+    rw (is_size, right, later, is_kind) refl
+
+abbrev pub command : (kind at size : ℕ) → Command
+command kind at size = record { kind = kind; at = at; size = size }
+
+abbrev pub commands_there : List Command
+commands_there = [ command 0x19 32 72, command 0x19 104 72, command 0x19 176 72,
+    command 0x19 248 72, command 0x19 320 72, command 0x19 392 72, command 0x19 464 72,
+    command 0x80000034 536 16, command 0x2 552 24, command 0xb 576 80, command 0xe 656 32,
+    command 0x32 688 24, command 0x80000028 712 24, command 0xc 736 56, command 0x1d 792 16 ]
+
+mod _ (plan : Plan) (file : Bytes) (has : HasAt file 0 (headers_of plan)) where
+  abbrev pub header_word : (i value : ℕ)
+      → i < 202
+      → get_or (header_words plan) i 0 ≡ value
+      → value < 2 ^ 32
+      → number 4 (in_bytes file) (4 * i) ≡ value
+  header_word i value fits same small =
+      let there : HasAt file 0 (words (header_words plan) ++ []) =
+        rw (append-nil (headers_of plan)) has in
+      let found : number 4 (in_bytes file) (0 + 4 * i) ≡ get_or (header_words plan) i 0 =
+        word_at (header_words plan) [] there i (omega only fits) (rw same small) in
+      (simp zero-add at found) ∙ same
+
+  abbrev pub header_long : (i value : ℕ)
+      → suc i < 202
+      → get_or (header_words plan) i 0 ≡ low value
+      → get_or (header_words plan) (suc i) 0 ≡ high value
+      → value < 2 ^ 64
+      → number 8 (in_bytes file) (4 * i) ≡ value
+  header_long i value fits is_low is_high small =
+      let next : 4 * suc i ≡ 4 * i + 4 = omega in
+      let last : number 4 (in_bytes file) (4 * i + 4) ≡ high value =
+        rw (← next) (header_word (suc i) (high value) fits is_high omega) in
+      long_words (in_bytes file) (4 * i)
+      ∙ rw (header_word i (low value) (omega only fits) is_low omega, last) omega
+
+  pub finds_commands : commands (file_of file) 15 32 808 ≡ some commands_there
+  finds_commands =
+      commands_step (file_of file) 14 32 808 0x19 72 (header_word 8 0x19 omega refl omega)
+        (header_word 9 72 omega refl omega) refl
+        (commands_step (file_of file) 13 104 808 0x19 72 (header_word 26 0x19 omega refl omega)
+          (header_word 27 72 omega refl omega) refl
+          (commands_step (file_of file) 12 176 808 0x19 72 (header_word 44 0x19 omega refl omega)
+            (header_word 45 72 omega refl omega) refl
+            (commands_step (file_of file) 11 248 808 0x19 72 (header_word 62 0x19 omega refl omega)
+              (header_word 63 72 omega refl omega) refl
+              (commands_step (file_of file) 10 320 808 0x19 72
+                (header_word 80 0x19 omega refl omega) (header_word 81 72 omega refl omega) refl
+                (commands_step (file_of file) 9 392 808 0x19 72
+                  (header_word 98 0x19 omega refl omega) (header_word 99 72 omega refl omega) refl
+                  (commands_step (file_of file) 8 464 808 0x19 72
+                    (header_word 116 0x19 omega refl omega) (header_word 117 72 omega refl omega)
+                    refl
+                    (commands_step (file_of file) 7 536 808 0x80000034 16
+                      (header_word 134 0x80000034 omega refl omega)
+                      (header_word 135 16 omega refl omega) refl
+                      (commands_step (file_of file) 6 552 808 0x2 24
+                        (header_word 138 0x2 omega refl omega) (header_word 139 24 omega refl omega)
+                        refl
+                        (commands_step (file_of file) 5 576 808 0xb 80
+                          (header_word 144 0xb omega refl omega)
+                          (header_word 145 80 omega refl omega) refl
+                          (commands_step (file_of file) 4 656 808 0xe 32
+                            (header_word 164 0xe omega refl omega)
+                            (header_word 165 32 omega refl omega) refl
+                            (commands_step (file_of file) 3 688 808 0x32 24
+                              (header_word 172 0x32 omega refl omega)
+                              (header_word 173 24 omega refl omega) refl
+                              (commands_step (file_of file) 2 712 808 0x80000028 24
+                                (header_word 178 0x80000028 omega refl omega)
+                                (header_word 179 24 omega refl omega) refl
+                                (commands_step (file_of file) 1 736 808 0xc 56
+                                  (header_word 184 0xc omega refl omega)
+                                  (header_word 185 56 omega refl omega) refl
+                                  (commands_step (file_of file) 0 792 808 0x1d 16
+                                    (header_word 198 0x1d omega refl omega)
+                                    (header_word 199 16 omega refl omega) refl refl))))))))))))))
+
+segments_step :
+    (file : File) (kind at address size offset stored rights flags : ℕ) (rest : List Command)
+    {others : List Segment}
+    → number 4 file.byte (at + 64) ≡ 0
+    → number 8 file.byte (at + 24) ≡ address
+    → number 8 file.byte (at + 32) ≡ size
+    → number 8 file.byte (at + 40) ≡ offset
+    → number 8 file.byte (at + 48) ≡ stored
+    → number 4 file.byte (at + 56) ≡ rights
+    → number 4 file.byte (at + 60) ≡ rights
+    → number 4 file.byte (at + 68) ≡ flags
+    → segments_at file rest ≡ some others
+    → segments_at file (command kind at 72 ∷ rest)
+      ≡ some (segment address size offset stored rights flags ∷ others)
+segments_step file kind at address size offset stored rights flags rest none_there a b c d e f g
+      later =
+    rw (none_there, a, b, c, d, e, f, g, later) refl
+
+mod _ (plan : Plan) (file : Bytes) (has : HasAt file 0 (headers_of plan)) (fits : Fits plan) where
+  pub finds_segments :
+      segments_at (file_of file) (take 7 commands_there)
+      ≡ some (segment 0 first_address 0 0 0 0 ∷ segments_of plan)
+  finds_segments =
+      let word = header_word plan file has in
+      let long = header_long plan file has in
+      let ordered = fits.are_in_order in
+      let linked = fits.has_links in
+      segments_step (file_of file) 0x19 32 0 first_address 0 0 0 0 (drop 1 (take 7 commands_there))
+        (word 24 0 omega refl omega) (long 14 0 omega refl refl omega)
+        (long 16 first_address omega refl refl omega) (long 18 0 omega refl refl omega)
+        (long 20 0 omega refl refl omega) (word 22 0 omega refl omega) (word 23 0 omega refl omega)
+        (word 25 0 omega refl omega)
+        (segments_step (file_of file) 0x19 104 first_address page 0 page 5 0
+          (drop 2 (take 7 commands_there)) (word 42 0 omega refl omega)
+          (long 32 first_address omega refl refl omega) (long 34 page omega refl refl omega)
+          (long 36 0 omega refl refl omega) (long 38 page omega refl refl omega)
+          (word 40 5 omega refl omega) (word 41 5 omega refl omega) (word 43 0 omega refl omega)
+          (segments_step (file_of file) 0x19 176 (first_address + page) (plan.text - page) page
+            (plan.text - page) 1 0 (drop 3 (take 7 commands_there)) (word 60 0 omega refl omega)
+            (long 50 (first_address + page) omega refl refl omega)
+            (long 52 (plan.text - page) omega refl refl omega) (long 54 page omega refl refl omega)
+            (long 56 (plan.text - page) omega refl refl omega) (word 58 1 omega refl omega)
+            (word 59 1 omega refl omega) (word 61 0 omega refl omega)
+            (segments_step (file_of file) 0x19 248 (first_address + plan.text)
+              (plan.variables - plan.text) plan.text (plan.variables - plan.text) 5 0
+              (drop 4 (take 7 commands_there)) (word 78 0 omega refl omega)
+              (long 68 (first_address + plan.text) omega refl refl omega)
+              (long 70 (plan.variables - plan.text) omega refl refl omega)
+              (long 72 plan.text omega refl refl omega)
+              (long 74 (plan.variables - plan.text) omega refl refl omega)
+              (word 76 5 omega refl omega) (word 77 5 omega refl omega) (word 79 0 omega refl omega)
+              (segments_step (file_of file) 0x19 320 (first_address + plan.variables)
+                (plan.end - plan.variables) plan.variables (plan.zeros - plan.variables) 3 0
+                (drop 5 (take 7 commands_there)) (word 96 0 omega refl omega)
+                (long 86 (first_address + plan.variables) omega refl refl omega)
+                (long 88 (plan.end - plan.variables) omega refl refl omega)
+                (long 90 plan.variables omega refl refl omega)
+                (long 92 (plan.zeros - plan.variables) omega refl refl omega)
+                (word 94 3 omega refl omega) (word 95 3 omega refl omega)
+                (word 97 0 omega refl omega)
+                (segments_step (file_of file) 0x19 392 (first_address + plan.end) page plan.zeros
+                  page 3 16 (drop 6 (take 7 commands_there)) (word 114 0 omega refl omega)
+                  (long 104 (first_address + plan.end) omega refl refl omega)
+                  (long 106 page omega refl refl omega) (long 108 plan.zeros omega refl refl omega)
+                  (long 110 page omega refl refl omega) (word 112 3 omega refl omega)
+                  (word 113 3 omega refl omega) (word 115 16 omega refl omega)
+                  (segments_step (file_of file) 0x19 464 (first_address + plan.end + page)
+                    plan.links_size (links_offset plan)
+                    (plan.signature + plan.signature_size - links_offset plan) 1 0
+                    (drop 7 (take 7 commands_there)) (word 132 0 omega refl omega)
+                    (long 122 (first_address + plan.end + page) omega refl refl omega)
+                    (long 124 plan.links_size omega refl refl omega)
+                    (long 126 (links_offset plan) omega refl refl omega)
+                    (long 128 (plan.signature + plan.signature_size - links_offset plan) omega refl
+                      refl omega)
+                    (word 130 1 omega refl omega) (word 131 1 omega refl omega)
+                    (word 133 0 omega refl omega) refl))))))

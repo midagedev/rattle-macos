@@ -21,6 +21,7 @@ on:
       - 'rattle/tools/rattle-mac/**'
       - 'rattle/tests/rattle-mac/quick-c/**'
       - 'rattle/tests/rattle-mac/ready*'
+      - 'rattle/tests/rattle-mac/retry*'
       - 'rattle/tests/rattle-mac/macho_link.py'
       - 'rattle/tests/rattle-mac/run.sh'
       - 'rattle/tests/rattle-mac/expected.tsv'
@@ -108,6 +109,10 @@ jobs:
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/ready-slot.sh "$RUNNER_TEMP/ready-slot"
+      - name: Check that each retry loop starts with an acquire
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          /opt/homebrew/bin/bash rattle/tests/rattle-mac/retry-loop.sh "$RUNNER_TEMP/retry-loop"
       - name: Compare our Mach-O linker with ld, and give it damaged objects
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"

@@ -41,7 +41,8 @@ layout {B}abi/layout core base stack goal_lemmas std_lemmas limits mir std
 pool compiler/pool core goal_lemmas limits std
 object {B}object core base encoding goal_lemmas std_lemmas limits pool std
 assembler {B}x86/assembler core object base goal_lemmas limits std
-arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler
+arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
+arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
 recipes {B}abi/tables/recipes core layout table_linking object assembler base goal_lemmas limits mir std
@@ -56,6 +57,7 @@ x64_linking {B}codegen/common/linking core layout tables table_linking table_lis
 arm64_linking {A}linking core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory base mir std
 arm64_loading {A}loading core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking base mir std
 arm64_witness {A}witness core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory arm64_linking base mir std
+arm64_darwin {A}darwin core layout tables table_linking table_listings x64_refinement x64_backend o3_interface x64_linking object assembler arm64_theory link arm64_linking arm64_loading arm64_witness base mir std
 """.split("\n"):
     if line: CRATES[line.split()[0]] = line.split()[1:]
 
@@ -66,6 +68,7 @@ THEOREMS = {
     "arm64_linking": ["arm64_implements"],
     "arm64_loading": ["linked_implements", "can_be_started"],
     "arm64_witness": ["a_host", "add_checked_implements"],
+    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
 }
 
 # The original's proofs about a whole process of x86's Linux. They don't hold here yet, so they and the lines
@@ -74,7 +77,7 @@ WAITS = "Compiled Functions Holes Loads Locals Recipes Runtime Serving Statics S
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
-LOGIC = [("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
+LOGIC = [("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
          ("RattleFunction", B + "refinement/function"), ("RattleThreads", B + "refinement/threads"),
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
@@ -110,6 +113,11 @@ def lay_out(tree):
     links |= {f"rattle/{f}": f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}" for f in (ours | over) - absent}
     layers.link(tree, links)
     call_table(tree)
+    # What computes a run of MIR is among the tests of the machine, and the rest of those isn't needed.
+    scripts = f"{tree}/rattle/build/scripts/src"
+    os.makedirs(scripts)
+    os.symlink(f"{REPO}/rattle/logic/semantics/machine/tests/src/Script.antt", scripts + "/Script.antt")
+    open(scripts + "/Lib.antt", "w").write("pub mod Script\n")
     listing = f"{B}abi/tables/listings"
     os.makedirs(f"{tree}/rattle/{listing}/src")
     printed = subprocess.run([ANTT, "nf", "--whole", "--no-cache", f"{REPO}/rattle/{B}abi/tables/assembly/src/Print.antt", "text"],
@@ -288,7 +296,7 @@ class Proof:
 
 def prove(proof, only=None):
     """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
-    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness") for f in
+    names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness", "darwin") for f in
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
         if not re.search(rf"^ *pub {name} :", names, re.M): raise Surprise(f"no {name} in the sources")
@@ -311,7 +319,7 @@ def prove(proof, only=None):
 
 
 ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
-# What to change, and the module of theory/lemmas that has to refuse it.
+# What to change, and the module of decoding/lemmas or theory/lemmas that has to refuse it.
 WRONG_WORDS = [
     ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
     ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
@@ -322,6 +330,8 @@ WRONG_WORDS = [
     ("CSEL with its sources swapped", "[ three_registers 0x9A800000 (number r) (number from) (number r)",
      "[ three_registers 0x9A800000 (number r) (number r) (number from)", "Registers"),
     ("LDURSB for LDURB", "words_of (Load r w a) = access_words 0x38400000", "words_of (Load r w a) = access_words 0x38800000", "Memory"),
+    ("LDR for LDAR", "words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00", "words_of (LoadAcquire r w a) = ordered_words 0x39400000", "Ordered"),
+    ("STR for STLR", "words_of (StoreRelease w a r) = ordered_words 0x089FFC00", "words_of (StoreRelease w a r) = ordered_words 0x39000000", "Ordered"),
 ]
 # The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads.
 ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
@@ -353,7 +363,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/theory/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|theory)/lemmas/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
@@ -364,8 +374,9 @@ def wrong_words(tree, proof):
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
         edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
         ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
-        code, said = wrong.contracts("assembler")
-        if not code: code, said = wrong.contracts("arm64_theory")
+        for crate in ("assembler", "arm64_decoding", "arm64_theory"):
+            code, said = wrong.contracts(crate)
+            if code: break
         for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")

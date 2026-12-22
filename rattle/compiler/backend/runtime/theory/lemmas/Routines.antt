@@ -572,10 +572,10 @@ pub runtime_has_stubs :
     → IsBuilt chip interface linked build
     → Stubs.Stubs build
 runtime_has_stubs {linked} {build} built = record {
-  are_not_run = built.is_linux.is_not_run;
+  are_not_run = built.is_system.is_not_run;
   do_panic = λ registers is_at.
       let site = site_of build.host.image built.has_code built.routines.panic in
-      built.is_linux.panics registers site.at.base
+      built.is_system.panics registers site.at.base
         (record {
           at = site.at;
           has_code = built.has_code;
@@ -584,7 +584,7 @@ runtime_has_stubs {linked} {build} built = record {
         })
         (cc only (is_at, built.entry Routine.panic refl));
   do_overflow = λ registers is_at.
-      built.is_linux.overflows registers _ linked built.has_code built.routines.overflow
+      built.is_system.overflows registers _ linked built.has_code built.routines.overflow
         (cc only (is_at, built.entry Routine.overflow refl));
   do_routines = λ region known _ _ _ start is_region. does built region known start is_region;
 }

@@ -24,7 +24,7 @@ from RattleThreads.Loaded use IsLoaded
 from RattleThreads.Machine use
     Host, IsAnswer, Process, absent, code_bytes, ready, stack_above, with_bytes
 from RattleThreads.Stubs use Begins, Condition
-from std.Bool use false, true, ◌||◌
+from std.Bool use false, false≢true, true, ◌||◌
 from std.List use []
 from std.Logic use ◌⊎◌
 from std.Option use Option, get_or, none, some
@@ -223,3 +223,58 @@ mod _ {processor : Processor} (host : Host processor) where
           initial_memory (as_loaded source.config source.program) placement ≡ done statics
       pub prepares :
           Prepares IsPreparedIn none (record { registers = registers; bytes = first.memory.ram })
+
+    -- The process as the loader leaves it, which may have given it a stack. `given` is that stack.
+    pub record IsStartWith (given : Option Range) (first : Process processor) : Type 0 where
+      pub registers : processor.Registers
+      pub is_new : IsNew first
+      pub is_ready : first.tasks 0 ≡ ready registers
+      pub no_stores : first.memory.buffers 0 ≡ []
+      pub has_stack : first.has_stack ≡ is_some given
+      -- Nothing else is mapped.
+      pub has_pages : (address : ℕ)
+          → is_some given ≡ true
+          → (first.mapped address ≡ in_range (get_or given no_pages) address)
+            × (in_range first.main_stack address ≡ in_range (get_or given no_pages) address)
+      pub pages_are_apart : (address : ℕ)
+          → in_range (get_or given no_pages) address ≡ true
+          → host.is_loaded address ≡ false
+      pub none_leaving : (address : ℕ) → first.leaving address ≡ false
+      pub has_bytes : (address : ℕ) → first.memory.ram address < 256
+      pub has_code : Holds first.memory.ram (code_bytes host.image)
+      pub code_is_fixed : (address : ℕ)
+          → is_some (code_bytes host.image address) ≡ true
+          → (host.is_loaded address ≡ true) × (host.is_loaded_writable address ≡ false)
+      pub writable_is_loaded :
+          (address : ℕ) → host.is_loaded_writable address ≡ true → host.is_loaded address ≡ true
+      pub requests_are_not_run : (rights : Rights) (cpu : Cpu processor.Registers)
+          → processor.MayRun host.image rights cpu
+          → host.kernel.service_at cpu.registers ≡ none
+      -- MIR starts from this if the process gives up.
+      pub placement : Placement source.program.declarations.target
+      pub statics : Memory
+      pub is_initial :
+          initial_memory (as_loaded source.config source.program) placement ≡ done statics
+      pub prepares :
+          Prepares IsPreparedIn given (record { registers = registers; bytes = first.memory.ram })
+
+    pub starts_with_none : {first : Process processor} → IsStart first → IsStartWith none first
+    starts_with_none it = record {
+      registers = it.registers;
+      is_new = it.is_new;
+      is_ready = it.is_ready;
+      no_stores = it.no_stores;
+      has_stack = it.has_no_stack;
+      has_pages = λ _ never. absurd (false≢true never);
+      pages_are_apart = λ _ never. absurd (grind_qf only never);
+      none_leaving = it.none_leaving;
+      has_bytes = it.has_bytes;
+      has_code = it.has_code;
+      code_is_fixed = it.code_is_fixed;
+      writable_is_loaded = it.writable_is_loaded;
+      requests_are_not_run = it.requests_are_not_run;
+      placement = it.placement;
+      statics = it.statics;
+      is_initial = it.is_initial;
+      prepares = it.prepares;
+    }

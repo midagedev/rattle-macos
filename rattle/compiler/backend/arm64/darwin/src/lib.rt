@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A model of macOS for the arm64 backend's proofs: the executable file, what `dyld` leaves in memory, and
+//! what libSystem's functions do. `specs/` is trusted, and `lemmas/` is proved from it.
+
+#![targets("x86_64-linux")]
+#![total]

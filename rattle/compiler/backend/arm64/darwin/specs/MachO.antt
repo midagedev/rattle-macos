@@ -1,0 +1,313 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a Mach-O executable for arm64 says, read from its bytes.
+--
+-- From eugenebokhan/rattle ddc716f99, `refinement/darwin/src/MachO.antt`, changed for this port. There a
+-- description of three fixed segments is checked against the bytes. Here `parse` finds the commands,
+-- any number of segments, and the pointers that `dyld` fills in, both binds and rebases.
+--
+-- `parse` refuses what this model doesn't describe, though macOS may take it: other commands, code that
+-- runs before the entry point, and other formats of pointers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from RattleLanguage.Options use all, any, only_if, ◌>>=◌
+from native.Bool use eqb, leb, ltb
+from native.List use get_elem?, length
+from std.Bool use Bool, cond, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+pub record File : Type 0 where
+  pub size : ℕ
+  pub byte : (offset : ℕ) → ℕ
+
+-- `n` bytes, low byte first.
+abbrev pub number : (n : ℕ) (byte : ℕ → ℕ) (at : ℕ) → ℕ
+number zero _ _ = 0
+number (suc n) byte at = byte at + 256 * number n byte (at + 1)
+
+abbrev pub page : ℕ
+page = 16384
+
+-- A name's bytes, without the zero that ends it.
+abbrev pub Name : Type 0
+Name = List ℕ
+
+abbrev pub has_name : (byte : ℕ → ℕ) (at : ℕ) → Name → Bool
+has_name byte at [] = eqb (byte at) 0
+has_name byte at (c ∷ rest) = eqb (byte at) c && has_name byte (at + 1) rest
+
+abbrev pub loader_name : Name  -- /usr/lib/dyld
+loader_name = [ 47, 117, 115, 114, 47, 108, 105, 98, 47, 100, 121, 108, 100 ]
+
+abbrev pub library_name : Name  -- /usr/lib/libSystem.B.dylib
+library_name = [ 47, 117, 115, 114, 47, 108, 105, 98, 47, 108, 105, 98, 83, 121, 115, 116, 101, 109,
+    46, 66, 46, 100, 121, 108, 105, 98 ]
+
+-- ## Commands
+
+pub record Command : Type 0 where
+  pub kind : ℕ
+  pub at : ℕ
+  pub size : ℕ
+
+pub record Segment : Type 0 where
+  pub address : ℕ  -- before the slide
+  pub size : ℕ
+  pub offset : ℕ
+  pub stored : ℕ  -- how many bytes it has in the file; the rest are zeros
+  pub most : ℕ  -- the rights it may ever have
+  pub first : ℕ  -- the rights it starts with
+  pub sections : ℕ
+  pub flags : ℕ
+
+-- A pointer that `dyld` writes. `place` and `target` count from the first segment's address.
+pub data Fixup : Type 0 where
+  binds : (place : ℕ) (name : Name) (addend : ℕ) → Fixup
+  rebases : (place target high : ℕ) → Fixup
+
+abbrev pub place_of : Fixup → ℕ
+place_of (binds place _ _) = place
+place_of (rebases place _ _) = place
+
+pub record MachO : Type 0 where
+  pub segments : List Segment  -- without `__PAGEZERO`
+  pub entry : ℕ  -- from the first segment's address
+  pub stack : ℕ  -- the size it asks for, or 0
+  pub fixups : List Fixup
+
+mod _ (file : File) where
+  abbrev byte : ℕ → ℕ
+  byte = file.byte
+
+  abbrev word : ℕ → ℕ
+  word = number 4 byte
+
+  abbrev long : ℕ → ℕ
+  long = number 8 byte
+
+  -- The commands fill `sizeofcmds` exactly.
+  abbrev pub commands : (count at end : ℕ) → Option (List Command)
+  commands zero at end = only_if (eqb at end) []
+  commands (suc count) at end = do
+    let size = word (at + 4)
+    _ ← only_if (leb 8 size && eqb (size % 8) 0 && leb (at + size) end) tt
+    rest ← commands count (at + size) end
+    some (record { kind = word at; at = at; size = size } ∷ rest)
+
+  abbrev pub with_kind : (kind : ℕ) → List Command → List Command
+  with_kind _ [] = []
+  with_kind kind (c ∷ rest) = cond (eqb c.kind kind) (c ∷ with_kind kind rest) (with_kind kind rest)
+
+  abbrev pub only_one : List Command → (least : ℕ) → Option Command
+  only_one [ c ] least = only_if (leb least c.size) c
+  only_one _ _ = none
+
+  -- Symbols, exports, function starts, code as data, a unique number, versions and the signature. None of
+  -- them changes what is in memory or where the program starts.
+  abbrev pub is_silent : (kind : ℕ) → Bool
+  is_silent kind = any (eqb kind) [ 0x2, 0xb, 0x80000033, 0x26, 0x29, 0x1b, 0x2a, 0x32, 0x1d ]
+
+  abbrev pub is_known : (kind : ℕ) → Bool
+  is_known kind = is_silent kind || any (eqb kind) [ 0x19, 0x80000034, 0xe, 0xc, 0x80000028 ]
+
+  -- ## Segments
+
+  -- Plain bytes, zeros, literals, the table of pointers, or code that jumps by way of it. The types
+  -- refused include `S_INTERPOSING`, thread locals, and the two lists of functions that `dyld` calls
+  -- before the entry point.
+  abbrev pub are_plain : (count at : ℕ) → Bool
+  are_plain zero _ = true
+  are_plain (suc count) at =
+      any (eqb (byte (at + 64))) [ 0, 1, 2, 3, 4, 5, 6, 8 ] && are_plain count (at + 80)
+
+  abbrev pub segment_at : Command → Option Segment
+  segment_at c = do
+    let sections = word (c.at + 64)
+    _ ← only_if (eqb c.size (72 + 80 * sections) && are_plain sections (c.at + 72)) tt
+    some (record {
+      address = long (c.at + 24);
+      size = long (c.at + 32);
+      offset = long (c.at + 40);
+      stored = long (c.at + 48);
+      most = word (c.at + 56);
+      first = word (c.at + 60);
+      sections = sections;
+      flags = word (c.at + 68);
+    })
+
+  abbrev pub segments_at : List Command → Option (List Segment)
+  segments_at [] = some []
+  segments_at (c ∷ rest) = do s ← segment_at c; others ← segments_at rest; some (s ∷ others)
+
+  -- Read, or read and write, or read and execute: never write and execute.
+  abbrev pub has_rights : ℕ → Bool
+  has_rights rights = any (eqb rights) [ 1, 3, 5 ]
+
+  abbrev pub is_segment : Segment → Bool
+  is_segment s =
+      eqb (s.address % page) 0
+      && eqb (s.size % page) 0
+      && eqb (s.offset % page) 0
+      && ltb 0 s.size
+      && leb s.stored s.size
+      && leb (s.offset + s.stored) file.size
+      && has_rights s.first
+      && eqb s.most s.first
+      && any (eqb s.flags) [ 0, 0x10 ]
+      && (eqb s.flags 0 || eqb s.first 3)
+
+  -- Each starts where the one before ends, or further on.
+  abbrev pub are_in_order : (from : ℕ) → List Segment → Bool
+  are_in_order _ [] = true
+  are_in_order from (s ∷ rest) =
+      leb from s.address && is_segment s && are_in_order (s.address + s.size) rest
+
+  abbrev pub is_zero_page : Segment → Bool
+  is_zero_page s =
+      eqb s.address 0
+      && leb (2 ^ 32) s.size
+      && eqb (s.size % page) 0
+      && all (eqb 0) [ s.stored, s.most, s.first, s.sections, s.flags ]
+
+  -- ## Pointers
+
+  mod _ (imports names count : ℕ) where
+    -- The name of an import from the first library, which isn't weak. It has at most `fuel` bytes.
+    abbrev pub name_from : (fuel at : ℕ) → Option Name
+    name_from zero _ = none
+    name_from (suc fuel) at =
+        cond (eqb (byte at) 0) (some []) do rest ← name_from fuel (at + 1); some (byte at ∷ rest)
+
+    abbrev pub import_at : (index : ℕ) → Option Name
+    import_at index = do
+      let entry = word (imports + 4 * index)
+      _ ← only_if (ltb index count && eqb (entry % 512) 1) tt
+      name_from 1024 (names + entry / 512)
+
+    abbrev pub fixup_at : (place pointer : ℕ) → Option Fixup
+    fixup_at place pointer =
+        cond (leb (2 ^ 63) pointer)
+          (do name ← import_at (pointer % 2 ^ 24); some (binds place name (pointer / 2 ^ 24 % 256)))
+          (some (rebases place (pointer % 2 ^ 36) (pointer / 2 ^ 36 % 256)))
+
+    -- `DYLD_CHAINED_PTR_64_OFFSET`: a pointer says how many units of 4 bytes there are to the next one of
+    -- its page. The last says 0. `left` is what is left of the page.
+    abbrev pub chain : (fuel offset place left : ℕ) → Option (List Fixup)
+    chain zero _ _ _ = none
+    chain (suc fuel) offset place left = do
+      let pointer = long offset
+      let next = 4 * (pointer / 2 ^ 51 % 4096)
+      _ ← only_if (leb 8 left) tt
+      it ← fixup_at place pointer
+      cond (eqb next 0) (some [ it ]) do
+        _ ← only_if (leb 8 next && leb next left) tt
+        rest ← chain fuel (offset + next) (place + next) (left - next)
+        some (it ∷ rest)
+
+    -- A page with no pointers says 0xffff.
+    abbrev pub pages : (count starts offset place : ℕ) → Option (List Fixup)
+    pages zero _ _ _ = some []
+    pages (suc count) starts offset place = do
+      let first = number 2 byte starts
+      own ← cond (eqb first 0xffff) (some []) (do
+        _ ← only_if (ltb first page) tt
+        chain (page / 8) (offset + first) (place + first) (page - first))
+      rest ← pages count (starts + 2) (offset + page) (place + page)
+      some (own ++ rest)
+
+    abbrev pub in_segments : (starts at base : ℕ) → List Segment → Option (List Fixup)
+    in_segments _ _ _ [] = some []
+    in_segments starts at base (s ∷ rest) = do
+      let info = word at
+      let here = starts + info
+      let place = s.address - base
+      own ← cond (eqb info 0) (some []) (do
+        let pages_here = number 2 byte (here + 20)
+        _ ←
+            only_if
+              (eqb (number 2 byte (here + 4)) page
+                && eqb (number 2 byte (here + 6)) 6
+                && eqb (long (here + 8)) place
+                && leb (pages_here * page) s.stored
+                && eqb s.first 3)
+              tt
+        pages pages_here (here + 22) s.offset place)
+      others ← in_segments starts (at + 4) base rest
+      some (own ++ others)
+
+  -- `dyld_chained_fixups_header`, then for each segment where its pages start. `__PAGEZERO` counts too.
+  abbrev pub fixups_at : Command → List Segment → Option (List Fixup)
+  fixups_at c segments = do
+    let at = word (c.at + 8)
+    let starts = at + word (at + 4)
+    _ ←
+        only_if
+          (leb (at + word (c.at + 12)) file.size
+            && eqb (word at) 0
+            && eqb (word (at + 20)) 1
+            && eqb (word (at + 24)) 0
+            && eqb (word starts) (suc (length segments))
+            && eqb (word (starts + 4)) 0)
+          tt
+    base ← get_elem? segments 0
+    in_segments (at + word (at + 8)) (at + word (at + 12)) (word (at + 16)) starts (starts + 8)
+        base.address segments
+
+  -- ## The whole file
+
+  abbrev pub parse_commands : List Command → Option MachO
+  parse_commands all_commands = do
+    let of = λ (kind : ℕ). with_kind kind all_commands
+    _ ← only_if (all (λ (c : Command). is_known c.kind) all_commands) tt
+    listed ← segments_at (of 0x19)
+    main ← only_one (of 0x80000028) 24
+    links ← only_one (of 0x80000034) 16
+    loader ← only_one (of 0xe) 32
+    library ← only_one (of 0xc) 56
+    _ ←
+        only_if
+          (eqb (word (loader.at + 8)) 12
+            && has_name byte (loader.at + 12) loader_name
+            && eqb (word (library.at + 8)) 24
+            && has_name byte (library.at + 24) library_name)
+          tt
+    elim listed [
+      | zeros ∷ header ∷ rest ↦ do
+        let entry = long (main.at + 8)
+        _ ←
+            only_if
+              (is_zero_page zeros
+                && are_in_order zeros.size (header ∷ rest)
+                && eqb header.offset 0
+                && eqb header.first 5
+                && ltb 0 header.stored
+                && eqb (entry % 4) 0)
+              tt
+        fixups ← fixups_at links (header ∷ rest)
+        some (record {
+          segments = header ∷ rest;
+          entry = entry;
+          stack = long (main.at + 16);
+          fixups = fixups;
+        })
+      | _ ↦ none
+    ]
+
+  -- The header's flags say that no symbol is missing, that names go with a library, and that the file may
+  -- be at any address.
+  abbrev pub parse : Option MachO
+  parse = do
+    let end = 32 + word 20
+    _ ←
+        only_if
+          (leb end file.size
+            && eqb (word 0) 0xfeedfacf
+            && eqb (word 4) 0x100000c
+            && eqb (word 8) 0
+            && eqb (word 12) 2
+            && eqb (word 24) 0x200085)
+          tt
+    all_commands ← commands (word 16) 32 end
+    parse_commands all_commands

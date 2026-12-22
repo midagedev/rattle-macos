@@ -1,0 +1,103 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Numbers in a file: what `digits` writes, `number` reads.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.MachO use number
+from Rattle.arm64_darwin.specs.Writing use digits, words
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Bytes use HasAt
+from native.List use get_or, length, length-append
+from native.Nat use add_assoc, add_comm, zero-add
+from native.Numerals use unary_clauses
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+abbrev pub in_bytes : Bytes → ℕ → ℕ
+in_bytes bytes i = get_or bytes i 0
+
+pub same_number : (n at at' : ℕ) (a b : ℕ → ℕ)
+    → ((i : ℕ) → i < n → a (at + i) ≡ b (at' + i))
+    → number n a at ≡ number n b at'
+same_number zero _ _ _ _ _ = refl
+same_number (suc n) at at' a b same =
+    let first : a at ≡ b at' = simp unary_clauses at (same 0 omega) in
+    let rest = same_number n (at + 1) (at' + 1) a b λ i low.
+      simp add_assoc (rw (add_comm 1 i) (rw (add_comm i 1) (same (1 + i) (omega only low)))) in
+    rw (first, rest) refl
+
+past_one : (x : ℕ) (xs : Bytes) {m n : ℕ} → n ≡ suc m → in_bytes (x ∷ xs) n ≡ in_bytes xs m
+past_one x xs same = rw same refl
+
+past_four : (a b c d : ℕ) (xs : Bytes) (m n : ℕ)
+    → n ≡ suc (suc (suc (suc m)))
+    → in_bytes (a ∷ b ∷ c ∷ d ∷ xs) n ≡ in_bytes xs m
+past_four a b c d xs m n same = rw same refl
+
+-- What a number's own bytes give, with anything after them.
+pub number_digits :
+    (n k : ℕ) (rest : Bytes) → k < 256 ^ n → number n (in_bytes (digits n k ++ rest)) 0 ≡ k
+number_digits zero _ _ fits = omega only (simp unary_clauses at fits)
+number_digits (suc n) k rest fits =
+    let later =
+      same_number n 1 0 (in_bytes (k % 256 ∷ (digits n (k / 256) ++ rest)))
+        (in_bytes (digits n (k / 256) ++ rest))
+        λ i _. past_one (k % 256) (digits n (k / 256) ++ rest) omega in
+    rw (later, number_digits n (k / 256) rest (omega only (simp unary_clauses at fits))) omega
+
+digits_length : (n k : ℕ) → length (digits n k) ≡ n
+digits_length zero _ = refl
+digits_length (suc n) k = ap suc (digits_length n (k / 256))
+
+-- A number at the start of a part of the file.
+pub number_here : {file : Bytes} {at : ℕ} (n k : ℕ) (rest : Bytes)
+    → HasAt file at (digits n k ++ rest)
+    → k < 256 ^ n
+    → number n (in_bytes file) at ≡ k
+number_here {file} {at} n k rest has fits =
+    let same = same_number n at 0 (in_bytes file) (in_bytes (digits n k ++ rest)) λ i inside.
+      rw (zero-add i)
+        (has.byte i (omega only (inside, length-append (digits n k) rest, digits_length n k))) in
+    same ∙ number_digits n k rest fits
+
+mod _ {file part : Bytes} {offset : ℕ} (has : HasAt file offset part) where
+  pub read_at : (n at : ℕ)
+      → at + n ≤ length part
+      → number n (in_bytes file) (offset + at) ≡ number n (in_bytes part) at
+  read_at n at fits = same_number n (offset + at) at (in_bytes file) (in_bytes part) λ i low.
+      ap (in_bytes file) (add_assoc offset at i) ∙ has.byte (at + i) (omega only (fits, low))
+
+-- Eight bytes are two times four.
+pub long_words :
+    (byte : ℕ → ℕ) (at : ℕ) → number 8 byte at ≡ number 4 byte at + 2 ^ 32 * number 4 byte (at + 4)
+long_words byte at = simp add_assoc omega
+
+pub words_length : (ws : List ℕ) → length (words ws) ≡ 4 * length ws
+words_length [] = refl
+words_length (w ∷ rest) = omega only (words_length rest)
+
+-- The word at an index, wherever the words are.
+pub word_in : (ws : List ℕ) (i : ℕ) (rest : Bytes)
+    → i < length ws
+    → get_or ws i 0 < 2 ^ 32
+    → number 4 (in_bytes (words ws ++ rest)) (4 * i) ≡ get_or ws i 0
+word_in [] _ _ low _ = absurd (omega only low)
+word_in (w ∷ ws) zero rest _ small = number_digits 4 w (words ws ++ rest) small
+word_in (w ∷ ws) (suc i) rest low small =
+    same_number 4 (4 * suc i) (4 * i) (in_bytes (words (w ∷ ws) ++ rest))
+      (in_bytes (words ws ++ rest))
+      (λ j _.
+        past_four (w % 256) (w / 256 % 256) (w / 256 / 256 % 256) (w / 256 / 256 / 256 % 256)
+          (words ws ++ rest) (4 * i + j) (4 * suc i + j) omega)
+    ∙ word_in ws i rest (omega only low) small
+
+mod _ {file : Bytes} {offset : ℕ} (ws : List ℕ) (rest : Bytes)
+    (has : HasAt file offset (words ws ++ rest)) where
+  pub word_at : (i : ℕ)
+      → i < length ws
+      → get_or ws i 0 < 2 ^ 32
+      → number 4 (in_bytes file) (offset + 4 * i) ≡ get_or ws i 0
+  word_at i low small =
+      let fits : 4 * i + 4 ≤ length (words ws ++ rest) =
+        omega only (length-append (words ws) rest, words_length ws, low) in
+      read_at has 4 (4 * i) fits ∙ word_in ws i rest low small

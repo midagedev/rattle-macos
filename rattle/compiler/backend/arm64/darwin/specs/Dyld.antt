@@ -1,0 +1,154 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A process as macOS and `dyld` leave it at the entry point of a Mach-O executable.
+--
+-- From eugenebokhan/rattle ddc716f99, `refinement/darwin/src/Dyld.antt` and the launch in `Process.antt`,
+-- changed for this port. There `load_macho` computes one process, with zeros where the file says
+-- nothing. Here `IsLoaded` says only what macOS promises, for any list of segments, and `dyld` also
+-- rebases. It has the place that `ProcessImage-Valid` has for Linux.
+--
+-- All of this file is trusted. See `../README.md` for the assumptions in words.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.MachO use
+    File, Fixup, MachO, Name, Segment, binds, number, page, parse, place_of, rebases
+from RattleLanguage.Bytes use Range, end_of, in_range, overlap, range
+from RattleLanguage.Options use any
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌
+
+-- The first and the last page of user space are never mapped.
+abbrev pub user_end : ℕ
+user_end = 2 ^ 47 - page
+
+pub record Process : Type 0 where
+  pub slide : ℕ
+  pub address_of : Name → ℕ  -- of libSystem's functions
+  pub bytes : (address : ℕ) → ℕ
+  pub may_read : (address : ℕ) → Bool
+  pub may_write : (address : ℕ) → Bool
+  pub may_execute : (address : ℕ) → Bool
+  pub registers : Registers
+  pub stack : Range  -- the main thread's
+  pub arguments : List (List ℕ)
+  pub environment : List (List ℕ)
+
+abbrev pub slid : (slide : ℕ) → Segment → Range
+slid slide s = range (slide + s.address) s.size
+
+abbrev pub in_segments : (slide : ℕ) → List Segment → (address : ℕ) → Bool
+in_segments slide segments address = any (λ s. in_range (slid slide s) address) segments
+
+abbrev pub stored_byte : File → Segment → (index : ℕ) → ℕ
+stored_byte file s index = cond (ltb index s.stored) (file.byte (s.offset + index)) 0
+
+-- Before `dyld` fills in the pointers. No two segments share an address.
+abbrev pub mapped_byte : File → (slide : ℕ) → List Segment → (address : ℕ) → ℕ
+mapped_byte _ _ [] _ = 0
+mapped_byte file slide (s ∷ rest) address =
+    cond (in_range (slid slide s) address) (stored_byte file s (address - (slide + s.address)))
+      (mapped_byte file slide rest address)
+
+abbrev pub nowhere : Segment
+nowhere = record {
+  address = 0;
+  size = 0;
+  offset = 0;
+  stored = 0;
+  most = 0;
+  first = 0;
+  sections = 0;
+  flags = 0;
+}
+
+-- Where the header is. Places and targets count from there.
+abbrev pub origin : (slide : ℕ) → MachO → ℕ
+origin slide macho = slide + (get_or macho.segments 0 nowhere).address
+
+mod _ (address_of : Name → ℕ) (start : ℕ) where
+  abbrev pub pointer_of : Fixup → ℕ
+  pointer_of (binds _ name addend) = address_of name + addend
+  pointer_of (rebases _ target high) = start + target + high * 2 ^ 56
+
+  abbrev pub fill : Fixup → (ram : ℕ → ℕ) → ℕ → ℕ
+  fill it ram address =
+      let at = start + place_of it in
+      cond (in_range (range at 8) address) (pointer_of it / 256 ^ (address - at) % 256)
+        (ram address)
+
+  abbrev pub fill_all : List Fixup → (ram : ℕ → ℕ) → ℕ → ℕ
+  fill_all [] ram = ram
+  fill_all (it ∷ rest) ram = fill_all rest (fill it ram)
+
+-- `ends` is where a list of strings has its last pointer, which is null.
+pub record HasStrings (bytes : ℕ → ℕ) (at : ℕ) (strings : List (List ℕ)) : Type 0 where
+  pub place : (index : ℕ) → ℕ
+  pub points : (index : ℕ) → index < length strings → number 8 bytes (at + 8 * index) ≡ place index
+  pub ends : number 8 bytes (at + 8 * length strings) ≡ 0
+  pub byte : (index i : ℕ)
+      → index < length strings
+      → i ≤ length (get_or strings index [])
+      → bytes (place index + i) ≡ get_or (get_or strings index []) i 0
+
+pub record IsLoaded (file : File) (process : Process) : Type 0 where
+  pub macho : MachO
+  pub parses : parse file ≡ some macho
+  pub slides : process.slide % page ≡ 0
+  -- Everything below is about addresses in these segments, or in the stack.
+  pub is_low : (s : Segment) (index : ℕ)
+      → index < length macho.segments
+      → process.slide
+          + (get_or macho.segments index s).address
+          + (get_or macho.segments index s).size
+        ≤ user_end
+  pub are_bytes : (address : ℕ) → process.bytes address < 256
+  pub has_bytes : (address : ℕ)
+      → in_segments process.slide macho.segments address ≡ true
+      → process.bytes address
+        ≡ fill_all process.address_of
+            (origin process.slide macho)
+            macho.fixups
+            (mapped_byte file process.slide macho.segments)
+            address
+  -- A segment with the flag `SG_READ_ONLY` can't be written once its pointers are filled in.
+  pub has_rights : (default : Segment) (index address : ℕ)
+      → index < length macho.segments
+      → let s = get_or macho.segments index default in
+        in_range (slid process.slide s) address ≡ true
+        → (process.may_read address ≡ true)
+          × (process.may_write address ≡ cond (eqb s.first 3) (eqb s.flags 0) false)
+          × (process.may_execute address ≡ eqb s.first 5)
+  -- libSystem's code is elsewhere.
+  pub has_library : (name : Name)
+      → (process.address_of name % 4 ≡ 0)
+        × (process.address_of name < user_end)
+        × (in_segments process.slide macho.segments (process.address_of name) ≡ false)
+  -- `dyld` calls the entry point as a C function: `main(argc, argv, envp, apple)`.
+  pub starts : process.registers.pc ≡ origin process.slide macho + macho.entry
+  -- The room below SP is for libSystem, which the program may call without moving SP.
+  pub has_stack :
+      (process.stack.start % page ≡ 0)
+      × (process.registers.sp % 16 ≡ 0)
+      × (process.stack.start + macho.stack ≤ end_of process.stack)
+      × (process.stack.start + 2 ^ 16 ≤ process.registers.sp)
+      × (process.registers.sp ≤ end_of process.stack)
+      × (end_of process.stack ≤ user_end)
+  pub stack_is_apart : (default : Segment) (index : ℕ)
+      → index < length macho.segments
+      → overlap (slid process.slide (get_or macho.segments index default)) process.stack ≡ false
+  pub stack_is_writable : (address : ℕ)
+      → in_range process.stack address ≡ true
+      → (process.may_read address ≡ true) × (process.may_write address ≡ true)
+  pub has_arguments :
+      let x = process.registers.x in
+      (x 0 ≡ length process.arguments)
+      × HasStrings process.bytes (x 1) process.arguments
+      × HasStrings process.bytes (x 2) process.environment
+      × (x 2 ≡ x 1 + 8 * suc (length process.arguments))
+      × (process.registers.sp ≤ x 1)

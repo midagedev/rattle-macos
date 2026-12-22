@@ -72,6 +72,8 @@ pub data Instr : Type 0 where
   fcvt : (to : Format) (d n : ℕ) → Instr
   mrs_nzcv msr_nzcv : (t : ℕ) → Instr
   fmov_to_d fmov_from_d fmov_from_s : (d n : ℕ) → Instr
+  -- `ADD` of a constant where a register is the stack pointer, so `MOV` to and from it.
+  add_stack : (d n imm12 : ℕ) → Instr
   -- What only the optimizer's code has.
   richer : Richer → Instr
 
@@ -169,7 +171,13 @@ decode_more w =
       (all 0b1001111001100110000000, fmov_from_d d n),
       (all 0b0001111000100110000000, fmov_from_s d n)
     ]
-      (elim (decode_richer w) [ some it ↦ some (richer it) | none ↦ none ])
+      (elim (decode_richer w) [
+        | some it ↦ some (richer it)
+        -- It comes last, so it changes no other word's meaning.
+        | none ↦
+            when (eqb (bits_from w 22 10) 0b1001000100 && (eqb d 31 || eqb n 31))
+              (add_stack d n (bits_from w 10 12)) none
+      ])
 
 unfoldable pub decode : (word : ℕ) → Option Instr
 decode w =

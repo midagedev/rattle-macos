@@ -1,6 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
 
-pub mod Decoding
 pub mod Steps
 pub mod Operands
 pub mod Registers
@@ -10,6 +9,7 @@ pub mod More
 pub mod Vectors
 pub mod Atomic
 pub mod Memory
+pub mod Ordered
 pub mod Control
 pub mod FloatValues
 pub mod Floats

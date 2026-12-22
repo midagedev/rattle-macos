@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- `parse` finds the plan in the bytes of `Writing.antt`: the pointers that `dyld` fills.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Numbers use in_bytes, number_here
+from Rattle.arm64_darwin.specs.MachO use Name, chain, import_at, name_from, number
+from Rattle.arm64_darwin.specs.Writing use
+    binds_from, digits, file_of, import_words, is_name, longs, name_bytes, table_words, words
+from Rattle.base.specs.Text use Bytes
+from Rattle.link.specs.Internal.Bytes use HasAt
+from Rattle.link.specs.Lemmas.Bytes use HasAt-move, HasAt-right
+from RattleLanguage.Options use all
+from native.Bool use eqb, leb, ltb
+from native.List use length, length-append
+from native.Numerals use unary_clauses
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌
+
+pub first_byte : {file rest : Bytes} {at c : ℕ} → HasAt file at (c ∷ rest) → in_bytes file at ≡ c
+first_byte has = simp unary_clauses at (has.byte 0 omega)
+
+pub has_later : {file rest : Bytes} {at c : ℕ} → HasAt file at (c ∷ rest) → HasAt file (at + 1) rest
+has_later {rest} {c} has = HasAt-right [ c ] rest has
+
+mod _ (file : Bytes) (imports names count : ℕ) where
+  pub finds_name : (name : Name) (fuel at : ℕ) (rest : Bytes)
+      → HasAt file at (name ++ (0 ∷ rest))
+      → all (λ byte. ltb 0 byte && ltb byte 256) name ≡ true
+      → length name < fuel
+      → name_from (file_of file) imports names count fuel at ≡ some name
+  finds_name [] (suc fuel) at rest has good low = rw (first_byte has) refl
+  finds_name (c ∷ name) (suc fuel) at rest has good low =
+      let split : (eqb c 0 ≡ false) × (all (λ byte. ltb 0 byte && ltb byte 256) name ≡ true) =
+        grind_qf only good in
+      let later = finds_name name fuel (at + 1) rest (has_later has) split.1 (omega only low) in
+      rw (first_byte has, split.0, later) refl
+  finds_name _ zero _ _ _ _ low = absurd (omega only low)
+
+  finds_import : (index at : ℕ) (name : Name) (others : List ℕ) (rest after : Bytes)
+      → HasAt file (imports + 4 * index) (words ((1 + 512 * at) ∷ others) ++ rest)
+      → HasAt file (names + at) (name ++ (0 ∷ after))
+      → is_name name ≡ true
+      → at < 2 ^ 23
+      → index < count
+      → import_at (file_of file) imports names count index ≡ some name
+  finds_import index at name others rest after has has_text good fits low =
+      let entry : number 4 (in_bytes file) (imports + 4 * index) ≡ 1 + 512 * at =
+        number_here 4 (1 + 512 * at) (words others ++ rest) has (omega only fits) in
+      let kind : eqb ((1 + 512 * at) % 512) 1 ≡ true = grind in
+      let place : (1 + 512 * at) / 512 ≡ at = omega in
+      let inside : ltb index count ≡ true = grind only low in
+      let split : (length name < 1024) × (all (λ byte. ltb 0 byte && ltb byte 256) name ≡ true) =
+        grind_qf only good in
+      rw (entry, inside, kind, place,
+          finds_name name 1024 (names + at) after has_text split.1 split.0)
+        refl
+
+  pub finds_chain :
+      (imported : List Name) (fuel offset place left index at : ℕ) (rest after more : Bytes)
+      → 0 < length imported
+      → HasAt file (imports + 4 * index) (words (import_words at imported) ++ rest)
+      → HasAt file (names + at) (name_bytes imported ++ after)
+      → HasAt file offset (longs (table_words index imported) ++ more)
+      → all is_name imported ≡ true
+      → at + length (name_bytes imported) < 2 ^ 23
+      → index + length imported ≤ count
+      → count ≤ 2048
+      → length imported ≤ fuel
+      → 8 * length imported ≤ left
+      → chain (file_of file) imports names count fuel offset place left
+        ≡ some (binds_from place imported)
+  finds_chain [ name ] (suc fuel) offset place left index at rest after more _ is has_text table
+        good fits low few fueled inside =
+      let pointer : number 8 (in_bytes file) offset ≡ 2 ^ 63 + index =
+        number_here 8 (2 ^ 63 + index) more table (omega only (low, few)) in
+      let same : (2 ^ 63 + index) % 2 ^ 24 ≡ index = omega only (low, few) in
+      let text : HasAt file (names + at) (name ++ (0 ∷ after)) =
+        rw (← append_assoc name [ 0 ] after) has_text in
+      let is_good : is_name name ≡ true = grind_qf only good in
+      let own =
+        finds_import index at name [] rest after is text is_good (omega only fits)
+          (omega only low) in
+      let big : leb (2 ^ 63) (2 ^ 63 + index) ≡ true = grind in
+      let addend : (2 ^ 63 + index) / 2 ^ 24 % 256 ≡ 0 = omega only (low, few) in
+      let next : (2 ^ 63 + index) / 2 ^ 51 % 4096 ≡ 0 = omega only (low, few) in
+      let room : leb 8 left ≡ true = grind only inside in
+      rw (pointer, room, big, same, own, addend, next) refl
+  finds_chain (name ∷ next ∷ others) (suc fuel) offset place left index at rest after more _ is
+        has_text table good fits low few fueled inside =
+      let pointer : number 8 (in_bytes file) offset ≡ 2 ^ 63 + 2 ^ 52 + index =
+        number_here 8 (2 ^ 63 + 2 ^ 52 + index)
+          (longs (table_words (suc index) (next ∷ others)) ++ more) table (omega only (low, few)) in
+      let same : (2 ^ 63 + 2 ^ 52 + index) % 2 ^ 24 ≡ index = omega only (low, few) in
+      let text : HasAt file (names + at) (name ++ (0 ∷ (name_bytes (next ∷ others) ++ after))) =
+        rw (← append_assoc name (0 ∷ name_bytes (next ∷ others)) after) has_text in
+      let split : (is_name name ≡ true) × (all is_name (next ∷ others) ≡ true) =
+        grind_qf only good in
+      let size : length (name_bytes (name ∷ next ∷ others))
+          ≡ length name + suc (length (name_bytes (next ∷ others))) =
+        length-append name (0 ∷ name_bytes (next ∷ others)) in
+      let own =
+        finds_import index at name (import_words (at + length name + 1) (next ∷ others)) rest
+          (name_bytes (next ∷ others) ++ after) is text split.0 (omega only (fits, size))
+          (omega only low) in
+      let big : leb (2 ^ 63) (2 ^ 63 + 2 ^ 52 + index) ≡ true = grind in
+      let addend : (2 ^ 63 + 2 ^ 52 + index) / 2 ^ 24 % 256 ≡ 0 = omega only (low, few) in
+      let step : (2 ^ 63 + 2 ^ 52 + index) / 2 ^ 51 % 4096 ≡ 2 = omega only (low, few) in
+      let room : leb 8 left ≡ true = grind only inside in
+      let later =
+        finds_chain (next ∷ others) fuel (offset + 8) (place + 8) (left - 8) (suc index)
+          (at + length name + 1) rest after more omega
+          (HasAt-move
+            (HasAt-right (digits 4 (1 + 512 * at))
+              (words (import_words (at + length name + 1) (next ∷ others)) ++ rest) is)
+            omega)
+          (HasAt-move
+            (has_later (HasAt-right name (0 ∷ (name_bytes (next ∷ others) ++ after)) text)) omega)
+          (HasAt-right (digits 8 (2 ^ 63 + 2 ^ 52 + index))
+            (longs (table_words (suc index) (next ∷ others)) ++ more) table)
+          split.1 (omega only (fits, size)) (omega only low) few (omega only fueled)
+          (omega only inside) in
+      rw (pointer, room, big, same, own, addend, step, room, later) refl
+  finds_chain [] _ _ _ _ _ _ _ _ _ some_there _ _ _ _ _ _ _ _ _ = absurd (omega only some_there)
+  finds_chain (_ ∷ _) zero _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ fueled _ = absurd (omega only fueled)
