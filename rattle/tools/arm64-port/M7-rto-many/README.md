@@ -65,3 +65,28 @@ Run `python3 -B M7-rto-many/profile_test.py /path/to/sample` to exercise
 the structural boundary. It simulates altered bytes in memory. A different
 fixup kind falls outside this profile, a truncated load-command table is
 an error and a misaligned call fixup remains subject to the proof.
+
+## Bind a leaf report
+
+```sh
+python3 -B M7-rto-many/check.py /path/to/sample --report /path/to/report.json
+python3 -B M7-rto-many/check.py /path/to/sample --all-leaves --mutations
+```
+
+The first form reads the `functions` array from an M7-validate report. The
+second derives the list from every supported non-root row in the prefix.
+For programmatic staging, add `ManySelected` with source
+`render_selected(names, functions)`, using the placement-ordered names from
+`inspect_profile`. Only the requested leaves are projected, in report order.
+
+`ManySelected.selected z align fit` gives both the complete Layout and
+Selected z. Each `selected-0`, `selected-1`, ... projects an in-bounds row
+from the *same* layout and loaded proof. It binds its path, MIR item and
+payload offsets, symbol row, PC, and instruction count to the batch, then
+shows both ordinary and slid fetches equal the relocated words from that
+batch. The word count excludes the stored terminal zero. The generator
+proposes it from the operation family and width. The proof checks the
+length itself against the object and does not certify the report's type,
+operator, verdict, or unrelated metadata. Use the independent per-leaf
+semantics theorem for the same coordinates. Five additional negative
+controls perturb the item, payload, PC, symbol row, and word count.

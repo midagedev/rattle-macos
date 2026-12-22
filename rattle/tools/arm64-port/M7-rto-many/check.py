@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Regenerate the complete, ordered baseline Function prefix from retained RTOs."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -224,7 +225,52 @@ def render(proof, data, binary, groups):
     return _prepare(proof, data, binary, groups, True)
 
 
-def run(exe, work, mutations):
+def word_count(item):
+    """Full Function length, including RET, excluding the RTO trailing zero."""
+    full = item['bits'] == 64
+    if item['literal'] is not None:
+        return 16 if full else 17
+    if 'select' in item:
+        return 31 if full else 33
+    if 'compare' in item:
+        return 22 if full else 24
+    return (19 if full else 21) + int(bool(item.get('logical')))
+
+
+def render_selected(names, functions):
+    """Bind individual leaf report rows to ManyLayout in report order."""
+    indices = {name: i for i, name in enumerate(names)}
+    if len(indices) != len(names) or not functions:
+        raise ValueError('expected distinct layout names and at least one leaf')
+    batches, claims, projections, proofs = [], [], [], []
+    for j, fn in enumerate(functions):
+        name = fn['name']
+        if name not in indices or indices[name] == len(names)-1:
+            raise ValueError('not a selected leaf: '+name)
+        i = indices.pop(name)
+        batch = f'batch{i}'
+        batches.append(batch)
+        path = numbers([numbers(part.encode()) for part in name.split('::')])
+        fields = (fn['pos'], fn['payload'], fn['pc'], fn['row'], word_count(fn), fn['trap'])
+        if not all(type(n) is int and n >= 0 for n in fields):
+            raise ValueError('invalid report coordinates')
+        claim = f"Bound {i} {batch} {path} {' '.join(map(str, fields))} z"
+        claims.append(claim)
+        slot = '.1'*i+'.0'
+        projections.append(f"""pub selected-{j} : (z : ℕ) → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 →
+    {claim}
+selected-{j} z align fit =
+    (refl, refl, refl, refl, refl, refl, refl, refl,
+     evidence{slot}, evidence{slot}.7, (loaded z align fit).1{slot})""")
+        proofs.append(f'selected-{j} z align fit')
+    return ((HERE/'ManySelected.antt').read_text()
+            .replace('BATCHES', ', '.join(batches))
+            .replace('PROJECTIONS', '\n\n'.join(projections))
+            .replace('CLAIMS', ' ×\n    '.join(claims))
+            .replace('PROOFS', ',\n    '.join(proofs)))
+
+
+def run(exe, work, mutations, report=None, all_leaves=False):
     api = runpy.run_path(str(PORT/"M7-validate/check.py"))
     proof = exe.with_name(exe.name+'.build')/'prove'
     names = [name[:-6] for name in api["symbols"](exe.read_bytes())
@@ -232,12 +278,20 @@ def run(exe, work, mutations):
     data, binary, groups, selected, _ = api["inputs"](exe, names[:1])
     src = api["stage"](work, data, binary, groups, selected)
     modules = render(proof, data, binary, groups)
+    if report or all_leaves:
+        reason, names, _ = inspect_profile(proof, data, binary, groups)
+        if reason:
+            raise ValueError(reason)
+        functions = (json.loads(report.read_text())['functions'] if report
+                     else api["inputs"](exe, names[:-1])[3])
+        modules['ManySelected'] = render_selected(names, functions)
     modules['FetchSlide'] = (PORT/'M7-validate-leaf/FetchSlide.antt').read_text()
     for name, text in modules.items():
         (src/(name+'.antt')).write_text(text)
     (src/'Lib.antt').write_text(''.join(f'pub mod {p.stem}\n' for p in sorted(src.glob('*.antt')) if p.stem != 'Lib'))
     cmd = [os.getenv('ANTT', 'antt'), 'check', '-j', '1', '--no-advice', 'src/ManyLayout.antt']
-    subprocess.run(cmd + ['--no-cache'], cwd=work, check=True)
+    goal = 'src/ManySelected.antt' if 'ManySelected' in modules else cmd[-1]
+    subprocess.run(cmd[:-1] + [goal, '--no-cache'], cwd=work, check=True)
     if not mutations:
         return
     text = modules['ManyLayout']
@@ -251,6 +305,27 @@ def run(exe, work, mutations):
         ('alignment', text.replace('(text + 16)', '(text + 32)'), 'layout-ok'),
         ('LC_MAIN length', text.replace('≡ 24)', '≡ 32)'), 'layout-ok'),
     ]
+    reject(work, cmd, path, text, cases)
+    if 'ManySelected' in modules:
+        selected_controls(work, names, functions)
+
+
+def selected_controls(work, names, functions):
+    cmd = [os.getenv('ANTT', 'antt'), 'check', '-j', '1', '--no-advice', 'src/ManySelected.antt']
+    path = work/cmd[-1]
+    text = path.read_text()
+    cases = []
+    for key in ('pos', 'payload', 'pc', 'row'):
+        bad = dict(functions[0])
+        bad[key] += 1
+        cases.append((key, render_selected(names, [bad, *functions[1:]]), 'selected-0'))
+    bad = dict(functions[0])
+    bad['bits'] = 8 if bad['bits'] == 64 else 64
+    cases.append(('word count', render_selected(names, [bad, *functions[1:]]), 'selected-0'))
+    reject(work, cmd, path, text, cases)
+
+
+def reject(work, cmd, path, text, cases):
     try:
         for label, mutant, goal in cases:
             if text == mutant:
@@ -269,6 +344,9 @@ if __name__ == '__main__':
     parser.add_argument('exe', type=Path)
     parser.add_argument('--work', type=Path)
     parser.add_argument('--mutations', action='store_true')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--report', type=Path)
+    scope.add_argument('--all-leaves', action='store_true')
     args = parser.parse_args()
     with TemporaryDirectory(suffix='.noindex') as tmp:
-        run(args.exe.resolve(), args.work or Path(tmp), args.mutations)
+        run(args.exe.resolve(), args.work or Path(tmp), args.mutations, args.report, args.all_leaves)

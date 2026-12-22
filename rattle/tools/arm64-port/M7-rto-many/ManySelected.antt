@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌, ◌≤◌, ◌%◌
+from native.Bool use ltb
+from native.List use length, get_or
+from std.List use List, [], ◌∷◌
+from std.Bool use true
+from std.Path use ◌≡◌, refl
+from Validate.Directory use payload
+from Validate.Machine use vm, vm-size
+from Validate.Bridge use fetch
+from Validate.FetchSlide use Span, shiftedFetch
+from Validate.ManyModel use Batch, Evidence, linked
+from Validate.ManyLayout use groups, files, rows, Layout, layout-ok, evidence, loaded,
+    BATCHES
+
+-- These are projections of the same complete layout, including for a
+-- noncontiguous subset of leaves requested in arbitrary report order.
+abbrev pub Bound : ℕ → Batch → List (List ℕ) → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Bound i b path at body pc row n trap z =
+    (ltb i (length rows) ≡ true) × (get_or rows i b ≡ b) ×
+    (b.path ≡ path) × (b.at ≡ at) × (payload at ≡ body) ×
+    (b.pc ≡ pc) × (b.row ≡ row) × (length b.raw ≡ n) ×
+    Evidence groups files rows trap b × (fetch pc n ≡ linked rows trap b) ×
+    (Span pc n z × (shiftedFetch z (pc + z) n ≡ linked rows trap b))
+
+PROJECTIONS
+
+abbrev pub Selected : ℕ → Type 0
+Selected z = CLAIMS
+
+pub selected : (z : ℕ) → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → Layout × Selected z
+selected z align fit = (layout-ok, (PROOFS))
