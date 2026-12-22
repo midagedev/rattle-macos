@@ -17,6 +17,7 @@ on:
       - 'rattle/tools/release/install.sh'
       - 'rattle/tools/rattle-mac/**'
       - 'rattle/tests/rattle-mac/quick-c/**'
+      - 'rattle/tests/rattle-mac/ready*'
       - 'rattle/tests/rattle-mac/development/callbacks.py'
       - 'rattle/tests/rattle-mac/development/check.py'
       - 'rattle/compiler/cli/rattle/src/build/executable.rt'
@@ -24,6 +25,7 @@ on:
       - 'rattle/tools/cargo/rattle-build/**'
       - 'rattle/compiler/cli/rattle/src/build/whole.rt'
       - 'rattle/compiler/backend/arm64/**'
+      - 'rattle/compiler/backend/codegen/baseline/src/**'
       - 'rattle/compiler/backend/codegen/quick/**'
       - 'rattle/compiler/backend/runtime/darwin/**'
       - 'rattle/library/**'
@@ -91,6 +93,10 @@ jobs:
           rattle/tools/release/install.sh --quick --no-lib --from "$RUNNER_TEMP/clean/dist" --prefix "$prefix"
           export RATTLE_BIN="$prefix/bin/rattle"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/quick-c/check.sh
+      - name: Check that a table's ready slot is read before its other slots
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          /opt/homebrew/bin/bash rattle/tests/rattle-mac/ready-slot.sh "$RUNNER_TEMP/ready-slot"
       - name: Compare clean, incremental and watch builds with a C callback
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
