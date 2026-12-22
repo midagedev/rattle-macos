@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Exact short-name Function / Code definition slices. The last 4 bytes
+-- of the stored body are checked separately from the executed word list.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use get_or, take, drop, length
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, subst, sym
+from std.Bool use true
+from RattleLemmas.Digits use read_le, to_le_bytes
+from RattleLemmas.Widths use w32, w64
+from Validate.Call use identifier
+from Validate.Directory use named, body, join
+from Validate.Symbols use Named, certify, thunkName, overflowName
+from Rattle.base.specs.Item use child_id
+from Validate.FetchSlide use sameFetch, shiftedFetch
+from ValidateLeaf use branch, slideBranch
+from Validate.ObjectA use pages as caller-pages
+from Validate.ObjectB use pages as leaf-pages
+
+abbrev pub part : List (List ℕ) → ℕ → ℕ → List ℕ
+part pages start size =
+    let page = start / 1024 in
+    take size (drop (start % 1024) (get_or pages page [] ++ get_or pages (page + 1) []))
+
+abbrev pub encode : List ℕ → List ℕ
+encode [] = []
+encode (w ∷ more) = to_le_bytes w32 w ++ encode more
+
+abbrev pub record-bytes : ℕ → List (List ℕ) → List ℕ → List ℕ → List ℕ → List ℕ
+record-bytes at path interface words reloc =
+    [ 0 ] ++ to_le_bytes w64 (identifier at) ++ [ length (join path) ] ++ join path ++
+    to_le_bytes w32 (length interface) ++ interface ++ [ 0 ] ++
+    to_le_bytes w32 (4 * length words + 4) ++ encode words ++ [ 0, 0, 0, 0 ] ++ reloc
+
+abbrev pub overflow : List ℕ
+overflow = [ 20, 0, 0, 0, 8, 3, 1 ]
+
+abbrev pub call-field : List ℕ
+call-field = to_le_bytes w32 CALL_OFFSET ++ [ 8, 0 ] ++ to_le_bytes w64 (identifier LEAF_POS)
+
+abbrev pub caller-object : List ℕ
+caller-object = CALLER_WORDS
+
+abbrev pub leaf-object : List ℕ
+leaf-object = LEAF_WORDS
+
+abbrev pub Objects : Type 0
+Objects =
+    (named CALLER_POS CALLER_PATH ≡ true) × (named LEAF_POS LEAF_PATH ≡ true) ×
+    (identifier 4 ≡ identifier CALLER_POS) ×
+    (read_le w64 (body CALLER_POS) 30 ≡ identifier LEAF_POS) ×
+    (part caller-pages CALLER_START CALLER_SIZE ≡
+        record-bytes CALLER_POS CALLER_PATH CALLER_INTERFACE caller-object ([ 2 ] ++ overflow ++ call-field)) ×
+    (part leaf-pages LEAF_START LEAF_SIZE ≡
+        record-bytes LEAF_POS LEAF_PATH LEAF_INTERFACE leaf-object ([ 1 ] ++ overflow)) ×
+    (get_or caller-object 5 0 ≡ 0x14000000) × (get_or leaf-object 5 0 ≡ 0x14000000) ×
+    (get_or caller-object CALL_INDEX 0 ≡ 0x94000000)
+
+pub objects : Objects
+unfolding child_id
+objects = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- BRANCH_KEEP and a 26-bit signed displacement in words, based at the
+-- branch itself. The 64-bit bias permits backwards branches on naturals.
+abbrev pub fix : ℕ → ℕ → ℕ → ℕ
+fix site dest w = (w / 67108864) * 67108864 + ((2 ^ 64 + dest - site) / 4) % 67108864
+
+abbrev pub patch : List ℕ → ℕ → ℕ → ℕ → List ℕ
+patch words pc index target =
+    take index words ++ [ fix (pc + index * 4) target (get_or words index 0) ] ++ drop (index + 1) words
+
+abbrev pub linked-caller : List ℕ
+linked-caller = patch (patch caller-object CALLER_PC 5 TRAP_PC) CALLER_PC CALL_INDEX LEAF_PC
+
+abbrev pub linked-leaf : List ℕ
+linked-leaf = patch leaf-object LEAF_PC 5 TRAP_PC
+
+abbrev pub Edge : ℕ → ℕ → ℕ → ℕ → Type 0
+Edge pc offset target w =
+    ((pc + offset) % 4 ≡ 0) × (target % 4 ≡ 0) × (pc + offset ≤ target + 134217728) ×
+    (target < pc + offset + 134217728) × (branch pc offset w ≡ target)
+
+pub transfer : (pc offset target w z : ℕ) → Edge pc offset target w → target + z < 2 ^ 64 →
+    branch (pc + z) offset w ≡ target + z
+transfer pc offset target w z e fits =
+    slideBranch pc offset w z (subst (λ t. t + z < 2 ^ 64) (sym e.4) fits) ∙ ap (λ p. p + z) e.4
+
+abbrev pub Resolved : ℕ → Type 0
+Resolved z =
+    Objects × Named (thunkName CALLER_PATH) CALLER_PC × Named (thunkName LEAF_PATH) LEAF_PC ×
+    Named overflowName TRAP_PC ×
+    (shiftedFetch z (CALLER_PC + z) CALLER_N ≡ linked-caller) ×
+    (shiftedFetch z (LEAF_PC + z) LEAF_N ≡ linked-leaf) ×
+    (branch (CALLER_PC + z) CALL_OFFSET (get_or linked-caller CALL_INDEX 0) ≡ LEAF_PC + z) ×
+    (branch (CALLER_PC + z) 20 (get_or linked-caller 5 0) ≡ TRAP_PC + z) ×
+    (branch (LEAF_PC + z) 20 (get_or linked-leaf 5 0) ≡ TRAP_PC + z)
+
+pub resolved : (z : ℕ) → z % 4 ≡ 0 → LEAF_PC + z < 2 ^ 64 → TRAP_PC + z < 2 ^ 64 → Resolved z
+resolved z aligned leaf-fits trap-fits = (
+    objects, certify (thunkName CALLER_PATH) CALLER_PC CALLER_ROW refl,
+    certify (thunkName LEAF_PATH) LEAF_PC LEAF_ROW refl, certify overflowName TRAP_PC TRAP_ROW refl,
+    sameFetch CALLER_PC CALLER_N z aligned, sameFetch LEAF_PC LEAF_N z aligned,
+    transfer CALLER_PC CALL_OFFSET LEAF_PC (get_or linked-caller CALL_INDEX 0) z
+        (refl, refl, grind, grind, refl) leaf-fits,
+    transfer CALLER_PC 20 TRAP_PC (get_or linked-caller 5 0) z
+        (refl, refl, grind, grind, refl) trap-fits,
+    transfer LEAF_PC 20 TRAP_PC (get_or linked-leaf 5 0) z
+        (refl, refl, grind, grind, refl) trap-fits)
