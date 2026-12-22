@@ -143,9 +143,9 @@ abbrev pub saved : Program → List Caller
 saved p = [ continuation (context p) rest, pure ]
 
 -- Keep the two possible exhaustion sites separate in the evidence.
-abbrev pub Route : Program → Memory → ℕ → ℕ → ℕ → Head → Type 0
-Route p m a id x child =
-    let call-site = invoke (request id x) (continuation (context p) rest) in
+abbrev pub CallRoute : Program → Memory → ℕ → Invocation → Head → Type 0
+CallRoute p m a q child =
+    let call-site = invoke q (continuation (context p) rest) in
     let main-frame = at m (waiting (node call-site)) [ pure ] in
     let leaf-frame = at m (waiting (node child)) (saved p) in
     Step p (first m a) main-frame × Step p main-frame over ×
@@ -153,21 +153,34 @@ Route p m a id x child =
     Step p (at m call-site [ pure ]) leaf-frame × Step p leaf-frame over ×
     Step p leaf-frame (at m child (saved p))
 
+-- Both the program entry and the child must be unrolled through enter.
+-- The machine steps are independent of how many arguments q carries.
+pub call-route : (p : Program) (m : Memory) (a : ℕ) (q : Invocation) (child : Head) →
+    enter p (start-call a) ≡ frame (node (invoke q (continuation (context p) rest))) →
+    enter p q ≡ frame (node child) →
+    CallRoute p m a q child
+call-route p m a q child open-main open-child =
+    let k = continuation (context p) rest in
+    let site = invoke q k in
+    (calling p m (start-call a) pure [] (node site) open-main,
+     overflow-step p m (node site) [ pure ],
+     reserve-step p m site [ pure ],
+     calling p m q k [ pure ] (node child) open-child,
+     overflow-step p m (node child) (saved p),
+     reserve-step p m child (saved p))
+
+abbrev pub Route : Program → Memory → ℕ → ℕ → ℕ → Head → Type 0
+Route p m a id x = CallRoute p m a (request id x)
+
 pub route : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ) (child : Head) →
     p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
     run_function (context p) (caller id x) [] ≡ node (invoke (request id x) (continuation (context p) rest)) →
     run_function (context p) (fn minus c) [ int u8 (pos x) ] ≡ node child →
     Route p m a id x child
 route p m a id x minus c child main-at leaf-at opened result =
-    let k = continuation (context p) rest in
-    let site = invoke (request id x) k in
-    (calling p m (start-call a) pure [] (node site) (main-enter p a id x main-at ∙ ap frame opened),
-     overflow-step p m (node site) [ pure ],
-     reserve-step p m site [ pure ],
-     calling p m (request id x) k [ pure ] (node child)
-        (leaf-enter p id x minus c leaf-at ∙ ap frame result),
-     overflow-step p m (node child) (saved p),
-     reserve-step p m child (saved p))
+    call-route p m a (request id x) child
+        (main-enter p a id x main-at ∙ ap frame opened)
+        (leaf-enter p id x minus c leaf-at ∙ ap frame result)
 
 pub begin : (p : Program) (m : Memory) (a : ℕ) (placement : Placement p.declarations.target)
     (result : Outcome) → initial_memory p placement ≡ done m →
@@ -178,16 +191,36 @@ begin p m a placement result initial steps =
 abbrev pub Endings : Program → ℕ → Outcome → Type 0
 Endings p a result = MayEnd p (start-call a) result [] × MayEnd p (start-call a) (aborted stack_overflow) []
 
-pub follow : (p : Program) (m : Memory) (a id x : ℕ) (child : Head)
+pub follow-call : (p : Program) (m : Memory) (a : ℕ) (q : Invocation) (child : Head)
     (placement : Placement p.declarations.target) (result : Outcome) →
-    initial_memory p placement ≡ done m → Route p m a id x child →
+    initial_memory p placement ≡ done m → CallRoute p m a q child →
     Steps p (at m child (saved p)) (stopped result) → Endings p a result
-follow p m a id x child placement result initial path tail =
+follow-call p m a q child placement result initial path tail =
     let call-path = λ (out : State) (last : Steps p (at m (waiting (node child)) (saved p)) out).
         first_step path.0 (first_step path.2 (first_step path.3 last)) in
     (begin p m a placement result initial (call-path (stopped result) (first_step path.5 tail)),
      begin p m a placement (aborted stack_overflow) initial
         (call-path over (first_step path.4 (no_steps over))))
+
+pub follow : (p : Program) (m : Memory) (a id x : ℕ) (child : Head)
+    (placement : Placement p.declarations.target) (result : Outcome) →
+    initial_memory p placement ≡ done m → Route p m a id x child →
+    Steps p (at m child (saved p)) (stopped result) → Endings p a result
+follow p m a id x = follow-call p m a (request id x)
+
+pub returning-call : (p : Program) (m : Memory) (a : ℕ) (q : Invocation) (v : Value)
+    (placement : Placement p.declarations.target) →
+    initial_memory p placement ≡ done m →
+    enter p (start-call a) ≡ frame (node (invoke q (continuation (context p) rest))) →
+    enter p q ≡ frame (pure v) →
+    continuation (context p) rest v ≡ pure v →
+    CallRoute p m a q (ret v) × Endings p a (returned v)
+returning-call p m a q v placement initial open-main open-child back =
+    let path = call-route p m a q (ret v) open-main open-child in
+    let tail = first_step (return-step p m v (continuation (context p) rest) [ pure ] back)
+        (first_step (return-step p m v pure [] refl)
+            (first_step (halt-return p m v) (no_steps (stopped (returned v))))) in
+    (path, follow-call p m a q (ret v) placement (returned v) initial path tail)
 
 pub from-call : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ) (v : Value)
     (placement : Placement p.declarations.target) →
@@ -196,14 +229,11 @@ pub from-call : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : �
     OneCall (context p) (context p) (caller id x) (fn minus c) id x v →
     Route p m a id x (ret v) × Endings p a (returned v)
 from-call p m a id x minus c v placement initial main-at leaf-at both =
-    let ctx = context p in
-    let path = route p m a id x minus c (ret v) main-at leaf-at both.0 both.1 in
-    let k = continuation ctx rest in
+    let k = continuation (context p) rest in
     let back : k v ≡ pure v = sym (pure-bind v k) ∙ sym (ap (λ t. t >>= k) both.1) ∙ both.2 in
-    let tail = first_step (return-step p m v (continuation ctx rest) [ pure ] back)
-        (first_step (return-step p m v pure [] refl)
-            (first_step (halt-return p m v) (no_steps (stopped (returned v))))) in
-    (path, follow p m a id x (ret v) placement (returned v) initial path tail)
+    returning-call p m a (request id x) v placement initial
+        (main-enter p a id x main-at ∙ ap frame both.0)
+        (leaf-enter p id x minus c leaf-at ∙ ap frame both.1) back
 
 pub from-fault : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ)
     (placement : Placement p.declarations.target) →
