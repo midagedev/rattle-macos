@@ -252,9 +252,31 @@ provide its own startup from the generated bindings. Avoid `-all_load` and
 standalone `rattle link` mode. For a proof check before
 compilation use the Cargo integration. Neither path proves the host ABI.
 
+#### Dynamic library
+
+Put `--dynamic` first to get `libNAME.dylib` as well as the archive. With
+`--crates`, the last crate in the manifest names it.
+
+```sh
+tools/rattle-mac/library.sh --dynamic kit tools/cargo/tests/boundary/rattle/kit/src/lib.rt ./kit-dynamic
+clang -arch arm64 -Ikit-dynamic tests/rattle-mac/library/consumer.c kit-dynamic/libkit.dylib \
+  -Wl,-rpath,"$PWD/kit-dynamic" -o c-test
+```
+
+It exports the crates' C functions and `rattle_library_init`, which has to
+return zero before any other call. Anything that can load a C library can use
+it. Rust programs should use the archive, since the generated bindings start
+the runtime themselves.
+
+Each dylib has its own runtime and its own parked thread. Two of them work in
+one process, but don't free a handle through the other one. `dlclose` leaves
+the code in memory, because the runtime's threads never end. The linker signs
+the file ad hoc, so sign it again before you distribute it. The assumptions
+below apply here too.
+
 #### Foreign-call assumptions
 
-- Use one archive and one startup implementation per process. For C, include
+- Use one archive and one startup implementation per executable or dylib. For C, include
   `rattle.h` and require zero from `rattle_library_init()` before calling any
   export. Startup is shared across threads. Do not cancel threads during
   initialization or change argv or the environment concurrently. For Rust,

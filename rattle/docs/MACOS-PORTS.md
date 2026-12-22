@@ -18,7 +18,7 @@ Source builds can include features absent from downloadable releases.
 | Byte-identical rebuild | [Run · Full CLI, stages 2–3](../tools/release/CHECK-FIXPOINT.md#local-result) | Reported, full compiler stages 3–4 | — | — |
 | Built-in signed Mach-O linker | ✓ | ✓ | — | — |
 | Native ARM64 `-O3` | [Opt-in, integer and scalar floating-point functions](../tools/arm64-port/M6-native/) with baseline fallback | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
-| Mac library output | Static, C and Rust consumers | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
+| Mac library output | [Static for C and Rust, dynamic for C](../tools/rattle-mac/README.md#dynamic-library) | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
 | MIR verification | ✓ | ✓ | ✓ | ✓ |
 | Baseline ARM64 correctness | Partial, [selected functions in signed images](../tools/arm64-port/M7-validate/) and [one typed call](../tools/arm64-port/M7-grammar/) | — | General under model and layout assumptions | — |
 | Full proof through macOS execution | Open | — | — | — |
@@ -69,6 +69,7 @@ command remains disabled.
 supports macOS dylibs and ARM64 Linux library output. Our checkout builds a
 [static archive](../tools/rattle-mac/README.md#standalone-arm64-static-library-for-c-and-rust)
 from multiple Rattle crates and tests [C and Rust consumers](../tests/rattle-mac/library/).
+It can also link that archive as a [dylib](../tools/rattle-mac/README.md#dynamic-library) for C callers.
 The host must initialize the runtime and respect the [FFI assumptions](FFI-REVIEW.md).
 This wrapper is separate from the December 20 binary release.
 

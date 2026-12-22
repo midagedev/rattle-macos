@@ -73,3 +73,19 @@ fi
 grep -Fq 'top depends on base' bad-deps.log
 test ! -e "$work/bad-deps"
 echo "missing dependency rejected"
+
+# The same C consumer against a dylib, then two dylibs in one process.
+dyn="$work/dynamic output"
+"$mac/library.sh" --dynamic kit "$testdir/../../../tools/cargo/tests/boundary/rattle/kit/src/lib.rt" "$dyn"
+"$mac/library.sh" --dynamic --crates "$testdir/multi/library.crates" "$work/dynamic multi"
+clang -arch arm64 -Wall -Werror -I"$dyn" "$testdir/consumer.c" "$dyn/libkit.dylib" \
+    -Wl,-rpath,"$dyn" -o dynamic-c
+clang -arch arm64 -Wall -Werror "$testdir/dynamic.c" -o dynamic-load
+otool -L dynamic-c | grep -Fq '@rpath/libkit.dylib'
+if nm -gUj "$dyn/libkit.dylib" | grep -Ev '^_(kit_.*|rattle_library_init)$'; then
+    echo "the dylib exports runtime symbols" >&2
+    exit 1
+fi
+perl -e 'alarm 30; exec @ARGV or die $!' ./dynamic-c
+perl -e 'alarm 30; exec @ARGV or die $!' ./dynamic-load "$dyn/libkit.dylib" "$work/dynamic multi/libtop.dylib"
+echo "dylibs passed"
