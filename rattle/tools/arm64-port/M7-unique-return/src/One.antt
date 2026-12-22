@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc
+from A64UniqueReturn.Invariant use Finishes
+from A64UniqueReturn.Results use Unique, unique
+from A64Resolve use context, start-call, Head, invoke, frame, waiting, main-enter, leaf-enter
+from A64Dispatch.Call use caller, request, rest, OneCall
+from A64Dispatch.Dispatch use continuation
+from A64Dispatch.Leaves use fn
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Operations use Invocation
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use at_node, Caller, new_thread
+from RattleTrees.Node use ret
+from RattleTrees.Tree use pure, root, node, ◌>>=◌
+from RattleTrees.Proofs.Tree use root-node, pure-bind
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, subst, sym, ap, refl, ◌∙◌
+
+-- Prepend entry and one successful frame reservation. The invariant
+-- independently handles the possibility of exhaustion at that reservation.
+pub enter-path : (p : Program) (v : Value) (n : ℕ) (q : Invocation) (k : Caller)
+    (stack : List Caller) (h : Head) → enter p q ≡ frame (node h) →
+    Finishes p v n (at_node h (k ∷ stack)) →
+    Finishes p v (suc (suc n)) (at_node (invoke q k) stack)
+enter-path p v n q k stack h entered tail =
+    let pending = waiting (node h) in
+    let ready : Finishes p v (suc n) (at_node pending (k ∷ stack)) =
+        subst (λ it. Finishes p v n (at_node it (k ∷ stack))) (sym (root-node h)) tail in
+    subst (λ it. Finishes p v (suc n) (at_node it (k ∷ stack)))
+        (sym (ap root entered ∙ root-node pending)) ready
+
+pub pop-path : (p : Program) (v : Value) (n : ℕ) (x : Value) (k : Caller)
+    (stack : List Caller) (h : Head) → k x ≡ node h →
+    Finishes p v n (at_node h stack) →
+    Finishes p v (suc n) (at_node (ret x) (k ∷ stack))
+pop-path p v n x k stack h resumes tail =
+    subst (λ it. Finishes p v n (at_node it stack))
+        (sym (ap root resumes ∙ root-node h)) tail
+
+pub final-path : (p : Program) (v : Value) (k : Caller) → k v ≡ pure v →
+    Finishes p v 3 (at_node (ret v) [ k, pure ])
+final-path p v k back =
+    pop-path p v 2 v k [ pure ] (ret v) back
+        (pop-path p v 1 v pure [] (ret v) refl refl)
+
+pub one-path : (p : Program) (a id x : ℕ) (minus : Bool) (c : ℕ) (v : Value) →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    OneCall (context p) (context p) (caller id x) (fn minus c) id x v →
+    Finishes p v 7 (new_thread (start-call a))
+one-path p a id x minus c v main-at leaf-at both =
+    let k = continuation (context p) rest in
+    let back : k v ≡ pure v = sym (pure-bind v k) ∙ sym (ap (λ t. t >>= k) both.1) ∙ both.2 in
+    enter-path p v 5 (start-call a) pure [] (invoke (request id x) k)
+        (main-enter p a id x main-at ∙ ap frame both.0)
+        (enter-path p v 3 (request id x) k [ pure ] (ret v)
+            (leaf-enter p id x minus c leaf-at ∙ ap frame both.1)
+            (final-path p v k back))
+
+pub one : (p : Program) (a id x : ℕ) (minus : Bool) (c : ℕ) (v : Value) →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    OneCall (context p) (context p) (caller id x) (fn minus c) id x v → Unique p a v
+one p a id x minus c v main-at leaf-at both =
+    unique p a 7 v (one-path p a id x minus c v main-at leaf-at both)

@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: Apache-2.0
+from A64UniqueReturn.Results use Unique
+from A64UniqueReturn.One use one
+from A64UniqueReturn.Twice use twice
+from A64Resolve use main-id, next-id, pair, table, context, lookup, Endings, example as one-return
+from A64TwoCalls use caller as two, driver, byte, example as two-return
+from A64Dispatch.Call use caller, compose
+from A64Dispatch.Leaves use fn
+from RattleLanguage.Types use Declarations
+from RattleMachine.Machine use returned
+from std.Bool use false
+from std.Path use refl
+
+-- Existence and uniqueness use the same program, without a platform axiom.
+pub single : (decl : Declarations) →
+    let p = pair decl main-id next-id 41 false 1 in
+    Endings p main-id (returned (byte 42)) × Unique p main-id (byte 42)
+single decl =
+    let p = pair decl main-id next-id 41 false 1 in
+    let found = lookup decl main-id (caller next-id 41) next-id (fn false 1) refl in
+    (one-return decl, one p main-id next-id 41 false 1 (byte 42) found.0 found.1
+        (compose (context p) (context p) next-id 41 false 1 (byte 42) omega omega refl))
+
+pub dependent : (decl : Declarations) →
+    let p = table decl driver (two next-id 40) next-id (fn false 1) in
+    Endings p driver (returned (byte 42)) × Unique p driver (byte 42)
+dependent decl =
+    let p = table decl driver (two next-id 40) next-id (fn false 1) in
+    let found = lookup decl driver (two next-id 40) next-id (fn false 1) refl in
+    (two-return decl, twice p driver next-id 40 false 1 41 42 found.0 found.1 omega omega omega refl refl)

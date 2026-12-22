@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌%◌
+from A64UniqueReturn.Invariant use Clean
+from RattleDenotation.Program use Program
+from RattleDenotation.Context use Context, type_layout
+from RattleLanguage.Bytes use Bytes, range, overwrite, end_of
+from RattleLanguage.Layout use Layout
+from RattleLanguage.Syntax use Static
+from RattleLanguage.Target use Target, address_space
+from RattleLanguage.Value use Pointer, uninit
+from RattleMachine.Statics use Placement, value_of_constant, initial_memory, add_static, add_statics
+from RattleMemory.Memory use Memory, Block, allocate, static, new_block, pointer_into, holds_static, is_clear_of
+from RattleMemory.Result use assume, require, required, Result, done, undefined, impossible, ◌>>=◌
+from RattleMemory.ThreadLocals use cleanup
+from RattleLanguage.Options use all, bind
+from RattleLanguage.Types use instantiate
+from native.List use length
+from native.Bool use ltb, eqb
+from std.Bool use not, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl
+
+append-clean : (m : Memory) (b : Block) → Clean m →
+    ((j : ℕ) → cleanup 0 j b ≡ none) → Clean (m ++ [ b ])
+append-clean [] b _ clean zero j = clean j
+append-clean [] b _ _ (suc _) _ = refl
+append-clean (_ ∷ m) b old clean zero j = old zero j
+append-clean (_ ∷ m) b old clean (suc i) j = append-clean m b (λ k. old (suc k)) clean i j
+
+-- A failing allocation never supplies memory to the program.
+abbrev pub Safe : {A : Type 0} → (A → Type 0) → Result A → Type 0
+Safe pred (done x) = pred x
+Safe _ impossible = Unit {0}
+Safe _ undefined = Unit {0}
+
+through : {A B : Type 0} {pred : B → Type 0} (r : Result A) (f : A → Result B) →
+    ((x : A) → Safe pred (f x)) → Safe pred (r >>= f)
+through (done x) _ h = h x
+through undefined _ _ = tt
+through impossible _ _ = tt
+
+preserve : {A B : Type 0} {pred : A → Type 0} {post : B → Type 0} (r : Result A) (f : A → Result B) →
+    Safe pred r → ((x : A) → pred x → Safe post (f x)) → Safe post (r >>= f)
+preserve (done x) _ good h = h x good
+preserve undefined _ _ _ = tt
+preserve impossible _ _ _ = tt
+
+
+abbrev private-check : Type 0
+private-check = (r : Result Memory) × Safe Clean r
+
+-- Accumulate proofs through the intermediate contract and layout checks.
+abbrev then-safe : {A : Type 0} → Result A → (A → private-check) → private-check
+then-safe r f = (r >>= λ x. (f x).0,
+    through {pred = Clean} r (λ x. (f x).0) λ x. (f x).1)
+
+abbrev allocated-ok : Pointer × Memory → Type 0
+allocated-ok pair = Clean pair.1
+
+allocated : (target : Target) (b : Block) (align : ℕ) (m : Memory) →
+    Clean m → ((j : ℕ) → cleanup 0 j b ≡ none) →
+    Safe allocated-ok (allocate target b align m)
+allocated target b align m good clean =
+    let first = assume (ltb 0 b.addresses.start && eqb (b.addresses.start % align) 0) in
+    let second = assume (ltb (end_of b.addresses) (address_space target)) in
+    let third = assume (all (is_clear_of b.addresses) m) in
+    let out = done (pointer_into (length m) b.addresses.start, m ++ [ b ]) in
+    through {pred = allocated-ok} first (λ _. second >>= λ _. third >>= λ _. out) λ _.
+    through {pred = allocated-ok} second (λ _. third >>= λ _. out) λ _.
+    through {pred = allocated-ok} third (λ _. out) λ _. append-clean m b good clean
+
+mod _ (p : Program) (place : Placement p.declarations.target) where
+  mod _ (contents : Static → Context → Layout → Option Bytes) where
+    abbrev checked : (item : Static) (m : Memory) → Clean m → private-check
+    checked item m good =
+        then-safe (require (all (λ old. not (holds_static item.id old)) m)) λ _.
+        then-safe (required (instantiate p.declarations
+            (record { parameter_count = 0; terms = item.terms }) [])) λ environment.
+        let ctx : Context = record { declarations = p.declarations; environment = environment } in
+        then-safe (required (type_layout ctx item.type)) λ layout.
+        then-safe (required (contents item ctx layout)) λ bytes.
+        let addresses = range (place.of_static item.id) layout.size in
+        let block = new_block (static item.id) addresses (overwrite addresses bytes λ _. uninit) in
+        let b = record block { writable = item.writable } in
+        let r = allocate p.declarations.target b layout.align m in
+        (r >>= λ pair. done pair.1,
+            preserve {pred = allocated-ok} {post = Clean} r (λ pair. done pair.1)
+                (allocated p.declarations.target b layout.align m good λ _. refl) λ _ ok. ok)
+
+    add-one : (item : Static) (m : Memory) → Clean m → Safe Clean (add_static p place contents item m)
+    add-one item m good = (checked item m good).1
+
+    add-many : (items : List Static) (m : Memory) → Clean m → Safe Clean (add_statics p place contents items m)
+    add-many [] m good = good
+    add-many (item ∷ items) m good =
+        preserve {pred = Clean} {post = Clean}
+            (add_static p place contents item m) (add_statics p place contents items)
+            (add-one item m good) (add-many items)
+
+  pub initial-clean : Safe Clean (initial_memory p place)
+  initial-clean =
+      let content : Static → Context → Layout → Option Bytes = λ item ctx layout.
+          bind (value_of_constant p place item.id ctx item.initial)
+              (layout.encode (place.of_nans item.id)) in
+      through {pred = Clean} (add_statics p place (λ _ _ _. some λ _. uninit) p.statics [])
+          (λ _. add_statics p place content p.statics []) λ _.
+          add-many content p.statics [] (λ _ _. refl)

@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Each declaration here must be refused in the isolated negative run.
+from A64Resolve use pair, main-id, next-id, table
+from A64TwoCalls use byte, caller, driver
+from A64UniqueReturn.Results use Unique
+from A64UniqueReturn.Invariant use Allowed
+from A64UniqueReturn.Examples use single, dependent
+from A64UniqueReturn.PairExamples use addition, bit-or, maximum
+from A64Dispatch.CallPair use caller as binary-caller
+from A64Dispatch.Binary use fn as arithmetic
+from A64Dispatch.Logical use fn as logical
+from A64Dispatch.Select use fn as select
+from A64Dispatch.Leaves use fn
+from RattleDenotation.Program use Program
+from RattleLanguage.Types use Declarations
+from RattleLanguage.Syntax use table_overflow, u8
+from RattleMachine.Machine use aborted
+from std.Path use refl
+from std.Bool use false, true
+
+pub wrong-byte : (d : Declarations) → Unique (pair d main-id next-id 41 false 1) main-id (byte 43)
+wrong-byte d = (single d).1
+
+pub wrong-input : (d : Declarations) →
+    Unique (table d driver (caller next-id 41) next-id (fn false 1)) driver (byte 42)
+wrong-input d = (dependent d).1
+
+pub wrong-subtract : (d : Declarations) →
+    Unique (table d main-id (binary-caller next-id 40 2) next-id (arithmetic u8 true)) main-id (byte 42)
+wrong-subtract d = addition d
+
+pub wrong-mask : (d : Declarations) →
+    Unique (table d main-id (binary-caller next-id 40 2) next-id (logical u8 0)) main-id (byte 42)
+wrong-mask d = bit-or d
+
+pub wrong-minimum : (d : Declarations) →
+    Unique (table d main-id (binary-caller next-id 42 2) next-id (select u8 false)) main-id (byte 42)
+wrong-minimum d = maximum d
+
+pub wrong-overflow : (p : Program) → Allowed p (byte 42) (aborted table_overflow)
+wrong-overflow p = refl

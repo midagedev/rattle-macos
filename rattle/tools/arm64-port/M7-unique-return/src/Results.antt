@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from A64Resolve use start-call
+from A64UniqueReturn.Invariant use Finishes, Allowed, Good, Clean, all
+from A64UniqueReturn.Initial use Safe, initial-clean
+from RattleDenotation.Program use Program
+from RattleDenotation.Platform use Event
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use MayEnd, State, Steps, Step, Outcome, halted, faulted, returned,
+    start, first_step, no_steps, pauses
+from RattleMachine.Statics use initial_memory, Placement
+from RattleMachine.Thread use new_thread
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result, done, impossible, undefined
+from std.List use List, []
+from std.Option use some, some-injective, none-ne-some
+from std.Path use refl, ◌≡◌, subst
+
+abbrev pub Unique : Program → ℕ → Value → Type 0
+Unique p a v = (w : Value) (trace : List Event) →
+    MayEnd p (start-call a) (returned w) trace → (v ≡ w) × ([] ≡ trace)
+
+-- For any successful placement, all finite terminal executions are silent.
+-- Only the designated value or a frame reservation failure can end one.
+pub classify : (p : Program) (a n : ℕ) (v : Value) →
+    Finishes p v n (new_thread (start-call a)) →
+    (place : Placement p.declarations.target) (m : Memory) → initial_memory p place ≡ done m →
+    (first : State) (o : Outcome) (trace : List Event) →
+    start (start-call a) (done m) ≡ some first →
+    Steps p first (halted o trace) → ([] ≡ trace) × Allowed p v o
+classify p a n v path place m ready first o trace begins steps =
+    let clean : Clean m = subst (Safe Clean) ready (initial-clean p place) in
+    all p v steps (subst (Good p v) (some-injective _ first begins) (clean, refl, n, path))
+
+-- Undefined initialization starts in a halted fault. Only pauses are possible.
+abbrev inert : State → Type 0
+inert (halted faulted _) = Unit {0}
+inert _ = ⊥
+
+still : {p : Program} {s t : State} → Step p s t → inert s → inert t
+still (pauses _) was = was
+still _ never = absurd never
+
+forever : {p : Program} {s t : State} → Steps p s t → inert s → inert t
+forever (no_steps _) was = was
+forever (first_step step tail) was = forever tail (still step was)
+
+mod _ (p : Program) (a n : ℕ) (v : Value) (path : Finishes p v n (new_thread (start-call a))) where
+  from-result : (w : Value) (trace : List Event) (first : State) (r : Result Memory) →
+      Safe Clean r → start (start-call a) r ≡ some first →
+      Steps p first (halted (returned w) trace) → (v ≡ w) × ([] ≡ trace)
+  from-result w trace first (done m) clean begins steps =
+      let good = all p v steps (subst (Good p v) (some-injective _ first begins) (clean, refl, n, path)) in
+      (good.1, good.0)
+  from-result _ _ first impossible _ bad _ = absurd (none-ne-some first bad)
+  from-result _ _ first undefined _ begins steps =
+      absurd (forever steps (subst inert (some-injective (halted faulted []) first begins) tt))
+
+  pub unique : Unique p a v
+  unique w trace (first, (place, starts), steps) =
+      from-result w trace first (initial_memory p place) (initial-clean p place) starts steps

@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from A64UniqueReturn.Pair use pair
+from A64UniqueReturn.Results use Unique
+from A64Resolve use table, context, main-id, next-id, frame
+from A64TwoCalls use byte
+from A64Dispatch.Dispatch use byte-ty
+from A64Dispatch.CallPair use caller, compose
+from A64Dispatch.CallLogical use compose as logic
+from A64Dispatch.CallSelect use compose as select
+from A64Dispatch.Binary use fn as sum
+from A64Dispatch.Logical use fn as logical
+from A64Dispatch.Select use fn as extremum
+from RattleDenotation.Context use Context
+from RattleDenotation.Program use Program
+from RattleDenotation.Denotation use goes_on, check_result, run_function, or_fault, aborting
+from RattleLanguage.Syntax use u8, Function, type_overflow
+from RattleLanguage.Types use Declarations, scalar
+from RattleMachine.Thread use Computation
+from RattleTrees.Tree use ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from std.Bool use true, false, cond
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌
+
+abbrev program : Declarations → ℕ → Function → Program
+program decl x f = table decl main-id (caller next-id x 2) next-id f
+
+abbrev launch : Function → ℕ → Context → Computation
+launch g x ctx =
+    let args = [ byte x, byte 2 ] in
+    cond (goes_on ctx g args (scalar byte-ty))
+        (or_fault (check_result ctx g (scalar byte-ty)) >>= λ _. run_function ctx g args)
+        (aborting type_overflow)
+
+pub addition : (decl : Declarations) → Unique (program decl 40 (sum u8 false)) main-id (byte 42)
+addition decl =
+    let f = sum u8 false in
+    let p = program decl 40 f in
+    let ctx = context p in
+    pair p main-id next-id 40 2 f (byte 42) refl
+        (ap frame (pure-bind ctx (launch f 40) ∙ pure-bind tt (λ _. run_function ctx f [ byte 40, byte 2 ])))
+        (compose ctx ctx next-id 40 2 false (byte 42) omega omega refl)
+
+pub bit-or : (decl : Declarations) → Unique (program decl 40 (logical u8 2)) main-id (byte 42)
+bit-or decl =
+    let f = logical u8 2 in
+    let p = program decl 40 f in
+    let ctx = context p in
+    pair p main-id next-id 40 2 f (byte 42) refl
+        (ap frame (pure-bind ctx (launch f 40) ∙ pure-bind tt (λ _. run_function ctx f [ byte 40, byte 2 ])))
+        (logic ctx ctx next-id 40 2 2 refl omega omega)
+
+pub maximum : (decl : Declarations) → Unique (program decl 42 (extremum u8 true)) main-id (byte 42)
+maximum decl =
+    let f = extremum u8 true in
+    let p = program decl 42 f in
+    let ctx = context p in
+    pair p main-id next-id 42 2 f (byte 42) refl
+        (ap frame (pure-bind ctx (launch f 42) ∙ pure-bind tt (λ _. run_function ctx f [ byte 42, byte 2 ])))
+        (select ctx ctx next-id 42 2 true omega omega)

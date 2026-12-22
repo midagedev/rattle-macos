@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from A64Resolve use start-call, context, frame, invoke, leaf-enter
+from A64Dispatch.Call use request, compose
+from A64Dispatch.Leaves use operation, fn, op-typed
+from A64TwoCalls use caller, byte, continue, final, enter-first, open-second, return-second
+from A64UniqueReturn.Invariant use Finishes
+from A64UniqueReturn.Results use Unique, unique
+from A64UniqueReturn.One use enter-path, pop-path, final-path
+from RattleDenotation.Program use Program
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Operators use int_binary
+from RattleMachine.Thread use new_thread
+from RattleTrees.Node use ret
+from RattleTrees.Tree use pure
+from std.Bool use Bool
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, ap, ◌∙◌
+
+mod _ (p : Program) (a id x : ℕ) (minus : Bool) (c y z : ℕ)
+    (main-at : p.functions a ≡ some (caller id x)) (leaf-at : p.functions id ≡ some (fn minus c))
+    (xb : x < 256) (yb : y < 256) (cb : c < 256)
+    (left : int_binary (operation minus) u8 (pos x) (pos c) ≡ some (byte y))
+    (right : int_binary (operation minus) u8 (pos y) (pos c) ≡ some (byte z)) where
+  pub twice-path : Finishes p (byte z) 10 (new_thread (start-call a))
+  twice-path =
+      let ctx = context p in
+      let k = continue ctx id in
+      let h = final ctx (byte y) in
+      let first = (compose ctx ctx id x minus c (byte y) xb cb left).1 in
+      let second = (compose ctx ctx id y minus c (byte z) yb cb right).1 in
+      let back = return-second ctx (byte y) (byte z) (op-typed ctx minus y c (byte z) right) in
+      let last-call = enter-path p (byte z) 3 (request id y) h [ pure ] (ret (byte z))
+          (leaf-enter p id y minus c leaf-at ∙ ap frame second) (final-path p (byte z) h back) in
+      let resume = pop-path p (byte z) 5 (byte y) k [ pure ] (invoke (request id y) h)
+          (open-second ctx id y (op-typed ctx minus x c (byte y) left)) last-call in
+      let first-call = enter-path p (byte z) 6 (request id x) k [ pure ] (ret (byte y))
+          (leaf-enter p id x minus c leaf-at ∙ ap frame first) resume in
+      enter-path p (byte z) 8 (start-call a) pure [] (invoke (request id x) k)
+          (enter-first p a id x xb main-at) first-call
+
+  pub twice : Unique p a (byte z)
+  twice = unique p a 10 (byte z) twice-path

@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Generalizes the single-thread induction in logic/guarantees/tests/src/Seven.antt.
+-- A successful path may enter several functions and return into another call.
+from Prim.Native.Nat use ℕ, zero, suc
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Operations use reserve, for_frame
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use AbortKind, stack_overflow
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use State, Step, Steps, StepBy, first_step, no_steps, running, halted,
+    schedules, wakes_up, pauses, ending, runs_out, Outcome, returned, aborted, moves, halts,
+    exhausts, cleans_up
+from RattleMachine.Thread use Thread, ThreadStep, calls, reserves, returns, at_node
+from RattleMachine.World use World
+from RattleMemory.Memory use Memory
+from RattleMemory.ThreadLocals use cleanup
+from RattleTrees.Node use op, ret
+from RattleTrees.Tree use root
+from native.List use get_elem?
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use none, some, none-ne-some, some-injective
+from std.Path use ◌≡◌, ◌∙◌, subst, sym
+
+-- No block admits the special thread-local cleanup transition at final return.
+abbrev pub Clean : Memory → Type 0
+Clean m = (i j : ℕ) → bind (get_elem? m i) (cleanup 0 j) ≡ none
+
+mod _ (p : Program) (expected : Value) where
+  -- Fuel counts actions of the thread, not scheduler steps. Pauses use none.
+  abbrev pub Finishes : ℕ → Thread → Type 0
+  Finishes (suc n) (at_node (op (inr q) k) stack) =
+      Finishes n (at_node (root (enter p q)) (k ∷ stack))
+  Finishes (suc n) (at_node (op (inl (reserve for_frame)) k) stack) =
+      Finishes n (at_node (root (k tt)) stack)
+  Finishes (suc n) (at_node (ret x) (k ∷ stack)) =
+      Finishes n (at_node (root (k x)) stack)
+  Finishes (suc _) (at_node (ret x) []) = expected ≡ x
+  Finishes _ _ = ⊥
+
+  abbrev pub Allowed : Outcome → Type 0
+  Allowed (returned x) = expected ≡ x
+  Allowed (aborted reason) = stack_overflow ≡ reason
+  Allowed _ = ⊥
+
+  abbrev pub Good : State → Type 0
+  Good (running [ t ] w) = Clean w.memory × ([] ≡ w.trace) × (n : ℕ) × Finishes n t
+  Good (running _ _) = ⊥
+  Good (halted outcome trace) = ([] ≡ trace) × Allowed outcome
+
+  done : (n : ℕ) (t : Thread) (o : Outcome) →
+      Finishes n t → ending 0 t ≡ some o → Allowed o
+  done (suc _) (at_node (ret x) []) _ result found =
+      subst Allowed (some-injective (returned x) _ found) result
+  done (suc _) (at_node (ret _) (_ ∷ _)) o _ bad = absurd (none-ne-some o bad)
+  done (suc _) (at_node (op (inr _) _) _) o _ bad = absurd (none-ne-some o bad)
+  done (suc _) (at_node (op (inl (reserve for_frame)) _) _) o _ bad = absurd (none-ne-some o bad)
+  done _ _ _ bad _ = absurd bad
+
+  exhausted : (n : ℕ) (t : Thread) (reason : AbortKind) →
+      Finishes n t → runs_out t ≡ some reason → stack_overflow ≡ reason
+  exhausted (suc _) (at_node (op (inl (reserve for_frame)) _) _) _ _ found =
+      some-injective stack_overflow _ found
+  exhausted (suc _) (at_node (op (inr _) _) _) r _ bad = absurd (none-ne-some r bad)
+  exhausted (suc _) (at_node (ret _) _) r _ bad = absurd (none-ne-some r bad)
+  exhausted _ _ _ bad _ = absurd bad
+
+  progress : (n : ℕ) {t u : Thread} → ThreadStep p t u → Finishes n t → (k : ℕ) × Finishes k u
+  progress (suc n) (calls _ _ _) next = (n, next)
+  progress (suc n) (reserves for_frame _ _) next = (n, next)
+  progress (suc n) (returns _ _ _) next = (n, next)
+  progress _ _ bad = absurd bad
+
+  scheduled : (n : ℕ) (only : Thread) (w : World) {t : Thread} {after : State} →
+      StepBy p [ only ] w 0 t after → Clean w.memory → [] ≡ w.trace → Finishes n t → Good after
+  scheduled n _ _ (moves step) clean silent run = (clean, silent, (progress n step run).0, (progress n step run).1)
+  scheduled n _ _ (halts t o found) _ silent run = (silent, done n t o run found)
+  scheduled n _ _ (exhausts t found) _ silent run = (silent, exhausted n t _ run found)
+  scheduled _ _ _ (cleans_up _ i action found) clean _ _ =
+      absurd (none-ne-some action (sym (clean i i) ∙ found))
+  scheduled zero _ _ _ _ _ bad = absurd bad
+  scheduled (suc _) _ _ _ _ _ bad = absurd bad
+
+  one : {s t : State} → Step p s t → Good s → Good t
+  one (schedules [ only ] w zero t found _ step) before =
+      scheduled before.2 only w step before.0 before.1
+          (subst (Finishes before.2) (some-injective only t found) before.3)
+  one (schedules [ _ ] _ (suc _) t bad _ _) _ = absurd (none-ne-some t bad)
+  one (wakes_up [ _ ] _ _ _) before = before
+  one (pauses _) before = before
+  one _ bad = absurd bad
+
+  pub all : {s t : State} → Steps p s t → Good s → Good t
+  all (no_steps _) before = before
+  all (first_step step tail) before = all tail (one step before)

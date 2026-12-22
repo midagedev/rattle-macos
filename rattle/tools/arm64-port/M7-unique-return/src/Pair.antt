@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from A64Resolve use context, start-call, invoke, frame
+from A64UniqueReturn.Invariant use Finishes
+from A64UniqueReturn.Results use Unique, unique
+from A64UniqueReturn.One use enter-path, final-path
+from A64Dispatch.Dispatch use continuation, byte-ty
+from A64Dispatch.Call use rest
+from A64Dispatch.CallPair use caller, request, OneCall
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function, check_result, or_fault, goes_on, aborting
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Function, type_overflow, u8
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, int
+from RattleMachine.Thread use new_thread
+from RattleTrees.Node use ret
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from std.Bool use cond
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, ap, ◌∙◌, sym
+
+-- The second equality comes from the operation-specific validator.
+-- It determines the result of actual program lookup and frame creation.
+mod _ (p : Program) (entry id a b : ℕ) (g : Function) (v : Value)
+    (main-at : p.functions entry ≡ some (caller id a b))
+    (open-child : enter p (request id a b) ≡
+        frame (run_function (context p) g [ int u8 (pos a), int u8 (pos b) ]))
+    (both : OneCall (context p) (context p) (caller id a b) g id a b v) where
+  pub pair-path : Finishes p v 7 (new_thread (start-call entry))
+  pair-path =
+      let f = caller id a b in
+      let ctx = context p in
+      let go = λ (d : Context). cond (goes_on d f [] (scalar byte-ty))
+          (or_fault (check_result d f (scalar byte-ty)) >>= λ _. run_function d f [])
+          (aborting type_overflow) in
+      let open-main : enter p (start-call entry) ≡ frame (run_function ctx f []) =
+          rw main-at (ap frame (pure-bind ctx go ∙ pure-bind tt (λ _. run_function ctx f []))) in
+      let k = continuation ctx rest in
+      let back : k v ≡ pure v = sym (pure-bind v k) ∙ sym (ap (λ t. t >>= k) both.1) ∙ both.2 in
+      enter-path p v 5 (start-call entry) pure [] (invoke (request id a b) k)
+          (open-main ∙ ap frame both.0)
+          (enter-path p v 3 (request id a b) k [ pure ] (ret v)
+              (open-child ∙ ap frame both.1) (final-path p v k back))
+
+  pub pair : Unique p entry v
+  pair = unique p entry 7 v pair-path
