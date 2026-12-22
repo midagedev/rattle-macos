@@ -1,0 +1,100 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, bit_and, bit_xor, bit_or, ◌^◌, ◌<◌
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, or_fault,
+    run_body, run_statement, run_function, returned_value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use update, Locals
+from RattleLanguage.Syntax use Function, Ty, IntTy, u32, copy, local_types,
+    skip, assign, binary, BinaryOp, bit_and as andOp, bit_xor as xorOp, bit_or as orOp, strict, return, ◌⨾◌
+from RattleLanguage.Value use Value, int, width
+from RattleLanguage.Operators use int_binary, binary_mode, binary_value
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from native.List use get_elem?
+from std.Bool use true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64Dispatch.Wide use Unsigned
+from native.Nat use mod-eq_of_lt
+from native.Bool use ltb
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
+
+abbrev pub operation : ℕ → BinaryOp
+operation zero = andOp
+operation (suc zero) = xorOp
+operation (suc (suc n)) = orOp
+
+abbrev pub logicalResult : ℕ → ℕ → ℕ → ℕ
+logicalResult zero = bit_and
+logicalResult (suc zero) = bit_xor
+logicalResult (suc (suc n)) = bit_or
+
+pub bounded : (op bits x y : ℕ) → x < 2 ^ bits → y < 2 ^ bits → logicalResult op x y < 2 ^ bits
+bounded zero bits x y a b = omega (bit_and-le_left x y)
+bounded (suc zero) bits x y a b = bit_xor-lt-two-pow bits x y a b
+bounded (suc (suc n)) bits x y a b = bit_or-lt-two-pow bits x y a b
+
+pub exact : (ty : IntTy) (op x y : ℕ) → Unsigned ty → ltb op 3 ≡ true →
+    x < 2 ^ width ty → y < 2 ^ width ty →
+    int_binary (operation op) ty (pos x) (pos y) ≡ some (int ty (pos (logicalResult op x y)))
+exact ty zero x y lane valid a b =
+    let fit = lane.1 (logicalResult 0 x y) (bounded 0 (width ty) x y a b) in
+    rw (mod-eq_of_lt a, mod-eq_of_lt b, fit) refl
+exact ty (suc zero) x y lane valid a b =
+    let fit = lane.1 (logicalResult 1 x y) (bounded 1 (width ty) x y a b) in
+    rw (mod-eq_of_lt a, mod-eq_of_lt b, fit) refl
+exact ty (suc (suc n)) x y lane valid a b =
+    let fit = lane.1 (logicalResult 2 x y) (bounded 2 (width ty) x y a b) in
+    rw (mod-eq_of_lt a, mod-eq_of_lt b, fit) refl
+
+pub op-strict : (op : ℕ) → binary_mode (operation op) ≡ strict
+op-strict zero = refl
+op-strict (suc zero) = refl
+op-strict (suc (suc n)) = refl
+
+pub binary-ok : (ty : IntTy) (op x y : ℕ) (v : Value) →
+    Unsigned ty → int_binary (operation op) ty (pos x) (pos y) ≡ some v →
+    binary_value (operation op) (int ty (pos x)) (int ty (pos y)) ≡ some v
+binary-ok ty zero x y v lane eq = rw lane.0 eq
+binary-ok ty (suc zero) x y v lane eq = rw lane.0 eq
+binary-ok ty (suc (suc n)) x y v lane eq = rw lane.0 eq
+
+abbrev pub fn : IntTy → ℕ → Function
+fn ty op = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ Ty.int ty, Ty.int ty ];
+    result = Ty.int ty;
+    variables = [ Ty.int ty, Ty.non_null, Ty.non_null, Ty.usize, Ty.int u32, Ty.unit,
+                  Ty.raw_pointer, Ty.non_null, Ty.non_null ];
+    body = assign 2 (binary (operation op) (Ty.int ty) (copy 0) (copy 1)) ⨾
+           return (copy 2) ⨾ skip;
+}
+
+pub agree : (ctx : Context) (ty : IntTy) (op x y : ℕ) →
+    Unsigned ty → ltb op 3 ≡ true → x < 2 ^ width ty → y < 2 ^ width ty →
+    run_function ctx (fn ty op) [ int ty (pos x), int ty (pos y) ] ≡ pure (int ty (pos (logicalResult op x y)))
+agree ctx ty op x y lane valid xb yb =
+    let v = int ty (pos (logicalResult op x y)) in
+    let eq = exact ty op x y lane valid xb yb in
+    let lhs = int ty (pos x) in
+    let rhs = int ty (pos y) in
+    let integer = Ty.int ty in
+    let left : has_type ctx lhs integer ≡ true = lane.2 ctx (pos x) (lane.1 x xb) in
+    let right : has_type ctx rhs integer ≡ true = lane.2 ctx (pos y) (lane.1 y yb) in
+    let result = lane.2 ctx (pos (logicalResult op x y)) (lane.1 _ (bounded op (width ty) x y xb yb)) in
+    let ts = local_types (fn ty op) in
+    let initial : Locals = get_elem? [ lhs, rhs ] in
+    let next = update initial 2 v in
+    let tail = return (copy 2) ⨾ skip in
+    let stmt = assign 2 (binary (operation op) integer (copy 0) (copy 1)) in
+    let first : run_statement ctx ts stmt initial ≡ pure (normally next) =
+        rw (left, binary-ok ty op x y v lane eq, op-strict op)
+            (pure-bind v (finish_with ctx ts initial 2) ∙ rw result refl) in
+    let body : run_body ctx ts (fn ty op).body initial ≡ pure (returning v) =
+        rw first (pure-bind (normally next) (and_then (run_body ctx ts tail)) ∙
+            pure-bind (returning v) (and_then (run_body ctx ts skip))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx integer flow) in
+    rw (left, right) (pure-bind initial (λ locals. run_body ctx ts (fn ty op).body locals >>= finish)
+        ∙ rw body (pure-bind (returning v) finish ∙ rw result refl))
