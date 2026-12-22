@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Strict unsigned < or > writes local 3. Both arms define local 2.
+abbrev pub select-packed : ℕ → Bool → List ℕ
+select-packed tag greatest =
+    [ 0, 0, 3, 4, 0, 0, 0, 6, tag, 6, tag, 6, tag, 11, 12, 0, 0, 0,
+      6, tag, 1, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 4, 36, 0, 0, 0,
+      0, 3, 2, cond greatest 25 23, 6, tag, 0, 0, 0, 1, 8, 0, 3,
+      2, 5, 0, 0, 0, 0, 2, 0, 0, 0, 2, 5, 0, 0, 0, 0, 2, 0, 0, 1, 13, 0, 2 ]

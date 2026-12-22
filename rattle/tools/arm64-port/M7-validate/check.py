@@ -49,6 +49,40 @@ def directory(data):
     return "[ " + ",\n    ".join(units) + " ]", offsets
 
 
+def propose(name, body):
+    """Propose a supported shape. The proof compares every byte of the body."""
+    literal = None
+    if len(body) == 56:
+        op, tags = 36, (10, 17, 39, 44)
+        literal = int.from_bytes(body[45:53], "little")
+    elif len(body) == 49:
+        op, tags = 38, (10, 12, 19, 41)
+    elif len(body) == 72:
+        if (body[39] in (23, 25) and body[8] < 4
+                and all(body[i] == body[8] for i in (10, 12, 19, 41))):
+            return dict(bits=8 << body[8], literal=None, minus=None, select=body[39] == 25,
+                        operator="max" if body[39] == 25 else "min")
+        raise ValueError(f"unsupported body for {name}")
+    elif len(body) == 46:
+        op = body[36] - 21
+        if 0 <= op < 6 and body[8] < 4 and body[10] == body[38] == body[8]:
+            return dict(bits=8 << body[8], literal=None, minus=None, compare=op,
+                        operator=("==", "!=", "<", "<=", ">", ">=")[op])
+        raise ValueError(f"unsupported body for {name}")
+    elif len(body) == 48:
+        # MIR opcodes in numeric order. The ARM64 model numbers XOR before OR.
+        op = {10: "&", 11: "|", 12: "^"}.get(body[38])
+        if op and body[8] < 4 and all(body[i] == body[8] for i in (10, 12, 19, 40)):
+            return dict(bits=8 << body[8], literal=None, minus=None, operator=op, logical="&^|".index(op))
+        raise ValueError(f"unsupported body for {name}")
+    else:
+        raise ValueError(f"unsupported body for {name}")
+    if (body[8] > 3 or body[op] not in (0, 1) or body[op + 1] != 0
+            or any(body[i] != body[8] for i in tags)):
+        raise ValueError(f"unsupported body for {name}, expected strict unsigned addition or subtraction")
+    return dict(bits=8 << body[8], literal=literal, minus=body[op] == 1, operator="+-"[body[op]])
+
+
 def inputs(executable, names, proof_dir=None, validate_entry=False):
     proof_dir = proof_dir or executable.with_name(executable.name + ".build") / "prove"
     build = proof_dir / executable.name
@@ -88,20 +122,9 @@ def inputs(executable, names, proof_dir=None, validate_entry=False):
             raise ValueError(f"expected a unique linked thunk for {name}")
         pc, row = candidates[name + ".thunk"]
         body = items[key][2]
-        # Only propose a shape. The proof compares every byte, including
-        # both local indices and every occurrence of the type tag.
-        if len(body) == 56:
-            op, tags, literal = 36, (10, 17, 39, 44), int.from_bytes(body[45:53], "little")
-        elif len(body) == 49:
-            op, tags, literal = 38, (10, 12, 19, 41), None
-        else:
-            raise ValueError(f"unsupported body for {name}")
-        if (body[8] > 3 or body[op] not in (0, 1) or body[op + 1] != 0
-                or any(body[i] != body[8] for i in tags)):
-            raise ValueError(f"unsupported body for {name}, expected strict unsigned addition or subtraction")
-        selected.append(dict(name=name, bits=8 << body[8], pos=offsets[key][2], payload=offsets[key][3],
-                             pc=pc, row=row, trap=overflow, trap_row=trap_row, minus=body[op] == 1,
-                             literal=literal))
+        shape = propose(name, body)
+        selected.append(dict(name=name, pos=offsets[key][2], payload=offsets[key][3],
+                             pc=pc, row=row, trap=overflow, trap_row=trap_row, **shape))
     if len({s["pc"] for s in selected}) != len(selected):
         raise ValueError("requested functions must have distinct entry addresses")
     return data, binary, groups, selected, top
@@ -115,7 +138,19 @@ def entry(i, item):
     c = item["literal"]
     lane = {8: "byteLane", 16: "half", 32: "single", 64: "full"}[item["bits"]]
     args = f"{n} {pc} {item['trap']}"
-    if c is None:
+    if "select" in item:
+        args += f" {lane} {str(item['select']).lower()}"
+        evidence, agreement, sound = "SelectEvidence", "SelectAgreement", "select-sound"
+        accepts = "(refl, refl)"
+    elif "compare" in item:
+        args += f" {lane} {item['compare']}"
+        evidence, agreement, sound = "CompareEvidence", "CompareAgreement", "compare-sound"
+        accepts = "(refl, refl, refl)"
+    elif "logical" in item:
+        args += f" {lane} {item['logical']}"
+        evidence, agreement, sound = "LogicalEvidence", "LogicalAgreement", "logical-sound"
+        accepts = "(refl, refl, refl)"
+    elif c is None:
         args += f" {lane} {minus}"
         evidence, agreement, sound = "PairEvidence", "PairAgreement", "pair-sound"
         accepts = "(refl, refl)"
@@ -221,12 +256,18 @@ trap-site = certify overflowName {selected[0]["trap"]} {selected[0]["trap_row"]}
         lib = lib.replace("pub mod Bridge", """pub mod Bridge
 pub mod Wide
 from Validate.Wide use byteLane, half, single, full, Evidence as WideEvidence, Agreement as WideAgreement, sound as wide-sound""")
-    if two_inputs:
-        packed = (steps / "BinaryPacked.antt").read_text()
-        (src / "Pair.antt").write_text((HERE / "Pair.antt").read_text().replace("BINARY_PACKED", packed))
-        lib = lib.replace("pub mod Wide", """pub mod Wide
-pub mod Pair
-from Validate.Pair use Evidence as PairEvidence, Agreement as PairAgreement, sound as pair-sound""")
+    for name in ("Pair", "Logical", "Compare", "Select"):
+        key = name.lower()
+        if not any(s["literal"] is None and (key in s or (key == "pair" and s["minus"] is not None))
+                   for s in selected):
+            continue
+        source = "Binary" if name == "Pair" else name
+        packed = (steps / f"{source}Packed.antt").read_text()
+        template = (HERE / f"{name}.antt").read_text()
+        (src / f"{name}.antt").write_text(template.replace(source.upper() + "_PACKED", packed))
+        lib = lib.replace("pub mod Wide", f"""pub mod Wide
+pub mod {name}
+from Validate.{name} use Evidence as {name}Evidence, Agreement as {name}Agreement, sound as {key}-sound""")
     lib += "".join(entry(i, s) for i, s in enumerate(selected))
     if top is not None:
         from entrypoint import stage_call
@@ -255,7 +296,7 @@ def check(work, exe, names, negative, proof_dir=None, validate_entry=False):
     if exe.read_bytes() != binary or verdict.read_bytes() != data:
         raise ValueError("input changed during validation")
     report = {
-        "scope": "selected strict unsigned integer leaves, conditional on stack, operand and runtime assumptions",
+        "scope": "selected unsigned integer leaves, conditional on stack, operand and runtime assumptions",
         "verdict_sha256": hashlib.sha256(data).hexdigest(),
         "executable_sha256": hashlib.sha256(binary).hexdigest(),
         "functions": selected,
@@ -267,9 +308,10 @@ def check(work, exe, names, negative, proof_dir=None, validate_entry=False):
         print(f'Checked entry {top["name"]} at {top["pc"]:#x} calling {top["callee"]}({top["argument"]})')
     (work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     for s in selected:
-        op = "-" if s["minus"] else "+"
+        op = s["operator"]
         rhs = "y" if s["literal"] is None else str(s["literal"])
-        print(f'Checked {s["name"]} at {s["pc"]:#x}, u{s["bits"]} x {op} {rhs}, MIR offset {s["pos"]}')
+        expr = f"{op}(x, y)" if "select" in s else f"x {op} {rhs}"
+        print(f'Checked {s["name"]} at {s["pc"]:#x}, u{s["bits"]} {expr}, MIR offset {s["pos"]}')
     print(f"Validated {len(selected)} selected function(s). The rest of the program is outside this result.")
 
 

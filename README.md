@@ -35,7 +35,8 @@ programs. Both are experimental source-build options on macOS.
 representation (MIR). In a source checkout, the experimental [ARM64 validator](rattle/tools/arm64-port/M7-validate/)
 can also check the signed executable before publishing it. Use `--validate-entry`
 for a supported direct call from `main`, or `--validate-leaf` for individual
-unsigned additions and subtractions. Ordinary builds still trust the ARM64
+functions. It covers selected unsigned arithmetic, bitwise operations,
+comparisons and min/max branches. Ordinary builds still trust the ARM64
 code generator, linker and runtime.
 
 **[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
@@ -122,8 +123,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     on the assembler and two zlib programs. O3 stays opt-in. Assembler text roughly doubled.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
   The [baseline validator](rattle/tools/arm64-port/M7-validate/) checked
-  functions in three signed programs, including two-argument arithmetic
-  at all four unsigned widths. Two separate entry checks followed
+  arithmetic, bitwise operations, all six comparisons and both paths
+  through [min/max branches](rattle/tools/arm64-port/M7-validate/Select.antt)
+  at four unsigned widths in signed programs. Two separate entry checks followed
   `41 + 1` and `172 - 130` from the MIR call target through both ARM64
   returns. The [stack proof](rattle/tools/arm64-port/M7-validate-leaf/src/Bytes.antt)
   covers byte loads, register restoration, alignment and both stack guards

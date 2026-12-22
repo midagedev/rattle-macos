@@ -9,11 +9,16 @@ A failed check stops the build before it publishes the executable.
 | Build option | Supported code | What it checks |
 | --- | --- | --- |
 | `--validate-entry` | `main` directly calls a supported `u8` function with one literal | The entry ID, target, argument, both returns and both stack checks |
-| `--validate-leaf NAME` | Strict unsigned addition or subtraction, either with a constant or with two parameters | All safe inputs at the declared width, register result, frame and stack check |
+| `--validate-leaf NAME` | Strict unsigned addition or subtraction with a constant or two parameters | All safe inputs, register result, frame and stack check |
+| `--validate-leaf NAME` | Two unsigned inputs with `&`, `^` or `\|` | Bitwise result for all inputs and the flags used by this model |
+| `--validate-leaf NAME` | `==`, `!=`, `<`, `<=`, `>`, `>=` on two unsigned inputs | Boolean result, including its representation in X6 |
+| `--validate-leaf NAME` | `if x < y { x } else { y }` or the `>` version | Both arms, the jump to the common return and the larger stack frame |
 
-Both options imply `--prove`. They can be combined. Leaf functions must
-return the same type as their inputs, one of `u8`, `u16`, `u32` and `u64`.
-Unsupported requests stop the build. Ordinary builds are unchanged.
+Both options imply `--prove`. They can be combined. Inputs have the same
+type, one of `u8`, `u16`, `u32` and `u64`. Comparisons return `bool`.
+The other functions return the input type. The selected function must
+match one of the supported MIR and ARM64 forms. Unsupported requests
+stop the build. Ordinary builds are unchanged.
 
 ## Try it
 
@@ -113,10 +118,13 @@ also named explicitly.
    The negative tests recompute the outer checksum when they damage an
    internal field, so a stale checksum alone cannot explain the rejection.
 2. [Bridge.antt](Bridge.antt), [Wide.antt](Wide.antt) and
-   [Pair.antt](Pair.antt) compare the entire packed body. The accepted
+   [Pair.antt](Pair.antt) compare the entire packed arithmetic body. The accepted
    shape fixes the argument and result types, locals, strict arithmetic,
    operand order, literal or second parameter and return. The proof uses Rattle's
    [function semantics](../M7-denotation/src/Leaves.antt) and [unsigned widths](../M7-denotation/src/Wide.antt).
+   [Logical.antt](Logical.antt) checks the bitwise operators.
+   [Compare.antt](Compare.antt) relates the Boolean value to the register.
+   [Select.antt](Select.antt) checks the conditional and both assignments.
 3. [Machine.antt](../M7-grammar/Machine.antt) reads the complete executable
    as pages and checks the supported Mach-O layout. The [symbol proof](../M7-symbols/)
    binds the requested name plus `.thunk` and the stack trap `_overflow`
@@ -124,9 +132,10 @@ also named explicitly.
    from those addresses under the initial read and execute permissions.
 4. The [ARM64 leaf model](../M7-validate-leaf/) checks every word
    including RET, and the breakpoint. The constant forms have 16 or 17
-   words and the two-argument forms have 19 or 21. With 112 bytes of
-   stack space and safe operands, the return
-   in X6 agrees with `run_function` and SP, FP and LR are restored. The
+   words. Two-argument code ranges from 19 words for a 64-bit sum to 33
+   for a narrow conditional. With sufficient stack space (128 bytes for
+   the conditional, 112 otherwise) and safe operands, the return in X6
+   agrees with `run_function` and SP, FP and LR are restored. The
    shortage case follows the branch to the breakpoint and checks the
    saved register state. It ends before Darwin handles the exception.
 

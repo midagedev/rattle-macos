@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true
+from std.Path use ap, ◌≡◌, ◌∙◌, sym
+from RattleIntegers.Integer use pos
+from RattleLanguage.Value use int, bool
+from native.Bool use eqb
+from A64Dispatch.Compare use fn, agree
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Context use Context
+from RattleTrees.Tree use pure
+from Validate.Directory use Groups, complete, member, named, body, uint, payload
+from Validate.Symbols use Named, thunkName, overflowName
+from Validate.Machine use image-ok, address, text-size, checked
+from Validate.Bridge use fetch, read-word
+from Validate.Wide use Lane, bits, ty, tag, arg, bound, unsigned
+from ValidateLeaf use Store, cpu, TrapAt
+from ValidateLeaf.Pair use pair
+from ValidateLeaf.Compare use AcceptedCompare, ReturnsCompare, validateCompare,
+    validateTrapCompare, TrapsCompare, runCompare, fuel, true-result, compareResult
+
+COMPARE_PACKED
+
+abbrev pub size : Lane → ℕ
+size n = 1 + fuel (bits n)
+
+abbrev pub words : Lane → ℕ → List ℕ
+words n pc = fetch pc (size n)
+
+abbrev pub Evidence : Groups → List (List ℕ) → ℕ → ℕ → ℕ → Lane → ℕ → Type 0
+Evidence groups path at pc trap n op =
+    (complete groups ≡ true) × (member at groups ≡ true) × (named at path ≡ true)
+    × (uint (payload at - 4) ≡ 46) × (body at ≡ compare-packed (tag n) op)
+    × (image-ok ≡ true) × (address ≤ pc) × (pc + 4 * size n ≤ address + text-size)
+    × (pc % 4 ≡ 0) × (address ≤ trap) × (trap + 4 ≤ address + text-size)
+    × TrapAt (words n pc) pc trap (read-word (checked trap))
+    × AcceptedCompare (bits n) op (words n pc)
+    × Named (thunkName path) pc × Named overflowName trap
+
+abbrev pub Agreement : ℕ → ℕ → ℕ → Lane → ℕ → Type 0
+Agreement at pc trap n op =
+    (body at ≡ compare-packed (tag n) op) ×
+    ReturnsCompare (bits n) op (words n pc) ×
+    TrapsCompare (words n pc) pc trap (read-word (checked trap)) ×
+    ((s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+     s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+     let out = runCompare (fuel (bits n)) (words n pc) k (pair (cpu 0 s f l x b g m) y t) in
+     (ctx : Context) → run_function ctx (fn (ty n) op)
+          [ int (ty n) (pos (arg n x)), int (ty n) (pos (arg n y)) ] ≡
+          pure (bool (eqb out.base.acc 1)))
+
+pub sound : (groups : Groups) (path : List (List ℕ)) (at pc trap : ℕ) (n : Lane) (op : ℕ) →
+    Evidence groups path at pc trap n op → Agreement at pc trap n op
+sound groups path at pc trap n op proof =
+    let returns = validateCompare (bits n) op (words n pc) proof.12 in
+    let short = validateTrapCompare (bits n) op (words n pc) proof.12 pc trap
+        (read-word (checked trap)) proof.11 in
+    (proof.4, returns, short, λ s k f l x y b t g m low room xfit yfit ctx.
+        agree ctx (ty n) op (arg n x) (arg n y) (unsigned n) proof.12.1 (bound n x) (bound n y) ∙
+        sym (ap (λ v. pure (bool v))
+            (ap (λ a. eqb a.base.acc 1) (returns s k f l x y b t g m low room xfit yfit) ∙
+             true-result (compareResult op (arg n x) (arg n y)))))

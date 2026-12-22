@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true
+from std.Path use ap, ◌≡◌, ◌∙◌, sym
+from RattleIntegers.Integer use pos
+from RattleLanguage.Value use int
+from A64Dispatch.Logical use fn, agree
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Context use Context
+from RattleTrees.Tree use pure
+from Validate.Directory use Groups, complete, member, named, body, uint, payload
+from Validate.Symbols use Named, thunkName, overflowName
+from Validate.Machine use image-ok, address, text-size, checked
+from Validate.Bridge use fetch, read-word
+from Validate.Wide use Lane, bits, ty, tag, arg, bound, unsigned
+from ValidateLeaf use Store, cpu, TrapAt
+from ValidateLeaf.Pair use pair
+from ValidateLeaf.Logical use AcceptedLogical, ReturnsLogical, validateLogical,
+    validateTrapLogical, TrapsLogical, runLogical, fuel
+
+LOGICAL_PACKED
+
+abbrev pub size : Lane → ℕ → ℕ
+size n op = 1 + fuel (bits n) op
+
+abbrev pub words : Lane → ℕ → ℕ → List ℕ
+words n op pc = fetch pc (size n op)
+
+abbrev pub Evidence : Groups → List (List ℕ) → ℕ → ℕ → ℕ → Lane → ℕ → Type 0
+Evidence groups path at pc trap n op =
+    (complete groups ≡ true) × (member at groups ≡ true) × (named at path ≡ true)
+    × (uint (payload at - 4) ≡ 48) × (body at ≡ logical-packed (tag n) op)
+    × (image-ok ≡ true) × (address ≤ pc) × (pc + 4 * size n op ≤ address + text-size)
+    × (pc % 4 ≡ 0) × (address ≤ trap) × (trap + 4 ≤ address + text-size)
+    × TrapAt (words n op pc) pc trap (read-word (checked trap))
+    × AcceptedLogical (bits n) op (words n op pc)
+    × Named (thunkName path) pc × Named overflowName trap
+
+abbrev pub Agreement : ℕ → ℕ → ℕ → Lane → ℕ → Type 0
+Agreement at pc trap n op =
+    (body at ≡ logical-packed (tag n) op) ×
+    ReturnsLogical (bits n) op (words n op pc) ×
+    TrapsLogical (words n op pc) pc trap (read-word (checked trap)) ×
+    ((s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+     s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+     let out = runLogical (fuel (bits n) op) (words n op pc) k (pair (cpu 0 s f l x b g m) y t) in
+     (ctx : Context) → run_function ctx (fn (ty n) op)
+          [ int (ty n) (pos (arg n x)), int (ty n) (pos (arg n y)) ] ≡
+          pure (int (ty n) (pos out.base.acc)))
+
+pub sound : (groups : Groups) (path : List (List ℕ)) (at pc trap : ℕ) (n : Lane) (op : ℕ) →
+    Evidence groups path at pc trap n op → Agreement at pc trap n op
+sound groups path at pc trap n op proof =
+    let returns = validateLogical (bits n) op (words n op pc) proof.12 in
+    let short = validateTrapLogical (bits n) op (words n op pc) proof.12 pc trap
+        (read-word (checked trap)) proof.11 in
+    (proof.4, returns, short, λ s k f l x y b t g m low room xfit yfit ctx.
+        agree ctx (ty n) op (arg n x) (arg n y) (unsigned n) proof.12.1 (bound n x) (bound n y) ∙
+        sym (ap (λ a. pure (int (ty n) (pos a.base.acc))) (returns s k f l x y b t g m low room xfit yfit)))

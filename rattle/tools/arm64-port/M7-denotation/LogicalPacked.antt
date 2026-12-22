@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The wire byte for OR precedes XOR. The ARM64 model numbers XOR first.
+abbrev pub logical-byte : ℕ → ℕ
+logical-byte zero = 10
+logical-byte (suc zero) = 12
+logical-byte (suc (suc n)) = 11
+
+abbrev pub logical-packed : ℕ → ℕ → List ℕ
+logical-packed tag op =
+    [ 0, 0, 3, 4, 0, 0, 0, 6, tag, 6, tag, 6, tag, 10, 11, 0, 0,
+      0, 6, tag, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 13, 0, 0,
+      0, 0, 2, 2, logical-byte op, 6, tag, 0, 0, 0, 1, 13, 0, 2 ]

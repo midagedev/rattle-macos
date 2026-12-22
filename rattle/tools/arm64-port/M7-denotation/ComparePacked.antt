@@ -1,0 +1,15 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The parameters are unsigned integers. The result and local 2 are Bool.
+abbrev pub compare-byte : ℕ → ℕ
+compare-byte zero = 21
+compare-byte (suc zero) = 22
+compare-byte (suc (suc zero)) = 23
+compare-byte (suc (suc (suc zero))) = 24
+compare-byte (suc (suc (suc (suc zero)))) = 25
+compare-byte (suc (suc (suc (suc (suc n))))) = 26
+
+abbrev pub compare-packed : ℕ → ℕ → List ℕ
+compare-packed tag op =
+    [ 0, 0, 3, 4, 0, 0, 0, 6, tag, 6, tag, 1, 10, 10, 0, 0,
+      0, 1, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 13, 0, 0, 0, 0,
+      2, 2, compare-byte op, 6, tag, 0, 0, 0, 1, 13, 0, 2 ]
