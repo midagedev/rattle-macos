@@ -36,6 +36,12 @@ to its X register, as the port's baseline compiler does, and 16 to 22 are X9 to 
 
 ## Two functions down to their bytes
 
+**These theorems are vacuous as they stand.** Their premise `A64 linked` can't be true: it
+has the original's copy, fill, compare and remainder routines, which use vector and float
+forms that this version of the decoder has as `InRange _ = ⊥`. The check that was meant to
+show it, a target without RBX among the saved registers, was not refused. So the theorems say nothing about
+the bytes until a program that meets the premise is given.
+
     ANTT=... python3 -B words/check.py --fresh --mutations [--demo WORK/demo] [WORK]
 
 `words/src/Theorem.antt` is about `difference` (compare, branch, subtract, return) and
