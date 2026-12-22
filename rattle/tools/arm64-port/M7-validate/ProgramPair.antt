@@ -21,14 +21,11 @@ from A64Resolve use start-call, context, frame, returning-call, Endings
 from A64Dispatch.Dispatch use continuation, byte-ty
 from A64Dispatch.Call use rest
 from A64Dispatch.CallPair use caller, request
-from A64Dispatch.Binary use fn
 from Validate.Directory use Groups, body
 from Validate.Lookup use bundle, resolved
-from Validate.Bridge use fetch
 from Validate.Call use identifier
-from Validate.CallPair use EntryAgreement, EntryEvidence
+from Validate.Paired use EntryAgreement, EntryEvidence, Op, operation, stack, returned-byte
 from ValidateLeaf use Store
-from ValidateLeaf.CallerPair use runCall
 
 pub open-main : (p : Program) (entry id a b : ℕ) →
     p.functions entry ≡ some (caller id a b) →
@@ -41,11 +38,11 @@ open-main p entry id a b item =
         (aborting type_overflow) in
     rw item (ap frame (pure-bind ctx go ∙ pure-bind tt (λ _. run_function ctx f [])))
 
-pub open-child : (p : Program) (id a b : ℕ) (minus : Bool) →
-    p.functions id ≡ some (fn u8 minus) →
-    enter p (request id a b) ≡ frame (run_function (context p) (fn u8 minus) [ int u8 (pos a), int u8 (pos b) ])
-open-child p id a b minus item =
-    let f = fn u8 minus in
+pub open-child : (p : Program) (id a b : ℕ) (op : Op) →
+    p.functions id ≡ some (operation op) →
+    enter p (request id a b) ≡ frame (run_function (context p) (operation op) [ int u8 (pos a), int u8 (pos b) ])
+open-child p id a b op item =
+    let f = operation op in
     let ctx = context p in
     let args = [ int u8 (pos a), int u8 (pos b) ] in
     let go = λ (d : Context). cond (goes_on d f args (scalar byte-ty))
@@ -53,37 +50,37 @@ open-child p id a b minus item =
         (aborting type_overflow) in
     rw item (ap frame (pure-bind ctx go ∙ pure-bind tt (λ _. run_function ctx f args)))
 
-abbrev pub Outcomes : (List ℕ → Function) → Groups → ℕ → ℕ → Type 0
-Outcomes decode groups pc dst =
+abbrev pub Outcomes : (List ℕ → Function) → Groups → ℕ → ℕ → Op → Type 0
+Outcomes decode groups pc dst op =
     (base : Program) →
     let p = bundle decode base groups in
     (mem : Memory) (place : Placement p.declarations.target) →
     initial_memory p place ≡ done mem →
     (s k f l x y r t : ℕ) → (g : Bool) → (m : Store) →
-    s < 2 ^ 63 → k + 208 ≤ s →
-    let out = runCall pc dst (fetch pc 16) (fetch dst 21) k s f l x y r t g m in
-    Endings p (identifier 4) (returned (int u8 (pos out.base.acc)))
+    s < 2 ^ 63 → k + stack ≤ s →
+    let out = returned-byte op pc dst s k f l x y r t g m in
+    Endings p (identifier 4) (returned (int u8 (pos out)))
 
 pub execute : (decode : List ℕ → Function) (groups : Groups) (top child : List (List ℕ))
-    (at dest pc dst trap : ℕ) (minus : Bool) (a b : ℕ) →
-    EntryEvidence groups top child at dest pc dst trap minus a b →
-    EntryAgreement at dest pc dst trap minus a b →
+    (at dest pc dst trap : ℕ) (op : Op) (a b : ℕ) →
+    EntryEvidence groups top child at dest pc dst trap op a b →
+    EntryAgreement at dest pc dst trap op a b →
     decode (body at) ≡ caller (identifier dest) a b →
-    decode (body dest) ≡ fn u8 minus →
-    Outcomes decode groups pc dst
-execute decode groups top child at dest pc dst trap minus a b cert agree main-ok child-ok
+    decode (body dest) ≡ operation op →
+    Outcomes decode groups pc dst op
+execute decode groups top child at dest pc dst trap op a b cert agree main-ok child-ok
         base mem place initial s k f l x y r t g m low room =
     let p = bundle decode base groups in
     let id = identifier dest in
     let main-at = resolved decode base groups (identifier 4) at (caller id a b)
         cert.0.0 cert.1 agree.0 main-ok in
-    let leaf-at = resolved decode base groups id dest (fn u8 minus)
+    let leaf-at = resolved decode base groups id dest (operation op)
         cert.0.0 cert.0.1 refl child-ok in
-    let out = runCall pc dst (fetch pc 16) (fetch dst 21) k s f l x y r t g m in
+    let out = returned-byte op pc dst s k f l x y r t g m in
     let both = agree.8 s k f l x y r t g m low room (context p) (context p) in
-    let v = int u8 (pos out.base.acc) in
+    let v = int u8 (pos out) in
     let next = continuation (context p) rest in
     let back : next v ≡ pure v = sym (pure-bind v next) ∙ sym (ap (λ z. z >>= next) both.1) ∙ both.2 in
     (returning-call p mem (identifier 4) (request id a b) v place initial
         (open-main p (identifier 4) id a b main-at ∙ ap frame both.0)
-        (open-child p id a b minus leaf-at ∙ ap frame both.1) back).1
+        (open-child p id a b op leaf-at ∙ ap frame both.1) back).1

@@ -1,0 +1,63 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Enter the signed thunk with the registers delivered by LC_MAIN. The
+-- result comes from the execution model. Unrelated writes take arbitrary
+-- values, restricted to the destinations of the caller and leaf words.
+abbrev pub thunk-result : ℕ → Bank → Bank → ℕ → ℕ → Bool → Store → Cpu
+thunk-result z r c top limit g raw =
+    let regs = (delivered z r c top limit).regs in
+    (runCall (ENTRY_PC + z) (LEAF_PC + z)
+        (shiftedFetch z (ENTRY_PC + z) ENTRY_WORDS) (shiftedFetch z (LEAF_PC + z) LEAF_WORDS)
+        (regs 27) (regs 31) (regs 29) (regs 30) INPUT_REGS g (initial raw))TO_CPU
+
+abbrev pub stack-image : ℕ → Bank → Bank → ℕ → ℕ → Store → Store
+stack-image z r c top limit raw =
+    let regs = (delivered z r c top limit).regs in
+    frame-bytes STACK_ARGS (regs 31) (regs 29) (regs 30) raw
+
+abbrev pub final-state : ℕ → Bank → Bank → (ℕ → Bank) → ℕ → ℕ → Bool → Store → State
+final-state z r c values top limit g raw =
+    let start = delivered z r c top limit in
+    let out = thunk-result z r c top limit g raw in
+    let after = live z start.regs values in
+    exit-state z (back start after (stack-image z r c top limit raw) out.acc)
+
+abbrev pub exit-byte : ℕ → Bank → Bank → (ℕ → Bank) → ℕ → ℕ → Bool → Store → ℕ
+exit-byte z r c values top limit g raw =
+    (final-state z r c values top limit g raw).regs 0
+
+abbrev pub Frames : ℕ → Bank → Bank → ℕ → ℕ → Store → Type 0
+Frames z r c top limit raw =
+    (96 ≤ r 31) × (r 31 % 16 ≡ 0) × (r 31 < 2 ^ 64) × (top % 16 ≡ 0) ×
+    Valid raw × Separate (r 31 - 96) (top - SNAPSHOT_BYTES) top ×
+    Saved (r 31 - 96) (delivered z r c top limit).slots raw
+
+pub through-wrapper : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (top limit : ℕ) (g : Bool) (raw : Store) →
+    Fits z → eqb top 0 ≡ false → Frames z r c top limit raw → top < 2 ^ 63 → limit + STACK_BYTES ≤ top →
+    let start = delivered z r c top limit in
+    let out = thunk-result z r c top limit g raw in
+    let final = final-state z r c values top limit g raw in
+    (start.pc ≡ ENTRY_PC + z) × (out.pc ≡ start.regs 30) × (out.acc ≡ RETURN_BYTE) ×
+    Exited r out.acc final × (exit-byte z r c values top limit g raw ≡ RETURN_BYTE)
+through-wrapper z r c values top limit g raw fits nz frames low room =
+    let setup = startup.mappedStack z r c top limit fits nz in
+    let start = delivered z r c top limit in
+    let regs = start.regs in
+    let bound : regs 31 < 2 ^ 63 = rw setup.entered.3 low in
+    let enough : regs 27 + STACK_BYTES ≤ regs 31 = rw (setup.entered.4, setup.entered.3) room in
+    let aligned : regs 31 % 16 ≡ 0 = rw setup.entered.3 frames.3 in
+    let fp : regs 29 < 2 ^ 64 = rw setup.entered.6 omega in
+    let lr : regs 30 < 2 ^ 64 = rw setup.entered.1 (omega (fits.2)) in
+    let even : z % 4 ≡ 0 = omega (fits.0) in
+    let code = entry-agreement.1.7 z even fits.1 in
+    let done = code.call.returns (regs 31) (regs 27) (regs 29) (regs 30)
+        INPUT_REGS g (initial raw) bound enough SAFE_INPUT in
+    let writes = code.call.memoryMEMORY_CALL (regs 31) (regs 27) (regs 29) (regs 30)
+        INPUT_REGS g raw bound enough MEMORY_SAFE in
+    let out = thunk-result z r c top limit g raw in
+    let correct : out.acc ≡ RETURN_BYTE = ap (λ q. qTO_CPU.acc) done in
+    let bytes = stack-image z r c top limit raw in
+    let apart : Separate (r 31 - 96) (regs 31 - SNAPSHOT_BYTES) (regs 31) = rw setup.entered.3 frames.5 in
+    let exited = finish ENTRY_PC z r top limit start (live z regs values)
+        out.acc (regs 31 - SNAPSHOT_BYTES) (regs 31) raw bytes out.mem even frames.0
+        setup.entered (trace z regs values even) writesSNAPSHOT_FIELD apart frames.6 in
+    (setup.entered.0, ap (λ q. qTO_CPU.pc) done, correct, exited, exited.1 ∙ omega (correct))

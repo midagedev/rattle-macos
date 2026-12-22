@@ -44,6 +44,8 @@
 #   --prove                prove the Rattle crates with the proof driver (RATTLE_PROVE, default this tree's
 #                          tools/prove/rattle-prove; RATTLE_PROVE_ARGS adds words, e.g. "--threads 4"), and build OUT
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
+#   --validate-typed       also run the compiler's MIR parser (defaults to --validate-entry if no scope is given)
+#   --validate-crate NAME check every surviving function of a library with --validate-typed (repeatable)
 #   --validate-entry       also check a direct u8 call from the MIR entry through both ARM64 returns
 #   --validate-leaf NAME   also check one linked ARM64 leaf against the verdict with AnTT (repeatable)
 #                          implies --prove, baseline only. See M7-validate for the supported subset.
@@ -61,7 +63,7 @@ LIBS=core,os,access,heap,global,alloc,std
 
 usage() { sed -n '5,/^#   RATTLE_PROVE\./p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 crates= out= jobs=2 store= lib=${RATTLE_LIB:-} work= library=$tree/library slot=none self_link=0 check=0 prove=0 quick=0 o3=0 run_args= run_timeout=120
-axioms=() link_options=() validate_leaves=() validate_options=() validate=0
+axioms=() link_options=() validate_leaves=() validate_crates=() validate_options=() validate=0 typed=0
 while [ $# -gt 0 ]; do
   case $1 in
     -o) out=$2; shift 2 ;;
@@ -79,8 +81,13 @@ while [ $# -gt 0 ]; do
     --run-timeout) run_timeout=$2; shift 2 ;;
     --quick) quick=1; shift ;;
     --prove) prove=1; shift ;;
+    --validate-typed)
+      typed=1; prove=1; validate=1; shift ;;
     --validate-entry)
       prove=1; validate=1; validate_options=(--validate-entry); shift ;;
+    --validate-crate)
+      [ $# -ge 2 ] && [[ "$2" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_-]*$ ]] || usage
+      typed=1; prove=1; validate=1; validate_crates+=("--validate-crate=$2"); shift 2 ;;
     --validate-leaf)
       [ $# -ge 2 ] && [[ "$2" == *::* && "$2" != -* ]] || usage
       prove=1; validate=1; validate_leaves+=("$2"); shift 2 ;;
@@ -91,6 +98,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$crates" ] && [ -n "$out" ] || usage
+if [ "$typed" = 1 ] && [ ${#validate_leaves[@]} = 0 ] && [ ${#validate_crates[@]} = 0 ]; then validate_options=(--validate-entry); fi
 [ "$(uname -s)-$(uname -m)" = Darwin-arm64 ] || { echo "error: build.sh is for arm64 macOS" >&2; exit 2; }
 [ -f "$crates" ] || { echo "error: no crates file $crates" >&2; exit 2; }
 case $out in *.app) echo "error: $out ends in .app, which macOS kills at exec" >&2; exit 2 ;; esac
@@ -247,6 +255,10 @@ if [ $prove = 1 ]; then
     rm -f "$proved.mir" || fail_prove "cannot clear the previous verdict"
   fi
   proof_mode_args=()
+  if [ "$typed" = 1 ]; then
+    inputs=$(mktemp "$pdir/validation-inputs.XXXXXXXX") || fail_prove "cannot stage validation inputs"
+    proof_mode_args=(--validation-inputs "$inputs")
+  fi
   if [ "$o3" = 1 ]; then
     # The successful verdict is the only input to the optimizer. Request MIR
     # directly so the proof driver never needs to compile baseline objects.
@@ -305,8 +317,13 @@ if [ $prove = 1 ]; then
     [ -x "$proved" ] || fail_prove "the driver wrote no executable $proved"
     if [ "$validate" = 1 ]; then
       evidence=$(mktemp -d "$work/validation.XXXXXXXX") || fail_prove "cannot create validation directory"
-      python3 -B "$tree/tools/arm64-port/M7-validate/check.py" --proof-dir "$pdir" --work "$evidence/proof" \
-        ${validate_options[@]+"${validate_options[@]}"} -- "$proved" ${validate_leaves[@]+"${validate_leaves[@]}"} || \
+      validator=("$tree/tools/arm64-port/M7-validate/check.py")
+      if [ "$typed" = 1 ]; then
+        [ -s "$inputs" ] || fail_prove "proof driver did not record the validation inputs"
+        validator=("$tree/tools/arm64-port/M7-validate/native.py" --compiler "$RATTLE_BIN" --inputs "$inputs")
+      fi
+      python3 -B "${validator[@]}" --proof-dir "$pdir" --work "$evidence/proof" \
+        ${validate_options[@]+"${validate_options[@]}"} ${validate_crates[@]+"${validate_crates[@]}"} -- "$proved" ${validate_leaves[@]+"${validate_leaves[@]}"} || \
         fail_prove "linked ARM64 validation failed"
       # Publish exactly the bytes just checked, even when OUT and the
       # proof directory are on different volumes.

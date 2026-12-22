@@ -24,7 +24,7 @@ from execution_source import excerpt, machine_source
 from symbols import symbols
 
 
-def directory(data):
+def directory(data, layers=None):
     """Propose byte boundaries. Directory.antt checks the index from both ends."""
     reader = Reader(checked(data))
     reader.take(12)
@@ -32,6 +32,7 @@ def directory(data):
     offsets = {}
     for _ in range(reader.count()):
         streams = []
+        functions = []
         for kind in ("function", "declaration"):
             start = reader.pos
             positions = []
@@ -40,12 +41,16 @@ def directory(data):
                 positions.append(pos)
                 ident = reader.take(8)
                 label = reader.take(reader.count())
+                if layers is not None and kind == "function":
+                    functions.append((pos, label.decode()))
                 n = reader.number(4)
                 offsets[ident] = (kind, label, pos, reader.pos)
                 reader.take(n)
             entries = numbers(positions) if positions else "[]"
             streams.append(f"({start}, {reader.pos}, {entries})")
         units.append("(" + ", ".join(streams) + ")")
+        if layers is not None:
+            layers.append(functions)
     return "[ " + ",\n    ".join(units) + " ]", offsets
 
 
@@ -130,7 +135,7 @@ def inputs(executable, names, proof_dir=None, validate_entry=False):
     return data, binary, groups, selected, top
 
 
-def entry(i, item):
+def case(item):
     path = "[ " + ", ".join(numbers(n.encode()) for n in item["name"].split("::")) + " ]"
     n = item["pos"]
     pc = item["pc"]
@@ -162,12 +167,17 @@ def entry(i, item):
         args += f" {minus} {c}"
         evidence, agreement, sound = "Evidence", "Agreement", "sound"
         accepts = "(refl, refl), refl"
+    return path, args, evidence, agreement, sound, accepts
+
+
+def entry(i, item):
+    path, args, evidence, agreement, sound, accepts = case(item)
     return f"""
 pub evidence-{i} : {evidence} groups {path} {args}
 unfolding child_id
 evidence-{i} = (verified-index, refl, refl, refl, refl, valid-image, omega, omega, refl,
     omega, omega, (refl, refl), {accepts},
-    certify (thunkName {path}) {pc} {item["row"]} refl, trap-site)
+    certify (thunkName {path}) {item["pc"]} {item["row"]} refl, trap-site)
 
 pub agreement-{i} : (checksum-ok ≡ true) × {agreement} {args}
 agreement-{i} = (verified-sum, {sound} groups {path} {args} evidence-{i})
@@ -271,7 +281,7 @@ from Validate.{name} use Evidence as {name}Evidence, Agreement as {name}Agreemen
     lib += "".join(entry(i, s) for i, s in enumerate(selected))
     if top is not None:
         from entrypoint import stage_call
-        lib = stage_call(src, lib, top, selected)
+        lib = stage_call(src, lib, top, selected, binary)
     (src / "Lib.antt").write_text(lib)
     return src
 

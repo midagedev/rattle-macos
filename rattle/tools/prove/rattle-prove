@@ -49,6 +49,7 @@ options:
                             (DIR holds NAME.rto, the object, and NAME.interface, NAME.rtc and
                             NAME.object.words, the words its object step ran with), then `runtime DIR`
                             (DIR holds shim.o and threads.o, the runtime's C half)
+  --validation-inputs FILE  with --objects, record the logic, std and linker inputs for the native MIR checker
   --no-link                 aarch64-macos: stop after the objects, with no executable; for a caller that
                             links them with foreign objects itself (tools/rattle-mac/build.sh --prove)
   --verbose                 print each step's command
@@ -112,14 +113,14 @@ cache=${RATTLE_PROVE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/rattle-prove}
 key_cache=${RATTLE_PROVE_KEY_CACHE:-}
 key_source=${RATTLE_PROVE_KEY_SOURCE:-}
 output='' work='' threads='' target='' max_type_depth='' library_override='' untracked=0
-prove_only=0 verbose=0 objects_list='' no_link=0
+prove_only=0 verbose=0 objects_list='' validation_inputs='' no_link=0
 verdict_options=() processor=() crates=() explicit_files=()
 
 while [ $# -gt 0 ]; do
   case $1 in
     --help | -h) usage; exit 0 ;;
     --output | --rattle | --source | --cache | --key-cache | --key-source | --work | --threads | --target | --max-type-depth | \
-      --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects)
+      --library-crates | --proof | --spec | --fuel | --stack-size | --table-space | --processor | --objects | --validation-inputs)
       [ $# -ge 2 ] || usage_error "$1 needs a value"
       case $1 in
         --output) output=$2 ;;
@@ -134,6 +135,7 @@ while [ $# -gt 0 ]; do
         --max-type-depth) max_type_depth=$2 ;;
         --library-crates) library_override=$2 ;;
         --objects) objects_list=$2 ;;
+        --validation-inputs) validation_inputs=$2 ;;
         --proof | --spec) explicit_files+=("${1#--} $2") ;;
         --processor) processor=(--processor "$2") ;;
         *) verdict_options+=("$1" "$2") ;;
@@ -177,6 +179,10 @@ if [ -z "$target" ]; then
   esac
 fi
 target_words=(--target "$target")
+if [ -n "$validation_inputs" ]; then
+  [ -n "$objects_list" ] || usage_error "--validation-inputs requires --objects"
+  validation_inputs=$(absolute "$validation_inputs")
+fi
 if [ -n "$objects_list" ] || [ $no_link = 1 ]; then
   [ "$target" = aarch64-macos ] || usage_error "--objects and --no-link are for aarch64-macos, where the objects are compiled after the verdict"
   [ $prove_only = 0 ] || usage_error "--prove-only makes no objects, so it takes no --objects or --no-link"
@@ -706,6 +712,16 @@ for name in $(get "$program" below) "$program"; do
   [ "$(get "$name" library)" = 1 ] || object "$name"
   objects+=("$(get "$name" dir)/$name.rto")
 done
+link_options=()
+for ((i = 0; i < ${#verdict_options[@]}; i++)); do
+  case ${verdict_options[i]} in --stack-size | --table-space) link_options+=("${verdict_options[i]}" "${verdict_options[i + 1]}") ;; esac
+done
+if [ -n "$validation_inputs" ]; then
+  # Use the caches actually consumed by this verdict, including custom cache locations.
+  contains std "$(get "$program" below)" || die "native MIR validation needs the proved std crate"
+  printf '%s\n' "$logic_dir" "$(get std dir)" ${link_options[@]+"${link_options[@]}"} > "$validation_inputs" ||
+    die "can't write $validation_inputs"
+fi
 if [ -n "$objects_list" ]; then
   { for name in $(get "$program" below) "$program"; do printf 'crate\t%s\t%s\n' "$name" "$(get "$name" dir)"; done
     printf 'runtime\t%s\n' "$c_dir"; } > "$objects_list" || die "can't write $objects_list"
@@ -714,10 +730,6 @@ if [ $no_link = 1 ]; then
   say "$program: compiled for aarch64-macos by the baseline generator from the sources that the verdict holds for; not linked (--no-link)${objects_list:+, the objects are listed in $objects_list}"
   exit 0
 fi
-link_options=()
-for ((i = 0; i < ${#verdict_options[@]}; i++)); do
-  case ${verdict_options[i]} in --stack-size | --table-space) link_options+=("${verdict_options[i]}" "${verdict_options[i + 1]}") ;; esac
-done
 rm -f "$output"
 if "$rattle" --help 2> /dev/null | grep -q -- '--executable'; then
   run "$program" link --unproved --crate-name "$program" --output "$output" --threads "$threads" "${target_words[@]}" \

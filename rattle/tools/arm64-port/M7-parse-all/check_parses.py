@@ -13,17 +13,25 @@ from coverage_pages import pages_source
 sys.path.pop(0)
 
 
-def check(work, verdict):
+def sealed(work, module, checker):
+    """Read the kernel's compiled declarations rather than the proposed source."""
+    prefix = 'Rattle-mir-specs.' + module
+    obj = work / 'mir.contracts.cache' / (prefix + '.oantt')
+    pattern = re.compile(r'^sealed "' + re.escape(prefix) + r'\.([^"]+)"')
+    with subprocess.Popen([checker, 'print', obj], stdout=subprocess.PIPE, text=True) as proc:
+        names = {match[1] for line in proc.stdout if (match := pattern.match(line))}
+        if proc.wait() != 0:
+            raise ValueError(f'cannot inspect {obj}')
+    return names
+
+
+def check(work, verdict, checker=None):
     data = verdict.read_bytes()
     if (work / 'VPages.antt').read_text() != pages_source(data):
         raise ValueError('staged pages differ from the supplied verdict')
     if (work / 'VParsed.antt').read_text() != render(data):
         raise ValueError('generated parse witnesses differ from the supplied directory')
-    prefix = 'Rattle-mir-specs.VParsed'
-    obj = work / 'mir.contracts.cache' / (prefix + '.oantt')
-    result = subprocess.run([os.environ.get('ANTT', 'antt'), 'print', obj], check=True,
-                            stdout=subprocess.PIPE, text=True)
-    names = set(re.findall(r'^sealed "' + re.escape(prefix) + r'\.([^"]+)"', result.stdout, re.M))
+    names = sealed(work, 'VParsed', checker or os.environ.get('ANTT', 'antt'))
     expected = {f'complete-{p}' for p in positions(data)}
     if {name for name in names if name.startswith('complete-')} != expected:
         raise ValueError('native proof has a different set of function offsets')

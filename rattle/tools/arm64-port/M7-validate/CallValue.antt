@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from std.Bool use Bool, true
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, ap
+from RattleLemmas.Digits use to_le_bytes
+from RattleLemmas.Widths use w64
+from RattleLanguage.Syntax use Function, u8
+from RattleLanguage.Value use int
+from RattleIntegers.Integer use pos
+from RattleDenotation.Context use Context
+from A64Dispatch.FAMILY use fn
+from A64Dispatch.CallPair use OneCall, caller
+from A64Dispatch.CallFAMILY use compose
+from Validate.Directory use Groups, named, member, uint, payload, body
+from Validate.Symbols use Named, thunkName
+from Validate.Machine use address, text-size, checked
+from Validate.Bridge use fetch, read-word
+from Validate.Call use identifier, separate
+from Validate.FAMILY use Evidence, PACKED_LEAF
+from Validate.Wide use byteLane
+from Validate.FetchFAMILY use MappedCall, mappedCall
+from ValidateLeaf use Store, TrapAt
+from ValidateLeaf.CallerPair use AcceptedCaller, validateCallerTrap, CallerTraps
+from ValidateLeaf.CallerFAMILY use COUNT_IMPORT validateCall, runCall, CallReturns,
+    validateChildTrap, ChildTraps, CallMemory, validateMemory
+
+PAIR_CALL_TEMPLATE
+
+-- Non-arithmetic two-argument calls share the same proof. The callee
+-- determines the type of the operation, the frame size and the word count.
+abbrev pub Op : Type 0
+Op = OP_TYPE
+
+abbrev pub operation : Op → Function
+operation = fn u8
+
+abbrev pub count : Op → ℕ
+COUNT_DEFINITION
+
+abbrev pub stack : ℕ
+stack = STACK_BYTES
+
+abbrev pub returned-byte : Op → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → ℕ
+returned-byte op pc dst s k f l x y r t g m =
+    (runCall pc dst (fetch pc 16) (fetch dst (count op)) k s f l x y r t g m).base.acc
+
+abbrev pub EntryEvidence : Groups → List (List ℕ) → List (List ℕ) →
+    ℕ → ℕ → ℕ → ℕ → ℕ → Op → ℕ → ℕ → Type 0
+EntryEvidence groups top child at dest pc dst trap op a b =
+    Evidence groups child dest dst trap byteLane op ×
+    (member at groups ≡ true) × (named at top ≡ true) × (identifier 4 ≡ identifier at) ×
+    (uint (payload at - 4) ≡ 69) × (identifier dest < 2 ^ 64) ×
+    (body at ≡ call-pair-packed (identifier dest) a b) ×
+    Named (thunkName top) pc × (address ≤ pc) × (pc + 64 ≤ address + text-size) ×
+    (pc % 4 ≡ 0) × (separate pc 64 dst (4 * count op) ≡ true) ×
+    (separate pc 64 trap 4 ≡ true) × (separate dst (4 * count op) trap 4 ≡ true) ×
+    TrapAt (fetch pc 16) pc trap (read-word (checked trap)) ×
+    AcceptedCaller a b pc dst (fetch pc 16)
+
+abbrev pub EntryAgreement : ℕ → ℕ → ℕ → ℕ → ℕ → Op → ℕ → ℕ → Type 0
+EntryAgreement at dest pc dst trap op a b =
+    (identifier 4 ≡ identifier at) × (body at ≡ call-pair-packed (identifier dest) a b) ×
+    (body dest ≡ PACKED_LEAF 0 op) ×
+    CallReturns a b pc dst (fetch pc 16) op (fetch dst (count op)) ×
+    CallMemory a b pc dst (fetch pc 16) op (fetch dst (count op)) ×
+    CallerTraps (fetch pc 16) pc trap (read-word (checked trap)) ×
+    ChildTraps a b pc dst (fetch pc 16) (fetch dst (count op)) trap (read-word (checked trap)) ×
+    MappedCall a b pc dst op trap ×
+    ((s k f l x y r t : ℕ) → (g : Bool) → (m : Store) →
+     s < 2 ^ 63 → k + STACK_BYTES ≤ s →
+     let out = runCall pc dst (fetch pc 16) (fetch dst (count op)) k s f l x y r t g m in
+     (ctx d : Context) → OneCall ctx d (caller (identifier dest) a b)
+        (fn u8 op) (identifier dest) a b (int u8 (pos out.base.acc)))
+
+pub entry-sound : (groups : Groups) (top child : List (List ℕ)) (at dest pc dst trap : ℕ)
+    (op : Op) (a b : ℕ) → EntryEvidence groups top child at dest pc dst trap op a b →
+    EntryAgreement at dest pc dst trap op a b
+entry-sound groups top child at dest pc dst trap op a b cert =
+    let parent = fetch pc 16 in
+    let leaf = fetch dst (count op) in
+    let brk = read-word (checked trap) in
+    let ok = cert.15 in
+    let child-ok = cert.0.12 in
+    let returns = validateCall a b pc dst parent op leaf ok child-ok in
+    let memory = validateMemory a b pc dst parent op leaf ok child-ok in
+    let outer = validateCallerTrap a b pc dst parent ok trap brk cert.14 in
+    let inner = validateChildTrap a b pc dst parent op leaf ok child-ok trap brk cert.0.11 in
+    let mapped = mappedCall a b pc dst op trap ok child-ok cert.14 cert.0.11
+        cert.8 cert.9 cert.10 cert.0.6 cert.0.7 cert.0.8 cert.0.9 cert.0.10 in
+    let ax : a < 256 = grind (ok.0) in
+    let bx : b < 256 = grind (ok.1) in
+    (cert.3, cert.6, cert.0.4, returns, memory, outer, inner, mapped, λ s k f l x y r t g m low room ctx d.
+        let equal = ap (λ z. z.base.acc) (returns s k f l x y r t g m low room) in
+        rw equal (compose ctx d (identifier dest) a b op VALID_OP ax bx))

@@ -1,0 +1,43 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A constructor needs evidence about the named machine code, an agreement
+-- theorem for its operation and a complete parse at the same MIR offset.
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from native.List use get_or, length
+from native.Bool use ltb
+from Rattle.mir.specs.VDirectory use Stream, same
+from Rattle.mir.specs.VIntegrity use checksum-ok, verified-sum
+from Rattle.mir.specs.VReplay use backed
+SCOPE_IMPORTS
+
+pub data Validated : ℕ → Type 0 where
+SCOPE_CONSTRUCTORS
+
+-- The proof container reader supplies one crate name per layer in the
+-- same order as the replay units. Select all matching layers here.
+abbrev pub owners : List (List ℕ)
+owners = SCOPE_OWNERS
+
+abbrev pub matching : List ℕ → ℕ → List (List ℕ) → List ℕ
+matching name i [] = []
+matching name i (owner ∷ rest) =
+    let next = matching name (i + 1) rest in
+    cond (same name owner) (i ∷ next) next
+
+abbrev pub positions : List ℕ → List ℕ
+positions [] = []
+positions (i ∷ rest) =
+    let empty : Stream = (0, 0, []) in
+    (get_or groups i (empty, empty)).0.2 ++ positions rest
+
+abbrev pub Every : List ℕ → Type 0
+Every [] = Unit {0}
+Every (at ∷ more) = Validated at × Every more
+
+abbrev pub Covers : List ℕ → List ℕ → List ℕ → Type 0
+Covers name layers entries = (checksum-ok ≡ true) × (backed groups ≡ true) ×
+    (length owners ≡ length groups) × (matching name 0 owners ≡ layers) ×
+    (ltb 0 (length entries) ≡ true) ×
+    (positions layers ≡ entries) × Every entries

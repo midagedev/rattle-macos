@@ -124,20 +124,30 @@ def units(path, version, crate, inventory):
                 reader.lower(index)
 
 
-def load(proof_dir):
-    # rattle-prove uses dependencies first. A sliced crate has a seven-byte
-    # typing success marker and contributes the original theorem instead.
+def objects(proof_dir):
+    """Return the ordered Rattle object inputs and Darwin runtime directory."""
     rows = (proof_dir / 'objects.tsv').read_text().splitlines()
     if not rows or not re.fullmatch(r'runtime\t[^\t]+', rows[-1]):
         raise ValueError('expected final runtime row')
-    result, crates, inventory = [], set(), {}
-    version = None
+    crates = {}
     for line in rows[:-1]:
         kind, crate, folder = line.split('\t')
-        if kind != 'crate' or not re.fullmatch(r'[A-Za-z0-9_-]+', crate) or crate in crates:
+        if (kind != 'crate' or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_-]*', crate)
+                or crate in crates or not folder):
             raise ValueError('invalid or repeated proof crate')
-        crates.add(crate)
-        root = Path(folder)
+        crates[crate] = Path(folder)
+    if not crates:
+        raise ValueError('missing replay crates')
+    return crates, Path(rows[-1].split('\t')[1])
+
+
+def load(proof_dir):
+    # rattle-prove uses dependencies first. A sliced crate has a seven-byte
+    # typing success marker and contributes the original theorem instead.
+    crates, _ = objects(proof_dir)
+    result, inventory = [], {}
+    version = None
+    for crate, root in crates.items():
         with (root / (crate + '.rto')).open('rb') as handle:
             match = re.fullmatch(rb'rattle ([0-9a-f]{16}) object\n', handle.readline(64))
         if not match or version not in (None, match[1]):

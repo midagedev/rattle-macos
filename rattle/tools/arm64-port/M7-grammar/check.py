@@ -18,6 +18,7 @@ def logic(cache, work):
     hashes = work / 'logic.hashes'
     args = ['--logic-hashes', hashes]
     sets = [line.split() for line in (cache / 'sets').read_text().splitlines()]
+    cached_count = len(sets)
     front = (COMPILER / 'BUILD.bazel').read_text().split('name = "front_logic",')[1].split('},')[0]
     sets.extend((name, folder) for folder, name in re.findall(r'"//(compiler/[^"]+)": "([^"]+)"', front))
     lines = []
@@ -30,7 +31,7 @@ def logic(cache, work):
         digest = hashlib.sha256(len(blob).to_bytes(8, 'little') + blob).hexdigest()
         lines.append(' '.join([name, digest, *(str(p.relative_to(root)) for p in files)]) + '\n')
         args += ['--logic', f'{name}={root}']
-    if not ''.join(lines).startswith((cache / 'logic.hashes').read_text()):
+    if not cached_count or ''.join(lines[:cached_count]) != (cache / 'logic.hashes').read_text():
         raise ValueError('logic inputs differ from cache')
     hashes.write_text(''.join(lines))
     shutil.copytree(cache / 'checked', checked)
@@ -129,17 +130,20 @@ def reject_changes(work, command):
             source.write_text(original)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('compiler', 'logic', 'std', 'work'):
-        parser.add_argument('--' + name, required=True, type=lambda p: Path(p).resolve())
-    parser.add_argument('--artifacts', type=Path)
-    parser.add_argument('--mutation', action='store_true', help='also reject incorrect proof inputs')
-    a = parser.parse_args()
+DEPENDENCIES = ('lemmas/std', 'lemmas/goals', 'limits', 'base/stack', 'base', 'encoding')
+
+
+def library(rel):
+    folder = COMPILER / rel
+    rule = (folder / 'BUILD.bazel').read_text().split('rattle_library(')[1].split(')')[0]
+    name = re.search(r'name = "([^"]+)"', rule)[1]
+    deps = ['core'] + [re.split('[:/]', dep)[-1] for dep in re.findall(r'"//([^"]+)"', rule.split('deps =')[1])]
+    return folder, name, deps
+
+
+def run_contracts(a, stage, reject, cache=None):
+    """Extend only the MIR spec in a fresh working directory, leaving compiler sources intact."""
     work = a.work
-    # Never trust the presence of old outputs, or write into an input cache.
-    work.mkdir()
-    (work / 'Probe.antt').write_text(probe(a.artifacts))
 
     def run(mode, name, out, *args):
         print(mode, name, flush=True)
@@ -149,17 +153,21 @@ def main():
             raise SystemExit(result.returncode)
 
     flags = logic(a.logic, work)
-    run('logic', 'core', work / 'checked', '--library-crates', 'core', *flags)
     words = (a.std / 'std.object.words').read_text().splitlines()
     libraries = {Path(p).stem: Path(p).parent
                  for flag, p in zip(words, words[1:]) if flag == '--interface'}
     libraries['std'] = a.std
     roots = dict(libraries)
-    for rel in ('lemmas/std', 'lemmas/goals', 'limits', 'base/stack', 'base', 'encoding', 'mir'):
-        folder = COMPILER / rel
-        rule = (folder / 'BUILD.bazel').read_text().split('rattle_library(')[1].split(')')[0]
-        name = re.search(r'name = "([^"]+)"', rule)[1]
-        deps = ['core'] + [re.split('[:/]', dep)[-1] for dep in re.findall(r'"//([^"]+)"', rule.split('deps =')[1])]
+    rules = [library(rel) for rel in DEPENDENCIES]
+    reused = cache is not None and cache.restore(a, libraries, COMPILER, rules)
+    if not reused:
+        run('logic', 'core', work / 'checked', '--library-crates', 'core', *flags)
+    for folder, name, deps in (*rules, library('mir')):
+        if name != 'mir' and reused:
+            roots[name] = work
+            continue
+        if name == 'mir' and not reused and cache is not None:
+            cache.publish(a)
         args = ['--target', 'aarch64-macos']
         for dep in deps:
             args.extend(['--interface', roots[dep] / f'{dep}.interface',
@@ -175,15 +183,30 @@ def main():
                 key = str(path.relative_to(folder / sub))
                 if sub != 'proofs' or key == 'Impls.antt' or key.startswith('Impls/'):
                     if name == 'mir' and key == 'Lib.antt' and sub == 'specs':
-                        stage_modules(a.artifacts, work, path, args)
+                        stage(a.artifacts, work, path, args)
                         path = work / 'Lib.antt'
                     args.extend(['--antt', f'{prefix}{key}={path}'])
         run('contracts', name, work / f'{name}.contracts', *args, src)
         if name == 'mir' and a.mutation:
-            reject_changes(work, [a.compiler, 'contracts', '--crate-name', name,
+            reject(work, [a.compiler, 'contracts', '--crate-name', name,
                                   '--threads', '1', '--output', work / 'wrong.contracts',
                                   *args, src])
         roots[name] = work
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('compiler', 'logic', 'std', 'work'):
+        parser.add_argument('--' + name, required=True, type=lambda p: Path(p).resolve())
+    parser.add_argument('--artifacts', type=Path)
+    parser.add_argument('--mutation', action='store_true', help='also reject incorrect proof inputs')
+    a = parser.parse_args()
+    work = a.work
+    # Never trust the presence of old outputs, or write into an input cache.
+    work.mkdir()
+    (work / 'Probe.antt').write_text(probe(a.artifacts))
+
+    run_contracts(a, stage_modules, reject_changes)
     modules = ['types', 'specs.Internal.Grammar', 'specs.Probe']
     if a.artifacts:
         import source_records

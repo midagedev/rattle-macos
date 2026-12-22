@@ -6,7 +6,7 @@ from std.Path use ◌≡◌, ap, ap₂, ◌∙◌, sym
 from std.Option use some
 from RattleLemmas.Digits use to_le_bytes
 from RattleLemmas.Widths use w64
-from RattleLanguage.Syntax use add, sub, strict, u8
+from RattleLanguage.Syntax use Function, add, sub, strict, u8
 from RattleLanguage.Value use int
 from RattleLanguage.Operators use int_binary
 from RattleIntegers.Integer use pos
@@ -27,6 +27,20 @@ from ValidateLeaf.CallerPair use AcceptedCaller, validateCall, runCall, CallRetu
     validateCallerTrap, CallerTraps, validateChildTrap, ChildTraps, CallMemory, validateMemory
 
 PAIR_CALL_TEMPLATE
+
+-- Public parameters shared by the two-argument program proof.
+abbrev pub Op : Type 0
+Op = Bool
+
+abbrev pub operation : Op → Function
+operation = fn u8
+
+abbrev pub stack : ℕ
+stack = 208
+
+abbrev pub returned-byte : Op → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → ℕ
+returned-byte _ pc dst s k f l x y r t g m =
+    (runCall pc dst (fetch pc 16) (fetch dst 21) k s f l x y r t g m).base.acc
 
 abbrev pub EntryEvidence : Groups → List (List ℕ) → List (List ℕ) →
     ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0

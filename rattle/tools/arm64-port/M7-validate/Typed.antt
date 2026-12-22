@@ -1,0 +1,33 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ap, ◌≡◌, ◌∙◌
+from std.Bool use Bool, true, false
+from std.List use [], ◌∷◌
+from Rattle.mir.specs.Internal.Grammar use function
+from Rattle.mir.specs.Internal.Parser use Bytes
+from Rattle.mir.specs.Probe use decoded, decodes, parse16, parse32, parse64, parse-main, pairs
+from Rattle.mir.specs.Leaves use fn
+from Rattle.mir.specs.Wide use fn as wide-fn
+from Rattle.mir.specs.Binary use fn as pair-fn
+from Rattle.mir.specs.Call use caller as main-fn, OneCall
+from Rattle.mir.specs.VDirectory use body
+from Rattle.mir.specs.VBridge use fetch
+from Rattle.mir.specs.VLeaf use run, cpu, Store, Safe
+from Rattle.mir.specs.VLeafWide use runWide, fuelWide, SafeWide
+from Rattle.mir.specs.VLeafPair use runPair, fuelPair, SafePair, pair
+from Rattle.mir.specs.VLeafCaller use runCall
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleLanguage.Syntax use Function, u8, u16, u32, u64
+from RattleLanguage.Value use int
+from RattleTrees.Tree use pure
+from RattleIntegers.Integer use pos
+
+pub proved-replay : backed groups ≡ true
+proved-replay = backed-ok verified-index
+
+abbrev pub remainder : Bytes → Bytes
+remainder xs = (function.run xs).1
+
+abbrev pub Parsed : ℕ → Function → Type 0
+Parsed at fn = (remainder (body at) ≡ []) × (decoded (body at) ≡ fn)

@@ -19,12 +19,15 @@ import os, shutil, sys
 from pathlib import Path
 
 if "--help" in sys.argv:
-    print("--mir --objects --no-link")
+    print("--mir --objects --no-link --validation-inputs")
     sys.exit()
 source = Path(os.environ["DRIVER_OUTPUT"])
 dest = Path(sys.argv[sys.argv.index("--output") + 1])
 shutil.copy2(source, dest)
 shutil.copy2(source.with_name("objects.tsv"), dest.with_name("objects.tsv"))
+if "--validation-inputs" in sys.argv and "BROKEN_INPUTS" in os.environ:
+    manifest = Path(sys.argv[sys.argv.index("--validation-inputs") + 1])
+    manifest.write_text(os.environ["BROKEN_INPUTS"])
 if "OMIT_MIR" not in os.environ:
     shutil.copy2(str(source) + ".mir", str(dest) + ".mir")
 """
@@ -41,7 +44,7 @@ def run(out, flags, *, env, expected, reason, crates=HERE / "crates"):
         print("Rejected", reason, flush=True)
 
 
-def check(work, retained):
+def check(work, retained, inputs):
     env = os.environ.copy()
     if retained is None:
         out = work / "app"
@@ -90,11 +93,34 @@ def check(work, retained):
     run(binary, ["--validate-entry"], env=env, expected=5, reason="unsupported entry app::main")
     run(binary, ["--validate-entry", "--o3"], env=env, expected=5,
         reason="requires the ARM64 baseline backend")
-    print("Checked the build gate and eleven refusals", flush=True)
+    run(binary, ["--validate-typed", *leaf, "--work", custom], env=env, expected=5,
+        reason="proof driver did not record the validation inputs")
+    run(binary, [*leaf, "--validate-typed"], env={**env, "BROKEN_INPUTS": "relative\npaths\n"},
+        expected=5, reason="expected absolute paths")
+    run(binary, ["--validate-typed"], env={**env, "BROKEN_INPUTS": f"{work}\n{work}\n"},
+        expected=5, reason="missing logic or std proof inputs")
+    run(binary, ["--validate-typed", "--o3"], env=env, expected=5,
+        reason="requires the ARM64 baseline backend")
+    run(binary, ["--quick", "--validate-typed"], env=env, expected=1,
+        reason="--quick cannot be combined")
+    run(binary, ["--validate-crate", "mylib", "--o3"], env=env, expected=5,
+        reason="requires the ARM64 baseline backend")
+    run(binary, ["--validate-crate", "mylib"], env=env, expected=5,
+        reason="proof driver did not record the validation inputs")
+    print("Checked the build gate and eighteen refusals", flush=True)
+    if inputs:
+        manifest = dict(env, BROKEN_INPUTS=inputs.read_text())
+        for crates, reason in [
+                (["nonexistent"], "missing validation crate nonexistent"),
+                (["mylib", "mylib"], "repeated validation crate"),
+                (["app"], "unsupported body for app::main")]:
+            run(binary, [a for c in crates for a in ("--validate-crate", c)],
+                env=manifest, expected=5, reason=reason)
+        print("Checked missing, repeated and unsupported libraries", flush=True)
 
 
-def direct_call(work, out):
-    """Replay the proof driver outputs of the driver::main subtraction example."""
+def direct_call(work, out, pair=False):
+    """The driver output must reach the selected call with unchanged arguments."""
     good = out.with_name(out.name + ".build") / "prove" / out.name
     if out.read_bytes() != good.read_bytes():
         raise ValueError("entry executable differs from proof driver output")
@@ -102,17 +128,22 @@ def direct_call(work, out):
     stub.write_text(REPLAY)
     stub.chmod(0o700)
     env = dict(os.environ, DRIVER_OUTPUT=str(good), RATTLE_PROVE=str(stub))
-    binary = work / "entry replay"
-    custom = work / "entry proof"
-    run(binary, ["--validate-entry", "--work", custom, "--validate-leaf", "mylib::lower"],
-        env=env, expected=0, reason="Checked entry driver::main", crates=HERE / "entry.crates")
+    binary = work / ("pair replay" if pair else "entry replay")
+    custom = work / ("pair proof" if pair else "entry proof")
+    callee = "pair::diff8" if pair else "mylib::lower"
+    name = "app::main" if pair else "driver::main"
+    run(binary, ["--validate-entry", "--work", custom, "--validate-leaf", callee],
+        env=env, expected=0, reason=f"Checked entry {name}",
+        crates=out.parent / "crates" if pair else HERE / "entry.crates")
     report, = list(custom.glob("validation.*/proof/report.json"))
     record = json.loads(report.read_text())
-    if (record["entry"]["name"] != "driver::main" or record["entry"]["argument"] != 172
-            or record["entry"]["callee"] != "mylib::lower" or len(record["functions"]) != 1
-            or record["functions"][0]["literal"] != 130 or not record["functions"][0]["minus"]
+    if (record["entry"]["name"] != name or record["entry"]["argument"] != (231 if pair else 172)
+            or record["entry"].get("second") != (64 if pair else None)
+            or record["entry"]["callee"] != callee or len(record["functions"]) != 1
+            or record["functions"][0]["literal"] != (None if pair else 130)
+            or not record["functions"][0]["minus"]
             or binary.read_bytes() != good.read_bytes()
-            or subprocess.run([binary], timeout=10).returncode != 42):
+            or subprocess.run([binary], timeout=10).returncode != (167 if pair else 42)):
         raise ValueError("entry report or return mismatch")
     print("Checked the direct call and the requested leaf together", flush=True)
 
@@ -121,8 +152,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--retained", type=Path, help="use the outputs of a previous build of this fixture")
     parser.add_argument("--retained-entry", type=Path, help="also exercise entry.crates outputs")
+    parser.add_argument("--retained-pair", type=Path, help="also exercise the call-pair-diff fixture")
+    parser.add_argument("--inputs", type=Path, help="manifest from a typed build for library refusal tests")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        check(Path(tmp), args.retained)
+        check(Path(tmp), args.retained, args.inputs)
         if args.retained_entry:
             direct_call(Path(tmp), args.retained_entry.resolve(strict=True))
+        if args.retained_pair:
+            direct_call(Path(tmp), args.retained_pair.resolve(strict=True), pair=True)
