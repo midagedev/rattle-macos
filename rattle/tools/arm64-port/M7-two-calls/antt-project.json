@@ -1,0 +1,22 @@
+{
+  "name": "A64TwoCalls",
+  "mounts": {
+    "RattleLanguage": "../../../logic/semantics/language",
+    "RattleIntegers": "../../../logic/semantics/integers",
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native",
+    "RattleIeee": "../../../logic/semantics/ieee",
+    "RattleDenotation": "../../../logic/semantics/denotation",
+    "RattleTrees": "../../../logic/semantics/trees",
+    "A64Dispatch": "../M7-denotation",
+    "RattleMachine": "../../../logic/semantics/machine",
+    "RattleMemory": "../../../logic/semantics/memory",
+    "RattleLemmas": "../../../compiler/lemmas",
+    "A64Resolve": "../M7-resolve"
+  },
+  "native-extensions": [
+    "nat",
+    "char",
+    "string"
+  ]
+}

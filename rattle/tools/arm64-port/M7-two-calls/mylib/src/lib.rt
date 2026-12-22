@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+pub fn next(x: u8) -> u8
+    requires { x ≤ 254 }
+    ensures { result ≡ x + 1 }
+{
+    x + 1
+}

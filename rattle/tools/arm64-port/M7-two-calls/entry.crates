@@ -1,0 +1,2 @@
+mylib mylib/src/lib.rt std
+driver entry/src/main.rt std mylib

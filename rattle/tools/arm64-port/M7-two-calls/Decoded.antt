@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.VTwoCalls use caller as twice-fn, twice-packed
+PROBE_HERE
+
+pub parse-main-twice : (id x : ℕ) → id < 2 ^ 64 → x < 256 →
+    let bytes = twice-packed id x in
+    (length bytes ≡ 79) × ((function.run bytes).1 ≡ []) × (decoded bytes ≡ twice-fn id x)
+unfolding function generics entry pair statement function_ref operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+parse-main-twice id x bounded small =
+    (refl, refl, ap₂ twice-fn (from_le_bytes-to_le_bytes w64 id bounded) (from_le_bytes-to_le_bytes w64 x omega))

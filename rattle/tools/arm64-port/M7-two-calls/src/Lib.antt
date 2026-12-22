@@ -1,0 +1,215 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from A64Resolve use start-call, frame, Head, at, invoke, waiting, stopped, over,
+    calling, reserve-step, return-step, overflow-step, halt-return, begin, Endings, world, context, leaf-enter, table, vacant, lookup
+from RattleDenotation.Program use Program, enter
+from RattleDenotation.Operations use Invocation, call as ask, Op, Call
+from RattleLanguage.Syntax use stack_overflow, Function, u8, type_overflow, copy, return, skip, call, function, constant, local_types, ◌⨾◌
+from RattleLanguage.Value use Value, int, Callee
+from RattleMachine.Machine use Step, Steps, State, returned, aborted, schedules, moves,
+    first_step, no_steps
+from RattleMachine.Thread use Caller, at_node, returns
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from RattleTrees.Tree use Tree, node, root, pure, trigger, ◌>>=◌
+from RattleTrees.Node use ret, op, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node, pure-bind, node-bind, trigger-bind
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Denotation use Flow, finish_with, run_function, run_body, run_statement,
+    and_then, normally, returning, aborting, goes_on, check_result, or_fault
+from RattleDenotation.Expressions use Locals, update
+from RattleLanguage.Types use scalar, Declarations
+from RattleLanguage.Operators use int_binary
+from RattleIntegers.Integer use pos
+from A64Dispatch.Call use rest, request, compose
+from A64Dispatch.Dispatch use finish, byte-ty
+from A64Dispatch.Leaves use operation, fn, const-read, op-typed
+from native.List use get_elem?
+from RattleLemmas.Widths use w64
+from RattleLemmas.Digits use to_le_bytes
+from std.Bool use Bool, cond, true, false
+from std.Option use some
+from std.Logic use inr
+from std.Path use ap, refl, ◌≡◌, ◌∙◌, subst
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- A return can expose another invocation instead of a final result.
+pub resume-step : (p : Program) (m : Memory) (v : Value) (k : Caller) (stack : List Caller)
+    (next : Head) → k v ≡ node next →
+    Step p (at m (ret v) (k ∷ stack)) (at m next stack)
+resume-step p m v k stack next effect =
+    let before = at_node (ret v) (k ∷ stack) in
+    let same : root (k v) ≡ next = ap root effect ∙ root-node next in
+    subst (λ n. Step p (at m (ret v) (k ∷ stack)) (at m n stack)) same
+        (schedules [ before ] (world m) 0 before refl refl (moves (returns v k stack)))
+
+-- Resume the first suspended computation, then call the second function.
+-- This gives a path to stack exhaustion at the second callee specifically.
+pub sequence : (p : Program) (m : Memory) (a : ℕ) (placement : Placement p.declarations.target)
+    (q r : Invocation) (k h : Caller) (v w : Value) →
+    initial_memory p placement ≡ done m →
+    enter p (start-call a) ≡ frame (node (invoke q k)) →
+    enter p q ≡ frame (pure v) →
+    k v ≡ node (invoke r h) →
+    enter p r ≡ frame (pure w) →
+    h w ≡ pure w →
+    Endings p a (returned w)
+sequence p m a placement q r k h v w initial entry left resumes right back =
+    let start = invoke q k in
+    let again = invoke r h in
+    let pending = at m (waiting (pure w)) [ h, pure ] in
+    let prefix = λ (out : State) (tail : Steps p pending out).
+        first_step (calling p m (start-call a) pure [] (node start) entry)
+        (first_step (reserve-step p m start [ pure ])
+        (first_step (calling p m q k [ pure ] (pure v) left)
+        (first_step (reserve-step p m (ret v) [ k, pure ])
+        (first_step (resume-step p m v k [ pure ] again resumes)
+        (first_step (calling p m r h [ pure ] (pure w) right) tail))))) in
+    let finish = first_step (reserve-step p m (ret w) [ h, pure ])
+        (first_step (return-step p m w h [ pure ] back)
+        (first_step (return-step p m w pure [] refl)
+        (first_step (halt-return p m w) (no_steps (stopped (returned w)))))) in
+    (begin p m a placement (returned w) initial (prefix (stopped (returned w)) finish),
+     begin p m a placement (aborted stack_overflow) initial
+        (prefix over (first_step (overflow-step p m (pure w) [ h, pure ]) (no_steps over))))
+
+abbrev pub byte : ℕ → Value
+byte x = int u8 (pos x)
+
+-- Both calls have the same request form once their operands are read.
+pub dispatch : (id x : ℕ) (save : Value → Tree (Op ⊕ Call) Flow) →
+    (pure (record { id = id; generic_args = [] }) >>= λ callee.
+        pure [ byte x ] >>= λ vs. pure (scalar byte-ty) >>= λ ty.
+        trigger (inr (ask callee vs ty)) >>= save) ≡ node (op (inr (request id x)) save)
+dispatch id x save =
+    let f : Callee = record { id = id; generic_args = [] } in
+    let args = [ byte x ] in
+    pure-bind f (λ callee. pure args >>= λ vs. pure (scalar byte-ty) >>= λ ty.
+        trigger (inr (ask callee vs ty)) >>= save)
+    ∙ pure-bind args (λ vs. pure (scalar byte-ty) >>= λ ty. trigger (inr (ask f vs ty)) >>= save)
+    ∙ pure-bind (scalar byte-ty) (λ ty. trigger (inr (ask f args ty)) >>= save)
+    ∙ trigger-bind (inr (request id x)) save
+
+abbrev pub caller : ℕ → ℕ → Function
+caller id x = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [];
+    result = byte-ty;
+    variables = byte-ty ∷ byte-ty ∷ rest;
+    body = call 1 (function id []) [ constant byte-ty x ] ⨾
+        call 0 (function id []) [ copy 1 ] ⨾ return (copy 0) ⨾ skip;
+}
+
+abbrev pub continue : Context → ℕ → Caller
+continue ctx id v =
+    let ts = local_types (caller id 0) in
+    let tail = call 0 (function id []) [ copy 1 ] ⨾ return (copy 0) ⨾ skip in
+    (finish_with ctx ts (get_elem? []) 1 v >>= and_then (run_body ctx ts tail)) >>= finish ctx
+
+abbrev pub final : Context → Value → Caller
+final ctx v w =
+    let ts = local_types (caller 0 0) in
+    let after = update (get_elem? []) 1 v in
+    (finish_with ctx ts after 0 w >>= and_then (run_body ctx ts (return (copy 0) ⨾ skip))) >>= finish ctx
+
+pub open-first : (ctx : Context) (id x : ℕ) → x < 256 →
+    run_function ctx (caller id x) [] ≡ node (invoke (request id x) (continue ctx id))
+open-first ctx id x xb =
+    let ts = local_types (caller id x) in
+    let initial : Locals = get_elem? [] in
+    let tail = and_then (run_body ctx ts (call 0 (function id []) [ copy 1 ] ⨾ return (copy 0) ⨾ skip)) in
+    let save = finish_with ctx ts initial 1 in
+    let stmt = call 1 (function id []) [ constant byte-ty x ] in
+    let left : run_statement ctx ts stmt initial ≡ node (op (inr (request id x)) save) =
+        rw (const-read ctx x xb) (dispatch id x save) in
+    let body : run_body ctx ts (caller id x).body initial ≡ node (op (inr (request id x)) λ v. save v >>= tail) =
+        rw left (node-bind (op (inr (request id x)) save) tail) in
+    pure-bind initial (λ locals. run_body ctx ts (caller id x).body locals >>= finish ctx)
+        ∙ rw body (node-bind (op (inr (request id x)) λ v. save v >>= tail) (finish ctx))
+
+pub open-second : (ctx : Context) (id y : ℕ) → has_type ctx (byte y) byte-ty ≡ true →
+    continue ctx id (byte y) ≡ node (invoke (request id y) (final ctx (byte y)))
+open-second ctx id y typed =
+    let ts = local_types (caller id 0) in
+    let initial : Locals = get_elem? [] in
+    let v = byte y in
+    let after = update initial 1 v in
+    let stmt = call 0 (function id []) [ copy 1 ] in
+    let code = stmt ⨾ return (copy 0) ⨾ skip in
+    let tail = and_then (run_body ctx ts (return (copy 0) ⨾ skip)) in
+    let save = finish_with ctx ts after 0 in
+    let right : run_statement ctx ts stmt after ≡ node (op (inr (request id y)) save) =
+        dispatch id y save in
+    let body : (finish_with ctx ts initial 1 v >>= and_then (run_body ctx ts code)) ≡
+            node (op (inr (request id y)) λ w. save w >>= tail) =
+        rw typed (pure-bind (normally after) (and_then (run_body ctx ts code))
+            ∙ rw right (node-bind (op (inr (request id y)) save) tail)) in
+    ap (λ tree. tree >>= finish ctx) body ∙
+        node-bind (op (inr (request id y)) λ w. save w >>= tail) (finish ctx)
+
+pub return-second : (ctx : Context) (v w : Value) → has_type ctx w byte-ty ≡ true →
+    final ctx v w ≡ pure w
+return-second ctx v w typed =
+    let ts = local_types (caller 0 0) in
+    let after = update (get_elem? []) 1 v in
+    let end = update after 0 w in
+    let tail = run_body ctx ts (return (copy 0) ⨾ skip) in
+    let body : (finish_with ctx ts after 0 w >>= and_then tail) ≡ pure (returning w) =
+        rw typed (pure-bind (normally end) (and_then tail)
+            ∙ pure-bind (returning w) (and_then (run_body ctx ts skip))) in
+    ap (λ t. t >>= finish ctx) body ∙ pure-bind (returning w) (finish ctx) ∙ rw typed refl
+
+pub enter-first : (p : Program) (a id x : ℕ) → x < 256 →
+    p.functions a ≡ some (caller id x) →
+    enter p (start-call a) ≡ frame (node (invoke (request id x) (continue (context p) id)))
+enter-first p a id x xb found =
+    let ctx = context p in
+    let f = caller id x in
+    let body = λ (d : Context). cond (goes_on d f [] (scalar byte-ty))
+        (or_fault (check_result d f (scalar byte-ty)) >>= λ _. run_function d f [])
+        (aborting type_overflow) in
+    rw found (ap frame (pure-bind ctx body ∙ pure-bind tt (λ _. run_function ctx f [])
+        ∙ open-first ctx id x xb))
+
+-- y is both the result of the first call and the operand of the next.
+pub success : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c y z : ℕ)
+    (placement : Placement p.declarations.target) →
+    initial_memory p placement ≡ done m →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    x < 256 → y < 256 → c < 256 →
+    int_binary (operation minus) u8 (pos x) (pos c) ≡ some (byte y) →
+    int_binary (operation minus) u8 (pos y) (pos c) ≡ some (byte z) →
+    Endings p a (returned (byte z))
+success p m a id x minus c y z placement initial main-at leaf-at xb yb cb left right =
+    let ctx = context p in
+    let left-run = (compose ctx ctx id x minus c (byte y) xb cb left).1 in
+    let right-run = (compose ctx ctx id y minus c (byte z) yb cb right).1 in
+    sequence p m a placement (request id x) (request id y) (continue ctx id) (final ctx (byte y))
+        (byte y) (byte z) initial
+        (enter-first p a id x xb main-at)
+        (leaf-enter p id x minus c leaf-at ∙ ap frame left-run)
+        (open-second ctx id y (op-typed ctx minus x c (byte y) left))
+        (leaf-enter p id y minus c leaf-at ∙ ap frame right-run)
+        (return-second ctx (byte y) (byte z) (op-typed ctx minus y c (byte z) right))
+
+abbrev pub driver : ℕ
+driver = 0xfb8f39d1541b2156
+
+abbrev pub next-id : ℕ
+next-id = 0xb9cae8c7b1528f83
+
+pub example : (decl : Declarations) →
+    Endings (table decl driver (caller next-id 40) next-id (fn false 1)) driver (returned (byte 42))
+example decl =
+    let p = table decl driver (caller next-id 40) next-id (fn false 1) in
+    let found = lookup decl driver (caller next-id 40) next-id (fn false 1) refl in
+    success p [] driver next-id 40 false 1 41 42 (vacant decl) refl found.0 found.1 omega omega omega refl refl
+
+abbrev pub twice-packed : ℕ → ℕ → List ℕ
+twice-packed id x =
+    [ 0, 0, 0, 6, 0, 11, 13, 0, 0, 0, 6, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 4,
+      50, 0, 0, 0, 4, 1, 0 ]
+    ++ to_le_bytes w64 id ++ [ 0, 2, 11, 0, 0, 0, 1, 6, 0 ]
+    ++ to_le_bytes w64 x ++ [ 4, 0, 0 ] ++ to_le_bytes w64 id
+    ++ [ 0, 2, 2, 0, 0, 0, 0, 1, 13, 0, 0 ]

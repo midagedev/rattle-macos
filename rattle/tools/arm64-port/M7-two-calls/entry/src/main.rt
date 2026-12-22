@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+fn main() -> u8 {
+    let v = mylib::next(40);
+    mylib::next(v)
+}
