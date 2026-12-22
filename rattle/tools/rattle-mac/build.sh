@@ -676,7 +676,9 @@ if [ $self_link = 0 ]; then
 else
   # The releases before `link --entry` also refuse the bitcode in rustc's objects.
   is_new=0
-  { "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1 | grep -q -- '--entry' && is_new=1
+  # No pipe: `grep -q` stops at the first match, and pipefail then fails on the compiler's broken pipe.
+  help=$({ "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1)
+  case $help in *--entry*) is_new=1 ;; esac
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
   natives=("$mac/shim.o" "$mac/threads.o" ${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
@@ -693,8 +695,7 @@ else
       natives+=("$m")
     done < "$work/members.txt"
   fi
-  if "$RATTLE_BIN" link --help 2>&1 | grep -q -- '--executable' ||
-     "$RATTLE_BIN" --help 2>&1 | grep -q -- '--executable'; then
+  if [[ $help = *--executable* ]]; then
     nat=(); for f in "${natives[@]}"; do nat+=(--native-object "$f"); done
     if [ -n "$entry" ]; then
       if [ $is_new = 1 ]; then
