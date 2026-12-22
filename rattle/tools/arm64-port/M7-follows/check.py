@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit(output[:2000])
         print(f"Accepted {name}", flush=True)
     for old, new in [("65536 * home from + home r", "65536 * home r + home from"), ("0xAA0003E0", "0xAA2003E0"),
-                     ("(distance + 4) % 2 ^ 28", "distance % 2 ^ 28"), ("home Rax = 6", "home Rax = 7"),
+                     ("0x14000000 + (distance + 4) % 2 ^ 28", "0x14000000 + distance % 2 ^ 28"), ("home Rax = 6", "home Rax = 7"),
                      ("0x9BC07CD0", "0x9B407CD0"), ("0xAA1003E2", "0xAA1003E6"),
                      ("code_of Below = 3", "code_of Below = 2"), (", 0xD500401F ]", " ]"),
                      ("65537 * home r + 4096 * code_of c + 32 * home from", "65536 * home from + 4096 * code_of c + 33 * home r"),
@@ -69,7 +69,11 @@ with tempfile.TemporaryDirectory() as tmp:
                      ("/ 2 ^ size_of width) 4096", "/ 2 ^ size_of width) 8192"), ("0x38000000", "0x38200000"),
                      ("0xF2800000", "0xD2800000"), ("0x92800000", "0xD2800000"),
                      ("2 ^ 64 - (n + 1)", "2 ^ 64 - n"), ("(kept d v 1 2)", "(kept d v 1 1)"),
-                     ("0xD2800000 + 32 * (v", "0x92800000 + 32 * (v")]:
+                     ("0xD2800000 + 32 * (v", "0x92800000 + 32 * (v"),
+                     ("words_of (CallIndirect r) = [ 0x100000B1", "words_of (CallIndirect r) = [ 0x10000091"),
+                     ("words_of (Relative Call distance) = [ 0x100000B1, 0xD10023FF", "words_of (Relative Call distance) = [ 0x100000B1, 0xD10043FF"),
+                     ("0x94000000", "0x14000000"), ("0xD63F0000", "0xD61F0000"),
+                     ("0xF940021E", "0xF9400210"), ("0x910023FF", "0x910043FF")]:
         if text.count(old) != 1:
             raise ValueError(old)
         encoding.write_text(text.replace(old, new))

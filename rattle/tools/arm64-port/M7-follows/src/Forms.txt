@@ -66,4 +66,7 @@ InRange (Cmov _ r from) = (is_plain r ≡ true) × (is_plain from ≡ true)
 -- B.cond reaches 1 MiB either way.
 InRange (Relative (JumpIf _) distance) =
     (distance < 2 ^ 32) × (distance % 4 ≡ 0) × ((distance + 4 + 2 ^ 20) % 2 ^ 32 < 2 ^ 21)
+InRange (Relative Call distance) = (distance < 2 ^ 32) × (distance % 4 ≡ 0) × ((distance + 4 + 2 ^ 27) % 2 ^ 32 < 2 ^ 28)
+InRange (CallIndirect r) = is_plain r ≡ true
+InRange Ret = Unit
 InRange _ = ⊥
