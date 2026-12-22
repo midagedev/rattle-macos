@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from A64Dispatch.Dispatch use byte-ty, finish, continuation
+from A64Dispatch.Leaves use const-read, op-typed
+from A64Dispatch.Binary use fn, agree, reject
+from A64Dispatch.Wide use lane8
+from A64Dispatch.Call use rest, resumes
+from RattleDenotation.Denotation use and_then, finish_with,
+    run_body, run_statement, run_function
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use Locals
+from RattleDenotation.Operations use call as invoke, Invocation
+from RattleLanguage.Syntax use Function, u8, copy, constant, function, local_types,
+    skip, add, sub, strict, return, call, ◌⨾◌
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, int
+from RattleLanguage.Operators use int_binary
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use node, trigger, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, node-bind, trigger-bind, fault-bind
+from RattleTrees.Node use op, fault
+from native.List use get_elem?
+from std.Logic use inr
+from std.List use [], ◌∷◌
+from std.Bool use Bool, cond
+from std.Option use none, some
+from std.Path use ◌≡◌, ◌∙◌, ap
+
+abbrev pub caller : ℕ → ℕ → ℕ → Function
+caller id x y = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [];
+    result = byte-ty;
+    variables = byte-ty ∷ rest;
+    body = call 0 (function id []) [ constant byte-ty x, constant byte-ty y ] ⨾ return (copy 0) ⨾ skip;
+}
+
+abbrev pub request : ℕ → ℕ → ℕ → Invocation
+request id x y = invoke (record { id = id; generic_args = [] }) [ int u8 (pos x), int u8 (pos y) ] (scalar byte-ty)
+
+pub open-call : (ctx : Context) (id x y : ℕ) → x < 256 → y < 256 →
+    run_function ctx (caller id x y) [] ≡ node (op (inr (request id x y)) (continuation ctx rest))
+open-call ctx id x y xb yb =
+    let ts = local_types (caller id x y) in
+    let initial : Locals = get_elem? [] in
+    let tail = and_then (run_body ctx ts (return (copy 0) ⨾ skip)) in
+    let store = finish_with ctx ts initial 0 in
+    let stmt = call 0 (function id []) [ constant byte-ty x, constant byte-ty y ] in
+    let args = [ int u8 (pos x), int u8 (pos y) ] in
+    let first : run_statement ctx ts stmt initial ≡ node (op (inr (request id x y)) store) =
+        rw (const-read ctx x xb, const-read ctx y yb) (
+        pure-bind (record { id = id; generic_args = [] })
+            (λ callee. pure args >>= λ vs. pure (scalar byte-ty) >>= λ ty.
+                trigger (inr (invoke callee vs ty)) >>= store)
+        ∙ pure-bind args (λ vs. pure (scalar byte-ty) >>= λ ty.
+            trigger (inr (invoke (record { id = id; generic_args = [] }) vs ty)) >>= store)
+        ∙ pure-bind (scalar byte-ty) (λ ty. trigger (inr (invoke
+            (record { id = id; generic_args = [] }) args ty)) >>= store)
+        ∙ trigger-bind (inr (request id x y)) store) in
+    let body : run_body ctx ts (caller id x y).body initial ≡ node (op (inr (request id x y)) λ v. store v >>= tail) =
+        rw first (node-bind (op (inr (request id x y)) store) tail) in
+    pure-bind initial (λ locals. run_body ctx ts (caller id x y).body locals >>= finish ctx)
+        ∙ rw body (node-bind (op (inr (request id x y)) λ v. store v >>= tail) (finish ctx))
+
+abbrev pub OneCall : Context → Context → Function → Function → ℕ → ℕ → ℕ → Value → Type 0
+OneCall ctx d f g id x y v =
+    (run_function ctx f [] ≡ node (op (inr (request id x y)) (continuation ctx rest)))
+    × (run_function d g [ int u8 (pos x), int u8 (pos y) ] ≡ pure v)
+    × ((run_function d g [ int u8 (pos x), int u8 (pos y) ] >>= continuation ctx rest) ≡ pure v)
+
+pub compose : (ctx d : Context) (id x y : ℕ) (minus : Bool) (v : Value) →
+    x < 256 → y < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos y) ≡ some v →
+    OneCall ctx d (caller id x y) (fn u8 minus) id x y v
+compose ctx d id x y minus v xb yb eq =
+    let child : run_function d (fn u8 minus) [ int u8 (pos x), int u8 (pos y) ] ≡ pure v =
+        agree d u8 minus x y v lane8 xb yb eq in
+    (open-call ctx id x y xb yb, child,
+        ap (λ t. t >>= continuation ctx rest) child ∙ pure-bind v (continuation ctx rest)
+        ∙ resumes ctx v (op-typed ctx minus x y v eq))
+
+abbrev pub FaultCall : Context → Context → Function → Function → ℕ → ℕ → ℕ → Type 0
+FaultCall ctx d f g id x y =
+    (run_function ctx f [] ≡ node (op (inr (request id x y)) (continuation ctx rest)))
+    × (run_function d g [ int u8 (pos x), int u8 (pos y) ] ≡ node fault)
+    × ((run_function d g [ int u8 (pos x), int u8 (pos y) ] >>= continuation ctx rest) ≡ node fault)
+
+pub compose-fault : (ctx d : Context) (id x y : ℕ) (minus : Bool) →
+    x < 256 → y < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos y) ≡ none →
+    FaultCall ctx d (caller id x y) (fn u8 minus) id x y
+compose-fault ctx d id x y minus xb yb eq =
+    let child : run_function d (fn u8 minus) [ int u8 (pos x), int u8 (pos y) ] ≡ node fault =
+        reject d u8 minus x y lane8 xb yb eq in
+    (open-call ctx id x y xb yb, child,
+        ap (λ t. t >>= continuation ctx rest) child ∙ fault-bind (continuation ctx rest))
