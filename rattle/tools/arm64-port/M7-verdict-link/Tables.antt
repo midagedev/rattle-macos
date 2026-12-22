@@ -18,5 +18,5 @@ pub relink-functions : (model : Target) (limits : CompilationConfig)
     p ≡ link model limits (λ _. none) units →
     (calls : String → Option SystemCall) (extra : List Static) →
     (with_statics extra (link x86_64 limits calls units)).functions ≡ p.functions
-relink-functions model limits units p eq calls extra =
+relink-functions _ _ _ _ eq _ _ =
     ap (λ (q : Program). q.functions) (sym eq)
