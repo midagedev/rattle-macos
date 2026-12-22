@@ -51,6 +51,11 @@ float_word (FloatOp.Round TowardNegative) d m = 0x1E254000 + 32 * m + d
 float_word (FloatOp.Round TowardPositive) d m = 0x1E24C000 + 32 * m + d
 float_word (FloatOp.Round TowardZero) d m = 0x1E25C000 + 32 * m + d
 
+-- FMOV X16, D16, or FMOV W16, S16 and SXTW X16, W16.
+abbrev pub mask_words : Precision → List ℕ → List ℕ
+mask_words Single rest = 0x1E260210 ∷ 0x93407E10 ∷ rest
+mask_words Double rest = 0x9E660210 ∷ rest
+
 abbrev pub words_of : Instruction → List ℕ
 words_of (Mov r (Imm (pos n))) = wide_words (home r) n
 -- MOVN writes the inverse of its half.
@@ -82,6 +87,15 @@ words_of (Float op p x y) = [ type_of p + float_word op (xmm_number x) (xmm_numb
 words_of (MulAdd p sum x y) = [ type_of p + 0x1F000000 + 65536 * xmm_number y + 1025 * xmm_number sum + 32 * xmm_number x ]
 words_of (FloatToFloat Double x y) = [ 0x1E22C000 + 32 * xmm_number y + xmm_number x ]
 words_of (FloatToFloat Single x y) = [ 0x1E624000 + 32 * xmm_number y + xmm_number x ]
+-- FCMP; CSETM X16, VS; AXFLAG; RMIF X16, #0, #9. So Z and C are as after CMP, and N and V say that a NaN was there.
+words_of (Ucomis p x y) = [ type_of p + 0x1E202000 + 65536 * xmm_number y + 32 * xmm_number x, 0xDA9F73F0, 0xD500405F, 0xBA000609 ]
+words_of (IntToFloat p x r) = [ type_of p + 0x9E220000 + 32 * home r + xmm_number x ]
+-- FCVTZS saturates, and gives 0 for a NaN. EOR, CLZ, LSR and ADD take 2 ^ 63 - 1 to 2 ^ 63. Then FCMEQ finds a
+-- NaN, and AND, MOVZ, BIC and ORR put 2 ^ 63 there.
+words_of (FloatToInt p r x) =
+    (type_of p + 0x9E380000 + 32 * xmm_number x + home r) ∷ (0xD240F811 + 32 * home r) ∷ 0xDAC01231 ∷ 0xD346FE31
+    ∷ (0x8B110000 + 33 * home r) ∷ (type_of p + 0x5E20E410 + 65568 * xmm_number x)
+    ∷ mask_words p [ 0x8A100000 + 33 * home r, 0xD2F00011, 0x8A300231, 0xAA110000 + 33 * home r ]
 words_of _ = []
 
 abbrev pub in_memory : List ℕ → Bytes

@@ -77,4 +77,7 @@ InRange (FromXmm _ r _) = is_plain r ≡ true
 InRange (Float _ _ _ _) = Unit
 InRange (MulAdd _ _ _ _) = Unit
 InRange (FloatToFloat _ _ _) = Unit
+InRange (Ucomis _ _ _) = Unit
+InRange (IntToFloat _ _ r) = is_plain r ≡ true
+InRange (FloatToInt _ r _) = is_plain r ≡ true
 InRange _ = ⊥

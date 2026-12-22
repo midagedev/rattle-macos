@@ -41,6 +41,15 @@ def cases():
         for op, name in (("FloatOp.Sqrt", "sqrt"), ("(FloatOp.Round TiesEven)", "rintn"), ("(FloatOp.Round TowardNegative)", "rintm"),
                          ("(FloatOp.Round TowardPositive)", "rintp"), ("(FloatOp.Round TowardZero)", "rintz")):
             yield f"Float {op} {p} Xmm1 Xmm7", [f"f{name} {c}1, {c}7"], single
+        yield f"Ucomis {p} Xmm1 Xmm7", [f"fcmp {c}1, {c}7", "csetm x16, vs", "axflag", "rmif x16, #0, #9"], [
+            {**s, "x": {16: 5}, "f": k % 16} for k, s in enumerate(pairs)]
+        for r, x in (("Rax", 6), ("R15", 27)):
+            yield f"IntToFloat {p} Xmm1 {r}", [f"scvtf {c}1, x{x}"], [{"x": {x: n}, "v": {1: HIGH}} for n in WORDS]
+            yield f"FloatToInt {p} {r} Xmm7", [
+                f"fcvtzs x{x}, {c}7", f"eor x17, x{x}, #0x7fffffffffffffff", "clz x17, x17", "lsr x17, x17, #6", f"add x{x}, x{x}, x17",
+                f"fcmeq {c}16, {c}7, {c}7"] + (["fmov w16, s16", "sxtw x16, w16"] if c == "s" else ["fmov x16, d16"]) + [
+                f"and x{x}, x{x}, x16", "mov x17, #0x8000000000000000", "bic x17, x17, x16", f"orr x{x}, x{x}, x17"], [
+                {"x": {x: 3, 16: 1, 17: 2}, "v": {7: HIGH + a, 16: HIGH + 9}} for a in special + more]
         few = special[:4] + special[7:]
         yield f"MulAdd {p} Xmm3 Xmm1 Xmm2", [f"fmadd {c}3, {c}1, {c}2, {c}3"], [
             {"v": {1: a, 2: b, 3: HIGH + z}} for a, b, z in itertools.product(few, few, few)] + [
@@ -192,6 +201,7 @@ def main(root, antt):
     source += f"\nabbrev memory : List ℕ\nmemory = {listed(memory)}\n"
     for k, (form, lines, states) in enumerate(all_cases):
         source += f"\nwords{k} : words_of ({form}) ≡ {listed(words[k])}\nwords{k} = refl\n"
+        unfolding = "unfolding RattleLemmas.Bits.count_leading_zeros\n" if any("clz" in a for a in lines) else ""
         for j, s in enumerate(states):
             got = out[line].split()
             line += 1
@@ -208,7 +218,7 @@ def main(root, antt):
             seen = [int(got[94]), 4096 + 4 * len(lines), v[30] + (v[31] << 128)] + [x[i] for i in xs] + [v[i] for i in vs] + [after[i] for i in touched]
             source += (f"run{k}_{j} : seen {listed(xs)} {listed(vs)} {listed([base + i for i in touched])}\n"
                        f"    (run {listed(words[k])} (begin {base} memory {pairs(before_x)} {pairs(before_v)} {wide} {s.get('f', 0)}))\n"
-                       f"    ≡ {listed(seen)}\nrun{k}_{j} = refl\n")
+                       f"    ≡ {listed(seen)}\n{unfolding}run{k}_{j} = refl\n")
             runs += 1
     (root / "src/specs/Hardware.antt").write_text(source)
     index = root / "src/specs.antt"

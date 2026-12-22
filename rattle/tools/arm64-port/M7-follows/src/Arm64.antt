@@ -7,6 +7,8 @@ from native.List use get_or, length
 from native.Nat use pow-succ'
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.Logic use inl, inr, ◌⊎◌
+use RattleIeee.Compare
+from RattleIeee.Float use is_nan
 from RattleIntegers.Integer use ℤ, negsuc, pos
 from std.List use List, [], ◌∷◌
 from std.Option use Option, some, none
@@ -62,18 +64,21 @@ abbrev pub holds : (code : ℕ) → Nzcv → Bool
 holds code f =
     cond (eqb code 0) f.z (cond (eqb code 1) (not f.z)
     (cond (eqb code 2) f.c (cond (eqb code 3) (not f.c)
+    (cond (eqb code 6) f.o (cond (eqb code 7) (not f.o)
     (cond (eqb code 8) (f.c && not f.z) (cond (eqb code 9) (not (f.c && not f.z))
     (cond (eqb code 10) (not (is_less f)) (cond (eqb code 11) (is_less f)
     (cond (eqb code 12) (not (is_less f) && not f.z) (cond (eqb code 13) (not (not (is_less f) && not f.z))
-    false)))))))))
+    false)))))))))))
 
--- The small machine's flags. Float comparisons aren't covered yet.
+-- The small machine's flags. After a float comparison V says that a NaN was among the two, and N is V.
 abbrev pub Means : Nzcv → Flags → Type 0
 Means _ unknown_flags = Unit
 Means f (compared a b) =
     (f.z ≡ eqb a b) × (f.c ≡ leb b a) × (is_less f ≡ ltb (flip_sign a) (flip_sign b))
     × (a < 2 ^ 64) × (b < 2 ^ 64)
-Means _ (compared_floats _ _) = ⊥
+Means f (compared_floats x y) =
+    (f.z ≡ (is_nan x || is_nan y || Compare.eq x y)) × (f.c ≡ Compare.le y x) × ((f.c && not f.z) ≡ Compare.lt y x)
+    × (f.o ≡ (is_nan x || is_nan y)) × (is_less f ≡ false)
 Means f (carried carry) = f.c ≡ not carry
 Means f (borrowed carry less) = (f.c ≡ not carry) × (is_less f ≡ less)
 Means f (exchanged same) = f.z ≡ same
@@ -866,7 +871,18 @@ agrees LessOrEqual f (exchanged x) m k = grind
 agrees Greater f (exchanged x) m k = grind
 agrees Parity f (exchanged x) m k = grind
 agrees NoParity f (exchanged x) m k = grind
-agrees c f (compared_floats _ _) m k = absurd m
+agrees Equal f (compared_floats x y) m k = m.0
+agrees NotEqual f (compared_floats x y) m k = ap not m.0
+agrees Below f (compared_floats x y) m k = ap not m.1
+agrees AboveOrEqual f (compared_floats x y) m k = m.1
+agrees BelowOrEqual f (compared_floats x y) m k = ap not m.2
+agrees Above f (compared_floats x y) m k = m.2
+agrees Less f (compared_floats x y) m k = m.4
+agrees GreaterOrEqual f (compared_floats x y) m k = ap not m.4
+agrees LessOrEqual f (compared_floats x y) m k = rw (m.4, m.0) grind_qf
+agrees Greater f (compared_floats x y) m k = rw (m.4, m.0) grind_qf
+agrees Parity f (compared_floats x y) m k = m.3
+agrees NoParity f (compared_floats x y) m k = ap not m.3
 agrees c f unknown_flags m k = grind
 
 pub takes : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Means (taking a b) (compared a b)

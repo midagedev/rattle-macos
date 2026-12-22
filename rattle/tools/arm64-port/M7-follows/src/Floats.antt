@@ -1,39 +1,48 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- The float and vector forms, and with them the whole of `Follows`.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, min, ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
-from std.List use [], ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List, [], ◌∷◌
 from std.Option use Option, some, none
 from std.Path use ◌≡◌, refl, ap, sym, subst, subst⁻¹, ◌∙◌
-from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
+from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain
 use RattleIeee.Arithmetic
+use RattleIeee.Compare
 use RattleIeee.Convert
 from RattleIeee.Bits use hid, nan_bits, of_bits, to_bits, top
-from RattleIeee.Float use Float, Format, binary32, binary64, canonical_nan, fin, inf, is_nan, nan, prec
+from RattleIeee.Float use Float, Format, binary32, binary64, canonical_nan, down, fin, inf, is_nan, nan, prec, up
 from RattleSep.Proofs.Ieee.Bits use nan_bits_is, of_bits-fits, of_bits-to_bits, to_bits-lt
 from RattleSep.Proofs.Ieee.Class use fits, is_infinite, is_zero
 from RattleSep.Proofs.Ieee.Fits use
     add-fits, div-fits, mul-fits, mul_add-fits, of_int-fits, rounded-fits, sqrt-fits, sub-fits, to_whole-fits
 from RattleSep.Proofs.Ieee.Nan use
     is_nan-add, is_nan-div, is_nan-mul, is_nan-mul_add, is_nan-of_int, is_nan-round, is_nan-sqrt, is_nan-sub, is_nan-to_whole
+from RattleSep.Proofs.Ieee.Class use fits→Proper
+from RattleIntegers.Integer use ℤ, neg_ℤ, negsuc, pos
+from RattleLanguage.Syntax use i64
+from RattleLanguage.Value use fits as fits_in, from_bits, to_bits as to_word
+from RattleLemmas.Bits use count_leading_zeros
+from native.Bits use bit_and-two-pow-sub-one, bit_and-zero, bit_or-zero, bit_xor-eq-zero_iff, bit_xor-lt-two-pow
+from native.Nat use div-le_self, pow-suc, zero-mul
 from RattleLemmas.Tests use Passes as T
 from Rattle.object.specs.Code use little_endian
 from Rattle.assembler.specs.Arm64 use
-    AreSmall, FloatsFollow, Leaves, Moves, Nzcv, Registers, Fetches, act, begins, chip, fetches, follows as follows_with,
+    AreSmall, FloatsFollow, Leaves, Moves, Nzcv, Registers, Stands, is_less, on, Fetches, May, Means, act, apart, begins, chip, fetches, follows as follows_with,
     is_float, is_new, only_floating, one_act, plain-low, put, word_in, wrote
 from Rattle.assembler.specs.FloatWords use
-    binary, bits_in, converted, fill, fill_x, float_at, floating, is_pair, pass_one, pass_three, pass_two, quieted, signals,
+    binary, bits_in, converted, fill, fill_flags, fill_x, float_at, compared, floating, is_pair, pass_one, pass_three, pass_two, quieted, signals,
     unary, vector
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Encoding use encode, home, is_plain, type_of, float_word, words_of
-from Rattle.assembler.specs.Follows use Allows, Follows, HasCode, Settles, Shows, Suits, settles_at_once
+from Rattle.assembler.specs.Follows use Allows, Follows, HasCode, Finishes, Settles, Shows, Suits, finished, is_brief, settles_at_once
 from Rattle.assembler.specs.Instructions use
     ClearHighHalves, EqualWide, FloatToInt, IntToFloat, LoadWide, SignsWide, SpreadWide, StoreWide, Ucomis,
     Double, Float as FloatForm, FloatOp, FloatToFloat, FromXmm, Instruction, MulAdd, Precision, Register, Single,
-    TiesEven, ToXmm, TowardNegative, TowardPositive, TowardZero, Xmm, Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5, Xmm6, Xmm7
+    R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp, TiesEven, ToXmm, TowardNegative, TowardPositive, TowardZero, Xmm, Xmm0, Xmm1, Xmm2, Xmm3, Xmm4, Xmm5, Xmm6, Xmm7
 from Rattle.assembler.specs.Machine use
-    CanExecute, Core, HasFloat, access_of, direction, float_in, float_operation, float_part, format_of, other_precision, set_register, set_xmm, xmm_number
+    CanExecute, Core, HasFloat, access_of, bit, compared_floats, direction, float_in, float_operation, float_part, format_of, other_precision, set_register, set_xmm, truncated_word, xmm_number
 
 -- ## Values
 
@@ -586,7 +595,633 @@ converts image at rights p x y from to registers s has is shows = by_size p is
           (rw shows.is_at (fetches image at (FloatToFloat Single x y) from to (new.2, tt) has is).0)
           (rw (k.0, k.1, k.2, k.3, k.4, k.5, k.6, k.7) refl) (leaves Single is.ends is.has_text.in_user_space)
 
+-- ## Group 3: comparison
+
+-- Exactly one of these holds.
+abbrev IsOrder : (unordered less equal greater : Bool) → Type 0
+IsOrder unordered less equal greater = bit unordered + bit less + bit equal + bit greater ≡ 1
+
+abbrev Orders : (x y : Float) → Type 0
+Orders x y =
+    IsOrder (is_nan x || is_nan y) (Compare.lt x y) (Compare.eq x y) (Compare.lt y x) × (Compare.eq y x ≡ Compare.eq x y)
+
+order_finite : (s t : Bool) (a b : ℕ) →
+    IsOrder false (Compare.below s a t b) (Compare.level s a t b) (Compare.below t b s a)
+      × (Compare.level t b s a ≡ Compare.level s a t b)
+order_finite false false a b = grind_qf
+order_finite true false a b = grind_qf
+order_finite _ _ a b = grind_qf
+
+order_floats : (x y : Float) → Orders x y
+order_floats (fin s m e) (fin t n d) = order_finite s t (m * up e * down d) (n * up d * down e)
+order_floats (nan _ _ _) (nan _ _ _) = (refl, refl)
+order_floats (inf _) (nan _ _ _) = (refl, refl)
+order_floats _ _ = grind_qf
+
+-- What CSETM, AXFLAG and RMIF make of the flags of FCMP.
+abbrev remade : Nzcv → Nzcv
+remade f =
+    let mask = cond f.o (2 ^ 64 - 1) 0 % 2 ^ 64 in
+    record { n = eqb (mask / 8 % 2) 1; z = f.z || f.o; c = f.c && not f.o; o = eqb (mask % 2) 1 }
+
+means_floats : (x y : Float) → Means (remade (compared x y)) (compared_floats x y)
+means_floats x y =
+    let known = order_floats x y in
+    let it = by_order (is_nan x || is_nan y) (Compare.lt x y) (Compare.eq x y) (Compare.lt y x) (Compare.eq y x) known in
+    (it.0 ∙ or_assoc (is_nan x) (is_nan y) (Compare.eq x y), it.1, it.2, it.3, it.4)
+  where
+    or_assoc : (a b c : Bool) → (a || b) || c ≡ a || b || c
+    or_assoc true _ _ = refl
+    or_assoc false _ _ = refl
+    made : (unordered less equal : Bool) → Nzcv
+    made u l e = remade (cond u (record { n = false; z = false; c = true; o = true })
+      (cond e (record { n = false; z = true; c = true; o = false })
+        (cond l (record { n = true; z = false; c = false; o = false }) (record { n = false; z = false; c = true; o = false }))))
+    by_order : (u l e g same : Bool) → IsOrder u l e g × (same ≡ e) →
+        ((made u l e).z ≡ (u || e)) × ((made u l e).c ≡ (g || same)) × (((made u l e).c && not (made u l e).z) ≡ g)
+        × ((made u l e).o ≡ u) × (is_less (made u l e) ≡ false)
+    by_order true true e g same h = absurd (omega h.0)
+    by_order true false true g same h = absurd (omega h.0)
+    by_order true false false true same h = absurd omega
+    by_order true false false false same h = (refl, sym h.1, refl, refl, refl)
+    by_order false true true g same h = absurd (omega h.0)
+    by_order false true false true same h = absurd omega
+    by_order false true false false same h = (refl, sym h.1, refl, refl, refl)
+    by_order false false true true same h = absurd omega
+    by_order false false true false same h = (refl, sym h.1, refl, refl, refl)
+    by_order false false false true same h = (refl, refl, refl, refl, refl)
+    by_order false false false false same h = absurd omega
+
+-- X16 and X17 are no registers of the small machine.
+aside : (x : ℕ → ℕ) (k value : ℕ) → (k ≡ 16) ⊎ (k ≡ 17) → (q : Register) → put x k value (home q) ≡ x (home q)
+aside x k value which q = rw (away (home q) (homes q)) refl
+  where
+    away : (h : ℕ) → (¬ (h ≡ 16)) × (¬ (h ≡ 17)) → eqb h k ≡ false
+    away h n = elim which [ inl e ↦ grind | inr e ↦ grind ]
+    homes : (q : Register) → (¬ (home q ≡ 16)) × (¬ (home q ≡ 17))
+    homes Rax = (omega, omega)
+    homes Rcx = (omega, omega)
+    homes Rdx = (omega, omega)
+    homes Rbx = (omega, omega)
+    homes Rsp = (omega, omega)
+    homes Rbp = (omega, omega)
+    homes Rsi = (omega, omega)
+    homes Rdi = (omega, omega)
+    homes R8 = (omega, omega)
+    homes R9 = (omega, omega)
+    homes R10 = (omega, omega)
+    homes R11 = (omega, omega)
+    homes R12 = (omega, omega)
+    homes R13 = (omega, omega)
+    homes R14 = (omega, omega)
+    homes R15 = (omega, omega)
+
+-- The next word lies 4 bytes on.
+next_pc : {pc a : ℕ} → pc ≡ a → a + 4 < 2 ^ 47 → (pc + 4) % 2 ^ 64 ≡ a + 4
+next_pc e near = omega (e, near)
+
+compares_floats : (image : Image) (at : Placement) (rights : Rights) (p : Precision) (x y : Xmm) (from to : ℕ)
+    (registers : Registers) (s : Core) → HasCode image at.image → Is (Ucomis p x y) at from to → Shows chip registers from s →
+    Moves image rights (Finishes chip image rights (Leaves (Ucomis p x y) to s)) registers s
+unfolding encode little_endian Scalar
+compares_floats image at rights p x y from to registers s has is shows =
+    let f = format_of p in
+    let i = Ucomis p x y in
+    let End = Leaves i to s in
+    let new = is_compare p (xmm_number x) (xmm_number y) (small_x x) (small_x y) in
+    let code = fetches image at i from to (new.2, (omega, (omega, (omega, tt)))) has is in
+    let near : from + 16 < 2 ^ 47 = is.has_text.in_user_space in
+    let a = float_at f registers (xmm_number x) in
+    let b = float_at f registers (xmm_number y) in
+    let one = fill_flags registers (compared a b) in
+    let mask = cond (compared a b).o (2 ^ 64 - 1) 0 in
+    let p1 = next_pc shows.is_at (omega near) in
+    let p2 = next_pc p1 (omega near) in
+    let p3 = next_pc p2 (omega near) in
+    let p4 = next_pc p3 (omega near) in
+    one_float image rights (Finishes chip image rights End) (type_of p + 0x1E202000 + 65536 * xmm_number y + 32 * xmm_number x)
+      (begins registers s) (record { registers = one; bytes = s.bytes }) new.0 new.1
+      (rw shows.is_at code.0) (does p (xmm_number x) (xmm_number y) (small_x x) (small_x y))
+    (on image rights End 0xDA9F73F0 (record { registers = one; bytes = s.bytes }) _ (rw p1 code.1.0) refl tt
+    (on image rights End 0xD500405F _ _ (rw p2 code.1.1.0) refl tt
+    (on image rights End 0xBA000609 _ (record { registers = record { x = put registers.x 16 mask; pc = _; v = registers.v;
+          wide = registers.wide; flags = remade (compared a b) }; bytes = s.bytes }) (rw p3 code.1.1.1.0) refl tt
+      (finished (0, tt, record { is_at = p4 ∙ sym (let e : to ≡ from + 16 = is.ends in omega e);
+        register = λ j q. (ap (λ k. k % 2 ^ 64) (aside registers.x 16 mask (inl refl) q) ∙ word_in registers from s q shows) j;
+        xmm = shows.xmm; wide = shows.wide;
+        flags = rw (← reads p registers from s x shows, ← reads p registers from s y shows) (means_floats a b) }, refl)))))
+  where
+    is_compare : (p : Precision) (n m : ℕ) → n < 8 → m < 8 → Scalar (type_of p + 0x1E202000 + 65536 * m + 32 * n)
+    is_compare p n m a b = subst Scalar (let e : type_of p + (0x1E202000 + 65536 * m + 32 * n) ≡ type_of p + 0x1E202000 + 65536 * m + 32 * n = omega in e)
+        (is_scalar p (0x1E202000 + 65536 * m + 32 * n) (omega, omega))
+    does : (p : Precision) (n m : ℕ) → n < 8 → m < 8 →
+        floating (type_of p + 0x1E202000 + 65536 * m + 32 * n) (begins registers s)
+          ≡ some (record { registers = fill_flags registers (compared (float_at (format_of p) registers n) (float_at (format_of p) registers m));
+              bytes = s.bytes })
+    does Single n m a b =
+        let word = 0 + 0x1E202000 + 65536 * m + 32 * n in
+        let k0 : word / 2 ^ 24 ≡ 0x1E = omega in
+        let k1 : word / 2 ^ 23 ≡ 0x3C = omega in
+        let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+        let k3 : word / 1024 % 64 ≡ 8 = omega in
+        let k4 : word / 65536 % 32 ≡ m = omega in
+        let k5 : word / 2 ^ 22 % 2 ≡ 0 = omega in
+        let k6 : word / 32 % 32 ≡ n = omega in
+        let k7 : word % 32 ≡ 0 = omega in
+        rw (k0, k1, k2, k3, k4, k5, k6, k7) refl
+    does Double n m a b =
+        let word = 0x400000 + 0x1E202000 + 65536 * m + 32 * n in
+        let k0 : word / 2 ^ 24 ≡ 0x1E = omega in
+        let k1 : word / 2 ^ 23 ≡ 0x3C = omega in
+        let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+        let k3 : word / 1024 % 64 ≡ 8 = omega in
+        let k4 : word / 65536 % 32 ≡ m = omega in
+        let k5 : word / 2 ^ 22 % 2 ≡ 1 = omega in
+        let k6 : word / 32 % 32 ≡ n = omega in
+        let k7 : word % 32 ≡ 0 = omega in
+        rw (k0, k1, k2, k3, k4, k5, k6, k7) refl
+
+-- ## Group 4: integers
+
+from_integer : (image : Image) (at : Placement) (rights : Rights) (p : Precision) (x : Xmm) (r : Register) (from to : ℕ)
+    (registers : Registers) (s : Core) → HasCode image at.image → Is (IntToFloat p x r) at from to → Shows chip registers from s →
+    Moves image rights (Leaves (IntToFloat p x r) to s) registers s
+unfolding encode little_endian Scalar
+from_integer image at rights p x r from to registers s has is shows =
+    let f = format_of p in
+    let low = plain-low r is.in_range in
+    let new = fits_word p (home r) (xmm_number x) low (small_x x) in
+    let n = from_bits i64 (registers.x (home r) % 2 ^ 64) in
+    let value = to_bits f (Convert.of_int f n) in
+    one_float image rights (Leaves (IntToFloat p x r) to s) (type_of p + 0x9E220000 + 32 * home r + xmm_number x) (begins registers s)
+      (record { registers = fill registers (xmm_number x) value; bytes = s.bytes }) new.0 new.1
+      (rw shows.is_at (fetches image at (IntToFloat p x r) from to (new.2, tt) has is).0)
+      (does p (home r) (xmm_number x) low (small_x x))
+      (value % 2 ^ 64,
+        rw (← word_in registers from s r shows) (spells p (Convert.of_int f n) _ (itself f (Convert.of_int f n) (of_int-fits f n))),
+        filled registers from to s x value shows is.ends is.has_text.in_user_space, refl)
+  where
+    fits_word : (p : Precision) (n d : ℕ) → n < 31 → d < 8 → Scalar (type_of p + 0x9E220000 + 32 * n + d)
+    fits_word Single n d a b =
+        let high : (0 + 0x9E220000 + 32 * n + d) / 2 ^ 21 ≡ 0x4F1 = omega in (rw high refl, grind, omega)
+    fits_word Double n d a b =
+        let high : (0x400000 + 0x9E220000 + 32 * n + d) / 2 ^ 21 ≡ 0x4F3 = omega in (rw high refl, grind, omega)
+    does : (p : Precision) (n d : ℕ) → n < 31 → d < 8 →
+        floating (type_of p + 0x9E220000 + 32 * n + d) (begins registers s)
+          ≡ some (record { registers = fill registers d (to_bits (format_of p) (Convert.of_int (format_of p) (from_bits i64 (registers.x n % 2 ^ 64))));
+              bytes = s.bytes })
+    does Single n d a b =
+        let word = 0 + 0x9E220000 + 32 * n + d in
+        let k0 : word / 2 ^ 24 ≡ 0x9E = omega in
+        let k1 : word / 2 ^ 23 ≡ 0x13C = omega in
+        let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+        let k3 : word / 1024 % 64 ≡ 0 = omega in
+        let k4 : word / 65536 % 32 ≡ 2 = omega in
+        let k5 : word / 2 ^ 22 % 2 ≡ 0 = omega in
+        let k6 : word / 32 % 32 ≡ n = omega in
+        let k7 : word % 32 ≡ d = omega in
+        let k8 : ltb n 31 ≡ true = grind in
+        rw (k0, k1, k2, k3, k4, k5, k6, k7, k8) refl
+    does Double n d a b =
+        let word = 0x400000 + 0x9E220000 + 32 * n + d in
+        let k0 : word / 2 ^ 24 ≡ 0x9E = omega in
+        let k1 : word / 2 ^ 23 ≡ 0x13C = omega in
+        let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+        let k3 : word / 1024 % 64 ≡ 0 = omega in
+        let k4 : word / 65536 % 32 ≡ 2 = omega in
+        let k5 : word / 2 ^ 22 % 2 ≡ 1 = omega in
+        let k6 : word / 32 % 32 ≡ n = omega in
+        let k7 : word % 32 ≡ d = omega in
+        let k8 : ltb n 31 ≡ true = grind in
+        rw (k0, k1, k2, k3, k4, k5, k6, k7, k8) refl
+
+leading_le : (width n : ℕ) → count_leading_zeros width n ≤ width
+unfolding count_leading_zeros
+leading_le zero n = omega
+leading_le (suc width) zero = omega
+leading_le (suc width) (suc n) = omega (leading_le width (suc n / 2))
+
+-- EOR, CLZ and LSR give 1 for 2 ^ 63 - 1 alone.
+finds_largest : (a : ℕ) → count_leading_zeros 64 (bit_xor a (2 ^ 63 - 1)) / 2 ^ 6 ≡ cond (eqb a (2 ^ 63 - 1)) 1 0
+unfolding count_leading_zeros
+finds_largest a = by_value (bit_xor a (2 ^ 63 - 1)) refl
+  where
+    by_value : (n : ℕ) → bit_xor a (2 ^ 63 - 1) ≡ n → count_leading_zeros 64 n / 2 ^ 6 ≡ cond (eqb a (2 ^ 63 - 1)) 1 0
+    by_value zero e = let is : a ≡ 2 ^ 63 - 1 = (bit_xor-eq-zero_iff a (2 ^ 63 - 1)).0 e in rw is refl
+    by_value (suc n) e =
+        let other : eqb a (2 ^ 63 - 1) ≡ false = by_test_of (eqb a (2 ^ 63 - 1)) refl in
+        rw other (omega (leading_le 63 (suc n / 2)))
+      where
+        by_test_of : (b : Bool) → eqb a (2 ^ 63 - 1) ≡ b → eqb a (2 ^ 63 - 1) ≡ false
+        by_test_of false h = h
+        by_test_of true h =
+            let is : a ≡ 2 ^ 63 - 1 = grind in
+            let nothing : bit_xor a (2 ^ 63 - 1) ≡ 0 = (bit_xor-eq-zero_iff a (2 ^ 63 - 1)).1 is in absurd (omega (nothing, e))
+
+saturated : Float → ℕ
+saturated x = to_word i64 (Convert.to_signed 63 x)
+
+-- No float's whole part is 2 ^ 63 - 1.
+never_largest : (p : Precision) (s : Bool) (m : ℕ) (e : ℤ) → T (fits (format_of p) (fin s m e)) → ¬ (m * up e / down e ≡ 2 ^ 63 - 1)
+never_largest p s zero e held = λ h. absurd (omega (zero_over (down e), h, zero-mul (up e)))
+  where
+    zero_over : (d : ℕ) → 0 / d ≡ 0
+    zero_over d = grind
+never_largest p s (suc m) e held =
+    by_exponent e (omega ((fits→Proper (format_of p) s m e held).1, short p))
+  where
+    short : (p : Precision) → 2 ^ prec (format_of p) ≤ 2 ^ 53
+    short Single = omega
+    short Double = omega
+    by_exponent : (e : ℤ) → suc m < 2 ^ 53 → ¬ (suc m * up e / down e ≡ 2 ^ 63 - 1)
+    by_exponent (pos zero) small h = omega
+    by_exponent (pos (suc k)) small h = even (2 ^ k) (sym (ap (λ n. suc m * n / 1) (pow-suc 2 k)) ∙ h)
+      where
+        even : (n : ℕ) → suc m * (n * 2) / 1 ≡ 2 ^ 63 - 1 → ⊥
+        even n h = let twice : suc m * (n * 2) ≡ 2 * (suc m * n) = omega in omega (twice, h)
+    by_exponent (negsuc k) small h = let least = div-le_self (suc m * 1) (2 ^ suc k) in omega (least, h, small)
+
+truncates : (p : Precision) (x : Float) → T (fits (format_of p) x) →
+    cond (is_nan x) (2 ^ 63) ((saturated x + cond (eqb (saturated x) (2 ^ 63 - 1)) 1 0) % 2 ^ 64) ≡ truncated_word x
+unfolding saturated
+truncates p (nan s q n) held = refl
+truncates p (inf true) held = refl
+truncates p (inf false) held = refl
+truncates p (fin s m e) held = whole s (m * up e / down e) (never_largest p s m e held)
+  where
+    signed : Bool → ℕ → ℕ → ℤ
+    signed s n limit = cond s (neg_ℤ (pos (min n limit))) (pos (min n (limit - 1)))
+    whole : (s : Bool) (n : ℕ) → ¬ (n ≡ 2 ^ 63 - 1) →
+        (to_word i64 (signed s n (2 ^ 63)) + cond (eqb (to_word i64 (signed s n (2 ^ 63))) (2 ^ 63 - 1)) 1 0) % 2 ^ 64
+          ≡ cond (fits_in i64 (signed s n (2 ^ 65))) (to_word i64 (signed s n (2 ^ 65))) (2 ^ 63)
+    whole true n odd = grind_qf
+    whole false n odd = grind_qf
+
+-- ### Several words
+
+abbrev writes : Cpu Registers → (d value : ℕ) → Cpu Registers
+writes cpu d value = record { registers = fill_x cpu.registers d value; bytes = cpu.bytes }
+
+-- The word writes `value` to Xd, and that is all.
+abbrev Acts : (word d : ℕ) → (Registers → ℕ) → Type 0
+Acts word d value =
+    ((cpu : Cpu Registers) → act word cpu ≡ some (writes cpu d (value cpu.registers)))
+    × ((rights : Rights) (cpu : Cpu Registers) → May rights word cpu)
+
+abbrev held_x : Registers → ℕ → ℕ
+held_x r n = r.x n % 2 ^ 64
+
+goes : (image : Image) (rights : Rights) (End : Cpu Registers → Type 0) (word d a : ℕ) (value : Registers → ℕ) (cpu : Cpu Registers) →
+    Acts word d value → cpu.registers.pc ≡ a → Fetches image a word →
+    Finishes chip image rights End (writes cpu d (value cpu.registers)) → Finishes chip image rights End cpu
+goes image rights End word d a value cpu acts there here rest =
+    on image rights End word cpu (writes cpu d (value cpu.registers)) (rw there here) (acts.0 cpu) (acts.1 rights cpu) rest
+
+-- EOR, ADD, AND and ORR at each register.
+abbrev Helps : ℕ → Type 0
+Helps h =
+    Acts (0xD240F811 + 32 * h) 17 (λ r. bit_xor (held_x r h) (2 ^ 63 - 1))
+    × Acts (0x8B110000 + 33 * h) h (λ r. (held_x r h + held_x r 17 * 2 ^ 0 % 2 ^ 64) % 2 ^ 64)
+    × Acts (0x8A100000 + 33 * h) h (λ r. bit_and (held_x r h) (held_x r 16 * 2 ^ 0 % 2 ^ 64))
+    × Acts (0xAA110000 + 33 * h) h (λ r. bit_or (held_x r h) (held_x r 17 * 2 ^ 0 % 2 ^ 64))
+
+helps : (q : Register) → is_plain q ≡ true → Helps (home q)
+helps Rsp h = absurd grind
+helps Rax _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps Rcx _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps Rdx _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps Rbx _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps Rbp _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps Rsi _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps Rdi _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R8 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R9 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R10 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R11 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R12 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R13 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R14 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+helps R15 _ = ((λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt), (λ _. refl, λ _ _. tt))
+
+-- The state with `number` in `r` and `mask` in X16, and otherwise as at first.
+record Ready (registers : Registers) (r : Register) (a number mask : ℕ) (cpu : Cpu Registers) : Type 0 where
+  is_at : cpu.registers.pc ≡ a
+  has_number : held_x cpu.registers (home r) ≡ number
+  has_mask : held_x cpu.registers 16 ≡ mask
+  others : (q : Register) → eqb (home q) (home r) ≡ false → cpu.registers.x (home q) ≡ registers.x (home q)
+  xmm : (q : Xmm) → cpu.registers.v (xmm_number q) ≡ registers.v (xmm_number q)
+  wide : cpu.registers.wide ≡ registers.wide
+  flags : cpu.registers.flags ≡ registers.flags
+
+aside_at : (q : Register) → (eqb (home q) 16 ≡ false) × (eqb (home q) 17 ≡ false)
+aside_at Rax = (refl, refl)
+aside_at Rcx = (refl, refl)
+aside_at Rdx = (refl, refl)
+aside_at Rbx = (refl, refl)
+aside_at Rsp = (refl, refl)
+aside_at Rbp = (refl, refl)
+aside_at Rsi = (refl, refl)
+aside_at Rdi = (refl, refl)
+aside_at R8 = (refl, refl)
+aside_at R9 = (refl, refl)
+aside_at R10 = (refl, refl)
+aside_at R11 = (refl, refl)
+aside_at R12 = (refl, refl)
+aside_at R13 = (refl, refl)
+aside_at R14 = (refl, refl)
+aside_at R15 = (refl, refl)
+
+-- AND, MOVZ, BIC and ORR put 2 ^ 63 in `r` if the mask is 0.
+puts_nan : (image : Image) (rights : Rights) (End : Cpu Registers → Type 0) (registers : Registers) (r : Register) (a number : ℕ)
+    (unordered : Bool) (cpu : Cpu Registers) → is_plain r ≡ true → number < 2 ^ 64 → a + 16 < 2 ^ 47 →
+    Ready registers r a number (cond unordered 0 (2 ^ 64 - 1)) cpu →
+    Stands image a [ 0x8A100000 + 33 * home r, 0xD2F00011, 0x8A300231, 0xAA110000 + 33 * home r ] →
+    ((last : Cpu Registers) (mask : ℕ) → last.bytes ≡ cpu.bytes →
+      Ready registers r (a + 16) (cond unordered (2 ^ 63) number) mask last → End last) →
+    Finishes chip image rights End cpu
+puts_nan image rights End registers r a number unordered cpu is_free small near ready code done =
+    let help = helps r is_free in
+    let p1 = next_pc ready.is_at (omega near) in
+    let p2 = next_pc p1 (omega near) in
+    let p3 = next_pc p2 (omega near) in
+    let p4 = next_pc p3 (omega near) in
+    goes image rights End (0x8A100000 + 33 * h) h a _ cpu help.2 ready.is_at code.0
+    (goes image rights End 0xD2F00011 17 (a + 4) (λ r. 0x8000 * 2 ^ 48) _ (λ _. refl, λ _ _. tt) p1 code.1.0
+    (goes image rights End 0x8A300231 17 (a + 4 + 4) (λ r. bit_and (held_x r 17) (2 ^ 64 - 1 - held_x r 16 * 2 ^ 0 % 2 ^ 64)) _
+      (λ _. refl, λ _ _. tt) p2 code.1.1.0
+    (goes image rights End (0xAA110000 + 33 * h) h (a + 4 + 4 + 4) _ _ help.3 p3 code.1.1.1.0
+      (finished (done _ (cond unordered 0 (2 ^ 64 - 1)) refl (record { is_at = p4 ∙ (let e : a + 4 + 4 + 4 + 4 ≡ a + 16 = omega in e);
+        has_number = rw (same, not_17, from_16, ready.has_number, ready.has_mask) (chosen unordered);
+        has_mask = rw (from_16, ready.has_mask) refl;
+        others = λ q other. rw (other, (aside_at q).1) (ready.others q other);
+        xmm = ready.xmm; wide = ready.wide; flags = ready.flags }))))))
+  where
+    h : ℕ
+    h = home r
+    same : eqb h h ≡ true
+    same = grind
+    not_17 : eqb h 17 ≡ false
+    not_17 = (aside_at r).1
+    from_16 : eqb 16 h ≡ false
+    from_16 = grind
+    mask : Bool → ℕ
+    mask b = cond b 0 (2 ^ 64 - 1)
+    chosen : (b : Bool) →
+        bit_or (bit_and number (mask b * 2 ^ 0 % 2 ^ 64) % 2 ^ 64)
+            (bit_and (0x8000 * 2 ^ 48 % 2 ^ 64) (2 ^ 64 - 1 - mask b * 2 ^ 0 % 2 ^ 64) % 2 ^ 64 * 2 ^ 0 % 2 ^ 64) % 2 ^ 64
+          ≡ cond b (2 ^ 63) number
+    chosen true = rw (bit_and-zero number) refl
+    chosen false = rw (bit_and-two-pow-sub-one 64 number, bit_or-zero) omega
+
+equal_itself : (x : Float) → Compare.eq x x ≡ not (is_nan x)
+equal_itself (nan s q n) = refl
+equal_itself (inf true) = refl
+equal_itself (inf false) = refl
+equal_itself (fin true m e) = grind_qf
+equal_itself (fin false m e) = grind_qf
+
+word_below : (n : ℤ) → to_word i64 n < 2 ^ 64
+word_below (pos n) = omega
+word_below (negsuc n) = omega
+
+saturated_below : (x : Float) → saturated x < 2 ^ 64
+unfolding saturated
+saturated_below x = word_below (Convert.to_signed 63 x)
+
+-- What EOR, CLZ, LSR and ADD leave.
+counted : (n : ℕ) → n < 2 ^ 64 →
+    (n % 2 ^ 64 + count_leading_zeros 64 (bit_xor (n % 2 ^ 64) (2 ^ 63 - 1) % 2 ^ 64) % 2 ^ 64 / 2 ^ 6 % 2 ^ 64 * 2 ^ 0 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64
+      ≡ (n + cond (eqb n (2 ^ 63 - 1)) 1 0) % 2 ^ 64
+counted n small =
+    let a : n % 2 ^ 64 ≡ n = omega in
+    let b : bit_xor n (2 ^ 63 - 1) % 2 ^ 64 ≡ bit_xor n (2 ^ 63 - 1) = omega (bit_xor-lt-two-pow 64 n (2 ^ 63 - 1) small omega) in
+    let c : count_leading_zeros 64 (bit_xor n (2 ^ 63 - 1)) % 2 ^ 64 ≡ count_leading_zeros 64 (bit_xor n (2 ^ 63 - 1)) =
+        omega (leading_le 64 (bit_xor n (2 ^ 63 - 1))) in
+    rw (a, b, c, finds_largest n) (by_kind (eqb n (2 ^ 63 - 1)))
+  where
+    by_kind : (b : Bool) → (n + cond b 1 0 % 2 ^ 64 * 2 ^ 0 % 2 ^ 64) % 2 ^ 64 % 2 ^ 64 ≡ (n + cond b 1 0) % 2 ^ 64
+    by_kind true = omega
+    by_kind false = omega
+
+-- FCMEQ of V0 to V7 with itself, to V16.
+masks : (p : Precision) (n : ℕ) (cpu : Cpu Registers) → n < 8 →
+    let word = type_of p + 0x5E20E410 + 65568 * n in
+    let x = float_at (format_of p) cpu.registers n in
+    (word < 2 ^ 32) × ((rights : Rights) → May rights word cpu)
+    × (act word cpu ≡ some (record { registers = fill cpu.registers 16 (cond (Compare.eq x x) (2 ^ bits_in (format_of p) - 1) 0); bytes = cpu.bytes }))
+masks Single n cpu small =
+    let word = 0 + 0x5E20E410 + 65568 * n in
+    let high : word / 2 ^ 21 ≡ 0x2F1 = omega in
+    let k0 : word / 2 ^ 24 ≡ 0x5E = omega in
+    let k1 : word / 2 ^ 23 ≡ 0xBC = omega in
+    let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+    let k3 : word / 1024 % 64 ≡ 57 = omega in
+    let k4 : word / 65536 % 32 ≡ n = omega in
+    let k5 : word / 2 ^ 22 % 2 ≡ 0 = omega in
+    let k6 : word / 32 % 32 ≡ n = omega in
+    let k7 : word % 32 ≡ 16 = omega in
+    let it = only_floating word cpu (rw high refl) in
+    (omega, λ rights. it.0 rights (rw k0 tt), it.1 ∙ rw (k0, k1, k2, k3, k4, k5, k6, k7) refl)
+masks Double n cpu small =
+    let word = 0x400000 + 0x5E20E410 + 65568 * n in
+    let high : word / 2 ^ 21 ≡ 0x2F3 = omega in
+    let k0 : word / 2 ^ 24 ≡ 0x5E = omega in
+    let k1 : word / 2 ^ 23 ≡ 0xBC = omega in
+    let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+    let k3 : word / 1024 % 64 ≡ 57 = omega in
+    let k4 : word / 65536 % 32 ≡ n = omega in
+    let k5 : word / 2 ^ 22 % 2 ≡ 1 = omega in
+    let k6 : word / 32 % 32 ≡ n = omega in
+    let k7 : word % 32 ≡ 16 = omega in
+    let it = only_floating word cpu (rw high refl) in
+    (omega, λ rights. it.0 rights (rw k0 tt), it.1 ∙ rw (k0, k1, k2, k3, k4, k5, k6, k7) refl)
+
+-- FCVTZS.
+to_whole_word : (p : Precision) (n d : ℕ) (cpu : Cpu Registers) → n < 8 → d < 31 →
+    let word = type_of p + 0x9E380000 + 32 * n + d in
+    Scalar word × (floating word cpu ≡ some (writes cpu d (saturated (float_at (format_of p) cpu.registers n))))
+unfolding Scalar saturated
+to_whole_word Single n d cpu a b =
+    let word = 0 + 0x9E380000 + 32 * n + d in
+    let high : word / 2 ^ 21 ≡ 0x4F1 = omega in
+    let k0 : word / 2 ^ 24 ≡ 0x9E = omega in
+    let k1 : word / 2 ^ 23 ≡ 0x13C = omega in
+    let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+    let k3 : word / 1024 % 64 ≡ 0 = omega in
+    let k4 : word / 65536 % 32 ≡ 0x18 = omega in
+    let k5 : word / 2 ^ 22 % 2 ≡ 0 = omega in
+    let k6 : word / 32 % 32 ≡ n = omega in
+    let k7 : word % 32 ≡ d = omega in
+    let k8 : ltb d 31 ≡ true = grind in
+    ((rw high refl, grind, omega), rw (k0, k1, k2, k3, k4, k5, k6, k7, k8) refl)
+to_whole_word Double n d cpu a b =
+    let word = 0x400000 + 0x9E380000 + 32 * n + d in
+    let high : word / 2 ^ 21 ≡ 0x4F3 = omega in
+    let k0 : word / 2 ^ 24 ≡ 0x9E = omega in
+    let k1 : word / 2 ^ 23 ≡ 0x13C = omega in
+    let k2 : word / 2 ^ 21 % 2 ≡ 1 = omega in
+    let k3 : word / 1024 % 64 ≡ 0 = omega in
+    let k4 : word / 65536 % 32 ≡ 0x18 = omega in
+    let k5 : word / 2 ^ 22 % 2 ≡ 1 = omega in
+    let k6 : word / 32 % 32 ≡ n = omega in
+    let k7 : word % 32 ≡ d = omega in
+    let k8 : ltb d 31 ≡ true = grind in
+    ((rw high refl, grind, omega), rw (k0, k1, k2, k3, k4, k5, k6, k7, k8) refl)
+
+-- A new mask in X16.
+masked_by : {registers : Registers} {r : Register} {a b number old mask value : ℕ} {cpu : Cpu Registers} →
+    Ready registers r a number old cpu → a + 4 < 2 ^ 47 → a + 4 ≡ b → value % 2 ^ 64 ≡ mask →
+    Ready registers r b number mask (writes cpu 16 value)
+masked_by {r = r} ready near next is =
+    let other = (aside_at r).0 in
+    record { is_at = next_pc ready.is_at near ∙ next; has_number = rw other ready.has_number; has_mask = is;
+      others = λ q away. rw (aside_at q).0 (ready.others q away); xmm = ready.xmm; wide = ready.wide; flags = ready.flags }
+
+to_integer : (image : Image) (at : Placement) (rights : Rights) (p : Precision) (r : Register) (x : Xmm) (from to : ℕ)
+    (registers : Registers) (s : Core) → HasCode image at.image → Is (FloatToInt p r x) at from to → Shows chip registers from s →
+    Moves image rights (Finishes chip image rights (Leaves (FloatToInt p r x) to s)) registers s
+unfolding encode little_endian Scalar
+to_integer image at rights p r x from to registers s has is shows = by_size p is
+  where
+    h : ℕ
+    h = home r
+    n : ℕ
+    n = xmm_number x
+    low : h < 31
+    low = plain-low r is.in_range
+    up : n < 8
+    up = small_x x
+    same : eqb h h ≡ true
+    same = grind
+    not_17 : eqb h 17 ≡ false
+    not_17 = (aside_at r).1
+    value : Precision → Float
+    value p = float_at (format_of p) registers n
+    first : Precision → ℕ
+    first p = saturated (value p)
+    fixed : Precision → ℕ
+    fixed p = (first p + cond (eqb (first p) (2 ^ 63 - 1)) 1 0) % 2 ^ 64
+    ends_well : (p : Precision) (a : ℕ) → to ≡ a → (last : Cpu Registers) (mask : ℕ) → last.bytes ≡ s.bytes →
+        Ready registers r a (cond (is_nan (value p)) (2 ^ 63) (fixed p)) mask last → Leaves (FloatToInt p r x) to s last
+    ends_well p a ends last mask bytes ready =
+        (0, tt, record { is_at = ready.is_at ∙ sym ends; register = λ j q. each q j;
+          xmm = (λ j q. ready.xmm q j % 2 ^ 64) ∙ shows.xmm; wide = ready.wide ∙ shows.wide;
+          flags = subst⁻¹ (λ f. Means f s.flags) ready.flags shows.flags }, bytes)
+      where
+        whole : cond (is_nan (value p)) (2 ^ 63) (fixed p) ≡ truncated_word (float_in p (s.xmm x))
+        whole = truncates p (value p) (held_in p registers n) ∙ ap truncated_word (reads p registers from s x shows)
+        each : (q : Register) → held_x last.registers (home q) ≡ (set_register r (truncated_word (float_in p (s.xmm x))) s).register q
+        each q = rw (← apart q r) (by_kind (eqb (home q) h) refl)
+          where
+            by_kind : (b : Bool) → eqb (home q) h ≡ b →
+                held_x last.registers (home q) ≡ cond b (truncated_word (float_in p (s.xmm x))) (s.register q)
+            by_kind true e = let is_r : home q ≡ h = grind in ap (held_x last.registers) is_r ∙ ready.has_number ∙ whole
+            by_kind false e = ap (λ k. k % 2 ^ 64) (ready.others q e) ∙ word_in registers from s q shows
+    after_mask : List ℕ
+    after_mask = [ 0x8A100000 + 33 * h, 0xD2F00011, 0x8A300231, 0xAA110000 + 33 * h ]
+    small : (p : Precision) → fixed p < 2 ^ 64
+    small p = omega
+    -- FCVTZS to FCMEQ.
+    begins_well : (p : Precision) (rest : List ℕ) (End : Cpu Registers → Type 0) → from + 24 < 2 ^ 47 →
+        Stands image from ((type_of p + 0x9E380000 + 32 * n + h) ∷ (0xD240F811 + 32 * h) ∷ 0xDAC01231 ∷ 0xD346FE31
+          ∷ (0x8B110000 + 33 * h) ∷ (type_of p + 0x5E20E410 + 65568 * n) ∷ rest) →
+        ((cpu : Cpu Registers) → cpu.bytes ≡ s.bytes →
+          vector cpu.registers 16 ≡ cond (is_nan (value p)) 0 (2 ^ bits_in (format_of p) - 1) →
+          Ready registers r (from + 24) (fixed p) (held_x cpu.registers 16) cpu → Finishes chip image rights End cpu) →
+        Moves image rights (Finishes chip image rights End) registers s
+    begins_well p rest End near code later =
+        let help = helps r is.in_range in
+        let start = to_whole_word p n h (begins registers s) up low in
+        let p1 = next_pc shows.is_at (omega near) in
+        let p2 = next_pc p1 (omega near) in
+        let p3 = next_pc p2 (omega near) in
+        let p4 = next_pc p3 (omega near) in
+        let p5 = next_pc p4 (omega near) in
+        let p6 = next_pc p5 (omega near) in
+        let cpu1 = writes (begins registers s) h (first p) in
+        let cpu2 = writes cpu1 17 (bit_xor (held_x cpu1.registers h) (2 ^ 63 - 1)) in
+        let cpu3 = writes cpu2 17 (count_leading_zeros 64 (held_x cpu2.registers 17)) in
+        let cpu4 = writes cpu3 17 (held_x cpu3.registers 17 / 2 ^ 6) in
+        let cpu5 = writes cpu4 h ((held_x cpu4.registers h + held_x cpu4.registers 17 * 2 ^ 0 % 2 ^ 64) % 2 ^ 64) in
+        let compare = masks p n cpu5 up in
+        one_float image rights (Finishes chip image rights End) (type_of p + 0x9E380000 + 32 * n + h) (begins registers s)
+          (writes (begins registers s) h (first p)) start.0.0 start.0.1 (rw shows.is_at code.0) start.1
+        (goes image rights End (0xD240F811 + 32 * h) 17 (from + 4) _ _ help.0 p1 code.1.0
+        (goes image rights End 0xDAC01231 17 (from + 4 + 4) (λ r. count_leading_zeros 64 (held_x r 17)) _ (λ _. refl, λ _ _. tt) p2 code.1.1.0
+        (goes image rights End 0xD346FE31 17 (from + 4 + 4 + 4) (λ r. held_x r 17 / 2 ^ 6) _ (λ _. refl, λ _ _. tt) p3 code.1.1.1.0
+        (goes image rights End (0x8B110000 + 33 * h) h (from + 4 + 4 + 4 + 4) _ _ help.1 p4 code.1.1.1.1.0
+        (on image rights End (type_of p + 0x5E20E410 + 65568 * n) cpu5 _ (rw p5 code.1.1.1.1.1.0) compare.2 (compare.1 rights)
+          (later _ refl (rw (equal_itself (value p)) (kept (is_nan (value p)) p)) (record {
+            is_at = p6 ∙ (let e : from + 4 + 4 + 4 + 4 + 4 + 4 ≡ from + 24 = omega in e);
+            has_number = rw (same, not_17) (counted (first p) (saturated_below (value p)));
+            has_mask = refl;
+            others = λ q other. rw (other, (aside_at q).1) refl;
+            xmm = λ q. away (xmm_number q) (small_x q);
+            wide = refl; flags = refl })))))))
+      where
+        kept : (b : Bool) (p : Precision) →
+            cond (not b) (2 ^ bits_in (format_of p) - 1) 0 % 2 ^ 128 ≡ cond b 0 (2 ^ bits_in (format_of p) - 1)
+        kept true p = refl
+        kept false Single = refl
+        kept false Double = refl
+        away : (k : ℕ) → k < 8 → {v : ℕ} → cond (eqb k 16) v (registers.v k) ≡ registers.v k
+        away k below = let other : eqb k 16 ≡ false = grind in rw other refl
+    six : {a : ℕ} {rest : List ℕ} → a + 4 + 4 + 4 + 4 + 4 + 4 ≡ a + 24 → Stands image (a + 4 + 4 + 4 + 4 + 4 + 4) rest → Stands image (a + 24) rest
+    six {rest = rest} e code = subst (λ b. Stands image b rest) e code
+    wide_mask : (b : Bool) → cond b 0 (2 ^ 64 - 1) % 2 ^ 64 % 2 ^ 64 ≡ cond b 0 (2 ^ 64 - 1)
+    wide_mask true = refl
+    wide_mask false = refl
+    short_mask : (b : Bool) → cond b 0 (2 ^ 32 - 1) % 2 ^ 32 % 2 ^ 64 ≡ cond b 0 (2 ^ 32 - 1)
+    short_mask true = refl
+    short_mask false = refl
+    extended : (b : Bool) →
+        let a = cond b 0 (2 ^ 32 - 1) in
+        cond (ltb (a % 2 ^ 32) (2 ^ 31)) (a % 2 ^ 32) (a % 2 ^ 32 + (2 ^ 64 - 2 ^ 32)) % 2 ^ 64 ≡ cond b 0 (2 ^ 64 - 1)
+    extended true = refl
+    extended false = refl
+    by_size : (p : Precision) → Is (FloatToInt p r x) at from to →
+        Moves image rights (Finishes chip image rights (Leaves (FloatToInt p r x) to s)) registers s
+    by_size Double is =
+        let End = Leaves (FloatToInt Double r x) to s in
+        let near : from + 44 < 2 ^ 47 = is.has_text.in_user_space in
+        let start = to_whole_word Double n h (begins registers s) up low in
+        let code = fetches image at (FloatToInt Double r x) from to
+            (start.0.2, (omega low, (omega, (omega, (omega low, ((masks Double n (begins registers s) up).0,
+              (omega, (omega low, (omega, (omega, (omega low, tt))))))))))) has is in
+        let later = six {a = from} {rest = 0x9E660210 ∷ after_mask} omega code.1.1.1.1.1.1 in
+        begins_well Double (0x9E660210 ∷ after_mask) End (omega near) code λ cpu bytes sixteen ready.
+        goes image rights End 0x9E660210 16 (from + 24) (λ r. vector r 16 % 2 ^ 64) cpu (λ _. refl, λ _ _. tt) ready.is_at later.0
+        (puts_nan image rights End registers r (from + 24 + 4) (fixed Double) (is_nan (value Double)) _ is.in_range (small Double) (omega near)
+          (masked_by ready (omega near) refl (rw sixteen (wide_mask (is_nan (value Double))))) later.1
+          λ last mask same_bytes ready. ends_well Double (from + 24 + 4 + 16) (is.ends ∙ omega) last mask (same_bytes ∙ bytes) ready)
+    by_size Single is =
+        let End = Leaves (FloatToInt Single r x) to s in
+        let near : from + 48 < 2 ^ 47 = is.has_text.in_user_space in
+        let start = to_whole_word Single n h (begins registers s) up low in
+        let code = fetches image at (FloatToInt Single r x) from to
+            (start.0.2, (omega low, (omega, (omega, (omega low, ((masks Single n (begins registers s) up).0,
+              (omega, (omega, (omega low, (omega, (omega, (omega low, tt)))))))))))) has is in
+        let later = six {a = from} {rest = 0x1E260210 ∷ 0x93407E10 ∷ after_mask} omega code.1.1.1.1.1.1 in
+        begins_well Single (0x1E260210 ∷ 0x93407E10 ∷ after_mask) End (omega near) code λ cpu bytes sixteen ready.
+        let moved = masked_by ready (omega near) refl (rw sixteen (short_mask (is_nan (value Single)))) in
+        goes image rights End 0x1E260210 16 (from + 24) (λ r. vector r 16 % 2 ^ 32) cpu (λ _. refl, λ _ _. tt) ready.is_at later.0
+        (goes image rights End 0x93407E10 16 (from + 24 + 4)
+          (λ r. cond (ltb (held_x r 16 % 2 ^ 32) (2 ^ 31)) (held_x r 16 % 2 ^ 32) (held_x r 16 % 2 ^ 32 + (2 ^ 64 - 2 ^ 32))) _
+          (λ _. refl, λ _ _. tt) moved.is_at later.1.0
+        (puts_nan image rights End registers r (from + 24 + 4 + 4) (fixed Single) (is_nan (value Single)) _ is.in_range (small Single) (omega near)
+          (masked_by moved (omega near) refl (ap (λ a. cond (ltb (a % 2 ^ 32) (2 ^ 31)) (a % 2 ^ 32) (a % 2 ^ 32 + (2 ^ 64 - 2 ^ 32)) % 2 ^ 64) moved.has_mask
+            ∙ extended (is_nan (value Single)))) later.1.1
+          λ last mask same_bytes ready. ends_well Single (from + 24 + 4 + 4 + 16) (is.ends ∙ omega) last mask (same_bytes ∙ bytes) ready))
+
 -- ## The contract
+
+-- Several steps will do for an instruction that makes no atomic access and isn't brief.
+several : (image : Image) (rights : Rights) (i : Instruction) (to : ℕ) (s : Core) (registers : Registers) → is_brief i ≡ false →
+    ((only : Access) → Suits (atomic only) i → ⊥) → Suits rights i →
+    Moves image rights (Finishes chip image rights (Leaves i to s)) registers s →
+    Moves image rights (Settles chip image rights i (Leaves i to s)) registers s
+several image (plain readable writable) i to s registers slow never suits it = rw slow it
+several image (atomic only) i to s registers slow never suits it = absurd (never only suits)
 
 floats : FloatsFollow
 floats image at rights i from to registers s is_one has is shows can allows suits = by_form i is_one is can allows suits
@@ -605,9 +1240,12 @@ floats image at rights i from to registers s is_one has is shows can allows suit
         at_once (MulAdd p sum x y) (multiplies_and_adds image at rights p sum x y from to registers s has is shows)
     by_form (FloatToFloat p x y) _ is can allows suits =
         at_once (FloatToFloat p x y) (converts image at rights p x y from to registers s has is shows)
-    by_form (Ucomis _ _ _) _ is can allows suits = absurd is.in_range
-    by_form (IntToFloat _ _ _) _ is can allows suits = absurd is.in_range
-    by_form (FloatToInt _ _ _) _ is can allows suits = absurd is.in_range
+    by_form (Ucomis p x y) _ is can allows suits = several image rights (Ucomis p x y) to s registers refl (λ _ h. h) suits
+        (compares_floats image at rights p x y from to registers s has is shows)
+    by_form (IntToFloat p x r) _ is can allows suits =
+        at_once (IntToFloat p x r) (from_integer image at rights p x r from to registers s has is shows)
+    by_form (FloatToInt p r x) _ is can allows suits = several image rights (FloatToInt p r x) to s registers refl (λ _ h. h) suits
+        (to_integer image at rights p r x from to registers s has is shows)
     by_form (LoadWide _) _ is can allows suits = absurd is.in_range
     by_form (EqualWide _) _ is can allows suits = absurd is.in_range
     by_form (StoreWide _) _ is can allows suits = absurd is.in_range

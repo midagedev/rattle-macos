@@ -32,6 +32,7 @@ follows them. An atomic access is still one step.
 - FMOV to and from an X register, and from S to a W register
 - FADD, FSUB, FMUL, FDIV, FSQRT, FMADD, and FRINTN, FRINTM, FRINTP and FRINTZ
 - FCVT
+- FCMP with its flags, SCVTF, and FCVTZS
 
 `InRange` is false for every other instruction, so the theorem says nothing about
 them yet. It is also false for a branch or an offset out of reach.
@@ -50,6 +51,25 @@ inverse, so its bytes depend on earlier instructions. A theorem about one
 instruction can't see those. Here C always means that nothing was borrowed, and
 ADDS is followed by CFINV. The compiler's assembler doesn't do this yet, so these
 are not all its bytes.
+
+**Flags after a float comparison.** FCMP says "unordered" with C and V, and x86 with
+ZF, PF and CF. So CSETM X16, VS; AXFLAG; RMIF X16, #0, #9 come after it, as in the
+compiler:
+
+| | N | Z | C | V |
+| --- | --- | --- | --- | --- |
+| less | 0 | 0 | 0 | 0 |
+| equal | 0 | 1 | 1 | 0 |
+| greater | 0 | 0 | 1 | 0 |
+| unordered | 1 | 1 | 0 | 1 |
+
+So Z and C mean the same as after CMP, and `code_of` stays as it is. Every condition
+that the small machine knows after `Ucomis` takes one CSEL or B.cond, and so do
+`Parity` and `NoParity` (VS and VC). AXFLAG needs FEAT_FlagM2, which every Apple chip from M1 has.
+
+**A float to an integer.** x86 gives 2^63 for a NaN and for a value out of range. FCVTZS
+saturates, and gives 0 for a NaN. The words after it turn 2^63 - 1 into 2^63 (no float
+of either size is 2^63 - 1) and put 2^63 in place of a NaN's 0.
 
 **Floats.** `src/FloatWords.antt` decodes these words and `src/Floats.antt` has their
 proofs. Taken as given:
@@ -119,7 +139,6 @@ What is left before the original's theorems can be used:
   zero. The small machine doesn't ask for that.
 - The compiler's assembler has to emit the same bytes. It writes some constants in
   fewer words, such as those that ORR can hold.
-- Flags after a float comparison.
 - The x86 proofs of the baseline code generator accept the new `Follows`, apart from
   two layout modules that we did not check. They have
   not been checked against these bytes.

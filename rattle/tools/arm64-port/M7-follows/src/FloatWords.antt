@@ -109,8 +109,8 @@ abbrev pub converted : (to : Format) → Float → Float
 converted to y = convert_nan to y (Convert.rounded to y)
 
 -- FCMP: less, equal, greater, unordered.
-abbrev pub ordering : (x y : Float) → Nzcv
-ordering x y =
+abbrev pub compared : (x y : Float) → Nzcv
+compared x y =
     cond (is_nan x || is_nan y) (record { n = false; z = false; c = true; o = true })
       (cond (Compare.eq x y) (record { n = false; z = true; c = true; o = false })
         (cond (Compare.lt x y) (record { n = true; z = false; c = false; o = false })
@@ -146,7 +146,7 @@ scalar word cpu =
           (give_float cpu d binary64 (some (converted binary64 (float_at binary32 r n))))
         (give_float cpu d f (elim (unary opcode f (float_at f r n)) [ none ↦ none
           | some x ↦ some (pass_one (float_at f r n) x) ]))))
-      (cond (eqb middle 8 && eqb d 0) (give cpu (fill_flags r (ordering (float_at f r n) (float_at f r m))))
+      (cond (eqb middle 8 && eqb d 0) (give cpu (fill_flags r (compared (float_at f r n) (float_at f r m))))
       (cond (eqb middle 0 && eqb m 6 && eqb (word / 2 ^ 22 % 2) 0 && ltb d 31)
         (give cpu (fill_x r d (vector r n % 2 ^ 32))) none))))
       none
