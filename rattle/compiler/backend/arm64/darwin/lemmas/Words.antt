@@ -82,3 +82,27 @@ enter_words to_table to_room to_locals to_main =
     ∷ address_words to_table (
         0xF840020D  -- LDUR X13, [X16]
         ∷ address_words to_room (stack_words to_locals to_main))
+
+-- ## The pointers in constants
+
+-- The linker lists them in entries of three words: where the pointer goes, a tag, and what it points to.
+-- The first and the last count from the load address. This is the loop of the original's start code.
+abbrev pub turn_words : (rest : List ℕ) → List ℕ
+turn_words rest =
+    0xF841052B  -- LDR X11, [X9], #16
+    ∷ 0xF840852C  -- LDR X12, [X9], #8
+    ∷ 0x8B10016B  -- ADD X11, X11, X16
+    ∷ 0x8B10018C  -- ADD X12, X12, X16
+    ∷ 0xF800016C  -- STUR X12, [X11]
+    ∷ 0xCB090151  -- SUB X17, X10, X9
+    ∷ 0xB5FFFF51  -- CBNZ X17, the first of these
+    ∷ rest
+
+abbrev pub fill_words : (to_first to_end to_base : ℕ) (rest : List ℕ) → List ℕ
+fill_words to_first to_end to_base rest = address_words to_first (
+    0x8B1F0209  -- MOV X9, X16
+    ∷ address_words to_end (
+        0x8B1F020A  -- MOV X10, X16
+        ∷ address_words to_base (
+            0x14000006  -- B to the test
+            ∷ turn_words rest)))

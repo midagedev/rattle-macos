@@ -44,7 +44,7 @@ abbrev pub AllOf : List (ℕ × ℕ) → (x : ℕ → ℕ) → Type 0
 AllOf [] _ = Unit
 AllOf ((number, word) ∷ rest) x = (x number % 2 ^ 64 ≡ word) × AllOf rest x
 
-abbrev is_free : (number : ℕ) → List (ℕ × ℕ) → Bool
+abbrev pub is_free : (number : ℕ) → List (ℕ × ℕ) → Bool
 is_free _ [] = true
 is_free number ((other, _) ∷ rest) = not (eqb other number) && is_free number rest
 
@@ -74,7 +74,7 @@ lands from to a b c d = grind_qf only (a, b, c, d)
 -- ## Steps
 
 -- One of them, by its number.
-word_of : {image : Image} {address : ℕ} {words : List ℕ}
+pub word_of : {image : Image} {address : ℕ} {words : List ℕ}
     → HasWords image address words
     → (k : ℕ) → k < length words
     → HasWord image (address + 4 * k) (get_or words k 0)
@@ -86,10 +86,10 @@ word_of {address} (then _ rest) (suc k) inside =
 -- Every place is an offset from `base`, so the offsets are plain numbers.
 mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu Registers → Type 0)
     (base sp : ℕ) where
-  abbrev Goes : Cpu Registers → Type 0
+  abbrev pub Goes : Cpu Registers → Type 0
   Goes = Runs arm64_chip image (plain readable writable) Goal
 
-  step : {pc word : ℕ} {i : Instr} {now : Cpu Registers}
+  pub step : {pc word : ℕ} {i : Instr} {now : Cpu Registers}
       → now.registers.pc ≡ pc
       → pc % 4 ≡ 0
       → HasWord image pc word
@@ -101,11 +101,11 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
   step at whole word means settled allowed rest =
       on (first_step (word_at at word) (rw at whole) means settled allowed rest)
 
-  abbrev At : (offset : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
+  abbrev pub At : (offset : ℕ) (known : List (ℕ × ℕ)) (ram : ℕ → ℕ) → Cpu Registers → Type 0
   At offset = Knows (base + offset) sp
 
   -- An instruction that sets one register.
-  sets :
+  pub sets :
       {word value : ℕ} {i : Instr} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
       (offset next d result : ℕ)
       → At offset known ram now
@@ -133,7 +133,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
             has_ram = knows.has_ram;
           })))
 
-  keeping : {offset : ℕ} {known kept : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+  pub keeping : {offset : ℕ} {known kept : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
       → (AllOf known now.registers.x → AllOf kept now.registers.x)
       → At offset known ram now
       → At offset kept ram now
@@ -193,7 +193,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} (Goal : Cpu
                     ∙ omega only can.are_low))
                 free.0 rest
 
-  finds : (offset : ℕ) {to : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
+  pub finds : (offset : ℕ) {to : ℕ} {known : List (ℕ × ℕ)} {ram : ℕ → ℕ} {now : Cpu Registers}
       → At offset known ram now
       → CanFind offset to ram
       → HasWord image (base + offset) 0x100000B0
