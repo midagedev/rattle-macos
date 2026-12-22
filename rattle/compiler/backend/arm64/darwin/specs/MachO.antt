@@ -100,7 +100,7 @@ mod _ (file : File) where
   with_kind _ [] = []
   with_kind kind (c ∷ rest) = cond (eqb c.kind kind) (c ∷ with_kind kind rest) (with_kind kind rest)
 
-  abbrev only_one : List Command → (least : ℕ) → Option Command
+  abbrev pub only_one : List Command → (least : ℕ) → Option Command
   only_one [ c ] least = only_if (leb least c.size) c
   only_one _ _ = none
 
@@ -122,7 +122,7 @@ mod _ (file : File) where
   are_plain (suc count) at =
       any (eqb (byte (at + 64))) [ 0, 1, 2, 3, 4, 5, 6, 8 ] && are_plain count (at + 80)
 
-  abbrev segment_at : Command → Option Segment
+  abbrev pub segment_at : Command → Option Segment
   segment_at c = do
     let sections = word (c.at + 64)
     _ ← only_if (eqb c.size (72 + 80 * sections) && are_plain sections (c.at + 72)) tt
@@ -175,18 +175,18 @@ mod _ (file : File) where
 
   mod _ (imports names count : ℕ) where
     -- The name of an import from the first library, which isn't weak. It has at most `fuel` bytes.
-    abbrev name_from : (fuel at : ℕ) → Option Name
+    abbrev pub name_from : (fuel at : ℕ) → Option Name
     name_from zero _ = none
     name_from (suc fuel) at =
         cond (eqb (byte at) 0) (some []) do rest ← name_from fuel (at + 1); some (byte at ∷ rest)
 
-    abbrev import_at : (index : ℕ) → Option Name
+    abbrev pub import_at : (index : ℕ) → Option Name
     import_at index = do
       let entry = word (imports + 4 * index)
       _ ← only_if (ltb index count && eqb (entry % 512) 1) tt
       name_from 1024 (names + entry / 512)
 
-    abbrev fixup_at : (place pointer : ℕ) → Option Fixup
+    abbrev pub fixup_at : (place pointer : ℕ) → Option Fixup
     fixup_at place pointer =
         cond (leb (2 ^ 63) pointer)
           (do name ← import_at (pointer % 2 ^ 24); some (binds place name (pointer / 2 ^ 24 % 256)))

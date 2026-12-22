@@ -1,4 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 pub mod System
+pub mod Commands
 pub mod Example
+pub mod Fixups
+pub mod Numbers
+pub mod Parsing
