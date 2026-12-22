@@ -10,8 +10,9 @@ from Rattle.assembler.specs.Lemmas.Running use
     From, call_ends_low, forget_instruction, run_call, symbol_is_low, the_processor
 from Rattle.assembler.specs.Loaded use Linked
 from Rattle.assembler.specs.Machine use Core, effective, load, push, set_register
+from Rattle.assembler.specs.Targets use load_shared
 from Rattle.x64_refinement.specs.Instructions use
-    Address, Mem, Mov, Rax, Rcx, Rdi, Rdx, Register, Rsi, Rsp
+    Address, Rax, Rcx, Rdi, Rdx, Register, Rsi, Rsp
 from Rattle.x64_refinement.specs.Internal.Generic use CallRoutine, TableRoutine, finding_method
 from Rattle.x64_refinement.specs.Internal.TableRuntime use
     ArePrivate, HasCalled, IsBack, KeepsBytes, WaitsToBuild, WillStop, asker_for, routine_address,
@@ -422,7 +423,7 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Com
 
   -- Another thread may be filling the word.
   pub run_load_shared : (into : Register) (word : Address) (address : ℕ)
-      → Is (Mov into (Mem word)) at from to
+      → Is (load_shared into word) at from to
       → IsRunning this aim.frames
       → ((0 < address) × (address < 2 ^ 47) → effective word s ≡ address)
       → Reads.CanRead this.host.linking.executable h.shared.tables.view address
