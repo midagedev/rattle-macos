@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A plain emitter for this demo: allocated Low as ARM64's words. Nothing is proved of it. The
+//! original's emission is proved, and x86's alone.
+
+use a64_target::{A64, Cond, FIRST_VIRTUAL, Op, SP, SumOp};
+use arm64_encode::{Shift, Size};
+use arm64_encode::data::Arith;
+use arm64_encode::memory::{Access, Bytes};
+use arm64_encode::{branch, data, imm, memory};
+use block_order::order::Order;
+use low_func::target::FuncOf;
+use wide_low::{Inst, Loc, Term};
+
+/// A branch at `at` to the block `to`.
+#[derive(Clone, Copy)]
+struct Jump {
+    at: usize,
+    to: u32,
+    cond: Option<Cond>,
+}
+
+pub fn function(f: &FuncOf<A64>, order: &Order) -> Vec<u32> {
+    let slots = f.nregs - FIRST_VIRTUAL;
+    let frame = (8 * slots + 15) / 16 * 16;
+    let mut out = Vec::new();
+    let mut starts = Vec::new();
+    for _ in 0..f.nblocks {
+        starts.push(0usize);
+    }
+    let mut jumps = Vec::new();
+    if frame > 0 {
+        out.push(data::arith_imm(Size::X, Arith::Sub, SP.n, SP.n, frame));
+    }
+    for place in 0..order.len {
+        let b = order.blocks[place].id;
+        starts[b as usize] = out.len();
+        let block = f.blocks[b as usize];
+        for k in block.insts.first..block.insts.first + block.insts.len {
+            line(&mut out, f.insts[k as usize]);
+        }
+        let next = if place + 1 < order.len {
+            order.blocks[place + 1].id
+        } else {
+            u32::MAX
+        };
+        match block.term {
+            Term::Jmp { to } => {
+                if to.id != next {
+                    jump(&mut out, &mut jumps, to.id, None);
+                }
+            }
+            Term::Jcc { cond, yes, no } => {
+                jump(&mut out, &mut jumps, yes.id, Some(cond));
+                if no.id != next {
+                    jump(&mut out, &mut jumps, no.id, None);
+                }
+            }
+            Term::Ret => {
+                if frame > 0 {
+                    out.push(data::arith_imm(Size::X, Arith::Add, SP.n, SP.n, frame));
+                }
+                out.push(branch::ret());
+            }
+            _ => panic!("the small target has no such end"),
+        }
+    }
+    for j in &jumps {
+        let words = starts[j.to as usize] as i64 - j.at as i64;
+        out[j.at] = match j.cond {
+            None => branch::branch(false, imm::branch26(4 * words).unwrap()),
+            Some(cond) => branch::branch_cond(condition(cond), imm::branch19(4 * words).unwrap()),
+        };
+    }
+    out
+}
+
+fn jump(out: &mut Vec<u32>, jumps: &mut Vec<Jump>, to: u32, cond: Option<Cond>) {
+    jumps.push(Jump {
+        at: out.len(),
+        to,
+        cond,
+    });
+    out.push(0);
+}
+
+fn line(out: &mut Vec<u32>, inst: Inst<Op>) {
+    match inst {
+        Inst::Nop | Inst::Havoc { .. } => {}
+        Inst::Move {
+            dst: Loc::Gpr { reg: dst },
+            src: Loc::Gpr { reg: src },
+        } => {
+            if src.n >= FIRST_VIRTUAL {
+                let at = src.n - FIRST_VIRTUAL;
+                out.push(memory::load_store_scaled(Access::Load, Bytes::Eight, dst.n, SP.n, at));
+            } else if dst.n >= FIRST_VIRTUAL {
+                let at = dst.n - FIRST_VIRTUAL;
+                out.push(memory::load_store_scaled(Access::Store, Bytes::Eight, src.n, SP.n, at));
+            } else if dst.n != src.n {
+                out.push(data::mov_reg(Size::X, dst.n, src.n));
+            }
+        }
+        Inst::Op { op } => operation(out, op),
+        _ => panic!("the small target has no such line"),
+    }
+}
+
+fn operation(out: &mut Vec<u32>, op: Op) {
+    match op {
+        Op::Const { dst, value } => {
+            let mut words = [0u32; 8];
+            let count = imm::materialize(dst.n, value, Size::X, &mut words, 0);
+            for k in 0..count {
+                out.push(words[k]);
+            }
+        }
+        Op::Mov { s, dst, src } => out.push(data::mov_reg(size(s), dst.n, src.n)),
+        Op::Sum { op, s, dst, a, b } => {
+            out.push(data::arith_reg(size(s), arith(op), dst.n, a.n, b.n, Shift::Lsl, 0));
+        }
+        Op::SumImm { op, s, dst, a, imm } => {
+            out.push(data::arith_imm(size(s), arith(op), dst.n, a.n, imm));
+        }
+        Op::Cmp { s, a, b } => out.push(data::cmp_reg(size(s), a.n, b.n)),
+        Op::CmpImm { s, a, imm } => {
+            out.push(data::arith_imm(size(s), Arith::Subs, arm64_encode::ZR, a.n, imm));
+        }
+        Op::Set { cond, dst } => out.push(data::cset(Size::X, dst.n, condition(cond))),
+    }
+}
+
+fn size(s: machine::Size) -> Size {
+    match s {
+        machine::Size::S32 => Size::W,
+        machine::Size::S64 => Size::X,
+    }
+}
+
+fn arith(op: SumOp) -> Arith {
+    match op {
+        SumOp::Add => Arith::Add,
+        SumOp::Sub => Arith::Sub,
+    }
+}
+
+fn condition(cond: Cond) -> arm64_encode::Cond {
+    match cond {
+        Cond::Eq => arm64_encode::Cond::Eq,
+        Cond::Ne => arm64_encode::Cond::Ne,
+        Cond::Hs => arm64_encode::Cond::Hs,
+        Cond::Lo => arm64_encode::Cond::Lo,
+        Cond::Hi => arm64_encode::Cond::Hi,
+        Cond::Ls => arm64_encode::Cond::Ls,
+        Cond::Ge => arm64_encode::Cond::Ge,
+        Cond::Lt => arm64_encode::Cond::Lt,
+        Cond::Gt => arm64_encode::Cond::Gt,
+        Cond::Le => arm64_encode::Cond::Le,
+    }
+}

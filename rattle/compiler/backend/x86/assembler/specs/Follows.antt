@@ -6,14 +6,17 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Instructions use
-    Address, Instruction, Load, Locked, LockedOp, Mem, Mov, Register, Store, Width, Xmm
+    Address, Equal, Imm, Instruction, JumpIf, Load, Locked, LockedOp, Mem, Mov, Register, Relative,
+    Ret, Store, Width, Xmm
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked
 from Rattle.assembler.specs.Machine use
     CanExecute, Core, Flags, MayGive, access_of, byte_count, destination, effective, execute,
     unknown_flags
 from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads, updates, writes
 from RattleLanguage.Bytes use Range, end_of, in_range, range
-from std.Bool use Bool, true
+from RattleIntegers.Integer use pos
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
 
@@ -45,6 +48,12 @@ Suits _ (Load _ _ _) = Unit
 Suits _ (Store _ _ _) = Unit
 Suits _ (Locked _ _ _ _) = Unit
 Suits _ _ = ⊥
+
+-- These take one step on every processor, even if other threads change memory meanwhile.
+abbrev pub is_brief : Instruction → Bool
+is_brief (Mov _ (Imm (pos n))) = ltb n 65536
+is_brief (Relative (JumpIf Equal) _) = true
+is_brief _ = false
 
 -- The linked program's text is the image's code.
 abbrev pub HasCode : Image → Linked → Type 0
@@ -81,6 +90,50 @@ mod _ (chip : Chip) where
     pub wide : chip.wide registers ≡ s.wide
     pub flags : chip.HasFlags registers s.flags
 
+  -- The processor gets to `Done` by itself, in as many more steps as it takes.
+  pub data Finishes (image : Image) (rights : Rights) (Done : Cpu chip.Registers → Type 0)
+      : Cpu chip.Registers → Type 0 where
+    finished : {now : Cpu chip.Registers} → Done now → Finishes image rights Done now
+    goes_on : {now : Cpu chip.Registers}
+        → chip.MayRun image rights now
+        → ((after : Cpu chip.Registers)
+            → chip.Step image rights now after
+            → Finishes image rights Done after)
+        → Finishes image rights Done now
+
+  -- An atomic access is one step, and so is a brief instruction. Others may take several.
+  abbrev pub Settles :
+      Image → Rights → Instruction → (Cpu chip.Registers → Type 0) → Cpu chip.Registers → Type 0
+  Settles image (plain readable writable) i Done now =
+      cond (is_brief i) (Done now) (Finishes image (plain readable writable) Done now)
+  Settles _ (atomic _) _ Done now = Done now
+
+  pub settles_by_running :
+      (image : Image) (readable writable : ℕ → Bool) (i : Instruction)
+      {Done : Cpu chip.Registers → Type 0} {now : Cpu chip.Registers}
+      → Settles image (plain readable writable) i Done now
+      → Finishes image (plain readable writable) Done now
+  settles_by_running image readable writable i {Done} {now} = either (is_brief i)
+    where
+      either : (brief : Bool)
+          → cond brief (Done now) (Finishes image (plain readable writable) Done now)
+          → Finishes image (plain readable writable) Done now
+      either true done = finished done
+      either false rest = rest
+
+  pub settles_at_once :
+      (image : Image) (rights : Rights) (i : Instruction) {Done : Cpu chip.Registers → Type 0}
+      {now : Cpu chip.Registers}
+      → Done now
+      → Settles image rights i Done now
+  settles_at_once image (plain readable writable) i {Done} {now} done = either (is_brief i)
+    where
+      either : (brief : Bool)
+          → cond brief (Done now) (Finishes image (plain readable writable) Done now)
+      either true = done
+      either false = finished done
+  settles_at_once _ (atomic _) _ done = done
+
   pub record Follows : Type 0 where
     pub are_words : (registers : chip.Registers) (r : Register) → chip.register registers r < 2 ^ 64
     pub are_halves : (registers : chip.Registers) (x : Xmm) → chip.xmm registers x < 2 ^ 64
@@ -100,6 +153,8 @@ mod _ (chip : Chip) where
           chip.MayRun image rights cpu
           × ((after : Cpu chip.Registers)
               → chip.Step image rights cpu after
-              → (result : ℕ) × MayGive i s result
-                × Shows after.registers (destination i to s) (execute i to result s)
-                × (after.bytes ≡ (execute i to result s).bytes))
+              → Settles image rights i
+                  (λ last. (result : ℕ) × MayGive i s result
+                    × Shows last.registers (destination i to s) (execute i to result s)
+                    × (last.bytes ≡ (execute i to result s).bytes))
+                  after)

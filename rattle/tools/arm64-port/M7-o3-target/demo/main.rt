@@ -1,0 +1,200 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs the original's passes on ARM64's small target: selection from Mid, allocation, the check of
+//! the allocation with shared tails, and the order of blocks. Prints each function's words.
+
+mod emit;
+mod source;
+
+use a64_select::Rules;
+use a64_target::A64;
+use block_order::order::{Order, search};
+use equation_func::Tables;
+use ids::{At, Atomic, FnId, Run, Signature, Signatures};
+use low_func::target::FuncOf;
+use refusal::Outcome;
+use register_alloc::{Choices, allocate};
+use share::{Options, share_and_check};
+use wide_low::{Inst, Loc};
+
+#[derive(Drop)]
+struct Bench {
+    sigs: &'static mut Signatures,
+    source: &'static mut mid::Func,
+    selecting: &'static mut select_base::Scratch,
+    selected: &'static mut FuncOf<A64>,
+    spare: &'static mut FuncOf<A64>,
+    allocated: &'static mut FuncOf<A64>,
+    allocating: &'static mut register_alloc::Scratch,
+    tails: &'static mut tails::Scratch<a64_target::Cond>,
+    equations: &'static mut Tables,
+    order: &'static mut Order,
+}
+
+impl Bench {
+    fn select(&mut self) -> bool {
+        let id = FnId { id: 0 };
+        let outcome = select_base::select::<Rules>(
+            self.source,
+            id,
+            self.sigs,
+            self.selected,
+            self.selecting,
+        );
+        matches!(outcome, Outcome::Ok)
+    }
+
+    fn allocate(&mut self) -> bool {
+        let choices = Choices {
+            splits: true,
+            spared: 0,
+            base: 0,
+        };
+        let outcome = allocate::<A64>(
+            self.selected,
+            self.sigs,
+            choices,
+            &[],
+            self.spare,
+            self.allocated,
+            self.allocating,
+        );
+        matches!(outcome, Outcome::Ok)
+    }
+
+    fn check(&mut self, shares: bool) -> bool {
+        let options = Options {
+            shares,
+            falls_back: shares,
+            base: None,
+        };
+        let outcome = share_and_check::<A64>(
+            options,
+            self.sigs,
+            self.selected,
+            self.allocated,
+            self.spare,
+            self.tails,
+            self.equations,
+        );
+        matches!(outcome, Outcome::Ok)
+    }
+
+    fn run(&mut self, name: &str) {
+        assert!(self.select(), "{} is selected", name);
+        assert!(self.allocate(), "{} is allocated", name);
+        assert!(self.check(true), "{} passes the check", name);
+        search::<A64>(self.allocated, self.order);
+        let words = emit::function(self.allocated, self.order);
+        print!("{} {}", name, spills(self.allocated));
+        for word in words {
+            print!(" {}", word);
+        }
+        println!();
+    }
+
+    /// Changes the allocation, a register at a time, and counts how many changes the check refuses.
+    fn spoil(&mut self) {
+        let mut tried = 0;
+        let mut refused = 0;
+        source::difference(self.source);
+        for row in 0..MOST_ROWS {
+            assert!(self.select() && self.allocate());
+            if row >= self.allocated.ninsts {
+                break;
+            }
+            if !swap_operands(&mut self.allocated.insts[row]) {
+                continue;
+            }
+            tried += 1;
+            refused += !self.check(false) as usize;
+        }
+        println!("spoiled {} refused {}", tried, refused);
+    }
+}
+
+const MOST_ROWS: usize = 256;
+
+/// `a - b` as `b - a`, a sum as a difference, and `cmp a, b` as `cmp b, a`.
+fn swap_operands(inst: &mut Inst<a64_target::Op>) -> bool {
+    let Inst::Op { op } = *inst else {
+        return false;
+    };
+    let changed = match op {
+        a64_target::Op::Sum { op, s, dst, a, b } => a64_target::Op::Sum {
+            op,
+            s,
+            dst,
+            a: b,
+            b: a,
+        },
+        a64_target::Op::Cmp { s, a, b } => a64_target::Op::Cmp { s, a: b, b: a },
+        _ => return false,
+    };
+    *inst = Inst::Op { op: changed };
+    true
+}
+
+/// How many lines move a word to or from the stack.
+fn spills(f: &FuncOf<A64>) -> usize {
+    let mut count = 0;
+    for b in 0..f.nblocks {
+        let insts = f.blocks[b].insts;
+        for k in insts.first..insts.first + insts.len {
+            if let Inst::Move { dst, src } = f.insts[k as usize] {
+                count += (is_slot(dst) || is_slot(src)) as usize;
+            }
+        }
+    }
+    count
+}
+
+fn is_slot(loc: Loc) -> bool {
+    matches!(loc, Loc::Gpr { reg } if reg.n >= a64_target::FIRST_VIRTUAL)
+}
+
+fn main() {
+    let mut b = Bench {
+        sigs: zeroed(),
+        source: zeroed(),
+        selecting: zeroed(),
+        selected: zeroed(),
+        spare: zeroed(),
+        allocated: zeroed(),
+        allocating: zeroed(),
+        tails: zeroed(),
+        equations: zeroed(),
+        order: zeroed(),
+    };
+    // Words come in X0 and X1, and the result leaves in X0.
+    b.sigs.of[0] = Signature {
+        params: Run { first: 0, len: 2 },
+        results: Run { first: 0, len: 1 },
+        in_line: false,
+        step: Atomic::None,
+    };
+    b.sigs.nats = 2;
+    b.sigs.ats[0] = At::Gpr { n: 0 };
+    b.sigs.ats[1] = At::Gpr { n: 1 };
+
+    source::difference(b.source);
+    b.run("difference");
+    source::sum_down(b.source);
+    b.run("sum_down");
+    source::many(b.source);
+    b.run("many");
+    source::narrow(b.source);
+    b.run("narrow");
+    for cond in source::CONDS {
+        source::answer(b.source, cond);
+        b.run("answer");
+    }
+    source::product(b.source);
+    assert!(!b.select(), "a product is refused");
+    println!("product refused");
+    b.spoil();
+}
+
+fn zeroed<T: Drop + 'static>() -> &'static mut T {
+    (unsafe { fresh_pages::zeroed(size_of::<T>()) }).expect("room for a table")
+}

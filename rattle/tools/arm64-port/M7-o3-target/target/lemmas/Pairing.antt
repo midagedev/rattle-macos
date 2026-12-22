@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How a table of pairs ends: with one register written, or none.
+from Prim.Native.Nat use ◌+◌, ◌≤◌
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.a64_target.types use Op
+from Rattle.alloc_theory.specs.Alike use Alike
+from Rattle.equation.types use Pair
+from Rattle.low_pairs.specs.Lemmas.Filling use All-there
+from Rattle.low_pairs.specs.Pairing use Filled, Step, reads_of, writes_of
+from Rattle.low_pairs.types use Pairs
+from RattleLemmas.Tests use Passes
+from std.List use [], ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+from native.List use length
+
+pub ends_with : {a b : Op} {p q : Pairs} {w : Pair}
+    → p.nreads ≤ 4
+    → p.nwrites ≡ 0
+    → Step p q 0 [ w ]
+    → (Passes q.alike → Alike a64 a b (reads_of q) [ w ])
+    → Filled a64 a b q
+ends_with {p = p} {q = q} {w = w} few none s h =
+    let empty : writes_of p ≡ [] = rw none refl in
+    let wrote : writes_of q ≡ [ w ] = rw empty at s.wrote in
+    (omega s.reads, omega s.writes,
+      λ t. (rw wrote (h t), All-there q.writes q.nwrites (omega (ap length wrote, s.writes))))
+
+pub ends_bare : {a b : Op} {q : Pairs}
+    → q.nreads ≤ 4
+    → q.nwrites ≡ 0
+    → (Passes q.alike → Alike a64 a b (reads_of q) [])
+    → Filled a64 a b q
+ends_bare {q = q} few none h =
+    let empty : writes_of q ≡ [] = rw none refl in
+    (few, omega, λ t. (rw empty (h t), omega))

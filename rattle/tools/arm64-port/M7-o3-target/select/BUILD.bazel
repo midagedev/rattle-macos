@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//bazel:rules.bzl", "rattle_library")
+
+# The original's walk over Mid, with ARM64's rules for a few lines.
+rattle_library(
+    name = "a64_select",
+    const_eval = True,
+    logic = "//compiler:front_logic",
+    proves_on_build = False,
+    tags = ["manual"],
+    deps = [
+        "//compiler/backend/codegen/optimizing/ir/ids",
+        "//compiler/backend/codegen/optimizing/ir/low:wide_low",
+        "//compiler/backend/codegen/optimizing/ir/low_func",
+        "//compiler/backend/codegen/optimizing/ir/mid",
+        "//compiler/backend/codegen/optimizing/ir/refusal",
+        "//compiler/backend/codegen/optimizing/passes/select_base",
+        "//compiler/backend/codegen/optimizing/run:wide_run",
+        "//compiler/backend/codegen/optimizing/support",
+        "//compiler/backend/codegen/optimizing/theory/back/selected",
+        "//compiler/backend/codegen/optimizing/theory/tables/abi:abi_theory",
+        "//compiler/backend/x86/machine",
+        "//compiler/lemmas/goals:goal_lemmas",
+        "//compiler/lemmas/std:std_lemmas",
+        "//library/std",
+        "//tools/arm64-port/M7-o3-target/target:a64_target",
+    ],
+)

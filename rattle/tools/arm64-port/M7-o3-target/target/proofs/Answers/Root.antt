@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Root {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+use Rattle.a64_target.crate.needs {𝓁} as goal
+from Rattle.a64_target.specs.Meaning use a64, meaning
+from Rattle.a64_target.types use Cond, Op, SumOp
+from Rattle.machine.types use Reg, Size
+from Rattle.wide_low.specs.Target use Scribbles, Sets, Touches
+from RattleLemmas.Instructions use perform
+from std.List use [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some-injective
+from std.Path use refl, sym
+
+sets : (d : Reg) (v : ℕ) → Sets a64 (Op.Const d v) d v
+unfolding meaning
+sets d v = refl
+
+scribbles : (o : SumOp) (s : Size) (d a : Reg) (i : ℕ) → Scribbles a64 (Op.SumImm o s d a i) d
+unfolding meaning perform
+scribbles o s d a i c = (_, refl)
+
+touches : (k : Cond) (d : Reg) → Touches a64 (Op.Set k d) d
+unfolding meaning perform
+touches k d c c' ran = (_, sym (some-injective _ c' ran))
+
+pub impl-Machine-for-A64-constant-returns : goal.impl-Machine-for-A64-constant-returns-goal
+impl-Machine-for-A64-constant-returns known = elim known.match-op.branch [
+  | inl way ↦ rw way.value-is (rw way.in-Const.is (sets way.in-Const.dst way.in-Const.value))
+  | inr way ↦ rw way.value-is tt
+]
+
+pub impl-Machine-for-A64-answer-returns : goal.impl-Machine-for-A64-answer-returns-goal
+impl-Machine-for-A64-answer-returns known = elim known.match-op.branch [
+  | inl way ↦ rw way.value-is (rw way.in-Set.is (touches way.in-Set.cond way.in-Set.dst))
+  | inr way ↦ rw way.value-is tt
+]
+
+pub impl-Machine-for-A64-frame_address-returns :
+    goal.impl-Machine-for-A64-frame_address-returns-goal
+impl-Machine-for-A64-frame_address-returns known = elim known.after-match-op.branch [
+  | inl way ↦ rw way.value-is (rw way.in-SumImm.is (scribbles _ _ _ _ _))
+  | inr way ↦ rw way.value-is tt
+]

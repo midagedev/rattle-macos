@@ -662,7 +662,13 @@ say "phase link $(since "$t") s"
 t=$(now)
 rm -f "$out"
 if [ $self_link = 0 ]; then
-  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${c_objects[@]+"${c_objects[@]}"}
+  # Foreign constructors may change the environment before main, which only this entry point passes on.
+  entry=()
+  if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
+    clang -arch arm64 -Wall -Werror -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
+    entry=("$work/entry.o" -Wl,-e,_rattle_darwin_main)
+  fi
+  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${entry[@]+"${entry[@]}"} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }

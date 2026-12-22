@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Places {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌, ◌<◌, ◌≤◌
+use Rattle.a64_select.crate.needs {𝓁} as goal
+from Rattle.a64_select.specs.At use Travels
+from Rattle.a64_select.specs.Lemmas.Distinct use Distinct, Distinct-more, free_at, not_kept, one_bit
+from Rattle.a64_select.specs.Lemmas.Words use received, sent
+use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
+use Rattle.goal_lemmas.specs.Loops as loops
+from Rattle.ids.specs.Rows use rows
+use Rattle.ids.types as ids-types
+from Rattle.ids.types use At
+from Rattle.select_base.specs.Lemmas.LineForms.Sending use row_next
+from RattleLemmas.Proofs.Rules use common_steps
+from native.List use length, take
+from std.Logic use inl, inr
+from std.Path use refl, sym, ◌∙◌
+
+pub places-send-returns : goal.places-send-returns-goal
+places-send-returns known = elim known.match-at.branch [
+  | inl way ↦
+      let pre = rw way.in-Gpr.is at known.requires in
+      rw way.in-Gpr.is
+        (sent way.in-Gpr.n known.args.word pre.0 pre.2 way.fill.ensures.value)
+  | inr way ↦
+      let r = way.refuse.ensures.value in (r.0, r.1, λ fine. absurd (r.2 fine))
+]
+
+pub places-receive-returns : goal.places-receive-returns-goal
+places-receive-returns known = elim known.match-at.branch [
+  | inl way ↦
+      let pre = rw way.in-Gpr.is at known.requires in
+      rw way.in-Gpr.is
+        (received way.in-Gpr.n known.args.to pre.1 way.def_gpr-dst.ensures.value
+          way.move_gpr.ensures.value)
+  | inr way ↦
+      let r = way.refuse.ensures.value in (r.0, r.1, λ fine. absurd (r.2 fine))
+]
+
+pub places-are_distinct-loop-k-preserved : goal.places-are_distinct-loop-k-preserved-goal
+places-are_distinct-loop-k-preserved known =
+    let k-loop = known.loop-k.invariant in
+    let k-starts = k-loop.starts in
+    let k-stays = k-loop.stays in
+    let inv = k-loop.holds in
+    let less = known.loop-k-test.is in
+    let sg = known.args.sigs.now in
+    let ats = known.args.ats in
+    let n = known.in-Gpr.n in
+    let k = known.loop-k.k in
+    let t = known.loop-k.taken in
+    let pre = known.requires in
+    let low : n < 32 = known.if-n-ge32.is in
+    let fit : ats.first + ats.len ≤ length sg.ats = omega pre in
+    let this =
+      bridge.element_is sg.ats (ats.first + k) known.element-sigs-ats.value (ids-types.Gpr 0)
+        known.element-sigs-ats.is in
+    let kept =
+      not_kept n (elim known.not-then-n.branch [
+        | inl way ↦ inl way.if-n.is
+        | inr way ↦ inr way.if-n-le28.is
+      ]) in
+    loops.ranged_at (k + 1) grind_qf (record {
+      starts = omega;
+      stays = grind_qf;
+      holds = (omega,
+        rw (known.taken-2.is, one_bit n low, row_next sg.ats ats k (At.Gpr 0) less fit, this, known.in-Gpr.is)
+          (Distinct-more (take k (rows sg.ats ats)) t n inv.1 low kept
+            (free_at t n known.if-taken-eq1.is)));
+    })
+
+pub places-are_distinct-returns : goal.places-are_distinct-returns-goal
+places-are_distinct-returns known = grind (usual, common_steps)

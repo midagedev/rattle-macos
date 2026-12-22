@@ -1,0 +1,18 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌≤◌
+from Rattle.a64_select.specs.Lemmas.Distinct use Distinct
+use Rattle.a64_select.crate.given {𝓁} as goal
+use Rattle.goal_lemmas.specs.Loops as loops
+from Rattle.ids.specs.Rows use rows
+from native.List use take
+
+abbrev pub places-are_distinct : goal.places-are_distinct-given {0}
+places-are_distinct = record {
+  loop-k = λ now.
+      loops.Ranged now.k-initial (λ at. now.k-initial ≤ now.k-end → at ≤ now.k-end) now.k
+        λ k-at.
+          (k-at ≤ now.ats.len) × Distinct (take k-at (rows now.sigs.now.ats now.ats)) now.taken;
+}

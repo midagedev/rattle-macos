@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sets an operation beside its form after allocation.
+
+ghost { from Rattle.a64_target.specs.Meaning use a64 };
+ghost { from Rattle.low_pairs.specs.Pairing use Filled };
+ghost { from RattleLemmas.Tests use Passes as T };
+
+use crate::{Op, SumOp};
+use low_pairs::Pairs;
+use machine::Size;
+
+fn same(op: SumOp, op2: SumOp, s: Size, s2: Size, imm: u32, imm2: u32) -> bool
+    ensures { T result → (op ≡ op2) × (s ≡ s2) × (imm ≡ imm2) }
+{
+    op == op2 && s == s2 && imm == imm2
+}
+
+pub fn pair(p: &mut Pairs, before: Op, after: Op)
+    ensures { Filled a64 before after p.new }
+{
+    p.alike = false;
+    p.nreads = 0;
+    p.nwrites = 0;
+    match (before, after) {
+        (Op::Mov { s, dst, src }, Op::Mov { s: s2, dst: dst2, src: src2 }) => {
+            p.alike = same(SumOp::Add, SumOp::Add, s, s2, 0, 0);
+            p.read(src, src2);
+            p.write(dst, dst2);
+        }
+        (
+            Op::Sum { op, s, dst, a, b },
+            Op::Sum { op: op2, s: s2, dst: dst2, a: a2, b: b2 },
+        ) => {
+            p.alike = same(op, op2, s, s2, 0, 0);
+            p.read(a, a2);
+            p.read(b, b2);
+            p.write(dst, dst2);
+        }
+        (
+            Op::SumImm { op, s, dst, a, imm },
+            Op::SumImm { op: op2, s: s2, dst: dst2, a: a2, imm: imm2 },
+        ) => {
+            p.alike = same(op, op2, s, s2, imm, imm2);
+            p.read(a, a2);
+            p.write(dst, dst2);
+        }
+        (Op::Cmp { s, a, b }, Op::Cmp { s: s2, a: a2, b: b2 }) => {
+            p.alike = same(SumOp::Add, SumOp::Add, s, s2, 0, 0);
+            p.read(a, a2);
+            p.read(b, b2);
+        }
+        (Op::CmpImm { s, a, imm }, Op::CmpImm { s: s2, a: a2, imm: imm2 }) => {
+            p.alike = same(SumOp::Add, SumOp::Add, s, s2, imm, imm2);
+            p.read(a, a2);
+        }
+        (Op::Set { cond, dst }, Op::Set { cond: cond2, dst: dst2 }) => {
+            p.alike = cond == cond2;
+            p.write(dst, dst2);
+        }
+        _ => {}
+    }
+}

@@ -172,7 +172,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Startup calls](rattle/tools/arm64-port/M7-startup-stubs/) follow 27 call sites
     through library stubs to the named imports. The system supplies the addresses.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
-    and fallback paths preserve behavior. Extend the [arithmetic proofs](rattle/tools/arm64-port/M6-proof/README.md)
+    and fallback paths preserve behavior. An [ARM64 target](rattle/tools/arm64-port/M7-o3-target/)
+    for the original's O3 passes reuses their proofs unchanged, up to the checked register
+    allocation, for integer sums, comparisons and branches. Nothing proves its bytes yet.
+    Extend the [arithmetic proofs](rattle/tools/arm64-port/M6-proof/README.md)
     to the emitted instructions. [Assembler examples](rattle/tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
     show how to find a candidate in Clang output and check the corresponding
     [bit insertion](rattle/tools/arm64-port/M7-insert/) or [bit clear](rattle/tools/arm64-port/M7-bic/) rule in AnTT.
@@ -184,6 +187,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [ ] **Upstream tests**. Run the [original suites](rattle/tests) on Apple Silicon.
   Publish pass, fail and skip counts by suite. Explain each Linux-only exclusion.
+  So far 2,247 rows pass, 52 fail and 99 are skipped, each with a
+  [count and reason by suite](rattle/tools/arm64-port/upstream-tests/COUNTS.md).
+  Of the failures, 40 expect Linux, 8 need macOS calls that the interpreter
+  lacks, and 4 stop at native O3. Another 1,641 rows have not run,
+  mostly in the interpreter and native O3.
 - [x] **Everyday development**. [60 local checks](rattle/tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
   compiler changes, diagnostics and rejected proofs.

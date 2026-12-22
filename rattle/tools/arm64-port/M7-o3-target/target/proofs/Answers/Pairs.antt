@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Pairs {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ◌+◌
+use Rattle.a64_target.crate.needs {𝓁} as goal
+use Rattle.a64_target.specs.Lemmas.Forms
+from Rattle.a64_target.specs.Lemmas.Pairing use ends_bare, ends_with
+from Rattle.low_pairs.specs.Pairing use reads_of
+from std.Logic use inl, inr
+from std.Path use refl, ◌≡◌
+
+pub pairs-pair-returns : goal.pairs-pair-returns-goal
+pairs-pair-returns known = elim known.after-match.branch [
+  | inl way ↦
+      let read = way.read.ensures.value in
+      let wrote = way.write.ensures.value in
+      ends_with (omega read.0.reads) (omega read.0.writes) wrote λ ok.
+        let same = way.same-alike.ensures.value (read.0.alike (wrote.alike ok)) in
+        rw (way.in-Mov.is, way.in-Mov-2.is, ← same.1)
+          (Forms.mov (reads_of known.args.p.new) _ _ _ _ _ (wrote.kept _ read.1))
+  | inr (inl way) ↦
+      let first = way.read-in-Sum.ensures.value in
+      let read = way.read-in-Sum-2.ensures.value in
+      let wrote = way.write-in-Sum.ensures.value in
+      ends_with (omega (first.0.reads, read.0.reads)) (omega (first.0.writes, read.0.writes)) wrote
+        λ ok.
+          let same =
+            way.same-alike-in-Sum.ensures.value (first.0.alike (read.0.alike (wrote.alike ok))) in
+          rw (way.in-Sum.is, way.in-Sum-2.is, ← same.0, ← same.1)
+            (Forms.sum (reads_of known.args.p.new) _ _ _ _ _ _ _ _
+              (wrote.kept _ (read.0.kept _ first.1)) (wrote.kept _ read.1))
+  | inr (inr (inl way)) ↦
+      let read = way.read-in-SumImm.ensures.value in
+      let wrote = way.write-in-SumImm.ensures.value in
+      ends_with (omega read.0.reads) (omega read.0.writes) wrote λ ok.
+        let same = way.same-alike-in-SumImm.ensures.value (read.0.alike (wrote.alike ok)) in
+        rw (way.in-SumImm.is, way.in-SumImm-2.is, ← same.0, ← same.1, ← same.2)
+          (Forms.sum_imm (reads_of known.args.p.new) _ _ _ _ _ _ _ (wrote.kept _ read.1))
+  | inr (inr (inr (inl way))) ↦
+      let first = way.read-in-Cmp.ensures.value in
+      let read = way.read-in-Cmp-2.ensures.value in
+      ends_bare (omega (first.0.reads, read.0.reads)) (omega (first.0.writes, read.0.writes)) λ ok.
+        let same = way.same-alike-in-Cmp.ensures.value (first.0.alike (read.0.alike ok)) in
+        rw (way.in-Cmp.is, way.in-Cmp-2.is, ← same.1)
+          (Forms.cmp (reads_of known.args.p.new) _ _ _ _ _ (read.0.kept _ first.1) read.1)
+  | inr (inr (inr (inr (inl way)))) ↦
+      let read = way.read-in-CmpImm.ensures.value in
+      ends_bare (omega read.0.reads) (omega read.0.writes) λ ok.
+        let same = way.same-alike-in-CmpImm.ensures.value (read.0.alike ok) in
+        rw (way.in-CmpImm.is, way.in-CmpImm-2.is, ← same.1, ← same.2)
+          (Forms.cmp_imm (reads_of known.args.p.new) _ _ _ _ read.1)
+  | inr (inr (inr (inr (inr (inl way))))) ↦
+      let wrote = way.write-in-Set.ensures.value in
+      ends_with omega refl wrote λ ok.
+        let told = wrote.alike ok in
+        let same : way.in-Set.cond ≡ way.in-Set-2.cond = grind_qf in
+        rw (way.in-Set.is, way.in-Set-2.is, ← same) (Forms.set (reads_of known.args.p.new) _ _ _)
+  | inr (inr (inr (inr (inr (inr way))))) ↦
+      rw way.end-p (omega, omega, λ ok. absurd ok)
+]

@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A word of a call put in its register, and one taken from there.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.a64_select.specs.At use Cx, Emitting, Filled, PutsWord, TakesWord, Travels, chip
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.ids.types use At, Class
+from Rattle.machine.types use Reg as XReg
+from Rattle.mid.types use Operand, Reg-Type as Reg
+from Rattle.select_base.specs.Emits use Did-then
+from Rattle.select_base.specs.Lemmas.Making use Fitted-of
+from Rattle.select_base.specs.Made use step_of
+from Rattle.select_base.specs.Views use Did, Fine, Ready, RegOk, frame_of, graph_of, past_of
+from Rattle.selected.specs.Built use choice_of
+from Rattle.selected.specs.Lemmas.Calls use Takes-gpr
+from Rattle.selected.specs.Lemmas.Kit use Runs-map, StaysGeneral, free_real
+from Rattle.selected.specs.Lemmas.Landing use Moved-Keeps, run_at
+from Rattle.selected.specs.Lemmas.Registers use mov_code, vreg
+from Rattle.selected.specs.Lemmas.Sends use Real, word_at
+from Rattle.selected.specs.Steps use But, under
+from Rattle.wide_low.specs.Meaning use Regs
+from Rattle.wide_run.specs.Places use Where, gpr, stack, vec
+from std.Bool use true
+from std.List use []
+from std.Logic use ◌≢◌
+from std.Path use ap, refl, subst, sym, ◌≡◌
+
+others : (t t' : Regs a64) (r n x n' x' : ℕ)
+    → 32 ≤ n
+    → 32 ≤ x
+    → But true r (under t n x)
+        (under t' n' x')
+    → (q : Where) → Real a64 q
+    → q ≢ gpr r
+    → word_at t' q ≡ word_at t q
+others t t' r n x n' x' a b k (gpr q) real ne = k.general q omega λ e. ne (ap gpr e)
+others t t' r n x n' x' a b k (vec q) real ne =
+    ap (λ (v : ℕ). v % 2 ^ 64) (k.vector q omega λ e. e)
+others t t' r n x n' x' a b k (stack q) real ne = k.outgoing q
+
+pub sent : {c c' : Cx} (n : ℕ) (w : Operand)
+    → Ready chip c
+    → (Fine c → Travels (At.Gpr n))
+    → Filled c c' (record { n = n }) w
+    → Emitting c c' λ c c' code. PutsWord c c' code (At.Gpr n) w
+sent {c} {c'} n w ready real fill = (fill.0, fill.1,
+    λ fine.
+      let x = fill.2.made fine in
+      let place = real x.0 in
+      (x.0, x.1, x.2,
+        λ π L live₀ enter live tidy same more small area ρ m t first p st.
+          let κ = choice_of (frame_of chip c) live₀ enter in
+          let s = step_of chip c c' x.1 in
+          let fit = Fitted-of chip π L c c' live₀ enter live x.1 ready x.0 same more small in
+          Runs-map x.1 t m _ _
+            (λ t' m' z. (z.memory,
+              Moved-Keeps π (graph_of c) L κ s live κ.regs fit (λ r a e. a)
+                (λ g e.
+                  subst (λ (y : ℕ). ¬ (StaysGeneral κ live κ.regs y))
+                    (sym e) (free_real κ tidy live κ.regs n place.0 place.1))
+                (λ g e. absurd e) z.but,
+              z.says,
+              others t t' n s.n s.x s.n' s.x' (omega (fit.apart, fit.general)) (omega fit.vectors)
+                z.but))
+            (run_at π (graph_of c) L κ s fit x.3 area ρ m t first p st tt)))
+
+pub received : {c c₁ c₂ : Cx} {g : XReg} (n : ℕ) (d : Reg)
+    → RegOk c d
+    → Did chip c c₁ []
+      × (Fine c₁ → (g ≡ vreg a64 d) × ((frame_of chip c).class d.id ≡ Class.Int))
+    → Did chip c₁ c₂ (mov_code g (record { n = n }))
+    → Emitting c c₂ λ c c' code. TakesWord c c' code (At.Gpr n) d
+received {c} {c₁} {c₂} {g} n d small def move =
+    let whole = Did-then chip def.0 move in
+    (whole.0, whole.1,
+      λ fine.
+        let x = whole.2 fine in
+        let is = def.1 (move.2 fine).0 in
+        (x.0, _, x.1,
+          λ π L live₀ enter after tidy bound.
+            rw is.0
+              (Takes-gpr π (graph_of c) L (choice_of (frame_of chip c) live₀ enter) after tidy n
+                d.id small is.1)))

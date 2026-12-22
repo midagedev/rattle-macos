@@ -1,0 +1,69 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What selection knows of ARM64, and what the rules' functions leave, by the original's steps.
+from Prim.Native.Nat use ℕ
+from Rattle.a64_select.specs.Lemmas.Ranges use fits
+from Rattle.a64_target.specs.Meaning use a64, asks
+from Rattle.a64_target.types use Cond, Op
+from Rattle.ids.types use At
+from Rattle.machine.types use Reg
+use Rattle.mid.specs.Graph as Mid
+from Rattle.mid.specs.Meaning use test
+from Rattle.mid.types use Inst as MidInst, Operand, Reg-Type as MidReg, Test-Type as Test
+use Rattle.select_base.specs.Made
+use Rattle.select_base.specs.Steps
+use Rattle.select_base.specs.Views
+from Rattle.select_base.types use cx-Cx as Walk-Cx
+from Rattle.selected.specs.Chip use Chip
+from Rattle.selected.specs.Steps use Always, Has, Setting, word_of
+from Rattle.wide_low.types use Inst, Term
+from Rattle.wide_run.specs.Run use least_quiet
+from std.Bool use false, true
+from std.List use List
+from std.Path use ◌≡◌
+
+-- The rules refuse floats, so any choice of NaN will do here. A target with floats has to say
+-- which NaN ARM64 gives.
+abbrev pub chip : Chip a64
+chip = record {
+  floats = record {
+    nan = λ f a b. least_quiet f;
+    nan3 = λ f a b c. least_quiet f;
+    above = λ f w a. 0;
+  };
+  fits = fits;
+  distinct = tt;
+}
+
+abbrev pub Cx : Type 0
+Cx = Walk-Cx (Unit {0}) Op Cond
+
+abbrev pub LineSelected : Cx → Cx → MidInst → Type 0
+LineSelected = Views.LineSelected chip
+
+abbrev pub EndSelected : Cx → Cx → Mid.End → Term Cond → Type 0
+EndSelected = Steps.EndSelected chip
+
+abbrev pub Emitting : Cx → Cx → (Cx → Cx → List (Inst Op) → Type 0) → Type 0
+Emitting = Steps.Emitting chip
+
+abbrev pub PutsWord : Cx → Cx → List (Inst Op) → At → Operand → Type 0
+PutsWord = Steps.PutsWord chip
+
+abbrev pub TakesWord : Cx → Cx → List (Inst Op) → At → MidReg → Type 0
+TakesWord = Steps.TakesWord chip
+
+abbrev pub Travels : At → Type 0
+Travels = Steps.Travels chip
+
+-- g holds the operand's word, and only new registers were written
+abbrev pub HeldIn : Cx → Cx → Reg → Operand → Type 0
+HeldIn c c' g a = Made.Prep chip c c' true λ u w w'. Has g.n (word_of u a) w'
+
+-- g got the operand's word
+abbrev pub Filled : Cx → Cx → Reg → Operand → Type 0
+Filled c c' g a = Made.Made chip c c' Always (Setting true g.n λ u w v. v ≡ word_of u a)
+
+-- the condition k says what the test does
+abbrev pub Asked : Cx → Cx → Cond → Test → Type 0
+Asked c c' k t = Made.Prep chip c c' false λ u w w'. asks k w'.regs.flags ≡ test u.regs t

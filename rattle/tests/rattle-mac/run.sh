@@ -12,6 +12,7 @@ build=$here/../../tools/rattle-mac/build.sh
 work=$1; shift
 mkdir -p "$work" && work=$(cd "$work" && pwd)
 failed=0
+export REMOVED=1  # environment-cleared and environment-replaced must not see it
 while IFS=$'\t' read -r name crates status stdout options; do
   case $name in '#'* | '') continue ;; esac
   if [ $# -gt 0 ]; then case " $* " in *" $name "*) ;; *) continue ;; esac; fi

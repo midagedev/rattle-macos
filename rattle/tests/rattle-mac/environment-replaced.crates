@@ -1,0 +1,3 @@
+# tests/ffi/environment: a C constructor replaces the environment before main (Bazel: cc_deps = [":replaced_early"]).
+early        c:../../tools/arm64-port/upstream-tests/darwin/ffi/environment/replaced.c
+environment  ../ffi/environment/src/main.rt std early

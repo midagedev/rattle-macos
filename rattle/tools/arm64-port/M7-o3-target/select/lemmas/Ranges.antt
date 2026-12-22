@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Each operation writes numbers that fit their registers.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.a64_target.specs.Meaning use a64, isa, meaning, sum
+from Rattle.a64_target.types use Op, SumOp
+from Rattle.machine.specs.Sizes use size
+from Rattle.machine.types use Size
+from RattleLemmas.Instructions use KeepsRanges, perform
+from RattleLemmas.Processor use Core, IsWellFormed, Kept
+from RattleLemmas.Proofs.Instructions.Ranges use Kept-perform
+from RattleLemmas.Proofs.Options use IfSome_found
+from RattleLemmas.Widths use of_bool
+from RattleLemmas.Words use truncate
+from std.Bool use Bool, false, true
+from std.Option use some
+from std.Path use ◌≡◌
+
+truncate-small : (s : Size) (x : ℕ) → truncate (size s) x < 2 ^ 64
+truncate-small Size.S32 x = omega
+truncate-small Size.S64 x = omega
+
+sum-small : (o : SumOp) (s : Size) (x y : ℕ) → sum o (size s) x y < 2 ^ 64
+sum-small SumOp.Add Size.S32 x y = omega
+sum-small SumOp.Add Size.S64 x y = omega
+sum-small SumOp.Sub Size.S32 x y = omega
+sum-small SumOp.Sub Size.S64 x y = omega
+
+bool-small : (b : Bool) → of_bool b < 2 ^ 64
+bool-small true = omega
+bool-small false = omega
+
+sound : (o : Op) → KeepsRanges (meaning o)
+unfolding meaning
+sound (Op.Const d v) = λ vs fit f. (omega, tt)
+sound (Op.Mov s d a) = λ vs fit f. (truncate-small s _, tt)
+sound (Op.Sum o s d a b) = λ vs fit f. (sum-small o s _ _, tt)
+sound (Op.SumImm o s d a i) = λ vs fit f. (sum-small o s _ _, tt)
+sound (Op.Cmp s a b) = λ vs fit f. tt
+sound (Op.CmpImm s a i) = λ vs fit f. tt
+sound (Op.Set k d) = λ vs fit f. (bool-small _, tt)
+
+pub fits : (o : Op) (c d : Core isa)
+    → IsWellFormed c
+    → perform (a64.meaning o) c ≡ some d
+    → IsWellFormed d
+fits o c d h e =
+    (IfSome_found (Kept c) (perform (meaning o) c) d
+      (Kept-perform (λ g a. omega) (meaning o) c (sound o) h) e).1

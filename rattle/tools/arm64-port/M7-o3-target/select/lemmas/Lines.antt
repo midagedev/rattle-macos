@@ -1,0 +1,193 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A move, a sum, a difference and an answer, as lines of Mid.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌
+from Rattle.a64_select.specs.At use Asked, Cx, Filled, HeldIn, LineSelected, chip
+from Rattle.a64_select.specs.Conds use bin_for, cond_for
+from Rattle.a64_select.specs.Lemmas.Compared use answers
+from Rattle.a64_select.specs.Lemmas.Steps use op_flags
+from Rattle.a64_target.specs.Meaning use a64, asks, compared, meaning, sum
+from Rattle.a64_target.types use Cond, Op, SumOp
+from Rattle.ids.types use Class
+from Rattle.machine.specs.Sizes use size, width
+from Rattle.machine.types use Reg as XReg, Size
+from Rattle.mid.specs.Meaning use test
+from Rattle.mid.specs.Ops use bin
+from Rattle.mid.types use
+    Cond as MidCond, Inst as MidInst, Operand, Reg-Type as Reg, Test-Type as Test
+from Rattle.select_base.specs.Lemmas.Joining use For, both, made_then, set_after, set_if
+from Rattle.select_base.specs.Lemmas.Making use line_set, op_set_if
+from Rattle.select_base.specs.Made use Knows, Made
+from Rattle.select_base.specs.Views use Did, Ready, RegOk
+from Rattle.selected.specs.Lemmas.Steps use Has-on, Has-word, Moved-then
+from Rattle.selected.specs.Lemmas.Values use Bin-Gives, Move-gives, bin_of, set_Gives
+from Rattle.selected.specs.Steps use Above, Below, Has, Now, Setting, word_of
+from Rattle.support.specs.Support use width_of
+from Rattle.wide_low.types use Inst
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Widths use bits, of_bool
+from RattleLemmas.Words use low_part, truncate
+from native.Bits use two-pow-pos
+from native.Nat use mod-lt
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Path use ap, ap₂, refl, ◌∙◌, ◌≡◌
+
+-- g stands for the line's destination
+abbrev pub Goes : Cx → Cx → XReg → Reg → Type 0
+Goes c c' g d = Knows chip c c' (For a64 Class.Int g.n d)
+
+pub copied : {c c₁ c₂ : Cx} {g : XReg} (d : Reg) (a : Operand)
+    → Ready chip c
+    → RegOk c d
+    → Goes c c₁ g d
+    → Filled c₁ c₂ g a
+    → LineSelected c c₂ (MidInst.Move d a)
+copied {g = g} d a ready ok to fill =
+    line_set chip _ d _ ready ok (Move-gives d a) refl
+      (set_after chip {R = λ u w v. For a64 Class.Int g.n d u × (v ≡ word_of u a)} to fill
+        λ u w w₁ v n l for is. (for, is))
+      λ u w n acts. (tt, λ v is. is)
+
+-- the low part of a register that holds a word
+cut : (s : Size) (x : ℕ) → x < 2 ^ 64 → low_part (size s) x ≡ truncate (size s) x
+cut Size.S32 x h = refl
+cut Size.S64 x h = omega
+
+short : (s : Size) (k : ℕ) → k < 4096 → k ≡ truncate (size s) k
+short Size.S32 k h = omega
+short Size.S64 k h = omega
+
+taken : (s : Size) {u : Above} {w : Below a64} {g : XReg} {a : Operand}
+    → Now chip u w
+    → Has g.n (word_of u a) w
+    → low_part (size s) (w.regs.gpr g.n) ≡ truncate (size s) (word_of u a)
+taken s k h = rw h.1 (cut s _ (Has-word k h))
+
+sums : (o : SumOp) (s : Size) (x y : ℕ) → sum o (size s) x y ≡ bin (bin_for o) (size s) x y
+unfolding bin
+sums SumOp.Add s x y = refl
+sums SumOp.Sub s x y = refl
+
+abbrev Summed : SumOp → Size → Reg → Operand → Operand → XReg → Above → Below a64 → ℕ → Type 0
+Summed o s d a b g u w v =
+    For a64 Class.Int g.n d u × (v ≡ bin_of (bin_for o) s a b u.area u.regs u.memory)
+
+summed_line : {c c' : Cx} {g : XReg} (o : SumOp) (s : Size) (d : Reg) (a b : Operand)
+    → Ready chip c
+    → RegOk c d
+    → Made chip c c' (λ u w. Unit {0}) (Setting true g.n (Summed o s d a b g))
+    → LineSelected c c' (MidInst.Bin (bin_for o) s d a b)
+summed_line o s d a b ready ok step =
+    line_set chip _ d _ ready ok (Bin-Gives (bin_for o) s d a b) refl step
+      λ u w n acts. (tt, λ v is. is)
+
+pub summed : {c c₁ c₂ c₃ c₄ : Cx} {g x y : XReg} (o : SumOp) (s : Size) (d : Reg) (a b : Operand)
+    → Ready chip c
+    → RegOk c d
+    → Goes c c₁ g d
+    → HeldIn c₁ c₂ x a
+    → HeldIn c₂ c₃ y b
+    → Did chip c₃ c₄ (Inst.Op (Op.Sum o s g x y) ∷ [])
+    → LineSelected c c₄ (MidInst.Bin (bin_for o) s d a b)
+unfolding meaning perform
+summed {g = g} {x = x} {y = y} o s d a b ready ok to hx hy did =
+    let first = both chip {R = λ u w w'. For a64 Class.Int g.n d u × Has x.n (word_of u a) w'} to hx
+      λ u w w₁ w₂ k l l' for has. (for, has) in
+    let second =
+      both chip
+        {R = λ u w w'.
+          For a64 Class.Int g.n d u × Has x.n (word_of u a) w' × Has y.n (word_of u b) w'}
+        first hy λ u w w₁ w₂ k l l' h has. (h.0, Has-on l' h.1, has) in
+    let op = op_set_if chip g
+      {P = λ u w. Has x.n (word_of u a) w × Has y.n (word_of u b) w}
+      {R = λ u w v. v ≡ bin_of (bin_for o) s a b u.area u.regs u.memory} did
+      λ u w k p. (_, refl,
+        ap₂ (sum o (size s)) (taken s {a = a} k p.0) (taken s {a = b} k p.1) ∙ sums o s _ _) in
+    summed_line o s d a b ready ok (
+      set_if chip second op λ u w w₁ k p l h. ((h.1, h.2), λ v is. (h.0, is)))
+
+pub summed_imm : {c c₁ c₂ c₃ : Cx} {g x : XReg} (o : SumOp) (s : Size) (d : Reg) (a : Operand)
+    (i : ℕ)
+    → i < 4096
+    → Ready chip c
+    → RegOk c d
+    → Goes c c₁ g d
+    → HeldIn c₁ c₂ x a
+    → Did chip c₂ c₃ (Inst.Op (Op.SumImm o s g x i) ∷ [])
+    → LineSelected c c₃ (MidInst.Bin (bin_for o) s d a (Operand.Imm i))
+unfolding meaning perform
+summed_imm {g = g} {x = x} o s d a i small ready ok to hx did =
+    let first = both chip {R = λ u w w'. For a64 Class.Int g.n d u × Has x.n (word_of u a) w'} to hx
+      λ u w w₁ w₂ k l l' for has. (for, has) in
+    let op = op_set_if chip g {P = λ u w. Has x.n (word_of u a) w}
+      {R = λ u w v. v ≡ bin_of (bin_for o) s a (Operand.Imm i) u.area u.regs u.memory} did
+      λ u w k p. (_, refl,
+        ap₂ (sum o (size s)) (taken s {a = a} k p) (short s i small) ∙ sums o s _ _) in
+    summed_line o s d a (Operand.Imm i) ready ok (
+      set_if chip first op λ u w w₁ k p l h. (h.1, λ v is. (h.0, is)))
+
+-- ---- comparisons
+same_width : (s : Size) → width (width_of s) ≡ size s
+same_width Size.S32 = refl
+same_width Size.S64 = refl
+
+told : (k : MidCond) (s : Size) (a b : Operand) (u : Above) (p q : ℕ)
+    → p ≡ truncate (size s) (word_of u a)
+    → q ≡ truncate (size s) (word_of u b)
+    → asks (cond_for k) (compared (size s) p q) ≡ test u.regs (Test.Int k (width_of s) a b)
+told k s a b u p q e f =
+    rw (e, f, same_width s)
+      (answers k (size s) _ _ (mod-lt _ (two-pow-pos (bits (size s))))
+        (mod-lt _ (two-pow-pos (bits (size s)))))
+
+pub asked : {c c₁ c₂ c₃ : Cx} {x y : XReg} (k : MidCond) (s : Size) (a b : Operand)
+    → HeldIn c c₁ x a
+    → HeldIn c₁ c₂ y b
+    → Did chip c₂ c₃ (Inst.Op (Op.Cmp s x y) ∷ [])
+    → Asked c c₃ (cond_for k) (Test.Int k (width_of s) a b)
+unfolding meaning perform
+asked {x = x} {y = y} k s a b hx hy did =
+    let held = both chip {R = λ u w w'. Has x.n (word_of u a) w' × Has y.n (word_of u b) w'} hx hy
+      λ u w w₁ w₂ n l l' h has. (Has-on l' h, has) in
+    let op = op_flags {P = λ u w. Has x.n (word_of u a) w × Has y.n (word_of u b) w}
+      (λ u f. asks (cond_for k) f ≡ test u.regs (Test.Int k (width_of s) a b)) did
+      λ u w n p. (_, refl, told k s a b u _ _ (taken s {a = a} n p.0) (taken s {a = b} n p.1)) in
+    made_then chip held op (λ u w n p. tt)
+      λ u w w₁ n p l h. (h,
+        λ w₂ m' z. record { memory = z.memory; later = Moved-then l z.later; says = z.says })
+
+pub asked_imm : {c c₁ c₂ : Cx} {x : XReg} (k : MidCond) (s : Size) (a : Operand) (i : ℕ)
+    → i < 4096
+    → HeldIn c c₁ x a
+    → Did chip c₁ c₂ (Inst.Op (Op.CmpImm s x i) ∷ [])
+    → Asked c c₂ (cond_for k) (Test.Int k (width_of s) a (Operand.Imm i))
+unfolding meaning perform
+asked_imm {x = x} k s a i small hx did =
+    let op = op_flags {P = λ u w. Has x.n (word_of u a) w}
+      (λ u f. asks (cond_for k) f ≡ test u.regs (Test.Int k (width_of s) a (Operand.Imm i))) did
+      λ u w n p. (_, refl,
+        told k s a (Operand.Imm i) u _ _ (taken s {a = a} n p) (short s i small)) in
+    made_then chip hx op (λ u w n p. tt)
+      λ u w w₁ n p l h. (h,
+        λ w₂ m' z. record { memory = z.memory; later = Moved-then l z.later; says = z.says })
+
+pub answered : {c c₁ c₂ c₃ : Cx} {g : XReg} (k : Cond) (t : Test) (d : Reg)
+    → Ready chip c
+    → RegOk c d
+    → Goes c c₁ g d
+    → Asked c₁ c₂ k t
+    → Did chip c₂ c₃ (Inst.Op (Op.Set k g) ∷ [])
+    → LineSelected c c₃ (MidInst.Set t d)
+unfolding meaning perform
+answered {g = g} k t d ready ok to ask did =
+    let first =
+      both chip {R = λ u w w'. For a64 Class.Int g.n d u × (asks k w'.regs.flags ≡ test u.regs t)}
+        to ask λ u w w₁ w₂ n l l' for is. (for, is) in
+    let op = op_set_if chip g {P = λ u w. asks k w.regs.flags ≡ test u.regs t}
+      {R = λ u w v. v ≡ of_bool (test u.regs t)} did λ u w n p. (_, refl, ap of_bool p) in
+    line_set chip _ d _ ready ok (set_Gives t d) refl
+      (set_if chip {P = λ u w. Unit {0}}
+        {R = λ u w v. For a64 Class.Int g.n d u × (v ≡ of_bool (test u.regs t))} first op
+        λ u w w₁ n p l h. (h.1, λ v is. (h.0, is)))
+      λ u w n acts. (tt, λ v is. is)

@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Functions of Mid, written by hand. Each takes two words and returns one.
+
+use ids::{Class, Label, Run};
+use machine::{Size, Width};
+use mid::{BinOp, Block, Cond, Func, Inst, Operand, Reg, Term, Test};
+
+pub const CONDS: [Cond; 10] = [
+    Cond::Eq,
+    Cond::Ne,
+    Cond::Ult,
+    Cond::Ule,
+    Cond::Ugt,
+    Cond::Uge,
+    Cond::Slt,
+    Cond::Sle,
+    Cond::Sgt,
+    Cond::Sge,
+];
+
+/// Starts a function that takes registers 0 and 1.
+fn open(f: &mut Func, nregs: usize) {
+    f.nblocks = 0;
+    f.ninsts = 0;
+    f.noperands = 0;
+    f.nresults = 2;
+    f.results[0] = Reg { id: 0 };
+    f.results[1] = Reg { id: 1 };
+    f.params = Run { first: 0, len: 2 };
+    f.ncases = 0;
+    f.area = 0;
+    f.full = false;
+    f.nregs = nregs;
+    for r in 0..nregs {
+        f.classes[r] = Class::Int;
+    }
+}
+
+fn reg(id: u32) -> Operand {
+    Operand::Reg { reg: Reg { id } }
+}
+
+fn imm(bits: u64) -> Operand {
+    Operand::Imm { bits }
+}
+
+fn push(f: &mut Func, inst: Inst) {
+    f.insts[f.ninsts] = inst;
+    f.ninsts += 1;
+}
+
+fn bin(f: &mut Func, op: BinOp, s: Size, dst: u32, lhs: Operand, rhs: Operand) {
+    let dst = Reg { id: dst };
+    push(
+        f,
+        Inst::Bin {
+            op,
+            s,
+            dst,
+            lhs,
+            rhs,
+        },
+    );
+}
+
+fn mov(f: &mut Func, dst: u32, src: Operand) {
+    push(
+        f,
+        Inst::Move {
+            dst: Reg { id: dst },
+            src,
+        },
+    );
+}
+
+/// Ends the block whose lines are those from `first` on.
+fn end(f: &mut Func, first: usize, term: Term) {
+    let insts = Run {
+        first: first as u32,
+        len: (f.ninsts - first) as u32,
+    };
+    f.blocks[f.nblocks] = Block { insts, term };
+    f.nblocks += 1;
+}
+
+fn give(f: &mut Func, value: Operand) -> Term {
+    f.operands[f.noperands] = value;
+    f.noperands += 1;
+    Term::Return {
+        values: Run {
+            first: f.noperands as u32 - 1,
+            len: 1,
+        },
+    }
+}
+
+fn when(cond: Cond, w: Width, lhs: Operand, rhs: Operand, yes: u32, no: u32) -> Term {
+    Term::Branch {
+        test: Test::Int { cond, w, lhs, rhs },
+        yes: Label { id: yes },
+        no: Label { id: no },
+    }
+}
+
+/// `if a < b { b - a } else { a - b }`
+pub fn difference(f: &mut Func) {
+    open(f, 3);
+    end(f, 0, when(Cond::Ult, Width::W64, reg(0), reg(1), 1, 2));
+    let first = f.ninsts;
+    bin(f, BinOp::Sub, Size::S64, 2, reg(1), reg(0));
+    let term = give(f, reg(2));
+    end(f, first, term);
+    let first = f.ninsts;
+    bin(f, BinOp::Sub, Size::S64, 2, reg(0), reg(1));
+    let term = give(f, reg(2));
+    end(f, first, term);
+}
+
+/// `let mut s = 0; while n != 0 { s += n; s -= k; n -= 1 }`
+pub fn sum_down(f: &mut Func) {
+    open(f, 3);
+    mov(f, 2, imm(0));
+    end(f, 0, Term::Jump { to: Label { id: 1 } });
+    let first = f.ninsts;
+    end(f, first, when(Cond::Ne, Width::W64, reg(0), imm(0), 2, 3));
+    bin(f, BinOp::Add, Size::S64, 2, reg(2), reg(0));
+    bin(f, BinOp::Sub, Size::S64, 2, reg(2), reg(1));
+    bin(f, BinOp::Sub, Size::S64, 0, reg(0), imm(1));
+    end(f, first, Term::Jump { to: Label { id: 1 } });
+    let first = f.ninsts;
+    let term = give(f, reg(2));
+    end(f, first, term);
+}
+
+/// How many words `many` holds at once: more than ARM64 has registers.
+const LIVE: u32 = 40;
+
+/// Words that all wait for the last of them, each with a constant that fits no instruction.
+pub fn many(f: &mut Func) {
+    open(f, 2 + LIVE as usize);
+    let mut before = 1;
+    for k in 0..LIVE {
+        let constant = 0x1234_5678_9ABC * (k as u64 + 1);
+        bin(f, BinOp::Add, Size::S64, 2 + k, reg(before), reg(0));
+        bin(f, BinOp::Sub, Size::S64, 2 + k, reg(2 + k), imm(constant));
+        before = 2 + k;
+    }
+    for k in 0..LIVE {
+        let op = if k % 3 == 0 { BinOp::Sub } else { BinOp::Add };
+        bin(f, op, Size::S64, 1, reg(1), reg(2 + k));
+    }
+    let term = give(f, reg(1));
+    end(f, 0, term);
+}
+
+/// `a + b - 7` in 32 bits, which leaves zeros above, and a branch on it in 32 bits.
+pub fn narrow(f: &mut Func) {
+    open(f, 3);
+    bin(f, BinOp::Add, Size::S32, 2, reg(0), reg(1));
+    bin(f, BinOp::Sub, Size::S32, 2, reg(2), imm(7));
+    end(f, 0, when(Cond::Slt, Width::W32, reg(2), reg(0), 1, 2));
+    let first = f.ninsts;
+    let term = give(f, reg(2));
+    end(f, first, term);
+    bin(f, BinOp::Add, Size::S64, 2, reg(2), reg(1));
+    let term = give(f, reg(2));
+    end(f, first, term);
+}
+
+/// The answer in 64 bits plus the one in 32.
+pub fn answer(f: &mut Func, cond: Cond) {
+    open(f, 4);
+    for (dst, w) in [(2, Width::W64), (3, Width::W32)] {
+        push(
+            f,
+            Inst::Set {
+                test: Test::Int {
+                    cond,
+                    w,
+                    lhs: reg(0),
+                    rhs: reg(1),
+                },
+                dst: Reg { id: dst },
+            },
+        );
+    }
+    bin(f, BinOp::Add, Size::S64, 2, reg(2), reg(3));
+    let term = give(f, reg(2));
+    end(f, 0, term);
+}
+
+/// A line that the small target lacks.
+pub fn product(f: &mut Func) {
+    open(f, 3);
+    bin(f, BinOp::Mul, Size::S64, 2, reg(0), reg(1));
+    let term = give(f, reg(2));
+    end(f, 0, term);
+}
