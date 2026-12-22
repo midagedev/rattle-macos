@@ -7,7 +7,7 @@ use crate::arguments::{Arguments, has_name};
 use crate::disk::Summed;
 use crate::header::Kind;
 use crate::stored::{self, Input};
-use crate::{disk, messages, render};
+use crate::{disk, imports, messages, render};
 use base::{ItemId, Name};
 use codegen::{BuildError, Program, Unit};
 use driver::{Diagnostic, Loaded, Session, Tests};
@@ -309,12 +309,38 @@ fn write_mach_executable(arguments: &Arguments<'_>, object: Rope, pool: &Pool) -
             bytes: disk::read(path)?,
         });
     }
-    let linked = link::link_macho_executable(inputs.as_slice(), arguments.crate_name.as_bytes(), pool)
+    let (name, entry) = (arguments.crate_name.as_bytes(), arguments.entry.unwrap_or("_main").as_bytes());
+    let linked = link::link_macho_executable(inputs, name, entry, pool)
         .map_err(|error| format!("error: {error}"))?;
     for warning in linked.warnings.iter() {
         disk::warn(warning.as_str())?;
     }
+    if !arguments.allows_missing_imports {
+        check_imports(linked.imports.as_slice())?;
+    }
     disk::write_executable(arguments.output, &Rope::from_vec(linked.bytes))
+}
+
+/// This Mac's libSystem has each of them that isn't weak, or dyld wouldn't start the program.
+#[unconfined]
+fn check_imports(imports: &[link::MachImport]) -> Result<(), String> {
+    let Some(missing) = imports::missing(imports)? else {
+        return disk::warn("only a Mac can check that its libSystem has what the program imports");
+    };
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let mut report = String::new();
+    for &index in missing.iter() {
+        let import = &imports[index];
+        report.push_str(&format!(
+            "error: {} refers to `{}`, which no object defines and this Mac's libSystem lacks\n",
+            import.object,
+            import.text()
+        ));
+    }
+    report.push_str("help: give the object that defines it with `--native-object`, or link anyway with `--allow-missing-imports`");
+    Err(report)
 }
 
 /// A Mach-O program that calls C (or that C calls back): the hosted link, with no image and no join,

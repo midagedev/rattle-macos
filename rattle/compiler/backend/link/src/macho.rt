@@ -5,6 +5,7 @@
 //! `cc`, can make the executable: it adds dyld, libSystem, the entry and the ad hoc signature. Or
 //! `executable` links that object with others (the C shim's) into the signed executable itself.
 
+mod commons;
 pub(crate) mod executable;
 mod exports;
 mod format;
