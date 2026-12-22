@@ -4,7 +4,7 @@
 
 Valid objects are linked by it and by Apple's ld, and both programs have to say the same. Objects that ask for
 what it can't do, and damaged ones, have to be refused with a message that names the fault, soon and in little
-memory."""
+memory. An object that needs unwind tables, which it leaves out, has to give a warning, and no other."""
 import os, random, re, struct, subprocess, sys, tempfile, time
 from pathlib import Path
 
@@ -127,7 +127,7 @@ def check_valid(work):
                 subprocess.run(["cc", "-arch", "arm64", level, "-c", folder / file, "-o", objects[-1]], check=True, stderr=subprocess.DEVNULL)
             subprocess.run(["cc", "-arch", "arm64", *objects, "-Wl,-U,_absent", "-o", folder / "ld"], check=True, stderr=subprocess.DEVNULL)
             linked = run([work / "driver", folder / "ours", *objects])
-            if linked.returncode:
+            if linked.returncode or linked.stderr:
                 faults.append(f"{name} {level}: refused: {linked.stderr}")
                 continue
             os.chmod(folder / "ours", 0o755)
@@ -191,6 +191,62 @@ BAD = {
 }
 
 
+# Whether an object has functions that catch or clean up as the stack unwinds, which has to give one warning.
+CLEANUP = """#include <stdio.h>
+static void done(int *x) { printf("%d\\n", *x); }
+int f(int (*g)(void)) { __attribute__((cleanup(done))) int x = 1; return g(); }
+static int two(void) { return 2; }
+int main(void) { return f(two) - 2; }
+"""
+FRAMES = """.globl _main
+.p2align 2
+_main: mov w0, #0
+ ret
+.section __TEXT,__eh_frame,coalesced,no_toc+strip_static_syms+live_support
+.p2align 3
+ .long 12
+ .long 0
+ .byte 1
+ .asciz "zR"
+ .byte 1, 0x78, 30, 0
+ .long 16
+ .long 0
+ .byte 1
+ .asciz "%s"
+ .byte 1, 0x78, 30, 0, 0, 0, 0
+"""
+WARNED = {
+    "plain C": ("c", ["-O0"], VALID["thread-locals"]["a.c"], False),
+    "plain C with frames": ("c", ["-femit-dwarf-unwind=always"], VALID["thread-locals"]["a.c"], False),
+    "cleanup": ("c", ["-fexceptions"], CLEANUP, True),
+    "cleanup with frames": ("c", ["-fexceptions", "-femit-dwarf-unwind=always"], CLEANUP, True),
+    # Linked with no libc++, a C++ program can have destructors, but it can't throw: `ld` needs `-lc++` for that too.
+    "C++ destructor": ("cc", ["-O2"], """extern "C" int puts(const char *); struct D { ~D() { puts("down"); } };
+__attribute__((noinline)) void f(void (*g)(int)) { D d; g(3); }
+void up(int) { puts("up"); }
+int main() { f(up); }
+""", True),
+    "only frames": ("s", [], FRAMES % "zRS", False),
+    "only frames, with a personality": ("s", [], FRAMES % "zPR", True),
+}
+
+
+def check_warnings(work):
+    for name, (suffix, options, text, warns) in WARNED.items():
+        source = work / f"warned.{suffix}"
+        source.write_text(text)
+        subprocess.run(["cc", "-arch", "arm64", *options, "-c", source, "-o", work / "warned.o"], check=True)
+        linked = run([work / "driver", work / "warned", work / "warned.o"])
+        lines = linked.stderr.splitlines()
+        right = len(lines) == 1 and lines[0].startswith(f"warning: {work}/warned.o ") and "unwinds through it ends the program" in lines[0] if warns else not lines
+        if linked.returncode or not right:
+            faults.append(f"{name}: exit {linked.returncode}, {linked.stderr!r}, a warning is {'' if warns else 'not '}due")
+            continue
+        os.chmod(work / "warned", 0o755)
+        if run([work / "warned"]).returncode:
+            faults.append(f"{name}: it links, but doesn't run")
+
+
 def link(work, data):
     """The driver's exit code and message for one object, the time and the peak memory."""
     (work / "case.o").write_bytes(data)
@@ -250,9 +306,10 @@ if len(sys.argv) > 1:
 work = Path(tempfile.mkdtemp(prefix="macho-link.", dir=sys.argv[1] if len(sys.argv) > 1 else None))
 build_driver(work)
 check_valid(work)
+check_warnings(work)
 check_bad(work)
 check_damaged(work)
 for it in faults:
     print("FAULT", it)
-print(f"macho_link: {2 * len(VALID)} valid links and {len(BAD)} bad objects, {len(faults)} faults")
+print(f"macho_link: {2 * len(VALID)} valid links, {len(WARNED)} for warnings and {len(BAD)} bad objects, {len(faults)} faults")
 sys.exit(bool(faults))

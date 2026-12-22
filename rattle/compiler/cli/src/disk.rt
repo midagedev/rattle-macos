@@ -482,6 +482,14 @@ pub fn note(text: &str) -> Result<(), String> {
     }
 }
 
+#[unconfined]
+pub fn warn(text: &str) -> Result<(), String> {
+    match io::stderr().write_all(format!("warning: {text}\n").as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(format!("error: can't print a warning: {error}")),
+    }
+}
+
 fn too_large(path: &str) -> String {
     format!(
         "error: can't write {path}: a part of the object has more than {} bytes",

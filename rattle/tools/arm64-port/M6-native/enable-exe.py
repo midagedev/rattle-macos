@@ -61,11 +61,11 @@ def stage(work):
 #[partial]
 pub fn link_macho_checked(
     inputs: &[MachInput], identifier: &[u8], pool: &Pool, require_runtime: bool,
-) -> Result<Vec<u8>, String> {
+) -> Result<MachExecutable, String> {
     macho::executable::write(inputs, identifier, pool, require_runtime)''')
     patch('backend/link/src/macho/executable.rt',
-          'pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool)',
-          'pub fn write(inputs: &[MachInput], identifier: &[u8], pool: &Pool, require_runtime: bool)')
+          '    pool: &Pool,\n) -> Result<MachExecutable, String> {',
+          '    pool: &Pool,\n    require_runtime: bool,\n) -> Result<MachExecutable, String> {')
     # The executable writer binds undefined symbols against libSystem.
     # A missing Rattle runtime object cannot be resolved there.
     patch('backend/link/src/macho/executable.rt',
