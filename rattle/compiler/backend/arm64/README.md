@@ -92,6 +92,29 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - Foreign functions have to come with a proof.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
 
+## What the ordered load of a table's part costs
+
+A part of a table is read with LDAR (`TablePart` in the generator's `Internal/Generic.antt`), where a plain LDR was
+before. Code reads one when it calls a supertrait's method on a `dyn`, or drops a `Box<dyn>`. Cycles for each turn,
+as the median and, in brackets, the middle half of the runs:
+
+| Program | LDR | LDAR | LDAPR |
+| --- | --- | --- | --- |
+| Trees of boxed `dyn` nodes: build, evaluate twice, drop; per node | 573.2 (571.1–573.9) | 574.7 (572.9–576.1), +0.26 % | 574.5 (572.9–575.8), +0.23 % |
+| A supertrait's method in a tight loop | 25.97 (25.95–25.98) | 25.95 (25.94–25.96), −0.07 % | 25.95 (25.95–25.96), −0.06 % |
+| Make and drop a boxed `dyn` in a tight loop | 425.4 (420.2–453.2) | 438.4 (424.2–461.9), +3.0 % | 423.4 (418.2–436.6), −0.5 % |
+
+- **Method.** Apple M3 Pro, one thread, 30 rounds with the three in random order. The numbers are cycles on the fast
+  cores, from `proc_pid_rusage`, as the Mac was too busy for times. Only runs with over 99 % of their instructions
+  on those cores count, which left 27 to 30 of each.
+- **Spread.** The last row's differences are smaller than its spread, so they say little.
+- **Bias.** The three differ only in those loads. LDAR and LDAPR take no offset, so they need an ADD first, and the LDR
+  program has a NOP in its place. Real LDR code is one instruction shorter at each load, which isn't in the numbers.
+
+The limit was 2 % for the trees, so LDAR stays. The alternative that we didn't take is a plain LDR and one more
+assumption in the CPU model: that a load comes before the accesses whose address is computed from what it read
+(an address dependency).
+
 ## What isn't shown
 
 - **That a thread sees a table's fixed words in order (M7.4, open).** A word of a table that is filled before the table
@@ -116,6 +139,11 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
 - That other crates in `over/` pass `theorem`. `object`, `link`, `runtime`, the tables and the generator pass
   `contracts`, which checks their specifications and lemmas. Their code isn't proved here.
+- **The runtime that Mac programs have today.** The runtime in these proofs is the original's, for Linux. Mac programs
+  ship with another one, `runtime/src/macos_arm64` and `runtime/darwin`. So today's macOS runtime doesn't use
+  `clear_locals`, whose stores are STLR here: it gives each thread fresh, zeroed pages. A macOS runtime made from the
+  original's routines would run it when a thread takes over an ended one's region. What STLR costs there isn't
+  measured yet.
 - **The file that macOS runs.** The linker's Mach-O writer (`link/src/macho`) has no contract, whatever size of page
   a layout is proved for.
 - **Branches between our code and other code in a Mac executable.** The linker's limits on size count only our own
