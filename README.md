@@ -127,7 +127,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   `41 + 1` and `172 - 130` from the MIR call target through both ARM64
   returns. The [stack proof](rattle/tools/arm64-port/M7-validate-leaf/src/Bytes.antt)
   covers byte loads, register restoration, alignment and both stack guards
-  on this path. The [typed call check](rattle/tools/arm64-port/M7-grammar/)
+  on this path. The [load-address proof](rattle/tools/arm64-port/M7-validate-leaf/FetchSlide.antt)
+  checks instruction fetches after any aligned slide that keeps `__TEXT`
+  in range. The [typed call check](rattle/tools/arm64-port/M7-grammar/)
   also validates the selection of 340 verdict items from 28,616 replay records
   in the [first native example](rattle/tools/arm64-port/M7-path/).
   All eight areas have partial results. The general proof remains open.

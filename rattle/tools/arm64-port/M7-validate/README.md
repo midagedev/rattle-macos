@@ -138,7 +138,10 @@ also named explicitly.
    agrees with X6 for every admissible entry state with 208 bytes of
    stack. The [byte memory proof](../M7-validate-leaf/src/Bytes.antt)
    checks the stack writes, reloads and alignment for this path, plus
-   the two defined stack shortage cases.
+   the two defined stack shortage cases. The [load-address proof](../M7-validate-leaf/FetchSlide.antt)
+   checks executable reads for both functions and the trap at every
+   nonnegative 4-byte-aligned slide that keeps the whole `__TEXT` segment
+   within 64 bits. The branches, return value and stack checks still agree.
 
 ## Trust and limits
 
@@ -157,7 +160,8 @@ and section layout. File authenticity and signature enforcement depend
 on the host.
 
 The ARM64 model uses logical stack cells, an entry-relative PC, a stack
-limit in X27 and zero image slide for the file fetches. Execution assumes
+limit in X27 and file addresses before relocation. Only the direct entry
+check also covers a uniform slide of `__TEXT`. Execution assumes
 a valid ABI entry state, aligned and writable stack memory, SP below
 2^63, correct hardware semantics and a loader that preserves the checked
 text. Standalone leaf checks assume safe arithmetic. The entry check verifies

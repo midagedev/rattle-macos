@@ -35,9 +35,12 @@ def stage_call(src, lib, top, selected):
     i, child = next((i, s) for i, s in enumerate(selected) if s["name"] == top["callee"])
     if child["bits"] != 8 or child["literal"] is None:
         raise ValueError("expected an immediate u8 leaf as the entry target")
+    slide = HERE.parent / "M7-validate-leaf/FetchSlide.antt"
+    (src / "FetchSlide.antt").write_bytes(slide.read_bytes())
     packed = (HERE.parent / "M7-denotation/CallerPacked.antt").read_text()
     (src / "Call.antt").write_text((HERE / "Call.antt").read_text().replace("CALLER_PACKED", packed))
     lib = lib.replace("pub mod Bridge", """pub mod Bridge
+pub mod FetchSlide
 pub mod Call
 from Validate.Call use EntryEvidence, EntryAgreement, entry-sound""")
     paths = f'{path_expr(top["name"])} {path_expr(child["name"])}'
