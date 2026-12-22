@@ -1,0 +1,128 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The steps of the rules' functions: a word found or made in a register, a move, and flags.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.a64_select.specs.At use Cx, Filled, HeldIn, chip
+from Rattle.a64_target.specs.Meaning use Flags, a64, meaning
+from Rattle.a64_target.types use Op
+from Rattle.ids.types use Class
+from Rattle.machine.types use Reg as XReg
+from Rattle.mid.types use Operand, Reg-Type as Reg
+from Rattle.select_base.specs.Lemmas.Joining use
+    Between, Fact, Word, fixed, grows, made_then, noted, set_after
+from Rattle.select_base.specs.Lemmas.Making use Did-Made, op_set_if
+from Rattle.select_base.specs.Made use Made, Prep, step_of
+from Rattle.select_base.specs.Views use Did, Fine, frame_of, noted_of, out
+from Rattle.selected.specs.Lemmas.Registers use mov_code, mov_word, vreg
+from Rattle.selected.specs.Lemmas.Kit use Runs-map
+from Rattle.selected.specs.Lemmas.Steps use Has-on, Moved-new, none_emitted, op_emitted
+from Rattle.selected.specs.Steps use Above, Always, Below, Now, Readied, Setting
+from Rattle.wide_low.specs.Meaning use core
+from Rattle.wide_low.types use Inst
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Processor use set_flags
+from RattleLemmas.Tests use Passes, is_one_of
+from std.Bool use false, true
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌∙◌, ◌≡◌
+
+-- a register of Mid that is read
+pub used : {c c' : Cx} {g : XReg} {r : Reg}
+    → Did chip c c' []
+      × (Fine c'
+          → Passes (is_one_of (noted_of c') r.id)
+            × (g ≡ vreg a64 r)
+            × ((frame_of chip c).class r.id ≡ Class.Int))
+    → HeldIn c c' g (Operand.Reg r)
+used {r = r} h =
+    fixed chip (noted chip Class.Int r.id h.0 λ f. ((h.1 f).0, (h.1 f).2))
+      λ f u w w' l x. rw (h.1 f).1 (Has-on l x)
+
+-- a number put in a register
+pub number : {c c' : Cx} (g : XReg) (n : ℕ)
+    → n < 2 ^ 64
+    → Did chip c c' (Inst.Op (Op.Const g n) ∷ [])
+    → Filled c c' g (Operand.Imm n)
+unfolding meaning perform
+number g n small d = op_set_if chip g d λ u w k p. (n % 2 ^ 64, refl, omega)
+
+-- a number in a new register
+pub fresh_number : {c c₁ c₂ : Cx} {g : XReg} (n : ℕ)
+    → n < 2 ^ 64
+    → Did chip c c₁ [] × (Fine c₁ → (g.n ≡ (out c).nregs) × (g.n < (out c₁).nregs))
+    → Did chip c₁ c₂ (Inst.Op (Op.Const g n) ∷ [])
+    → HeldIn c c₂ g (Operand.Imm n)
+fresh_number {c} {c₁} {g = g} n small h d =
+    let new : Prep chip c c₁ true (λ u w w'. (w.n ≤ g.n) × (g.n < w'.n)) = (h.0.0, h.0.1,
+      record {
+        made = λ fine.
+            let x = h.0.2 fine in
+            (x.0, [], x.1,
+              none_emitted (step_of chip c c₁ []) _ refl (grows chip x.1)
+                λ u t e k vals. (omega ((h.1 fine).0), (h.1 fine).1));
+      }) in
+    made_then chip new (number g n small d) (λ u w k p. tt)
+      λ u w w₁ k p l r. (tt,
+        λ w₂ m' z. record {
+          memory = z.memory;
+          later = Moved-new l z.but (λ q e. omega (r.0, e)) λ q e. absurd e;
+          says = (omega (r.1, z.but.more), z.says);
+        })
+
+pub moved : {c c' : Cx} (g h : XReg)
+    → Did chip c c' (mov_code g h)
+    → Made chip c c' Always (Setting true g.n λ u w v. v ≡ w.regs.gpr h.n)
+moved g h d = Did-Made chip d λ more. record {
+  run = λ area ρ m t k vals p.
+      Runs-map (mov_code g h) t m _ _
+        (λ t' m' x. record {
+          memory = x.0;
+          but = record {
+            more = more.0;
+            more_vectors = more.1;
+            general = λ q l n. x.2.general q n;
+            vector = λ q l n. x.2.vector q;
+            arguments = x.2.arguments;
+            outgoing = x.2.outgoing;
+            flags = λ z. x.3;
+          };
+          says = x.1;
+        })
+        (mov_word g h t m);
+}
+
+pub filled : {c c₁ c₂ : Cx} {g h : XReg} {a : Operand}
+    → HeldIn c c₁ h a
+    → Did chip c₁ c₂ (mov_code g h)
+    → Filled c c₂ g a
+filled {g = g} {h = h} held d =
+    set_after chip held (moved g h d) λ u w w₁ v k l r is. is ∙ r.1
+
+-- an operation that writes the flags alone
+pub op_flags : {c c' : Cx} {op : Op} {P : Fact a64} (R : Above → Flags → Type 0)
+    → Did chip c c' (Inst.Op op ∷ [])
+    → ((u : Above) (w : Below a64)
+        → Now chip u w
+        → P u w
+        → (f : Flags) × (perform (a64.meaning op) (core w.regs u.memory)
+            ≡ some (set_flags (core w.regs u.memory) f))
+          × R u f)
+    → Made chip c c' P (Readied false λ u w w'. R u w'.regs.flags)
+op_flags {op = op} {P = P} R d f = Did-Made chip d λ more.
+    op_emitted _ op P (Readied false λ u w w'. R u w'.regs.flags) refl λ u t k p.
+      let j = f u _ k p in
+      (_, j.1,
+        record {
+          memory = refl;
+          later = record {
+            more = more.0;
+            more_vectors = more.1;
+            general = λ q l n. refl;
+            vector = λ q l n. refl;
+            arguments = λ q. refl;
+            outgoing = λ q. refl;
+            flags = λ z. absurd z;
+          };
+          says = j.2;
+        })

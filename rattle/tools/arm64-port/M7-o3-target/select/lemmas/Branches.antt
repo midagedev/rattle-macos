@@ -1,0 +1,104 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A branch on what the flags say.
+from Prim.Native.Nat use ℕ, ◌<◌
+from Rattle.a64_select.specs.At use Asked, Cx, EndSelected, chip
+from Rattle.a64_target.specs.Meaning use a64, asks
+from Rattle.a64_target.types use Cond, Op
+from Rattle.ids.types use Label
+use Rattle.mid.specs.Graph as Mid
+from Rattle.mid.specs.Meaning use test
+from Rattle.mid.specs.Shape use Successor
+from Rattle.mid.types use Term as MidTerm, Test-Type as Test
+from Rattle.select_base.specs.Lemmas.BlockRows.Ends use Edge-here
+from Rattle.select_base.specs.Lemmas.BlockRows.Lines use live_reading, row_same
+from Rattle.select_base.specs.Lemmas.Making use Fitted-line
+from Rattle.select_base.specs.Made use step_of
+from Rattle.select_base.specs.Steps use EndsHere
+from Rattle.select_base.specs.Views use
+    Ready, block_of, frame_of, graph_of, live_of, out, past_of, reading_of, row_of, source
+from Rattle.selected.specs.Built use Grew, choice_of
+from Rattle.selected.specs.Lemmas.Built use Grew-by, Grew-here, Grew-then
+from Rattle.selected.specs.Lemmas.Edges use Edge, Goes-by, either_Edge, goto-edge
+from Rattle.selected.specs.Lemmas.Kit use Keeps, Runs-Fit, Runs-map, stood
+from Rattle.selected.specs.Lemmas.Landing use Fitted, Moved-Keeps, dead_end, run_at
+from Rattle.selected.specs.Selected use Choice, Closes, Goes, Live, Moment
+from Rattle.selected.specs.Steps use Always, Emits, Readied, Step
+from Rattle.wide_low.specs.Graph use Graph, graph, jcc
+from Rattle.wide_low.specs.Meaning use Regs, finish, goto
+from Rattle.wide_low.types use Term
+from Rattle.wide_run.specs.Places use Places
+from Rattle.wide_run.specs.Run use AreBytes, Mem
+from RattleLemmas.Tests use Passes
+from std.Bool use Bool, cond, false
+from std.List use List
+from std.Logic use inl, inr
+from std.Option use some, some-injective
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ (π : ℕ → Places) (G : Mid.Graph) (L : Graph a64) (κ : Choice chip) where
+  ends : (k : Cond) (a b : ℕ) (t : Regs a64) (first : ℕ → ℕ) (m : Mem) (v : Bool)
+      → asks k t.flags ≡ v
+      → finish π L (jcc k a b) t first m ≡ goto π L (λ z. t) first m (some (cond v a b))
+  unfolding finish
+  ends k a b t first m v h = rw h refl
+
+  closes : (past : List Mid.Line) (live : Live) (s : Step chip) (tst : Test) (k : Cond) (a b : ℕ)
+      → Fitted π G L κ past live s
+      → Edge π G L κ live a
+      → Edge π G L κ live b
+      → Emits s Always (Readied false λ u w w'. asks k w'.regs.flags ≡ test u.regs tst)
+      → Moment π G L κ past live λ area ρ m t first.
+        Closes π G L κ (Mid.branch tst a b) s.code (jcc k a b) ρ area m t first
+  closes past live s tst k a b fit ea eb emits area ρ m t first p st l c e lk =
+      let v = test ρ tst in
+      Runs-map s.code t m _ (λ t' m'. (m' ≡ m) × Goes π G L κ (jcc k a b) ρ area l t' first m')
+        (λ t₁ m₁ h.
+          let keep : Keeps κ live κ.regs t t₁ =
+            Moved-Keeps π G L κ s live κ.regs fit (λ r x n. x) (λ g x. absurd x) (λ g x. absurd x)
+              h.0.later in
+          (h.0.memory,
+            subst (λ (x : ℕ). Goes π G L κ (jcc k a b) ρ area x t₁ first m₁) (some-injective _ _ e)
+              (Goes-by π G L κ (jcc k a b) (cond v a b) (either_Edge π G L κ live a b ea eb v)
+                (stood π G L κ κ.regs st h.1
+                  (subst (λ (n : Mem). AreBytes n.at) (sym h.0.memory)
+                    st.bytes)
+                  keep (dead_end π G L κ s fit) λ r x. x)
+                (ends k a b t₁ first m₁ v h.0.says
+                  ∙ goto-edge π G L κ t₁ first m₁ (cond v a b)
+                      (either_Edge π G L κ live a b ea eb v)))))
+        (Runs-Fit chip s.code t m _ st.fit st.bytes (
+          run_at π G L κ s fit emits area ρ m t first p st tt))
+
+pub branched : {c c' : Cx} (k : Cond) (t : Test) (one two : Label)
+    → Ready chip c
+    → EndsHere c (MidTerm.Branch t one two)
+    → Asked c c' k t
+    → EndSelected c c' (Mid.branch t one.id two.id) (Term.Jcc k one two)
+unfolding graph
+branched {c} {c'} k t one two ready here ask = (ask.0, ask.1,
+    λ fine.
+      let x = ask.2.made fine in
+      let code = x.1 in
+      let e = x.2 in
+      (x.0, code,
+        record {
+          cases = (out c, Grew-here (block_of c) (row_of c) (out c), refl, e.rows);
+          same_row = row_same c c' code ask.1 e;
+          fewer_live = λ q z. rw (e.same_live q) at z;
+        },
+        λ π live enter g grew whole.
+          let κ = choice_of (frame_of chip c) live enter in
+          let early : Grew (block_of c) (row_of c) (out c) g =
+            Grew-then (Grew-by (ready.below x.0.0) e.rows) grew in
+          let edge : (l : ℕ)
+              → Successor (Mid.end_of (source c) (MidTerm.Branch t one two)) l
+              → Edge π (graph_of c) (graph a64 g) κ (reading_of c') l =
+            λ l s.
+              Edge-here chip π c live enter g (reading_of c') (MidTerm.Branch t one two) l ready x.0
+                here early whole s (live_reading c c' code e) in
+          closes π (graph_of c) (graph a64 g) κ (past_of c) (reading_of c') (step_of chip c c' code)
+            t k one.id two.id
+            (Fitted-line chip π (graph a64 g) c c' live enter code ready x.0 ask.0 ask.1
+              early.outgoing)
+            (edge one.id (inl refl)) (edge two.id (inr refl)) x.3))

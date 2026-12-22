@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The registers that an operation names.
+
+ghost { from Rattle.a64_target.specs.Named use op_reads, op_writes };
+ghost { from Rattle.low_func.specs.Named use Grew, Names4 };
+
+use crate::Op;
+use low_func::regs::Locs;
+use low_func::rename::Renaming;
+
+pub fn op_reads(op: Op, out: &mut Locs)
+    requires { out.old.len + 4 ≤ 272 }
+    ensures len_bound { out.new.len ≤ out.old.len + 4 }
+    ensures grew { Grew out.old out.new (op_reads op) }
+{
+    match op {
+        Op::Const { .. } | Op::Set { .. } => {}
+        Op::Mov { src, .. } => out.gpr(src),
+        Op::SumImm { a, .. } | Op::CmpImm { a, .. } => out.gpr(a),
+        Op::Sum { a, b, .. } | Op::Cmp { a, b, .. } => {
+            out.gpr(a);
+            out.gpr(b);
+        }
+    }
+}
+
+pub fn op_writes(op: Op, out: &mut Locs)
+    requires { out.old.len + 3 ≤ 272 }
+    ensures len_bound { out.new.len ≤ out.old.len + 3 }
+    ensures grew { Grew out.old out.new (op_writes op) }
+{
+    match op {
+        Op::Cmp { .. } | Op::CmpImm { .. } => {}
+        Op::Const { dst, .. }
+        | Op::Mov { dst, .. }
+        | Op::Sum { dst, .. }
+        | Op::SumImm { dst, .. }
+        | Op::Set { dst, .. } => out.gpr(dst),
+    }
+}
+
+pub fn renamed(op: Op, names: &Renaming) -> Op
+    requires { Names4 names.now }
+{
+    match op {
+        Op::Const { dst, value } => Op::Const { dst: names.gpr(dst), value },
+        Op::Mov { s, dst, src } => Op::Mov { s, dst: names.gpr(dst), src: names.gpr(src) },
+        Op::Sum { op, s, dst, a, b } => Op::Sum {
+            op,
+            s,
+            dst: names.gpr(dst),
+            a: names.gpr(a),
+            b: names.gpr(b),
+        },
+        Op::SumImm { op, s, dst, a, imm } => Op::SumImm {
+            op,
+            s,
+            dst: names.gpr(dst),
+            a: names.gpr(a),
+            imm,
+        },
+        Op::Cmp { s, a, b } => Op::Cmp { s, a: names.gpr(a), b: names.gpr(b) },
+        Op::CmpImm { s, a, imm } => Op::CmpImm { s, a: names.gpr(a), imm },
+        Op::Set { cond, dst } => Op::Set { cond, dst: names.gpr(dst) },
+    }
+}

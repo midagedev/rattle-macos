@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- After a comparison of a and b, the condition that the rules pick holds where Mid's does.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from Rattle.a64_select.specs.Conds use cond_for
+from Rattle.a64_target.specs.Meaning use asks, compared
+from Rattle.mid.specs.Ops use compare
+from Rattle.mid.types use Cond
+from Rattle.selected.specs.Lemmas.Compare use
+    diff, le_as, less_as, lesseq_as, not-le, not-le_z, not-lt_z, zero_same
+from RattleLemmas.Widths use Width, bits, to_ℤ
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, false, not, true, ◌&&◌, ◌||◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+neither : (x y : Bool) → (not x && not y) ≡ not (x || y)
+neither true y = refl
+neither false y = refl
+
+higher : (x y : Bool) → (x && not y) ≡ not (not x || y)
+higher true y = refl
+higher false y = refl
+
+lower : (w : Width) (a b : ℕ)
+    → a < 2 ^ bits w
+    → b < 2 ^ bits w
+    → (not (leb b a) || eqb (diff w a b) 0) ≡ leb a b
+lower w a b f g = ap (λ (x : Bool). x || eqb (diff w a b) 0) (not-le b a) ∙ le_as w a b f g
+
+within : (w : Width) (a b : ℕ)
+    → a < 2 ^ bits w
+    → b < 2 ^ bits w
+    → asks (cond_for Cond.Sle) (compared w a b) ≡ compare Cond.Sle w a b
+unfolding compare
+within w a b f g =
+    ap (λ (x : Bool). eqb (diff w a b) 0 || x) (less_as w a b f g) ∙ lesseq_as w a b f g
+
+pub answers : (c : Cond) (w : Width) (a b : ℕ)
+    → a < 2 ^ bits w
+    → b < 2 ^ bits w
+    → asks (cond_for c) (compared w a b) ≡ compare c w a b
+unfolding compare
+answers Cond.Eq w a b f g = zero_same w a b f g
+answers Cond.Ne w a b f g = ap not (zero_same w a b f g)
+answers Cond.Ult w a b f g = not-le b a
+answers Cond.Ule w a b f g = lower w a b f g
+answers Cond.Ugt w a b f g =
+    higher (leb b a) (eqb (diff w a b) 0) ∙ ap not (lower w a b f g) ∙ not-le a b
+answers Cond.Uge w a b f g = refl
+answers Cond.Slt w a b f g = less_as w a b f g
+answers Cond.Sle w a b f g = within w a b f g
+answers Cond.Sgt w a b f g =
+    neither (eqb (diff w a b) 0) _ ∙ ap not (within w a b f g) ∙ not-le_z (to_ℤ w a) (to_ℤ w b)
+answers Cond.Sge w a b f g = ap not (less_as w a b f g) ∙ not-lt_z (to_ℤ w a) (to_ℤ w b)

@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The words of a call or a return, in general registers alone.
+
+ghost { from Rattle.a64_select.specs.At use Emitting, PutsWord, TakesWord, Travels, chip };
+ghost { from Rattle.abi_theory.specs.Signed use Apart, wheres };
+ghost { from Rattle.ids.specs.Rows use rows };
+ghost { from Rattle.select_base.specs.Steps use AtsOk, EachAt, MayGo };
+ghost { from Rattle.select_base.specs.Views use Fine, OperandOk, Ready as Ready_, RegOk };
+ghost { from RattleLemmas.Tests use Passes as T };
+
+use crate::{Cx, lines};
+use a64_target::SP;
+use ids::{At, Run, Signatures};
+use machine::Reg;
+use mid::Operand;
+use refusal::Refusal;
+
+pub fn send(cx: &mut Cx, at: At, word: Operand)
+    requires { Ready_ chip cx.old × OperandOk cx.old word × (Fine cx.old → Travels at) }
+    ensures { Emitting cx.old cx.new (λ c c' code. PutsWord c c' code at word) }
+{
+    match at {
+        At::Gpr { n } => lines::fill(cx, Reg { n: n as u32 }, word),
+        At::Xmm { .. } | At::Stack { .. } => cx.refuse(Refusal::Internal),
+    }
+}
+
+pub fn receive(cx: &mut Cx, at: At, to: mid::Reg)
+    requires { Ready_ chip cx.old × RegOk cx.old to × (Fine cx.old → Travels at) }
+    ensures { Emitting cx.old cx.new (λ c c' code. TakesWord c c' code at to) }
+{
+    match at {
+        At::Gpr { n } => {
+            let dst = cx.def_gpr(to);
+            cx.move_gpr(dst, Reg { n: n as u32 });
+        }
+        At::Xmm { .. } | At::Stack { .. } => cx.refuse(Refusal::Internal),
+    }
+}
+
+/// Whether the places are distinct general registers that a callee need not keep.
+pub fn are_distinct(sigs: &Signatures, ats: Run) -> bool
+    requires { AtsOk sigs.now ats }
+    ensures {
+        T result
+        → Apart (wheres sigs.now ats)
+          × ((words : ℕ) → EachAt (MayGo chip words) (rows sigs.now.ats ats))
+    }
+{
+    let mut taken = 1u32 << SP.n;
+    for k in 0..ats.len {
+        let At::Gpr { n } = sigs.ats[(ats.first + k) as usize] else {
+            return false;
+        };
+        if n >= 32 || (19 <= n && n <= 28) || (taken >> n) & 1 == 1 {
+            return false;
+        }
+        taken |= 1 << n;
+    }
+    true
+}

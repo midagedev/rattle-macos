@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Two operations are alike if only their registers differ, and those pair.
+from Prim.Native.Nat use ℕ
+from Rattle.a64_target.specs.Meaning use a64, meaning
+from Rattle.a64_target.types use Cond, Op, SumOp
+from Rattle.alloc_theory.specs.Alike use Alike, SameReads, SameWrites, nothing, register
+from Rattle.alloc_theory.specs.Lemmas.Operands use read_gpr, reads_more, reads_none
+from Rattle.alloc_theory.specs.Names use reg, ◌⇒◌, ◌∈◌
+from Rattle.equation.types use Pair
+from Rattle.machine.types use Reg, Size
+from RattleLemmas.Instructions use gpr, to_gpr
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+mod Forms (rs : List Pair) where
+
+abbrev pub regs : Reg → Reg → List Pair
+regs x y = [ reg x.n ⇒ reg y.n ]
+
+abbrev pub Gi : Reg → Reg → Type 0
+Gi x y = (reg x.n ⇒ reg y.n) ∈ rs
+
+one : (x y : Reg) → Gi x y → SameReads a64 rs [ gpr x.n ] [ gpr y.n ]
+one x y h = reads_more a64 rs (read_gpr a64 rs x.n y.n h) (reads_none a64 rs)
+
+two : (x y v w : Reg) → Gi x y → Gi v w → SameReads a64 rs [ gpr x.n, gpr v.n ] [ gpr y.n, gpr w.n ]
+two x y v w h k = reads_more a64 rs (read_gpr a64 rs x.n y.n h) (one v w k)
+
+written : (x y : Reg) → SameWrites a64 rs [ to_gpr x.n ] [ to_gpr y.n ] (regs x y)
+written x y = register x.n y.n nothing
+
+pub mov : (s : Size) (d e x y : Reg) → Gi x y → Alike a64 (Op.Mov s d x) (Op.Mov s e y) rs (regs d e)
+unfolding meaning
+mov s d e x y h = record { run = refl; reads = one x y h; writes = written d e }
+
+pub sum : (o : SumOp) (s : Size) (d e x y v w : Reg)
+    → Gi x y
+    → Gi v w
+    → Alike a64 (Op.Sum o s d x v) (Op.Sum o s e y w) rs (regs d e)
+unfolding meaning
+sum o s d e x y v w h k = record { run = refl; reads = two x y v w h k; writes = written d e }
+
+pub sum_imm : (o : SumOp) (s : Size) (d e x y : Reg) (i : ℕ)
+    → Gi x y
+    → Alike a64 (Op.SumImm o s d x i) (Op.SumImm o s e y i) rs (regs d e)
+unfolding meaning
+sum_imm o s d e x y i h = record { run = refl; reads = one x y h; writes = written d e }
+
+pub cmp : (s : Size) (x y v w : Reg)
+    → Gi x y
+    → Gi v w
+    → Alike a64 (Op.Cmp s x v) (Op.Cmp s y w) rs []
+unfolding meaning
+cmp s x y v w h k = record { run = refl; reads = two x y v w h k; writes = nothing }
+
+pub cmp_imm : (s : Size) (x y : Reg) (i : ℕ)
+    → Gi x y
+    → Alike a64 (Op.CmpImm s x i) (Op.CmpImm s y i) rs []
+unfolding meaning
+cmp_imm s x y i h = record { run = refl; reads = one x y h; writes = nothing }
+
+pub set : (c : Cond) (d e : Reg) → Alike a64 (Op.Set c d) (Op.Set c e) rs (regs d e)
+unfolding meaning
+set c d e = record { run = refl; reads = reads_none a64 rs; writes = written d e }

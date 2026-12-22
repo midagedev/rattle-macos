@@ -1,0 +1,96 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What each operation does to an ARM64 processor's registers and flags.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌^◌
+from Rattle.a64_target.types use Cond, Op, SumOp
+from Rattle.machine.specs.Sizes use size
+from Rattle.wide_low.specs.Target use Target
+from Rattle.wide_run.specs.Run use Junk
+from RattleLemmas.Instructions use
+    MicroOp, gives, gpr, move, reading0, reading1, reading2, to_gpr
+from RattleLemmas.Processor use Architecture
+from RattleLemmas.Tests use differ
+from RattleLemmas.Widths use Width, of_bool
+from RattleLemmas.Words use low_part, sign_bit, truncate, wrapping_add, wrapping_sub
+from native.Bool use eqb, leb
+from std.Bool use Bool, not, ◌&&◌, ◌||◌
+from std.List use [], ◌∷◌
+from std.Option use Option, some
+
+-- N, Z, C and V. After a comparison C says that nothing was borrowed.
+pub record Flags : Type 0 where
+  pub n : Bool
+  pub z : Bool
+  pub c : Bool
+  pub v : Bool
+
+pub record Address : Type 0 where
+  pub base : ℕ
+  pub offset : ℕ
+
+-- BL pushes nothing: the return address goes to X30.
+abbrev pub isa : Architecture
+isa = record {
+  Flags = Flags;
+  Address = Address;
+  address = λ registers a. (registers a.base + a.offset) % 2 ^ 64;
+  sp = 31;
+  pushed = 0;
+}
+
+abbrev pub compared : Width → ℕ → ℕ → Flags
+compared w a b =
+    let r = wrapping_sub w a b in
+    record {
+      n = sign_bit w r;
+      z = eqb r 0;
+      c = leb b a;
+      v = differ (sign_bit w a) (sign_bit w b) && differ (sign_bit w a) (sign_bit w r);
+    }
+
+abbrev pub asks : Cond → Flags → Bool
+asks Cond.Eq f = f.z
+asks Cond.Ne f = not f.z
+asks Cond.Hs f = f.c
+asks Cond.Lo f = not f.c
+asks Cond.Hi f = f.c && not f.z
+asks Cond.Ls f = not f.c || f.z
+asks Cond.Ge f = not (differ f.n f.v)
+asks Cond.Lt f = differ f.n f.v
+asks Cond.Gt f = not f.z && not (differ f.n f.v)
+asks Cond.Le f = f.z || differ f.n f.v
+
+abbrev pub sum : SumOp → Width → ℕ → ℕ → ℕ
+sum SumOp.Add = wrapping_add
+sum SumOp.Sub = wrapping_sub
+
+unfoldable pub meaning : Op → MicroOp isa
+meaning (Op.Const dst value) = reading0 [ to_gpr dst.n ] (gives (value % 2 ^ 64))
+meaning (Op.Mov s dst src) = move (gpr src.n) (to_gpr dst.n) (truncate (size s))
+meaning (Op.Sum op s dst a b) =
+    reading2 (gpr a.n) (gpr b.n) [ to_gpr dst.n ] λ x y.
+      gives (sum op (size s) (low_part (size s) x) (low_part (size s) y))
+meaning (Op.SumImm op s dst a imm) =
+    reading1 (gpr a.n) [ to_gpr dst.n ] λ x. gives (sum op (size s) (low_part (size s) x) imm)
+meaning (Op.Cmp s a b) =
+    reading2 (gpr a.n) (gpr b.n) [] λ x y _.
+      some ([], compared (size s) (low_part (size s) x) (low_part (size s) y))
+meaning (Op.CmpImm s a imm) =
+    reading1 (gpr a.n) [] λ x _. some ([], compared (size s) (low_part (size s) x) imm)
+meaning (Op.Set cond dst) = reading0 [ to_gpr dst.n ] λ f. gives (of_bool (asks cond f)) f
+
+abbrev pub a64 : Target Op Cond
+a64 = record {
+  isa = isa;
+  meaning = meaning;
+  holds = λ c registers f. some (asks c f);
+  any_flags = λ z. record {
+    n = eqb (z 0 % 2) 1;
+    z = eqb (z 1 % 2) 1;
+    c = eqb (z 2 % 2) 1;
+    v = eqb (z 3 % 2) 1;
+  };
+  first = 32;
+  saved = [ 19, 20, 21, 22, 23, 24, 25, 26, 27, 28 ];
+  real = tt;
+}

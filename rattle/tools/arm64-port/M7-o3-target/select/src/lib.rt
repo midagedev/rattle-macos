@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! ARM64's rules for the original's selection: moves, sums, differences, comparisons and branches
+//! on integers of 32 and 64 bits, and words of a call in general registers. It refuses every other
+//! line, so that the function goes to another backend.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]
+
+mod lines;
+mod places;
+
+ghost { from Rattle.a64_select.specs.At use chip as a64_chip };
+ghost { from Rattle.a64_target.specs.Meaning use a64 };
+ghost { from RattleLemmas.Proofs.Tests use le_of_numerals as lit__ };
+
+use a64_target::A64;
+use ids::{At, Label, Run, Signatures};
+use low_func::target::Machine;
+use machine::{Size, Vreg, Width};
+use mid::{Addr, BinOp, BlockOp, Both, DivOp, Inst, LaneOp, Operand, Reg, Test};
+use refusal::Refusal;
+use select_base::chip::{Chip, Forms, Halves, Joins, Selects};
+use select_base::cx::CxOf;
+use select_base::joints::{Picking, Sides};
+use wide_low::Term;
+
+pub struct Rules;
+
+pub type Cx<'a> = CxOf<'a, Rules>;
+
+/// The register that a refused function names.
+const NO_VECTOR: Vreg = Vreg { n: 0 };
+
+impl Forms for Rules {
+    type Op = a64_target::Op;
+
+    type Cond = a64_target::Cond;
+}
+
+impl Chip for Rules {
+    ghost target = { a64 };
+
+    ghost chip = { a64_chip };
+
+    ghost few = { lit__ tt };
+
+    fn first_virtual() -> u32 {
+        A64::first_virtual()
+    }
+
+    fn kept() -> &'static [u32] {
+        A64::kept()
+    }
+
+    fn are_distinct(sigs: &Signatures, ats: Run, _words: u32) -> bool {
+        places::are_distinct(sigs, ats)
+    }
+}
+
+impl Halves for Rules {
+    fn moved_in(cx: &mut Cx, _word: Operand) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+
+    fn moved_in_twice(cx: &mut Cx, _word: Operand) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+
+    fn high_word(cx: &mut Cx, _src: Vreg) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+
+    fn low_twice(cx: &mut Cx, _src: Vreg) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+
+    fn side_by_side(cx: &mut Cx, _low: Vreg, _high: Vreg) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+}
+
+impl Joins for Rules {
+    fn has_way(_op: LaneOp, _w: Width) -> bool {
+        false
+    }
+
+    fn product(cx: &mut Cx, _signed: bool, _low: Reg, _high: Reg, _of: Sides) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn carried(cx: &mut Cx, _less: bool, _sum: Reg, _carry: Reg, _a: Reg, _b: Reg, _c: Reg) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn load_both(cx: &mut Cx, _low: Reg, _high: Reg, _addr: Addr) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn store_both(cx: &mut Cx, _addr: Addr, _low: Reg, _high: Reg) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn together(cx: &mut Cx, _op: LaneOp, _w: Width, _low: Sides, _high: Sides) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+
+    fn moved(cx: &mut Cx, _low: Operand, _high: Operand) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+
+    fn picked(cx: &mut Cx, _low: Picking, _high: Picking) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+
+    fn block(cx: &mut Cx, _op: BlockOp, _a: Both, _b: Both, _c: Both) -> Vreg {
+        cx.refuse(Refusal::Internal);
+        NO_VECTOR
+    }
+}
+
+impl Selects for Rules {
+    fn value(cx: &mut Cx, inst: &Inst) {
+        match *inst {
+            Inst::Nop => {}
+            Inst::Move { dst, src } => lines::copy(cx, dst, src),
+            Inst::Bin {
+                op: BinOp::Add,
+                s,
+                dst,
+                lhs,
+                rhs,
+            } => lines::add(cx, s, dst, lhs, rhs),
+            Inst::Bin {
+                op: BinOp::Sub,
+                s,
+                dst,
+                lhs,
+                rhs,
+            } => lines::sub(cx, s, dst, lhs, rhs),
+            Inst::Set { test, dst } => lines::set(cx, test, dst),
+            _ => cx.refuse(Refusal::Internal),
+        }
+    }
+
+    fn store(cx: &mut Cx, _w: Width, _addr: Addr, _from: Operand) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn prefetch(cx: &mut Cx, _addr: Addr) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn copy(cx: &mut Cx, _dst: Addr, _src: Addr, _len: u32, _apart: bool) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn div(cx: &mut Cx, _op: DivOp, _s: Size, _to: Reg, _lhs: Operand, _rhs: Operand) {
+        cx.refuse(Refusal::Internal);
+    }
+
+    fn branch(cx: &mut Cx, test: Test, yes: Label, no: Label) -> Term<a64_target::Cond> {
+        lines::branch(cx, test, yes, no)
+    }
+
+    fn send(cx: &mut Cx, at: At, word: Operand) {
+        places::send(cx, at, word);
+    }
+
+    fn receive(cx: &mut Cx, at: At, to: Reg) {
+        places::receive(cx, at, to);
+    }
+}

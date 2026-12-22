@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Root {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use ℕ
+use Rattle.a64_select.crate.needs {𝓁} as goal
+from Rattle.a64_select.specs.At use LineSelected, chip
+use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
+from Rattle.mid.specs.Shape use operand_regs
+from Rattle.mid.types use Inst as MidInst
+from Rattle.select_base.specs.Lemmas.Making use line_Refused
+from Rattle.select_base.specs.Lemmas.Places.Moves use nothing_line
+from Rattle.select_base.specs.Lemmas.Places.Placed use
+    Below-left, Below-right, key_left, key_right, row_List, row_regs
+from Rattle.select_base.specs.Views use source
+from RattleLemmas.Proofs.Rules use elements
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym
+
+pub impl-Selects-for-Rules-value-copy-requires : goal.impl-Selects-for-Rules-value-copy-requires-goal
+impl-Selects-for-Rules-value-copy-requires known =
+    let told = known.in-Move.is in
+    let r = known.requires.0 in
+    let b = rw told at (row_regs chip known.args.cx.old known.args.inst.now r known.requires.2) in
+    let h = rw told at known.requires.2 in
+    (r, b.1.0, row_List chip known.args.cx.old _ _ r h (λ q t. t) b.0)
+
+pub impl-Selects-for-Rules-value-add-requires : goal.impl-Selects-for-Rules-value-add-requires-goal
+impl-Selects-for-Rules-value-add-requires known =
+    let told = known.in-Bin.is in
+    let r = known.requires.0 in
+    let c₀ = known.args.cx.old in
+    let b = rw told at (row_regs chip c₀ known.args.inst.now r known.requires.2) in
+    let n = (source c₀).nregs in
+    let left = operand_regs known.in-Bin.lhs in
+    let right = operand_regs known.in-Bin.rhs in
+    let h = rw told at known.requires.2 in
+    (r, b.1.0, row_List chip c₀ _ _ r h (λ q t. key_left left right q t) (Below-left n left right b.0),
+      row_List chip c₀ _ _ r h (λ q t. key_right left right q t) (Below-right n left right b.0))
+
+pub impl-Selects-for-Rules-value-sub-requires : goal.impl-Selects-for-Rules-value-sub-requires-goal
+impl-Selects-for-Rules-value-sub-requires known =
+    let told = known.in-Bin.is in
+    let r = known.requires.0 in
+    let c₀ = known.args.cx.old in
+    let b = rw told at (row_regs chip c₀ known.args.inst.now r known.requires.2) in
+    let n = (source c₀).nregs in
+    let left = operand_regs known.in-Bin.lhs in
+    let right = operand_regs known.in-Bin.rhs in
+    let h = rw told at known.requires.2 in
+    (r, b.1.0, row_List chip c₀ _ _ r h (λ q t. key_left left right q t) (Below-left n left right b.0),
+      row_List chip c₀ _ _ r h (λ q t. key_right left right q t) (Below-right n left right b.0))
+
+pub impl-Selects-for-Rules-value-set-requires : goal.impl-Selects-for-Rules-value-set-requires-goal
+impl-Selects-for-Rules-value-set-requires known = grind (usual, elements)
+
+pub impl-Selects-for-Rules-value-returns : goal.impl-Selects-for-Rules-value-returns-goal
+impl-Selects-for-Rules-value-returns known = elim known.after-match-inst.branch [
+  | inl way ↦
+      bridge.but known.args.cx.new (
+        simp way.end-cx
+          (subst (λ (i : MidInst). LineSelected known.args.cx.old known.args.cx.old i)
+              (sym way.in-Nop.is) (nothing_line chip known.args.cx.old known.requires.0),
+            refl))
+  | inr (inl way) ↦ rw way.in-Move.is way.copy.ensures.value
+  | inr (inr (inl way)) ↦ rw (way.in-Bin.is, way.in-Add.is) way.add.ensures.value
+  | inr (inr (inr (inl way))) ↦ rw (way.in-Bin.is, way.in-Sub.is) way.sub.ensures.value
+  | inr (inr (inr (inr (inl way)))) ↦ rw way.in-Set.is way.set.ensures.value
+  | inr (inr (inr (inr (inr way)))) ↦ line_Refused chip known.args.inst.now way.refuse.ensures.value
+]

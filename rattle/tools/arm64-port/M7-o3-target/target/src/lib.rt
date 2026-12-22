@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A small ARM64 target for the original's passes over Low: moves, sums, differences, comparisons,
+//! conditional branches and returns.
+//!
+//! General register `n` is Xn, and 31 is SP. Virtual registers start at 32.
+
+#![targets("x86_64-linux", "aarch64-macos")]
+#![total]
+
+mod pairs;
+mod regs;
+
+ghost { from Rattle.a64_target.specs.Meaning use a64 };
+ghost { use Rattle.a64_target.specs.Named };
+ghost { from Rattle.low_pairs.specs.Pairing use Filled };
+
+use low_func::regs::Locs;
+use low_func::rename::Renaming;
+use low_func::target::{Asks, Constant, Fold, Machine, Odds};
+use low_pairs::{Paired, Pairs};
+use machine::{Reg, Size};
+
+pub const SP: Reg = Reg { n: 31 };
+
+pub const FIRST_VIRTUAL: u32 = 32;
+
+/// X19 to X28.
+const KEPT: [u32; 10] = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SumOp {
+    Add,
+    Sub,
+}
+
+/// What a branch asks of the flags, by ARM64's names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cond {
+    Eq,
+    Ne,
+    Hs,
+    Lo,
+    Hi,
+    Ls,
+    Ge,
+    Lt,
+    Gt,
+    Le,
+}
+
+/// An operation with a destination of its own, which no operand has to share. `imm` is below 4096.
+#[derive(Clone, Copy)]
+pub enum Op {
+    Const { dst: Reg, value: u64 },
+    Mov { s: Size, dst: Reg, src: Reg },
+    Sum { op: SumOp, s: Size, dst: Reg, a: Reg, b: Reg },
+    SumImm { op: SumOp, s: Size, dst: Reg, a: Reg, imm: u32 },
+    Cmp { s: Size, a: Reg, b: Reg },
+    CmpImm { s: Size, a: Reg, imm: u32 },
+    Set { cond: Cond, dst: Reg },
+}
+
+pub struct A64;
+
+impl Machine for A64 {
+    type Op = Op;
+
+    type Cond = Cond;
+
+    ghost target = { a64 };
+
+    ghost op_reads = { Named.op_reads };
+
+    ghost op_writes = { Named.op_writes };
+
+    fn first_virtual() -> u32 {
+        FIRST_VIRTUAL
+    }
+
+    fn stack_pointer() -> Reg {
+        SP
+    }
+
+    fn kept() -> &'static [u32] {
+        &KEPT
+    }
+
+    fn is_kept(n: u32) -> bool {
+        19 <= n && n <= 28
+    }
+
+    /// X16 and X17, which are the assembler's, X18, which is the system's, X29, X30 and SP.
+    fn reserved() -> u64 {
+        0xE007_0000
+    }
+
+    fn reads(op: Op, out: &mut Locs) {
+        regs::op_reads(op, out);
+    }
+
+    fn writes(op: Op, out: &mut Locs) {
+        regs::op_writes(op, out);
+    }
+
+    fn renamed(op: Op, names: &Renaming) -> Op {
+        regs::renamed(op, names)
+    }
+
+    fn constant(op: Op) -> Option<Constant> {
+        match op {
+            Op::Const { dst, value } => Some(Constant { dst, value }),
+            _ => None,
+        }
+    }
+
+    fn frame_address(op: Op) -> Option<Reg> {
+        match op {
+            Op::SumImm {
+                op: SumOp::Add,
+                s: Size::S64,
+                dst,
+                a,
+                ..
+            } if a.n == SP.n => Some(dst),
+            _ => None,
+        }
+    }
+
+    fn answer(op: Op) -> Option<Reg> {
+        match op {
+            Op::Set { dst, .. } => Some(dst),
+            _ => None,
+        }
+    }
+
+    fn setting(constant: Constant) -> Option<Op> {
+        let Constant { dst, value } = constant;
+        Some(Op::Const { dst, value })
+    }
+
+    /// Only loads and stores take memory.
+    fn fold(_op: Op) -> Fold {
+        Fold::None
+    }
+
+    fn asks_nonzero(last: Option<Op>, cond: Cond) -> Option<bool> {
+        let Some(Op::CmpImm { imm: 0, .. }) = last else {
+            return None;
+        };
+        match cond {
+            Cond::Ne => Some(true),
+            Cond::Eq => Some(false),
+            _ => None,
+        }
+    }
+
+    fn asks_one(_last: Option<Op>, _cond: Cond) -> Option<bool> {
+        None
+    }
+}
+
+impl Odds for A64 {
+    fn asks(last: Op, cond: Cond) -> Asks {
+        match (last, cond) {
+            (Op::Cmp { s: Size::S64, .. }, Cond::Eq) => Asks::Same,
+            (Op::Cmp { s: Size::S64, .. }, Cond::Ne) => Asks::Different,
+            (_, Cond::Eq) => Asks::Equal,
+            (_, Cond::Ne) => Asks::Unequal,
+            _ => Asks::Other,
+        }
+    }
+}
+
+impl Paired for A64 {
+    fn pair(p: &mut Pairs, before: Op, after: Op) {
+        pairs::pair(p, before, after);
+    }
+
+    fn pair_conds(p: &mut Pairs, before: Cond, after: Cond) {
+        p.alike = before == after;
+        p.nreads = 0;
+    }
+}

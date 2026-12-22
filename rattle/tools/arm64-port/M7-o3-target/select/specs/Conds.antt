@@ -1,0 +1,21 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The condition of ARM64 that says what a comparison of Mid asks.
+from Rattle.a64_target.types use Cond, SumOp
+from Rattle.mid.types use BinOp, Cond as MidCond
+
+abbrev pub cond_for : MidCond → Cond
+cond_for MidCond.Eq = Cond.Eq
+cond_for MidCond.Ne = Cond.Ne
+cond_for MidCond.Ult = Cond.Lo
+cond_for MidCond.Ule = Cond.Ls
+cond_for MidCond.Ugt = Cond.Hi
+cond_for MidCond.Uge = Cond.Hs
+cond_for MidCond.Slt = Cond.Lt
+cond_for MidCond.Sle = Cond.Le
+cond_for MidCond.Sgt = Cond.Gt
+cond_for MidCond.Sge = Cond.Ge
+
+abbrev pub bin_for : SumOp → BinOp
+bin_for SumOp.Add = BinOp.Add
+bin_for SumOp.Sub = BinOp.Sub

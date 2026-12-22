@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The registers that an operation reads and writes.
+from Rattle.a64_target.types use Op
+from Rattle.wide_low.types use Loc
+from std.List use List, [], ◌∷◌
+
+abbrev pub op_reads : Op → List Loc
+op_reads (Op.Const dst value) = []
+op_reads (Op.Mov s dst src) = [ Loc.Gpr src ]
+op_reads (Op.Sum op s dst a b) = [ Loc.Gpr a, Loc.Gpr b ]
+op_reads (Op.SumImm op s dst a imm) = [ Loc.Gpr a ]
+op_reads (Op.Cmp s a b) = [ Loc.Gpr a, Loc.Gpr b ]
+op_reads (Op.CmpImm s a imm) = [ Loc.Gpr a ]
+op_reads (Op.Set cond dst) = []
+
+abbrev pub op_writes : Op → List Loc
+op_writes (Op.Const dst value) = [ Loc.Gpr dst ]
+op_writes (Op.Mov s dst src) = [ Loc.Gpr dst ]
+op_writes (Op.Sum op s dst a b) = [ Loc.Gpr dst ]
+op_writes (Op.SumImm op s dst a imm) = [ Loc.Gpr dst ]
+op_writes (Op.Cmp s a b) = []
+op_writes (Op.CmpImm s a imm) = []
+op_writes (Op.Set cond dst) = [ Loc.Gpr dst ]

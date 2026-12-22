@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! The code for each line and branch.
+
+ghost { from Rattle.a64_select.specs.At use Asked, EndSelected, Filled, HeldIn, LineSelected, chip };
+ghost { from Rattle.a64_select.specs.Conds use cond_for };
+ghost { from Rattle.ids.types use Class };
+ghost { use Rattle.mid.specs.Graph as Mid };
+ghost { from Rattle.mid.types use BinOp, Inst as MidInst, Operand, Term as MidTerm, Test-Type as Test };
+ghost { from Rattle.select_base.specs.Steps use EndsHere };
+ghost { from Rattle.select_base.specs.Views use OperandOk, Ready as Ready_, RegOk, TestOk };
+ghost { from Rattle.support.specs.Support use width_of };
+ghost { from std.Option use none, some };
+
+use crate::Cx;
+use a64_target::{Cond, Op, SumOp};
+use ids::Label;
+use machine::{Reg, Size, Width};
+use mid::{Operand, Test};
+use refusal::Refusal;
+use wide_low::Term;
+
+/// The register that holds the operand's word.
+pub fn in_gpr(cx: &mut Cx, src: Operand) -> Reg
+    requires { Ready_ chip cx.old × OperandOk cx.old src }
+    ensures { HeldIn cx.old cx.new result src }
+{
+    match src {
+        Operand::Reg { reg } => cx.use_gpr(reg),
+        Operand::Imm { bits } => {
+            let t = cx.fresh();
+            cx.op(Op::Const {
+                dst: t,
+                value: bits,
+            });
+            t
+        }
+    }
+}
+
+/// Puts the operand's word in `dst`.
+pub fn fill(cx: &mut Cx, dst: Reg, src: Operand)
+    requires { Ready_ chip cx.old × OperandOk cx.old src }
+    ensures { Filled cx.old cx.new dst src }
+{
+    match src {
+        Operand::Reg { reg } => {
+            let from = cx.use_gpr(reg);
+            cx.move_gpr(dst, from);
+        }
+        Operand::Imm { bits } => cx.op(Op::Const { dst, value: bits }),
+    }
+}
+
+pub fn copy(cx: &mut Cx, to: mid::Reg, src: Operand)
+    requires { Ready_ chip cx.old × RegOk cx.old to × OperandOk cx.old src }
+    ensures { LineSelected cx.old cx.new (MidInst.Move to src) }
+{
+    let dst = cx.def_gpr(to);
+    fill(cx, dst, src);
+}
+
+/// The number, if an instruction has room for it.
+fn small(src: Operand) -> Option<u32>
+    ensures {
+        elim result [
+          | none ↦ Unit {0}
+          | some k ↦ (src ≡ Operand.Imm k) × (k < 4096)
+        ]
+    }
+{
+    match src {
+        Operand::Imm { bits } if bits < 4096 => Some(bits as u32),
+        _ => None,
+    }
+}
+
+pub fn add(cx: &mut Cx, s: Size, to: mid::Reg, a: Operand, b: Operand)
+    requires { Ready_ chip cx.old × RegOk cx.old to × OperandOk cx.old a × OperandOk cx.old b }
+    ensures { LineSelected cx.old cx.new (MidInst.Bin BinOp.Add s to a b) }
+{
+    let dst = cx.def_gpr(to);
+    let a = in_gpr(cx, a);
+    let op = SumOp::Add;
+    match small(b) {
+        Some(imm) => cx.op(Op::SumImm { op, s, dst, a, imm }),
+        None => {
+            let b = in_gpr(cx, b);
+            cx.op(Op::Sum { op, s, dst, a, b });
+        }
+    }
+}
+
+pub fn sub(cx: &mut Cx, s: Size, to: mid::Reg, a: Operand, b: Operand)
+    requires { Ready_ chip cx.old × RegOk cx.old to × OperandOk cx.old a × OperandOk cx.old b }
+    ensures { LineSelected cx.old cx.new (MidInst.Bin BinOp.Sub s to a b) }
+{
+    let dst = cx.def_gpr(to);
+    let a = in_gpr(cx, a);
+    let op = SumOp::Sub;
+    match small(b) {
+        Some(imm) => cx.op(Op::SumImm { op, s, dst, a, imm }),
+        None => {
+            let b = in_gpr(cx, b);
+            cx.op(Op::Sum { op, s, dst, a, b });
+        }
+    }
+}
+
+fn cond_for(cond: mid::Cond) -> Cond
+    ensures { result ≡ cond_for cond }
+{
+    match cond {
+        mid::Cond::Eq => Cond::Eq,
+        mid::Cond::Ne => Cond::Ne,
+        mid::Cond::Ult => Cond::Lo,
+        mid::Cond::Ule => Cond::Ls,
+        mid::Cond::Ugt => Cond::Hi,
+        mid::Cond::Uge => Cond::Hs,
+        mid::Cond::Slt => Cond::Lt,
+        mid::Cond::Sle => Cond::Le,
+        mid::Cond::Sgt => Cond::Gt,
+        mid::Cond::Sge => Cond::Ge,
+    }
+}
+
+/// Leaves the answer in the flags, and returns the condition that says it.
+fn compare(cx: &mut Cx, test: Test) -> Cond
+    requires { Ready_ chip cx.old × TestOk cx.old test }
+    ensures { Asked cx.old cx.new result test }
+{
+    match test {
+        Test::Int {
+            cond,
+            w: Width::W32,
+            lhs,
+            rhs,
+        } => compare_at(cx, cond, Size::S32, lhs, rhs),
+        Test::Int {
+            cond,
+            w: Width::W64,
+            lhs,
+            rhs,
+        } => compare_at(cx, cond, Size::S64, lhs, rhs),
+        _ => {
+            cx.refuse(Refusal::Internal);
+            Cond::Eq
+        }
+    }
+}
+
+fn compare_at(cx: &mut Cx, cond: mid::Cond, s: Size, lhs: Operand, rhs: Operand) -> Cond
+    requires { Ready_ chip cx.old × OperandOk cx.old lhs × OperandOk cx.old rhs }
+    ensures { Asked cx.old cx.new result (Test.Int cond (width_of s) lhs rhs) }
+{
+    let a = in_gpr(cx, lhs);
+    match small(rhs) {
+        Some(imm) => cx.op(Op::CmpImm { s, a, imm }),
+        None => {
+            let b = in_gpr(cx, rhs);
+            cx.op(Op::Cmp { s, a, b });
+        }
+    }
+    cond_for(cond)
+}
+
+pub fn set(cx: &mut Cx, test: Test, to: mid::Reg)
+    requires { Ready_ chip cx.old × RegOk cx.old to × TestOk cx.old test }
+    ensures { LineSelected cx.old cx.new (MidInst.Set test to) }
+{
+    let dst = cx.def_gpr(to);
+    let cond = compare(cx, test);
+    cx.op(Op::Set { cond, dst });
+}
+
+pub fn branch(cx: &mut Cx, test: Test, yes: Label, no: Label) -> Term<Cond>
+    requires {
+        Ready_ chip cx.old × TestOk cx.old test × EndsHere cx.old (MidTerm.Branch test yes no)
+    }
+    ensures { EndSelected cx.old cx.new (Mid.branch test yes.id no.id) result }
+{
+    let cond = compare(cx, test);
+    Term::Jcc { cond, yes, no }
+}
