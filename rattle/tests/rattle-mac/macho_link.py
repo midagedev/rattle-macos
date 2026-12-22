@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""macho_link.py [WORK]: checks `link_macho_executable`. RATTLE_BIN builds a small driver from the tree's linker.
+"""macho_link.py [WORK]: checks the `link_macho_executable` of this source tree.
+
+RATTLE_BIN only compiles it, into a small driver. The linker inside RATTLE_BIN isn't tested, so this says nothing
+about a compiler that was built from other sources.
 
 Valid objects are linked by it and by Apple's ld, and both programs have to say the same. Objects that ask for
 what it can't do, and damaged ones, have to be refused with a message that names the fault, soon and in little
