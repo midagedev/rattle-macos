@@ -619,7 +619,7 @@ class Fn:
         if self.f is None:
             self.m.notes.append("no MIR for %s (#%d)" % (self.p.names.get(self.fid, "?"), self.fid))
             if self.m.args.strict:
-                raise Unsupported(self.m.notes[-1])
+                sys.exit("mir2ll: " + self.m.notes[-1])
             self.m.out.append("define internal void @%s() {\n  call void @llvm.trap()\n  unreachable\n}\n" % self.name)
             self.m.declare("declare void @llvm.trap()")
             return
@@ -631,7 +631,7 @@ class Fn:
             self.m.unsupported[self.name] = why
             self.m.notes.append("unsupported %s: %s" % (self.p.names.get(self.fid), why))
             if self.m.args.strict:
-                raise
+                sys.exit("mir2ll: unsupported %s: %s" % (self.p.names.get(self.fid), why))
             self.emit_stub(why)
 
     def emit_stub(self, why):
@@ -2214,6 +2214,8 @@ if __name__ == "__main__":
             status[0] = 0
         except SystemExit as e:
             status[0] = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+            if isinstance(e.code, str):
+                sys.stderr.write(e.code + "\n")
         except BaseException:
             import traceback
             traceback.print_exc()
