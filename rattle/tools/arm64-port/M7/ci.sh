@@ -29,6 +29,7 @@ echo "::group::M7-resolve"
 python3 -B M7-resolve/check.py
 python3 -B M7-resolve/check_lookup.py
 python3 -B M7-unique-return/check.py
+python3 -B M7-exit-claim/check.py
 python3 -B M7-two-calls/check.py --mutations
 python3 -B M7-verdict-link/test_tables.py
 echo "::endgroup::"

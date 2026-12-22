@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Negative controls, appended to a private copy of Lib.antt.
+mod _ {κ μ} (p : Program) (a b : ℕ) (c d : Claim {κ, μ}) (ok : IsCorrect p a c) where
+  pub wrong-status : CanReturn p a 42 → ∥ c.ensures 43 [] ∥₁
+  wrong-status runs = ensures p a c ok 42 runs
+
+  pub wrong-entry : CanReturn p b 42 → ∥ c.ensures 42 [] ∥₁
+  wrong-entry runs = ensures p a c ok 42 runs
+
+  pub wrong-claim : CanReturn p a 42 → ∥ d.ensures 42 [] ∥₁
+  wrong-claim runs = ensures p a c ok 42 runs
+
+  pub wrong-existence : LoadsAlone p → ∥ c.ensures 42 [] ∥₁
+  wrong-existence init = ensures p a c ok 42 init
+
+  pub wrong-extraction : CanReturn p a 42 → c.ensures 42 []
+  wrong-extraction runs = ensures p a c ok 42 runs

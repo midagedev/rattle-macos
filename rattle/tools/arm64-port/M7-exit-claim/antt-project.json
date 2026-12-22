@@ -1,0 +1,22 @@
+{
+  "name": "A64ExitClaim",
+  "mounts": {
+    "A64UniqueReturn": "../M7-unique-return",
+    "A64Resolve": "../M7-resolve",
+    "A64Dispatch": "../M7-denotation",
+    "A64TwoCalls": "../M7-two-calls",
+    "RattleLemmas": "../../../compiler/lemmas",
+    "RattleDenotation": "../../../logic/semantics/denotation",
+    "RattleGuarantees": "../../../logic/guarantees",
+    "RattleIntegers": "../../../logic/semantics/integers",
+    "RattleIeee": "../../../logic/semantics/ieee",
+    "RattleLanguage": "../../../logic/semantics/language",
+    "RattleMachine": "../../../logic/semantics/machine",
+    "RattleMemory": "../../../logic/semantics/memory",
+    "RattleTrees": "../../../logic/semantics/trees",
+    "RattleTypeCheck": "../../../logic/guarantees/typecheck",
+    "native": "../../../../antt/lib/native",
+    "std": "../../../../antt/lib"
+  },
+  "native-extensions": ["nat", "char", "string"]
+}

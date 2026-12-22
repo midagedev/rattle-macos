@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Transport a silent execution into the upstream postcondition.
+from Prim.Native.Nat use ℕ, suc
+from Prim.Native.String use String
+from A64Resolve use world, halt-return
+from A64UniqueReturn.Invariant use Finishes
+from RattleDenotation.Operations use reserve, for_frame
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
+from RattleGuarantees.Verified use LoadsAlone, IsVerified, StartsWith, Loader, loaded
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Target use Target
+from RattleLanguage.Value use Value, int
+from RattleIntegers.Integer use pos
+from RattleMachine.Machine use MayEnd, State, start, halted, returned, faulted, no_steps,
+    running, Steps, first_step, schedules, moves
+from RattleMachine.Thread use Thread, new_thread, calls, reserves, returns, at_node
+from RattleMachine.Statics use initial_memory, Placement
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use Result, done, impossible, undefined
+from RattleTrees.Node use op, ret
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none-ne-some
+from std.Path use refl, ◌≡◌, subst, ap, sym
+from std.HLevel use ⊥_prop
+from std.Logic use ∥∥₁_map, ∥∥₁_elim, inl, inr
+
+abbrev status : Value → ℕ
+status (int _ (pos n)) = n
+status _ = 0
+
+-- Existence is essential. Uniqueness alone also holds for a program that
+-- only aborts or never returns.
+abbrev pub CanReturn : Program → ℕ → ℕ → Type 0
+CanReturn p a n = LoadsAlone p → MayEnd p (main_call a) (returned (int u8 (pos n))) []
+
+-- Run the finite thread path on the actual scheduler. Each step may
+-- reserve its frame here. The exhaustion alternative remains possible.
+mod _ (p : Program) (m : Memory) (v : Value) where
+  pub schedule : (fuel : ℕ) (t : Thread) → Finishes p v fuel t →
+      Steps p (running [ t ] (world m)) (halted (returned v) [])
+  schedule (suc n) (at_node (op (inr q) k) stack) next =
+      first_step (schedules _ (world m) 0 _ refl refl (moves (calls q k stack)))
+          (schedule n _ next)
+  schedule (suc n) (at_node (op (inl (reserve for_frame)) k) stack) next =
+      first_step (schedules _ (world m) 0 _ refl refl (moves (reserves for_frame k stack)))
+          (schedule n _ next)
+  schedule (suc n) (at_node (ret x) (k ∷ stack)) next =
+      first_step (schedules _ (world m) 0 _ refl refl (moves (returns x k stack)))
+          (schedule n _ next)
+  schedule (suc _) (at_node (ret x) []) eq =
+      first_step (halt-return p m x)
+          (subst (λ y. Steps p (halted (returned x) []) (halted (returned y) []))
+              (sym eq) (no_steps _))
+  schedule _ _ bad = absurd bad
+
+pub possible : (p : Program) (a n fuel : ℕ) →
+    Finishes p (int u8 (pos n)) fuel (new_thread (main_call a)) → CanReturn p a n
+possible p a n fuel path (at, m, init) =
+    let first = new_thread (main_call a) in
+    (running [ first ] (world m), (at, ap (start (main_call a)) init),
+        schedule p m (int u8 (pos n)) fuel first path)
+
+mod _ {κ μ} (p : Program) (a : ℕ) (c : Claim {κ, μ}) (ok : IsCorrect p a c) where
+  -- Starts allows a faulted initial state. The latter has a zero-step
+  -- faulting run, which contradicts ends_well even for a partial claim.
+  placement : (at : Placement p.declarations.target) (first : State) (r : Result Memory) →
+      initial_memory p at ≡ r → start (main_call a) r ≡ some first → LoadsAlone p
+  placement at _ (done m) eq _ = (at, m, eq)
+  placement _ first impossible _ bad = absurd (none-ne-some first bad)
+  placement at _ undefined eq _ =
+      let bad : MayEnd p (main_call a) faulted [] =
+          (halted faulted [], (at, ap (start (main_call a)) eq), no_steps _) in
+      absurd (∥∥₁_elim (ok.ends_well faulted [] bad) ⊥_prop (λ e. e.lower))
+
+  pub initialized : LoadsAlone p
+  initialized =
+      let s = ok.starts in
+      placement s.1.0 s.0 (initial_memory p s.1.0) refl s.1.1
+
+  pub ensures : (n : ℕ) → CanReturn p a n → ∥ c.ensures n [] ∥₁
+  ensures n run =
+      ∥∥₁_map (ok.ends_well (returned (int u8 (pos n))) [] (run initialized))
+          (λ h. subst (λ k. c.ensures k []) (ap status h.2) h.3)
+
+mod _ {κ μ} (target : Target) (limits : CompilationConfig) (table : String → Option SystemCall)
+    {Input : Type 0} (loader : Loader Input) (crates : List CrateCode) (a : ℕ)
+    (claim : Input → Claim {κ, μ}) (ver : IsVerified target limits table loader crates a claim) where
+  abbrev base : Program
+  base = link target limits table crates
+
+  pub verified-exit : (i : Input) → StartsWith loader base a i → (n : ℕ) →
+      CanReturn (loaded loader base a i) a n → ∥ (claim i).ensures n [] ∥₁
+  verified-exit i starts n run =
+      ensures (loaded loader base a i) a (claim i) (ver.correct.given i starts) n run
