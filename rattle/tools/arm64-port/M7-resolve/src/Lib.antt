@@ -1,0 +1,296 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from A64Dispatch.Call use caller, request, rest, compose, compose-fault, OneCall, FaultCall
+from A64Dispatch.Leaves use fn
+from A64Dispatch.Dispatch use continuation, byte-ty
+from RattleDenotation.Context use Context
+from RattleDenotation.Program use Program, enter, no_foreign_code
+from RattleDenotation.Denotation use reserving, run_function, check_result, or_fault, goes_on, aborting
+from RattleDenotation.Operations use Invocation, call, for_frame, reserve, Op, Call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use Function, u8, add, sub, strict, type_overflow, stack_overflow
+from RattleLanguage.Types use Declarations, scalar
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from native.Nat use zero-lt-suc
+from RattleLanguage.Value use Value, int
+from RattleLanguage.Operators use int_binary
+from RattleMachine.Machine use MayEnd, start, State, Step, Steps, Outcome, returned, aborted, faulted,
+    running, halted, first_step, no_steps, schedules, moves, exhausts, halts
+from RattleMachine.Thread use Computation, Caller, at_node, calls, returns, reserves
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMachine.History use empty_history
+from RattleMachine.World use World
+from RattleTrees.Tree use node, pure, root, ◌>>=◌
+from RattleTrees.Node use op, ret, fault, Node, ◌⊕◌
+from RattleTrees.Proofs.Tree use pure-bind, root-node
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Option use some, none
+from std.Path use ap, refl, ◌≡◌, ◌∙◌, subst, sym
+
+abbrev pub start-call : ℕ → Invocation
+start-call id = call (record { id = id; generic_args = [] }) [] (scalar byte-ty)
+
+abbrev pub table : Declarations → ℕ → Function → ℕ → Function → Program
+table decl a f b g = record {
+    declarations = decl;
+    functions = λ id. cond (eqb id a) (some f) (cond (eqb id b) (some g) none);
+    statics = [];
+    system_calls = λ _. none;
+    foreign = no_foreign_code;
+}
+
+abbrev pub context : Program → Context
+context p = record { declarations = p.declarations; environment = [] }
+
+abbrev pub frame : Computation → Computation
+frame = reserving true for_frame
+
+pub main-enter : (p : Program) (a id x : ℕ) →
+    p.functions a ≡ some (caller id x) →
+    enter p (start-call a) ≡ frame (run_function (context p) (caller id x) [])
+main-enter p a id x lookup =
+    let ctx = context p in
+    let f = caller id x in
+    let body = λ (d : Context). cond (goes_on d f [] (scalar byte-ty))
+        (or_fault (check_result d f (scalar byte-ty)) >>= λ _. run_function d f [])
+        (aborting type_overflow) in
+    rw lookup (ap frame (pure-bind ctx body ∙
+        (pure-bind tt (λ _. run_function ctx f []))))
+
+pub leaf-enter : (p : Program) (id x : ℕ) (minus : Bool) (c : ℕ) →
+    p.functions id ≡ some (fn minus c) →
+    enter p (request id x) ≡ frame (run_function (context p) (fn minus c) [ int u8 (pos x) ])
+leaf-enter p id x minus c lookup =
+    let ctx = context p in
+    let f = fn minus c in
+    let args = [ int u8 (pos x) ] in
+    let body = λ (d : Context). cond (goes_on d f args (scalar byte-ty))
+        (or_fault (check_result d f (scalar byte-ty)) >>= λ _. run_function d f args)
+        (aborting type_overflow) in
+    rw lookup (ap frame (pure-bind ctx body ∙ pure-bind tt (λ _. run_function ctx f args)))
+
+abbrev pub Head : Type 0
+Head = Node (Op ⊕ Call) Value Computation
+
+abbrev pub world : Memory → World
+world m = record { memory = m; history = empty_history; sleepers = []; trace = [] }
+
+abbrev pub at : Memory → Head → List Caller → State
+at m h stack = running [ at_node h stack ] (world m)
+
+abbrev pub waiting : Computation → Head
+waiting body = op (inl (reserve for_frame)) (λ _. body)
+
+abbrev pub invoke : Invocation → Caller → Head
+invoke request k = op (inr request) k
+
+pub calling : (p : Program) (m : Memory) (q : Invocation) (k : Caller) (stack : List Caller)
+    (body : Computation) → enter p q ≡ frame body →
+    Step p (at m (invoke q k) stack) (at m (waiting body) (k ∷ stack))
+calling p m q k stack body unfolds =
+    let before = at_node (invoke q k) stack in
+    let same : root (enter p q) ≡ waiting body = ap root unfolds ∙ root-node (waiting body) in
+    subst (λ h. Step p (at m (invoke q k) stack) (at m h (k ∷ stack))) same
+        (schedules [ before ] (world m) 0 before refl refl (moves (calls q k stack)))
+
+pub reserve-step : (p : Program) (m : Memory) (h : Head) (stack : List Caller) →
+    Step p (at m (waiting (node h)) stack) (at m h stack)
+reserve-step p m h stack =
+    let before = at_node (waiting (node h)) stack in
+    subst (λ n. Step p (at m (waiting (node h)) stack) (at m n stack)) (root-node h)
+        (schedules [ before ] (world m) 0 before refl refl (moves (reserves for_frame (λ _. node h) stack)))
+
+pub overflow-step : (p : Program) (m : Memory) (body : Computation) (stack : List Caller) →
+    Step p (at m (waiting body) stack) (halted (aborted stack_overflow) [])
+overflow-step p m body stack =
+    let before = at_node (waiting body) stack in
+    schedules [ before ] (world m) 0 before refl refl (exhausts before refl)
+
+pub return-step : (p : Program) (m : Memory) (v : Value) (k : Caller) (stack : List Caller) →
+    k v ≡ pure v → Step p (at m (ret v) (k ∷ stack)) (at m (ret v) stack)
+return-step p m v k stack accepts =
+    let before = at_node (ret v) (k ∷ stack) in
+    let same : root (k v) ≡ ret v = ap root accepts ∙ root-node (ret v) in
+    subst (λ n. Step p (at m (ret v) (k ∷ stack)) (at m n stack)) same
+        (schedules [ before ] (world m) 0 before refl refl (moves (returns v k stack)))
+
+pub halt-return : (p : Program) (m : Memory) (v : Value) →
+    Step p (at m (ret v) []) (halted (returned v) [])
+halt-return p m v =
+    let before = at_node (ret v) [] in
+    schedules [ before ] (world m) 0 before refl refl (halts before (returned v) refl)
+
+pub halt-fault : (p : Program) (m : Memory) (stack : List Caller) →
+    Step p (at m fault stack) (halted faulted [])
+halt-fault p m stack =
+    let before = at_node fault stack in
+    schedules [ before ] (world m) 0 before refl refl (halts before faulted refl)
+
+abbrev pub first : Memory → ℕ → State
+first m a = at m (invoke (start-call a) pure) []
+
+abbrev pub stopped : Outcome → State
+stopped result = halted result []
+
+abbrev pub over : State
+over = stopped (aborted stack_overflow)
+
+abbrev pub saved : Program → List Caller
+saved p = [ continuation (context p) rest, pure ]
+
+-- Keep the two possible exhaustion sites separate in the evidence.
+abbrev pub Route : Program → Memory → ℕ → ℕ → ℕ → Head → Type 0
+Route p m a id x child =
+    let call-site = invoke (request id x) (continuation (context p) rest) in
+    let main-frame = at m (waiting (node call-site)) [ pure ] in
+    let leaf-frame = at m (waiting (node child)) (saved p) in
+    Step p (first m a) main-frame × Step p main-frame over ×
+    Step p main-frame (at m call-site [ pure ]) ×
+    Step p (at m call-site [ pure ]) leaf-frame × Step p leaf-frame over ×
+    Step p leaf-frame (at m child (saved p))
+
+pub route : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ) (child : Head) →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    run_function (context p) (caller id x) [] ≡ node (invoke (request id x) (continuation (context p) rest)) →
+    run_function (context p) (fn minus c) [ int u8 (pos x) ] ≡ node child →
+    Route p m a id x child
+route p m a id x minus c child main-at leaf-at opened result =
+    let k = continuation (context p) rest in
+    let site = invoke (request id x) k in
+    (calling p m (start-call a) pure [] (node site) (main-enter p a id x main-at ∙ ap frame opened),
+     overflow-step p m (node site) [ pure ],
+     reserve-step p m site [ pure ],
+     calling p m (request id x) k [ pure ] (node child)
+        (leaf-enter p id x minus c leaf-at ∙ ap frame result),
+     overflow-step p m (node child) (saved p),
+     reserve-step p m child (saved p))
+
+pub begin : (p : Program) (m : Memory) (a : ℕ) (placement : Placement p.declarations.target)
+    (result : Outcome) → initial_memory p placement ≡ done m →
+    Steps p (first m a) (stopped result) → MayEnd p (start-call a) result []
+begin p m a placement result initial steps =
+    (first m a, (placement, ap (start (start-call a)) initial), steps)
+
+abbrev pub Endings : Program → ℕ → Outcome → Type 0
+Endings p a result = MayEnd p (start-call a) result [] × MayEnd p (start-call a) (aborted stack_overflow) []
+
+pub follow : (p : Program) (m : Memory) (a id x : ℕ) (child : Head)
+    (placement : Placement p.declarations.target) (result : Outcome) →
+    initial_memory p placement ≡ done m → Route p m a id x child →
+    Steps p (at m child (saved p)) (stopped result) → Endings p a result
+follow p m a id x child placement result initial path tail =
+    let call-path = λ (out : State) (last : Steps p (at m (waiting (node child)) (saved p)) out).
+        first_step path.0 (first_step path.2 (first_step path.3 last)) in
+    (begin p m a placement result initial (call-path (stopped result) (first_step path.5 tail)),
+     begin p m a placement (aborted stack_overflow) initial
+        (call-path over (first_step path.4 (no_steps over))))
+
+pub from-call : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ) (v : Value)
+    (placement : Placement p.declarations.target) →
+    initial_memory p placement ≡ done m →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    OneCall (context p) (context p) (caller id x) (fn minus c) id x v →
+    Route p m a id x (ret v) × Endings p a (returned v)
+from-call p m a id x minus c v placement initial main-at leaf-at both =
+    let ctx = context p in
+    let path = route p m a id x minus c (ret v) main-at leaf-at both.0 both.1 in
+    let k = continuation ctx rest in
+    let back : k v ≡ pure v = sym (pure-bind v k) ∙ sym (ap (λ t. t >>= k) both.1) ∙ both.2 in
+    let tail = first_step (return-step p m v (continuation ctx rest) [ pure ] back)
+        (first_step (return-step p m v pure [] refl)
+            (first_step (halt-return p m v) (no_steps (stopped (returned v))))) in
+    (path, follow p m a id x (ret v) placement (returned v) initial path tail)
+
+pub from-fault : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ)
+    (placement : Placement p.declarations.target) →
+    initial_memory p placement ≡ done m →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    FaultCall (context p) (context p) (caller id x) (fn minus c) id x →
+    Route p m a id x fault × Endings p a faulted
+from-fault p m a id x minus c placement initial main-at leaf-at both =
+    let path = route p m a id x minus c fault main-at leaf-at both.0 both.1 in
+    let tail = first_step (halt-fault p m (saved p)) (no_steps (stopped faulted)) in
+    (path, follow p m a id x fault placement faulted initial path tail)
+
+pub success : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ) (v : Value)
+    (placement : Placement p.declarations.target) →
+    initial_memory p placement ≡ done m →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    x < 256 → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos c) ≡ some v →
+    Route p m a id x (ret v) × Endings p a (returned v)
+success p m a id x minus c v placement initial main-at leaf-at xb cb ok =
+    from-call p m a id x minus c v placement initial main-at leaf-at
+        (compose (context p) (context p) id x minus c v xb cb ok)
+
+pub arithmetic-fault : (p : Program) (m : Memory) (a id x : ℕ) (minus : Bool) (c : ℕ)
+    (placement : Placement p.declarations.target) →
+    initial_memory p placement ≡ done m →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    x < 256 → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos c) ≡ none →
+    Route p m a id x fault × Endings p a faulted
+arithmetic-fault p m a id x minus c placement initial main-at leaf-at xb cb bad =
+    from-fault p m a id x minus c placement initial main-at leaf-at
+        (compose-fault (context p) (context p) id x minus c xb cb bad)
+
+-- The closed two-entry example has no statics, so no placement field is read.
+abbrev pub vacant : (decl : Declarations) → Placement decl.target
+vacant decl = record {
+    of_static = λ _. 0;
+    of_nans = λ _. 0;
+    of_function = λ _ _. (0, zero-lt-suc _);
+    of_table = λ _ _. (0, zero-lt-suc _);
+}
+
+pub lookup : (decl : Declarations) (a : ℕ) (f : Function) (id : ℕ) (g : Function) →
+    eqb id a ≡ false →
+    let p = table decl a f id g in
+    (p.functions a ≡ some f) × (p.functions id ≡ some g)
+lookup decl a f id g distinct =
+    let main : eqb a a ≡ true = grind in
+    let leaf : eqb id id ≡ true = grind in
+    (rw main refl, rw (distinct, leaf) refl)
+
+abbrev pub pair : Declarations → ℕ → ℕ → ℕ → Bool → ℕ → Program
+pair decl a id x minus c = table decl a (caller id x) id (fn minus c)
+
+pub resolved : (decl : Declarations) (a id x : ℕ) (minus : Bool) (c : ℕ) (v : Value) →
+    eqb id a ≡ false → x < 256 → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos c) ≡ some v →
+    Endings (pair decl a id x minus c) a (returned v)
+resolved decl a id x minus c v distinct xb cb ok =
+    let found = lookup decl a (caller id x) id (fn minus c) distinct in
+    (success (pair decl a id x minus c) [] a id x minus c v (vacant decl) refl
+        found.0 found.1 xb cb ok).1
+
+pub resolved-fault : (decl : Declarations) (a id x : ℕ) (minus : Bool) (c : ℕ) →
+    eqb id a ≡ false → x < 256 → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos c) ≡ none →
+    Endings (pair decl a id x minus c) a faulted
+resolved-fault decl a id x minus c distinct xb cb bad =
+    let found = lookup decl a (caller id x) id (fn minus c) distinct in
+    (arithmetic-fault (pair decl a id x minus c) [] a id x minus c (vacant decl) refl
+        found.0 found.1 xb cb bad).1
+
+abbrev pub main-id : ℕ
+main-id = 0xB372076835FEB519
+
+abbrev pub next-id : ℕ
+next-id = 0xB9CAE8C7B1528F83
+
+pub example : (decl : Declarations) →
+    Endings (pair decl main-id next-id 41 false 1) main-id (returned (int u8 (pos 42)))
+example decl = resolved decl main-id next-id 41 false 1 (int u8 (pos 42)) refl omega omega refl
+
+pub too-large : (decl : Declarations) →
+    Endings (pair decl main-id next-id 255 false 1) main-id faulted
+too-large decl = resolved-fault decl main-id next-id 255 false 1 refl omega omega refl
+
+pub too-small : (decl : Declarations) →
+    Endings (pair decl main-id next-id 0 true 1) main-id faulted
+too-small decl = resolved-fault decl main-id next-id 0 true 1 refl omega omega refl
