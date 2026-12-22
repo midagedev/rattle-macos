@@ -1,0 +1,22 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.String use String
+from RattleDenotation.Platform use SystemCall
+from RattleDenotation.Program use Program
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Verified use with_statics
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Syntax use Static
+from RattleLanguage.Target use Target, x86_64
+from std.List use List, []
+from std.Option use Option, none
+from std.Path use ◌≡◌, ap, sym
+
+-- Only the function projection is invariant. Neither loads nor typedness
+-- nor host behavior can be transported by this equality.
+pub relink-functions : (model : Target) (limits : CompilationConfig)
+    (units : List CrateCode) (p : Program) →
+    p ≡ link model limits (λ _. none) units →
+    (calls : String → Option SystemCall) (extra : List Static) →
+    (with_statics extra (link x86_64 limits calls units)).functions ≡ p.functions
+relink-functions model limits units p eq calls extra =
+    ap (λ (q : Program). q.functions) (sym eq)

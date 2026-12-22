@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Bind selected upstream IsVerified quotations to native VTyped proofs."""
-import json
 from pathlib import Path
 import re
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from verdict_dependencies import evidence, witness, read_module, read_modules
+sys.path.pop(0)
 sys.path.insert(0, str(HERE.parent / 'M7-replay'))
 from retained import load
 from boundary import Reader, read_program, item_id, checked
@@ -18,13 +20,10 @@ def require(condition, reason):
         raise ValueError(reason)
 
 
-def printed(cache, name, checker, *, expand=True):
+def printed(cache, name, checker, *, expand=True, infos=None):
     path = cache / (name + '.oantt')
     cmd = [checker, 'print', '-j', '1']
-    info = json.loads(subprocess.check_output([*cmd, '--json', path]))
-    require(info['kind'] == 'module' and info['module'] == name and not
-            (info['axioms'] or info['holes'] or info['skipped_declarations']
-             or info['refused_declarations']), 'incomplete module ' + name)
+    info = infos[name] if infos and name in infos else read_module(path, checker)
     if name == 'Program':
         theorem, = [g for g in info['interface']['globals'] if g['name'] == 'theorem']
         require(theorem['kind'] == 'def' and not theorem['private'] and not theorem['axiom']
@@ -33,6 +32,8 @@ def printed(cache, name, checker, *, expand=True):
         code, = [g for g in info['interface']['globals'] if g['name'] == 'code']
         require(code['kind'] == 'def' and not code['private'] and not code['axiom']
                 and code['kernel'].get('def') == name + '.code', 'missing quotation')
+    if infos is not None:
+        infos[name] = info
     if not expand:
         return
     # Only Program and the two small, selected quotation modules need text.
@@ -201,16 +202,18 @@ from std.Path use ◌≡◌, refl, ap, ◌∙◌
 PAIR_HEADER = "from RattleLanguage.Syntax use Statement, operand, lt, gt, bit_and, bit_or, bit_xor\n"
 
 
-def selected(verdict, checker, units=None):
+def selected(verdict, checker, units=None, *, tags=None):
     data = verdict.read_bytes()
     depth, key, items = read_program(data)
-    names, keys = group_keys(data, load(verdict.parent) if units is None else units)
+    units = load(verdict.parent) if units is None else units
+    infos, bindings = {}, {}
+    names, keys = group_keys(data, units)
     cache = verdict.with_name(verdict.name + '.cache')
     kind, label, top = items[key]
     crate = label.decode().split('::')[0]
     require(kind == 'function' and label == (crate + '::main').encode()
             and key == item_id(label), 'unexpected entry')
-    text = printed(cache, 'Program', checker)
+    text = printed(cache, 'Program', checker, infos=infos)
     main = int.from_bytes(key, 'little')
     refs = match_verdict(text, names, int.from_bytes(depth, 'little'), main, crate)
     require(len(top) in (58, 69, 79), 'only one or two direct u8 calls supported')
@@ -220,16 +223,21 @@ def selected(verdict, checker, units=None):
     require(kind == 'function' and target == item_id(leaf) and
             len(body) in ((48, 49, 72) if len(top) == 69 else (56,)),
             'expected direct u8 leaf')
+    infos.update(read_modules([cache / (module + '.oantt') for module in refs.values()], checker))
     for stem, module in refs.items():
         if main not in keys[stem] and int.from_bytes(target, 'little') not in keys[stem]:
-            printed(cache, module, checker, expand=False)
+            printed(cache, module, checker, expand=False, infos=infos)
     out = {}
     for name, ident in [('entry', key), ('leaf', target)]:
         stem = 'Quoted-' + items[ident][1].decode().split('::')[0]
         module = refs[stem]
         k = int.from_bytes(ident, 'little')
-        term = quotation(printed(cache, module, checker), module, keys[stem], k)
+        term = quotation(printed(cache, module, checker, infos=infos), module, keys[stem], k)
+        bindings[name] = module, keys[stem].index(k), items[ident][1]
         out[name] = (k, literal(parse(term)), items[ident][2])
+    pairs = evidence(cache, checker, infos, units, bindings)
+    if tags is not None:
+        tags.update(pairs)
     return out
 
 
@@ -255,14 +263,29 @@ def supports(report):
 
 def render(verdict, report, checker, *, units=None):
     require(supports(report), 'expected supported direct u8 calls')
-    out = selected(verdict, checker, units)
+    tags = {}
+    out = selected(verdict, checker, units, tags=tags)
     top = report['entry']
     i, child = next((n, s) for n, s in enumerate(report['functions']) if s['name'] == top['callee'])
     require(type(top['result']) is int and 0 <= top['result'] < 256, 'invalid status')
     header = HEADER + (PAIR_HEADER if 'second' in top else '')
-    proof = header + f"""from Rattle.mir.specs.VLib use groups, verified-index, entry-evidence
-from Rattle.mir.specs.VLoad use program
-from Rattle.mir.specs.VBundle use same
+    _, table = (HERE / 'Tables.antt').read_text().split('\n\n', 1)
+    proof = header + f"""from Prim.Native.String use String
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Platform use SystemCall
+from RattleGuarantees.Crates use CrateCode, link
+from RattleGuarantees.Verified use with_statics
+from RattleLanguage.Limits use CompilationConfig
+from RattleLanguage.Syntax use Static
+from RattleLanguage.Target use Target, x86_64
+from std.List use List
+from std.Option use Option, none
+from std.Path use sym
+from Rattle.mir.specs.VLinkOrder use agrees
+from Rattle.mir.specs.VPlatform use valid, limits
+from Rattle.mir.specs.VLib use groups, verified-index, entry-evidence
+from Rattle.mir.specs.VLoad use program, model
+from Rattle.mir.specs.VBundle use same, function-units
 from Rattle.mir.specs.VLookup use resolved
 from Rattle.mir.specs.VTyped use selected-program, parsed-entry, parsed-{i}, only-result
 from Rattle.mir.specs.VUniqueResults use Unique
@@ -271,7 +294,7 @@ from RattleDenotation.Program use Program
 from RattleLanguage.Value use int
 from RattleIntegers.Integer use pos
 from std.Option use some
-""" + declarations(out)
+""" + table + witness(tags) + declarations(out)
     for name, row, parser, evidence in [('entry', top, 'entry', '1'), ('leaf', child, i, '0.1')]:
         key = out[name][0]
         require(type(row['pos']) is int and row['pos'] >= 0 and
@@ -289,4 +312,20 @@ pub quoted-outcome :
     (selected-program.functions {out['leaf'][0]} ≡ some quoted-leaf) ×
     Unique selected-program {out['entry'][0]} (int u8 (pos {top['result']}))
 quoted-outcome = (installed-entry, installed-leaf, only-result)
+
+abbrev pub upstream : (String → Option SystemCall) → List Static → Program
+upstream calls extra =
+    with_statics extra (link x86_64 limits calls (function-units decoded groups))
+
+pub upstream-lookup : (calls : String → Option SystemCall) (extra : List Static) →
+    (read-tags ≡ shown-tags) ×
+    ((upstream calls extra).functions {out['entry'][0]} ≡ some quoted-entry) ×
+    ((upstream calls extra).functions {out['leaf'][0]} ≡ some quoted-leaf)
+upstream-lookup calls extra =
+    let cs = function-units decoded groups in
+    let tables = relink-functions model limits cs selected-program
+        (agrees model valid limits cs) calls extra in
+    (same-bodies,
+     ap (λ (f : ℕ → Option Function). f {out['entry'][0]}) tables ∙ installed-entry,
+     ap (λ (f : ℕ → Option Function). f {out['leaf'][0]}) tables ∙ installed-leaf)
 """

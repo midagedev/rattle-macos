@@ -15,11 +15,18 @@ With the logical XOR fixture, `--logical-siblings` separately checks the
 retained AND and OR function literals against their denotation templates.
 Only XOR is invoked by that entry.
 
-Keep the adjacent `entry.mir.cache`, `objects.tsv` and referenced proof units.
+Keep the adjacent `entry.mir.cache`, `objects.tsv`, referenced proof units and
+the entry and leaf `<crate>.contracts.cache/Rattle-<crate>-contracts.oantt`
+artifacts beside those units.
 The focused test compares literal upstream function terms with the denotation
-templates using the selected MIR constants. Eight reader controls change the
+templates using the selected MIR constants. Reader controls change the
 limits, main ID, layer order/count, guarantee reference, target, loader and
-function binding. Two AnTT controls alter the call destination and leaf local.
+function binding. They also alter the scope, interface and body digests.
+AnTT controls alter the call destination, leaf local and digest list.
+Use `--other /other/build/entry.mir` to test a genuine cross-build substitution
+with the same entry name and a different body. `python3 -B test_tables.py`
+checks the generic function projection and rejects replacing the units by an
+empty list. Set `ANTT` to the checker path for both commands.
 The full native validator additionally checks the entire selected MIR bodies.
 
 ## Native join
@@ -34,6 +41,13 @@ artifacts or unsupported quotation syntax fail closed.
   entry ID, Linux calls and loader, and the main crate's `main-guarantee` reference.
   Each quoted module must expose its own concrete code definition. A split
   layer may name a numbered piece.
+* Match the checker’s recorded body, interface and scope dependencies from
+  `Program` against exported records in the referenced quotation modules,
+  including split pieces, and the selected contract modules. Require the same
+  kernel identity. For both selected functions require an actual read of the
+  code table, function body and contract. Require reads of the entry
+  guarantee, claim and as-written postcondition too. These nine body tags
+  are compared in AnTT as fixed-width digest values in `same-bodies`.
 * Match each surviving row against the corresponding retained input in order.
   M7-replay separately checks inclusion and uniqueness in AnTT. For the entry
   and leaf crates, require the entire printed CrateCode table to have the
@@ -45,15 +59,22 @@ artifacts or unsupported quotation syntax fail closed.
   `quoted-outcome` combines the two equalities and VTyped.only-result at the
   quoted entry ID. Uniqueness concerns successful returns. Stack exhaustion
   remains possible.
+* `relink-functions` proves that relinking the *same ordered units* with
+  upstream x86-64, any system call table and any extra loader statics
+  preserves the function map. `upstream-lookup` applies this to VBundle’s
+  decoded units and joins both selected lookups with the tag equalities.
 
 ## Trust boundary
 
 This assumes the retained cache, checker and Python quotation reader are
 faithful. Printing a sealed interface does not replay the upstream kernel
 or authenticate the dependency graph. Only the selected two bodies are
-compared to quoted terms. The guarantee is identified by reference, without
-interpreting it or proving source contract extraction. Other layers are
-checked for membership, order and code identity by name. The upstream claim
+compared to quoted terms. The tag proof compares values exported by the
+checker. Python still associates each tag with a name and extracts the
+literal terms. AnTT does not load `Program.oantt` as a proof premise, recompute
+the tags, interpret the guarantee or prove source contract extraction.
+The remaining layers are linked through dependency records and MIR replay,
+without a term-by-term equality proof for every declaration. The upstream claim
 uses x86-64 Linux. [NativePlatform.antt](../M7-resolve/NativePlatform.antt)
 changes the page size to 16 KiB and the validator uses a separate call model.
 No Linux correctness or host I/O guarantee transfers to Darwin here.

@@ -11,7 +11,8 @@ import sys
 import tempfile
 
 from verdict_link import (HERE, HEADER, PAIR_HEADER, declarations, group_keys, load, match_verdict,
-                          printed, quotation, read_program, require, selected, render, literal, parse)
+                          printed, quotation, read_program, require, selected, render, literal, parse, witness)
+from verdict_dependencies import read_module, connect
 
 
 def source(out):
@@ -70,8 +71,10 @@ def check(root, text, checker, mutations):
     subprocess.run(cmd, check=True)
     if mutations:
         for old, new, name in [('(function ', '(function 1', 'entry-match'),
-                               ('(copy 0)', '(copy 9)', 'leaf-match')]:
-            pos = text.index(old, text.index('quoted-' + name.split('-')[0] + ' ='))
+                               ('(copy 0)', '(copy 9)', 'leaf-match'),
+                               ('shown-tags = [ ', 'shown-tags = [ 1, ', 'same-bodies')]:
+            start = 0 if name == 'same-bodies' else text.index('quoted-' + name.split('-')[0] + ' =')
+            pos = text.index(old, start)
             path.write_text(text[:pos] + new + text[pos+len(old):])
             bad = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
             require(bad.returncode == 1 and f'in `{name}`' in bad.stdout, bad.stdout[:450])
@@ -131,12 +134,46 @@ match-{name} = refl
     return proofs
 
 
+def stale(verdict, checker, other=None):
+    data = verdict.read_bytes()
+    _, main, rows = read_program(data)
+    crate = rows[main][1].decode().split('::')[0]
+    cache = verdict.with_name(verdict.name + '.cache')
+    program = read_module(cache / 'Program.oantt', checker)
+    quote = read_module(cache / ('Quoted-' + crate + '.oantt'), checker)
+    connect(program, quote)
+    # Mutate only the recorded data used for the join. No files are edited.
+    for mode in ('body', 'interface', 'scope'):
+        rows = [dict(r) for r in quote['shows']]
+        hit, = [r for r in rows if r['kind'] == mode and r.get('name') == quote['module'] + '.code']
+        hit['hash'] = f"{int(hit['hash'], 16)^1:064x}"
+        try:
+            connect(program, dict(quote, shows=rows))
+        except ValueError as error:
+            if not str(error).startswith('stale '):
+                raise
+            continue
+        raise AssertionError('accepted stale ' + mode)
+    if other:
+        wrong = read_module(other.with_name(other.name + '.cache') / 'Program.oantt', checker)
+        require(wrong['kernel'] == program['kernel'], 'stale test needs same kernel')
+        try:
+            connect(wrong, quote)
+        except ValueError as error:
+            if str(error).startswith('stale '):
+                return
+            raise
+        raise AssertionError('accepted cross-build quotation')
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('verdict', type=Path)
     cli.add_argument('--mutations', action='store_true')
     cli.add_argument('--logical-siblings', action='store_true',
                      help='also check retained logical::and8 and logical::or8 terms')
+    cli.add_argument('--other', type=Path,
+                     help='reject another build with the same entry name and a different body')
     cli.add_argument('--stage', type=Path, metavar='EXE',
                      help='exercise the native render API with a real portable report')
     args = cli.parse_args()
@@ -151,10 +188,13 @@ def main():
             report = dict(functions=parts[-2], entry=parts[-1])
             require('pub quoted-outcome :' in render(args.verdict, report, checker),
                     'missing certificate')
-    out = selected(args.verdict, checker)
+    tags = {}
+    out = selected(args.verdict, checker, tags=tags)
     if args.mutations:
         controls(args.verdict, checker)
-    text = source(out)
+    if args.mutations or args.other:
+        stale(args.verdict, checker, args.other)
+    text = 'from Prim.Native.Nat use ℕ\nfrom std.List use List\n' + source(out) + witness(tags)
     if args.logical_siblings:
         text += logical_siblings(args.verdict, checker)
     with tempfile.TemporaryDirectory() as work:
