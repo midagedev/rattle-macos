@@ -134,11 +134,42 @@ def mutations(root, cmd, binary, helper, pages_source):
             bindings.write_text(original_bindings)
 
 
+def render_registers():
+    """Optional register-state proof. Append after render(binary)."""
+    n = sum(len(offsets) for _, _, offsets in SERVICES)
+    proof = '(((refl, refl), omega, refl),\n    '*n+'refl'+')'*n
+    raw = (HERE/'StartupRegisters.antt').read_text()
+    return {'StartupRegisters': raw.replace('VALID_CALLS', proof)}
+
+
+def register_mutations(root, cmd):
+    path = root/'src/StartupRegisters.antt'
+    src = path.read_text()
+    for label, old, new, goal in [
+        ('wrong BL continuation', '(site + 4)', '(site + 8)', 'single'),
+        ('LR sent to X29', 'put r 30 (link', 'put r 29 (link', 'via'),
+        ('stack clobbered', 'put r 30 (link', 'put (put r 31 0) 30 (link', 'via'),
+        ('truncated pointer', 'load 8 m addr', 'load 4 m addr', 'via'),
+        ('BR uses X17', 'final (jump / 32 % 32)', 'final 17', 'via'),
+    ]:
+        if old not in src:
+            raise RuntimeError('stale mutation: '+label)
+        try:
+            path.write_text(src.replace(old, new, 1))
+            result = subprocess.run(cmd, cwd=root, text=True, capture_output=True)
+            if result.returncode != 1 or f'in `{goal}`' not in result.stdout+result.stderr:
+                raise RuntimeError(f'unexpected {label} result: {result.stdout} {result.stderr}')
+            print('Rejected', label, flush=True)
+        finally:
+            path.write_text(src)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('exe', type=Path)
     parser.add_argument('--work', type=Path)
     parser.add_argument('--mutations', action='store_true')
+    parser.add_argument('--registers', action='store_true')
     args = parser.parse_args()
     sys.path.insert(0, str(PORT/'M7-validate'))
     from check import inputs, stage, symbols, pages_source
@@ -160,12 +191,17 @@ def main():
         modules.update(layout['render'](proof, top, child))
         modules.update(layout['render_recipes']())
         modules.update(render(binary))
+        if args.registers:
+            modules.update(render_registers())
         for name, module in modules.items():
             (src/(name+'.antt')).write_text(module)
         (src/'Lib.antt').write_text(''.join(f'pub mod {p.stem}\n' for p in sorted(src.glob('*.antt')) if p.stem!='Lib'))
         cmd = [os.environ['ANTT'], 'check', '-j', '1', '--no-advice', 'src/StartupStubs.antt']
-        subprocess.run(cmd+['--no-cache'], cwd=root, check=True)
+        run = cmd[:-1]+['src/StartupRegisters.antt'] if args.registers else cmd
+        subprocess.run(run+['--no-cache'], cwd=root, check=True)
         if args.mutations:
+            if args.registers:
+                register_mutations(root, run)
             mutations(root,cmd,binary,symbols(binary)['_rattle_darwin_start'][0],pages_source)
         print('Certified startup helper and complaint bindings for', top['name'])
 

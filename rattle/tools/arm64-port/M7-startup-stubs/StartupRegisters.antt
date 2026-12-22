@@ -1,0 +1,118 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from std.List use List, [], ◌∷◌
+from std.Bool use true, false
+from std.Option use some
+from native.Bool use eqb, ltb
+from std.Path use ◌≡◌, refl, ◌∙◌, ap, subst, sym
+from DarwinMemory use Bytes, load
+from Validate.Machine use vm, vm-size, checked
+from Validate.Startup use Bank, put, adr, Fits
+from Validate.Bridge use read-word
+from Validate.FetchSlide use shifted, sameWord
+from ValidateLeaf use branch
+from Validate.StartupBindings use ready
+from Validate.StartupStubs use Call, calls, All, NamedCall, Linked, linked,
+    function, Resolver, dest, helper, ins, op, loaded-address
+
+-- BL writes the address of the following instruction to X30. The stub
+-- then uses ADRP Xd, LDR Xt,[Xn,#imm] and BR Xn. The bank's SP slot is 31.
+pub record Out : Type 0 where
+    pub pc : ℕ
+    pub bank : Bank
+
+abbrev pub stub : Bytes → Bank → ℕ → ℕ → ℕ → ℕ → ℕ → Out
+stub m r link pc page read jump =
+    let after-call = put r 30 (link % (2 ^ 64)) in
+    let high = put after-call (page % 32) (adr pc page) in
+    let addr = high (read / 32 % 32) + (read / 1024 % 4096) * 8 in
+    let final = put high (read % 32) (load 8 m addr) in
+    record { pc = final (jump / 32 % 32); bank = final }
+
+abbrev pub through : ℕ → Bytes → Bank → ℕ → ℕ → Out
+through z m r link pc =
+    let fetch : ℕ → ℕ = λ p. read-word (shifted z p) in
+    stub m r link pc (fetch pc) (fetch (pc + 4)) (fetch (pc + 8))
+
+abbrev pub execute : ℕ → Bytes → Resolver → Bank → Call → Out
+execute z m f r c =
+    let site = helper + c.0 + z in
+    let w = read-word (shifted z site) in
+    through z (ready z m (function z f)) r (site + 4) (branch (helper + z) c.0 w)
+
+abbrev pub Result : Bank → ℕ → ℕ → Out → Type 0
+Result r link target out =
+    (out.pc ≡ target) × (out.bank 16 ≡ target) × (out.bank 30 ≡ link) ×
+    (out.bank 31 ≡ r 31) ×
+    ((i : ℕ) → eqb i 16 ≡ false → eqb i 30 ≡ false → out.bank i ≡ r i)
+
+abbrev pub Positive : ℕ → Type 0
+Positive w = (w % 32 ≡ 16) × (ltb (w / 32 % 524288 * 4 + w / 536870912 % 4) 1048576 ≡ true)
+
+pub via : (m : Bytes) (r : Bank) (link pc page i target : ℕ) →
+    link < 2 ^ 64 → Positive page →
+    let read = 0xf9400210 + i * 1024 in
+    load 8 m (loaded-address pc page read) ≡ target →
+    Result r link target (stub m r link pc page read 0xd61f0200)
+via m r link pc page i target small fields hit =
+    let read = 0xf9400210 + i * 1024 in
+    let exact : link % (2 ^ 64) ≡ link = omega in
+    let base : read / 32 % 32 ≡ 16 = omega in
+    let dst : read % 32 ≡ 16 = omega in
+    let page-ok : adr pc page + read / 1024 % 4096 * 8 ≡ loaded-address pc page read =
+        rw fields.1 omega in
+    let high = put (put r 30 link) 16 (adr pc page) in
+    let v = load 8 m (high 16 + read / 1024 % 4096 * 8) in
+    let value : v ≡ target = ap (load 8 m) page-ok ∙ hit in
+    let out : Out = record { pc = v; bank = put high 16 v } in
+    let same : stub m r link pc page read 0xd61f0200 ≡ out =
+        rw (exact, fields.0, base, dst) refl in
+    let good : Result r link target out =
+        (value, value, refl, refl, λ k a b. rw (a, b) refl) in
+    subst (Result r link target) (sym same) good
+
+abbrev pub Valid : Call → Type 0
+Valid c = Positive (op c) × (helper + c.0 + 8 ≤ vm + vm-size) ×
+    (checked (helper + c.0 + 4) ≡ some (ins (helper + c.0 + 4)))
+
+pub valid : All Valid calls
+valid = VALID_CALLS
+
+abbrev pub Preserved : ℕ → Bytes → Resolver → Call → Type 0
+Preserved z m f c = (r : Bank) →
+    let out = execute z m f r c in
+    Result r (helper + c.0 + z + 4) (f c.2) out ×
+    (shifted z (out.bank 30) ≡ some (ins (helper + c.0 + 4)))
+
+pub single : (z : ℕ) (m : Bytes) (f : Resolver) (c : Call) →
+    Fits z → Valid c → NamedCall z m f c → Preserved z m f c
+single z m f c fit ok proof r =
+    let t = dest c in
+    let q = proof.0 in
+    let link = helper + c.0 + z + 4 in
+    let mem = ready z m (function z f) in
+    let read = 0xf9400210 + c.1 * 1024 in
+    let at4 : t + z + 4 ≡ t + 4 + z = omega in
+    let at8 : t + z + 8 ≡ t + 8 + z = omega in
+    let actual : execute z m f r c ≡ through z mem r link (t + z) =
+        rw (q.0, q.1) refl in
+    let bytes : through z mem r link (t + z) ≡ stub mem r link (t + z) (op c) read 0xd61f0200 =
+        rw (at4, at8, q.3, q.4, q.5) refl in
+    let result = via mem r link (t + z) (op c) c.1 (f c.2)
+        (omega (ok.1, fit.1)) ok.0 (ap (load 8 mem) q.6 ∙ proof.1) in
+    let good = subst (Result r link (f c.2)) (sym (actual ∙ bytes)) result in
+    let lr : (execute z m f r c).bank 30 ≡ helper + c.0 + 4 + z = good.2 ∙ omega in
+    (good, ap (shifted z) lr ∙ sameWord (helper + c.0 + 4) z (omega (fit.0)) ∙ ok.2)
+
+pub each : (z : ℕ) (m : Bytes) (f : Resolver) → Fits z → (cs : List Call) →
+    All Valid cs → All (NamedCall z m f) cs → All (Preserved z m f) cs
+each z m f fit [] ok proof = ok
+each z m f fit (c ∷ cs) ok proof =
+    (single z m f c fit ok.0 proof.0, each z m f fit cs ok.1 proof.1)
+
+pub registers : (z : ℕ) (m : Bytes) (f : Resolver) → Fits z →
+    ((name : List ℕ) → f name < 256 ^ 8) →
+    Linked z m f × All (Preserved z m f) calls
+registers z m f fit small =
+    let named = linked z m f fit small in
+    (named, each z m f fit calls valid named.1)

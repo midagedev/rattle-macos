@@ -43,3 +43,23 @@ the behavior of libSystem, and execution of the loader and CPU remain
 external assumptions. This is a translation check for the observed
 helper profile, independent of whether a particular input visits a call.
 A different SDK may need a different set of offsets and imports.
+
+## Architectural register effects
+
+With `--registers`, stage `render_registers()` after the two modules
+above. The optional result `registers z m f fit small` starts each of
+the 27 external calls with an arbitrary register bank. It applies the
+actual BL and fetched stub words using the verified forms, ADRP page
+arithmetic, a 64-bit load from the bound image and BR's register field.
+At entry to the imported routine, PC and X16 equal the address supplied
+by the resolver for the import. X30 is the address immediately after
+the individual BL, with a successful shifted instruction fetch there.
+SP (slot 31) and every other bank index except 16 and 30 are unchanged.
+This is the transfer into the imported routine. Its actions, return and
+callee-save compliance remain assumptions.
+
+With `--mutations`, the signed image pages in a disposable project are
+changed to corrupt the library path, import name, BL, ADRP, LDR and BR.
+The register option also checks five incorrect transitions including
+a truncated pointer load, a stack clobber and an off-by-one instruction
+return address.
