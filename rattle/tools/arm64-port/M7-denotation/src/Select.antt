@@ -1,0 +1,115 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌, ◌≤◌
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, or_fault,
+    run_body, run_statement, run_function, returned_value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use update, Locals
+from RattleLanguage.Syntax use Function, Statement, Ty, IntTy, u32, copy, local_types,
+    skip, assign, binary, operand, return, ◌⨾◌
+from RattleLanguage.Value use int, width, bool
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from native.List use get_elem?
+from native.Bool use ltb
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64Dispatch.Wide use Unsigned
+from A64Dispatch.Compare use operation, compareResult, op-strict, binary-ok, exact
+
+abbrev pub tag : Bool → ℕ
+tag greatest = cond greatest 4 2
+
+abbrev pub choose : Bool → ℕ → ℕ → ℕ
+choose greatest x y = cond (compareResult (tag greatest) x y) x y
+
+abbrev pub branch : Statement
+branch = Statement.cond (copy 3)
+    (assign 2 (operand (copy 0)) ⨾ skip)
+    (assign 2 (operand (copy 1)) ⨾ skip)
+
+abbrev pub fn : IntTy → Bool → Function
+fn ty greatest = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ Ty.int ty, Ty.int ty ];
+    result = Ty.int ty;
+    variables = [ Ty.int ty, Ty.bool, Ty.non_null, Ty.non_null, Ty.usize, Ty.int u32, Ty.unit,
+                  Ty.raw_pointer, Ty.non_null, Ty.non_null ];
+    body = assign 3 (binary (operation (tag greatest)) (Ty.int ty) (copy 0) (copy 1)) ⨾
+           branch ⨾ return (copy 2) ⨾ skip;
+}
+
+pub edge : (ctx : Context) (ty : IntTy) (greatest : Bool) (x y : ℕ) (take : Bool) →
+    has_type ctx (int ty (pos x)) (Ty.int ty) ≡ true →
+    has_type ctx (int ty (pos y)) (Ty.int ty) ≡ true →
+    let ts = local_types (fn ty greatest) in
+    let initial : Locals = get_elem? [ int ty (pos x), int ty (pos y) ] in
+    let next = update initial 3 (bool take) in
+    let selected = update next 2 (int ty (pos (cond take x y))) in
+    run_statement ctx ts branch next ≡ pure (normally selected)
+edge ctx ty greatest x y true left right =
+    let ts = local_types (fn ty greatest) in
+    let initial : Locals = get_elem? [ int ty (pos x), int ty (pos y) ] in
+    let next = update initial 3 (bool true) in
+    let value = int ty (pos x) in
+    let selected = update next 2 value in
+    let action = λ (b : Bool). cond b
+        (run_body ctx ts (assign 2 (operand (copy 0)) ⨾ skip) next)
+        (run_body ctx ts (assign 2 (operand (copy 1)) ⨾ skip) next) in
+    let statement : run_statement ctx ts (assign 2 (operand (copy 0))) next ≡ pure (normally selected) =
+        pure-bind value (finish_with ctx ts next 2) ∙ rw left refl in
+    pure-bind true action ∙ rw statement (pure-bind (normally selected) (and_then (run_body ctx ts skip)))
+edge ctx ty greatest x y false left right =
+    let ts = local_types (fn ty greatest) in
+    let initial : Locals = get_elem? [ int ty (pos x), int ty (pos y) ] in
+    let next = update initial 3 (bool false) in
+    let value = int ty (pos y) in
+    let selected = update next 2 value in
+    let action = λ (b : Bool). cond b
+        (run_body ctx ts (assign 2 (operand (copy 0)) ⨾ skip) next)
+        (run_body ctx ts (assign 2 (operand (copy 1)) ⨾ skip) next) in
+    let statement : run_statement ctx ts (assign 2 (operand (copy 1))) next ≡ pure (normally selected) =
+        pure-bind value (finish_with ctx ts next 2) ∙ rw right refl in
+    pure-bind false action ∙ rw statement (pure-bind (normally selected) (and_then (run_body ctx ts skip)))
+
+pub agree : (ctx : Context) (ty : IntTy) (greatest : Bool) (x y : ℕ) →
+    Unsigned ty → x < 2 ^ width ty → y < 2 ^ width ty →
+    run_function ctx (fn ty greatest) [ int ty (pos x), int ty (pos y) ] ≡ pure (int ty (pos (choose greatest x y)))
+agree ctx ty greatest x y lane xb yb =
+    let op = tag greatest in
+    let valid : ltb op 6 ≡ true = grind in
+    let take = compareResult op x y in
+    let v = bool take in
+    let agreement = exact ty op x y lane valid xb yb in
+    let lhs = int ty (pos x) in
+    let rhs = int ty (pos y) in
+    let integer = Ty.int ty in
+    let left : has_type ctx lhs integer ≡ true = lane.2 ctx (pos x) (lane.1 x xb) in
+    let right : has_type ctx rhs integer ≡ true = lane.2 ctx (pos y) (lane.1 y yb) in
+    let ts = local_types (fn ty greatest) in
+    let initial : Locals = get_elem? [ lhs, rhs ] in
+    let next = update initial 3 v in
+    let value = int ty (pos (choose greatest x y)) in
+    let selected = update next 2 value in
+    let result = lane.2 ctx (pos (choose greatest x y)) (lane.1 (choose greatest x y) grind) in
+    let tail = return (copy 2) ⨾ skip in
+    let stmt = assign 3 (binary (operation op) integer (copy 0) (copy 1)) in
+    let first : run_statement ctx ts stmt initial ≡ pure (normally next) =
+        rw (left, binary-ok ty op x y v lane agreement, op-strict op)
+            (pure-bind v (finish_with ctx ts initial 3)) in
+    let rest : run_body ctx ts (branch ⨾ tail) next ≡ pure (returning value) =
+        rw (edge ctx ty greatest x y take left right)
+            (pure-bind (normally selected) (and_then (run_body ctx ts tail)) ∙
+             pure-bind (returning value) (and_then (run_body ctx ts skip))) in
+    let body : run_body ctx ts (fn ty greatest).body initial ≡ pure (returning value) =
+        rw first (pure-bind (normally next) (and_then (run_body ctx ts (branch ⨾ tail))) ∙ rest) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx integer flow) in
+    rw (left, right) (pure-bind initial (λ locals. run_body ctx ts (fn ty greatest).body locals >>= finish)
+        ∙ rw body (pure-bind (returning value) finish ∙ rw result refl))
+
+-- Independent order specification, including the right-hand path on ties.
+pub ordered : (x y : ℕ) → x ≤ y →
+    (choose false x y ≡ x) × (choose false y x ≡ x) ×
+    (choose true x y ≡ y) × (choose true y x ≡ y)
+ordered x y before = (grind, grind, grind, grind)

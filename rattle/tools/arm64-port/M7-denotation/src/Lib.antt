@@ -6,3 +6,4 @@ pub mod Binary
 pub mod Call
 pub mod Logical
 pub mod Compare
+pub mod Select
