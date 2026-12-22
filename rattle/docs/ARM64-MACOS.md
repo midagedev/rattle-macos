@@ -36,7 +36,7 @@ Unproved programs can use [Darwin std](MACOS-STD.md) directly.
 ## Using the macOS port
 
 Development happens on `arm64-macos`, the default branch. Tested changes also land on `main`.
-The [native release](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-22)
+The [native release](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-22b)
 includes an installer and a prebuilt standard library. The executable uses only libSystem and libiconv.
 The bootstrap compiler and the full CLI produce the same bytes for `library/core`.
 
