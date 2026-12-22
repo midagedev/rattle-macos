@@ -16,6 +16,7 @@ Anthropic's originals, and keep their header.
 | Folder | What it has |
 | --- | --- |
 | `model/` | What A64 instructions do. `tests/compare.py` compares it with this Mac |
+| `decoding/` | What the assembler's words decode to |
 | `theory/` | The model as a processor, and `arm64_follows` |
 | `linking/` | `arm64_implements` |
 | `loading/` | `linked_implements`, and `can_be_started` |

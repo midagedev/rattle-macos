@@ -39,7 +39,8 @@ layout {B}abi/layout core base stack goal_lemmas std_lemmas limits mir std
 pool compiler/pool core goal_lemmas limits std
 object {B}object core base encoding goal_lemmas std_lemmas limits pool std
 assembler {B}x86/assembler core object base goal_lemmas limits std
-arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler
+arm64_decoding {A}decoding core std std_lemmas goal_lemmas limits base object assembler
+arm64_theory {A}theory core os access heap global alloc std std_lemmas goal_lemmas limits base object assembler arm64_decoding
 table_listings {B}abi/tables/listings core assembler std
 table_linking {B}abi/tables/linking core object assembler std
 recipes {B}abi/tables/recipes core layout table_linking object assembler base goal_lemmas limits mir std
@@ -308,7 +309,7 @@ def prove(proof):
 
 
 ENCODING = "over/" + B + "x86/assembler/specs/Encoding.antt"
-# What to change, and the module of theory/lemmas that has to refuse it.
+# What to change, and the module of decoding/lemmas or theory/lemmas that has to refuse it.
 WRONG_WORDS = [
     ("SUB for SUBS", "alu_words Sub r = [ three_registers 0xEB000000", "alu_words Sub r = [ three_registers 0xCB000000", "Arithmetic"),
     ("NOP for CFINV after ADDS", "0xAB000000 r r 17, 0xD500401F ]", "0xAB000000 r r 17, 0xD503201F ]", "Arithmetic"),
@@ -352,7 +353,7 @@ def changed(tree, file, pairs):
     return at
 
 
-def refused_in(said): return set(re.findall(r"--> \S*arm64/theory/lemmas/(\w+)\.antt", said))
+def refused_in(said): return set(re.findall(r"--> \S*arm64/(?:decoding|theory)/lemmas/(\w+)\.antt", said))
 
 
 def wrong_words(tree, proof):
@@ -364,8 +365,9 @@ def wrong_words(tree, proof):
     for name, old, new, module in [("only a comment", "-- ## Instructions\n", "-- ## The instructions\n", None), *WRONG_WORDS]:
         edits = [(ENCODING, old, new)] + ([ALONG[name]] if name in ALONG else [])
         ats = [(changed(tree, file, [(a, b)]), file) for file, a, b in edits]
-        code, said = wrong.contracts("assembler")
-        if not code: code, said = wrong.contracts("arm64_theory")
+        for crate in ("assembler", "arm64_decoding", "arm64_theory"):
+            code, said = wrong.contracts(crate)
+            if code: break
         for at, file in ats: os.remove(at); os.symlink(f"{HERE}/{file}", at)
         if module is None:
             if code: raise Surprise(f"the control was refused:\n{said[:3000]}")
