@@ -132,6 +132,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   The [typed check](rattle/tools/arm64-port/M7-validate/#native-mir-check) matches the
   [retained proof files](rattle/tools/arm64-port/M7-replay/), checks
   [branch relocations](rattle/tools/arm64-port/M7-rto-call/) and reproduces the signed file.
+  A [fresh verdict replay](rattle/tools/arm64-port/M7-verdict-replay/) reproduced
+  the exact MIR and all 71 generated proof modules in each of three example builds.
   For supported calls, the [startup wrapper](rattle/tools/arm64-port/M7-startup/)
   returns the same byte as a [possible execution](rattle/tools/arm64-port/M7-resolve/)
   in Rattle’s model, assuming valid stack mappings and Darwin calls.
@@ -157,12 +159,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     An [offline branch layout test](rattle/tools/arm64-port/M6-layout/) checks
     short and long jumps against exhaustive choices on small inputs.
     [Displacement proofs](rattle/tools/arm64-port/M7-relax/) cover simultaneous edits.
+    [Object layout](rattle/tools/arm64-port/M7-rto-layout/) covers two text batches,
+    including the function addresses after rebasing and binding.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
     [Linked adapter proofs](rattle/tools/arm64-port/M7-hosted/) cover nine
     integer arguments and mixed-width stack slots. [Import pruning](rattle/tools/arm64-port/M7-crossings/)
     covers shared symbols and thread cleanup dependencies.
+    [Startup calls](rattle/tools/arm64-port/M7-startup-stubs/) follow 27 call sites
+    through library stubs to the named imports. The system supplies the addresses.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. Extend the [arithmetic proofs](rattle/tools/arm64-port/M6-proof/README.md)
     to the emitted instructions. [Assembler examples](rattle/tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)

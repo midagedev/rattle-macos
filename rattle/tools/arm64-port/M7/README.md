@@ -60,6 +60,26 @@ Darwin's actual loading and process startup remain outside the proof.
 The [text slide proof](../M7-validate-leaf/FetchSlide.antt) checks both
 function bodies and the trap on the ARM64 side.
 
+### Cross-checks for a signed example
+
+* [Replay the verdict](../M7-verdict-replay/) in an empty output cache. The
+  two-call example, the single addition and the two-argument subtraction
+  each reproduced the original MIR and 71 byte-identical proof modules.
+  [Dependency checks](../M7-verdict-link/) reject a stale program proof
+  even if the entry has the same name. The checked logic and individual
+  crate proofs remain inputs to this replay.
+* [Unique returns](../M7-unique-return/) cover every finite successful
+  run of the supported call patterns in the Rattle machine. They fix the
+  value and the empty event trace. Stack exhaustion is still possible.
+* [Text placement and pointer rebasing](../M7-rto-layout/) connect two
+  object batches to the loaded addresses. [Startup calls](../M7-startup-stubs/)
+  follow the loaded stubs and check the registers at entry to imported
+  routines. Their behavior and the loader remain assumptions.
+* The [startup policy](../M7-startup-policy/) computes stack bounds from
+  service results. [Byte-level input copying](../M7-startup-copy/) checks
+  both pointer lists and the strings after the settings writes. It assumes
+  readable sources, separate destination ranges and the specified copy effect.
+
 The [native trace](../M7-path/) also checks that 33 instruction words
 agree before and after linking. The [execution proof](../M7-execution/)
 checks the 30-step return and two trap paths. The
