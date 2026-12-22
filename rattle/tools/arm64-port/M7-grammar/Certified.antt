@@ -6,6 +6,7 @@ from std.Option use Option, some, none
 from std.Path use ◌≡◌, refl, ap, ◌∙◌
 from Rattle.mir.specs.Verdict use selected, selected-bodies, inventory, caller, callee
 from Rattle.mir.specs.Source use includes
+from Rattle.mir.specs.Integrity use integrity, integrity-ok
 IMPORTS
 
 -- A key lookup that misses even one verdict ID is not a valid filter.
@@ -13,7 +14,7 @@ pub all-wanted : includes inventory ≡ true
 all-wanted = refl
 
 abbrev pub backed : Bool
-backed = includes inventory && CHECKS
+backed = includes inventory && integrity && CHECKS
 
 -- Rewrite variables rather than expanding large concrete byte arrays.
 pub conjunction : {x y : Bool} → x ≡ true → y ≡ true → (x && y) ≡ true

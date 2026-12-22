@@ -119,14 +119,19 @@ proof. Use `--mutation` to require rejection of a wrong literal. With
 artifacts it changes each of the three symbol addresses by four bytes
 while leaving the code intact. It also tests a missing lookup key, a hidden duplicate in alloc,
 a changed heap body, a one-byte Lease offset error, substitution of a
-replay declaration stream for functions and swapped wire records. The last
+replay declaration stream for functions and swapped wire records. Two
+more cases flip a stored checksum byte in access and the verdict. The last
 three mutations alter the executable pages directly, changing the initial
 RX permission, the section offset or the MOVZ immediate. Fixture mode
 also tests a shortened statement frame.
 
 The theorem assumes Python reads and serializes the actual inputs faithfully.
-Python verifies file checksums and global ID uniqueness even for records
-outside the verdict. AnTT checks the verdict trailer layout
-and checksum length. The theorem covers these specific inputs, addresses
+AnTT checks 29 stored checksums, three per replay file plus the nested
+hint and outer verdict. The three short files use upstream `hash_of`
+directly. For the larger files and verdict, [FileIntegrity](FileIntegrity.antt)
+uses upstream `mix` with indexed reads. Its `same-value` theorem assumes
+the reader agrees with little-endian `read_le` on padded words. Python
+independently checks the checksums and verifies global ID uniqueness even
+outside the verdict. The theorem covers these specific inputs, addresses
 and initial state. It leaves the compiler implementation, loader behavior,
 rebasing, signature enforcement, runtime and hardware outside this result.

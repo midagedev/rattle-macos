@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Rattle.encoding.specs.Checksum use hash_of, lane_after, mix
+from Rattle.mir.specs.Verdict use app-file, lib-file, global-file
+from Rattle.mir.specs.Coverage use slice, file-size, end-records
+from Rattle.mir.specs.FileIntegrity use Read, verified, raw-ok, small-ok
+from RattleLemmas.Widths use w64
+from RattleLemmas.Digits use read_le
+from std.Bool use Bool, true, ◌&&◌
+from std.Path use ◌≡◌, refl
+RAW_IMPORTS
+
+abbrev pub verdict-read : Read
+verdict-read pos size = read_le w64 (slice pos size) 0
+
+abbrev pub integrity : Bool
+integrity = verified verdict-read 0 (file-size - 8) &&
+    verified verdict-read (end-records + 9) 1 &&
+    small-ok app-file && small-ok lib-file && small-ok global-file &&
+    RAW_CHECKS
+
+pub integrity-ok : integrity ≡ true
+unfolding hash_of lane_after mix
+integrity-ok = refl

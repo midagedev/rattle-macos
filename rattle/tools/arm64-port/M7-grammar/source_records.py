@@ -60,6 +60,9 @@ def contents(data, keys):
 abbrev pub raw-source : Blocks
 raw-source = {blocks(data)}
 
+abbrev pub raw-size : ℕ
+raw-size = {len(data)}
+
 abbrev pub functions : List Batch
 functions = {functions}
 
@@ -67,7 +70,7 @@ abbrev pub declarations : List Batch
 declarations = {declarations}
 
 abbrev pub checked-unit : Bool
-checked-unit = equal-bytes 1 raw-source 0 (take 58 app-file) && unit-ok raw-source {len(data)} {middle} functions declarations fn-bytes decl-bytes
+checked-unit = equal-bytes 1 raw-source 0 (take 58 app-file) && unit-ok raw-source raw-size {middle} functions declarations fn-bytes decl-bytes
 
 pub checked : checked-unit ≡ true
 checked = refl
@@ -75,7 +78,7 @@ checked = refl
 
 
 def modules():
-    return ['Source', *('Raw' + c.capitalize() for c in CRATES), 'Certified']
+    return ['Source', *('Raw' + c.capitalize() for c in CRATES), 'FileIntegrity', 'Integrity', 'Certified']
 
 
 def stage(path, work):
@@ -85,7 +88,9 @@ def stage(path, work):
     (work / 'Source.antt').write_text(source(keys))
     imports = []
     checks = []
-    proof = 'all-wanted'
+    proof = 'conjunction all-wanted integrity-ok'
+    raw_imports = []
+    raw_checks = []
     for crate in CRATES:
         module = 'Raw' + crate.capitalize()
         data = (path / (crate + '.mir')).read_bytes()
@@ -109,9 +114,15 @@ decl-bytes = []
 """
         text = contents(data, keys)
         (work / (module + '.antt')).write_text(header + text)
+        raw_imports.append(f'use Rattle.mir.specs.{module}')
+        raw_checks.append(f'raw-ok {module}.raw-source {module}.raw-size')
         imports.append(f'from Rattle.mir.specs.{module} use checked-unit as {crate}-ok, checked as {crate}-checked')
         checks.append(crate + '-ok')
         proof = f'conjunction ({proof}) {crate}-checked'
+    (work / 'FileIntegrity.antt').write_bytes((HERE / 'FileIntegrity.antt').read_bytes())
+    integrity = (HERE / 'Integrity.antt').read_text()
+    integrity = integrity.replace('RAW_IMPORTS', '\n'.join(raw_imports))
+    (work / 'Integrity.antt').write_text(integrity.replace('RAW_CHECKS', ' &&\n    '.join(raw_checks)))
     template = (HERE / 'Certified.antt').read_text()
     text = template.replace('IMPORTS', '\n'.join(imports)).replace('CHECKS', ' && '.join(checks))
     (work / 'Certified.antt').write_text(text.replace('CERTIFICATE', proof))
@@ -128,6 +139,15 @@ def negative_cases(work):
     old, = [line for line in lookup.read_text().splitlines() if line.startswith('wanted x = ')]
     body = old[len('wanted x = '):]
     yield lookup, old, f'wanted x = cond (eqb x {identifier}) false ({body})', ('all-wanted =', 'Certified.antt:')
+    # Change only the stored checksum. Record contents and framing stay intact.
+    access = work / 'RawAccess.antt'
+    last, = re.findall(r'^ +(0x[0-9a-f]+),?$', access.read_text(), re.M)
+    size = int(re.search(r'^raw-size = (\d+)$', access.read_text(), re.M)[1])
+    changed = f'0x{int(last, 16) ^ (1 << (8 * (size - 1))):x}'
+    yield access, last, changed, ('integrity-ok =', 'Integrity.antt:')
+    pages = work / 'Pages.antt'
+    trailer = re.search(r'(\d+)(\s*\]\s*\]\s*)\Z', pages.read_text())
+    yield pages, trailer[0], str(int(trailer[1]) ^ 1) + trailer[2], ('integrity-ok =', 'Integrity.antt:')
     for module in ('RawAlloc', 'RawHeap'):
         path = work / (module + '.antt')
         # Positions refer to the independently packed fixture. Both first
