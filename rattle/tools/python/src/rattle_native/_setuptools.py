@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import _platform
 
-KEYS = {"path", "module", "name", "deps", "free", "verify"}
+KEYS = {"path", "module", "name", "deps", "free", "verify", "catch_panics"}
 
 
 def _tables():
@@ -108,7 +108,9 @@ def finalize(dist):
             super().run()
             made = {}
             for crate, folder, name in self._places():
-                options = {k: crate[k] for k in ("name", "free", "verify") if k in crate}
+                options = {
+                    k: crate[k] for k in ("name", "free", "verify", "catch_panics") if k in crate
+                }
                 if "deps" in crate:
                     options["deps"] = tuple(crate["deps"])
                 built = _build.build(crate["path"], minimum_os=minimum, **options)

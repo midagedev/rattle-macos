@@ -182,7 +182,7 @@ def _environment(tools, work, store, target, jobs):
     return env
 
 
-def _run_library(tools, crates, work, store, target, verify, jobs, lock):
+def _run_library(tools, crates, work, store, target, verify, catch_panics, jobs, lock):
     rows = []
     for crate in crates:
         for name, data in crate.files.items():
@@ -192,6 +192,8 @@ def _run_library(tools, crates, work, store, target, verify, jobs, lock):
         rows.append(" ".join([crate.name, f"crates/{crate.name}/{crate.root}", *crate.deps]))
     (work / "library.crates").write_text("\n".join(rows) + "\n")
     command = [str(tools.scripts / _toolchain.LIBRARY), "--dynamic"]
+    if catch_panics:
+        command.append("--catch-panics")
     if verify:
         command.append("--prove")
     command += ["--crates", str(work / "library.crates"), str(work / "out")]
@@ -274,6 +276,7 @@ def build(
     deps=("std",),
     free=None,
     verify=False,
+    catch_panics=True,
     minimum_os=None,
     cache=None,
     jobs=2,
@@ -286,6 +289,7 @@ def build(
     deps     the library crates that it uses (a .crates file gives its own)
     free     {"Handle": "function"}, for a handle whose free function can't be told by its name
     verify   run the prover first and fail if a contract doesn't hold. This is slow the first time.
+    catch_panics  a panic raises RattlePanic. False ends the process instead, and calls are a bit faster.
     minimum_os  the oldest system to run on: a macOS version, "13.0" by default
     cache    the folder for builds
     jobs     compiler processes and prover threads
@@ -301,6 +305,7 @@ def build(
         "system": _platform.NAME,
         "minimum_os": target,
         "verify": bool(verify),
+        "catch_panics": bool(catch_panics),
         "free": free,
     }
     options["version"] = __version__
@@ -321,7 +326,8 @@ def build(
         # library.sh takes no spaces in a crate's path, and the cache's may have some.
         with tempfile.TemporaryDirectory(prefix="rattle-native-") as folder:
             work = Path(folder)
-            _run_library(tools, crates, work, store, target, verify, max(1, int(jobs)), lock)
+            jobs = max(1, int(jobs))
+            _run_library(tools, crates, work, store, target, verify, catch_panics, jobs, lock)
             crate = crates[-1].name
             bindings = _bindings.read((work / "out/rattle_bindings.rs").read_text())
             dylib = work / "out" / _platform.library_name(crate)

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What a library does to its process: startup, fork, panic, exit and two libraries at once."""
+"""What a library does to its process: startup, fork, exit and two libraries at once."""
 
 import multiprocessing
 import os
@@ -12,31 +12,10 @@ import support
 import rattle_native
 from rattle_native import _platform, _runtime
 
-LOAD = "import sys, importlib.util as u\n" + (
-    "def load(path, name='kit'):\n"
-    "    spec = u.spec_from_file_location(name, path)\n"
-    "    module = u.module_from_spec(spec)\n"
-    "    spec.loader.exec_module(module)\n"
-    "    return module\n"
-    "kit = load(sys.argv[1])\n"
-)
-
-QUIET = (
-    "import ctypes, faulthandler, signal\n"
-    "libc = ctypes.CDLL(None)\n"
-    "libc.signal.argtypes = (ctypes.c_int, ctypes.c_void_p)\n"
-    "libc.signal.restype = ctypes.c_void_p\n"
-    "libc.signal(signal.SIGILL, ctypes.cast(libc._exit, ctypes.c_void_p))\n"
-)
-crashes = unittest.skipUnless(
-    os.environ.get("RATTLE_NATIVE_CRASH_TESTS") == "1",
-    "it crashes a child process, for which macOS shows a dialog: set RATTLE_NATIVE_CRASH_TESTS=1",
-)
-
 
 def _spawned(path):
     scope = {}
-    exec(LOAD.replace("sys.argv[1]", repr(path)), scope)
+    exec(support.LOAD.replace("sys.argv[1]", repr(path)), scope)
     return scope["kit"].kit_pair(3).b
 
 
@@ -47,7 +26,7 @@ class Processes(unittest.TestCase):
         cls.multi = rattle_native.build(support.MULTI)
 
     def run_code(self, code, *more):
-        return support.python(LOAD + code, self.kit.module_file, *more)
+        return support.python(support.LOAD + code, self.kit.module_file, *more)
 
     def assertRuns(self, code, *more):
         done = self.run_code(code, *more)
@@ -161,22 +140,7 @@ class Processes(unittest.TestCase):
         with multiprocessing.get_context("spawn").Pool(1) as pool:
             self.assertEqual(pool.apply(_spawned, (str(self.kit.module_file),)), 3000)
 
-    def test_a_panic_cannot_be_caught(self):
-        # The handler is C's _exit, so the status is the signal's number and macOS reports no crash.
-        done = self.run_code(
-            QUIET + "faulthandler.enable()\nprint(kit.kit_checked(3), flush=True)\n"
-            "try:\n    kit.kit_checked(4)\nexcept BaseException:\n    print('caught', flush=True)\n"
-            "finally:\n    print('finally', flush=True)\n"
-        )
-        self.assertEqual((done.returncode, done.stdout), (signal.SIGILL, "3\n"))
-        self.assertIn("Current thread", done.stderr)
-
-    @crashes
-    def test_a_panic_ends_the_process(self):
-        done = self.run_code("kit.kit_checked(4)\n")
-        self.assertEqual(done.returncode, -signal.SIGILL)
-
-    @crashes
+    @support.crashes
     def test_a_stack_overflow_ends_the_process(self):
         done = self.run_code("kit.kit_depth(2**32 - 1)\n")
         self.assertIn(done.returncode, (-signal.SIGTRAP, -signal.SIGSEGV, -signal.SIGBUS))

@@ -92,6 +92,7 @@ def _options(arguments):
             raise ValueError(f"--free takes HANDLE=FUNCTION, not {word}")
         free[handle] = function
     options = {"name": arguments.name, "free": free, "minimum_os": arguments.minimum_os}
+    options["catch_panics"] = not arguments.no_catch_panics
     if arguments.deps is not None:
         options["deps"] = tuple(filter(None, arguments.deps.split(",")))
     return {**options, "jobs": arguments.jobs}
@@ -129,6 +130,9 @@ def main(argv=None):
         command.add_argument("--deps", help="library crates, with commas (default: std)")
         command.add_argument("--free", action="append", default=[], metavar="HANDLE=FUNCTION")
         command.add_argument("--minimum-os", help="the oldest macOS to run on (default: 13.0)")
+        command.add_argument(
+            "--no-catch-panics", action="store_true", help="a panic ends the process"
+        )
         command.add_argument("--jobs", type=int, default=2)
     doctor = commands.add_parser("doctor", help="look for each tool that a build needs")
     doctor.set_defaults(run=_doctor)

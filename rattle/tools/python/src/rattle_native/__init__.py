@@ -11,7 +11,7 @@ if _platform.problem():
     raise ImportError(_platform.problem())
 
 from ._bindings import BindingError
-from ._runtime import Handle, RattleError, Struct
+from ._runtime import Handle, RattleError, RattlePanic, Struct
 from ._version import __version__
 
 __all__ = [
@@ -20,6 +20,7 @@ __all__ = [
     "BuildError",
     "Handle",
     "RattleError",
+    "RattlePanic",
     "Struct",
     "ToolError",
     "__version__",

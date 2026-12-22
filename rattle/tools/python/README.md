@@ -120,10 +120,9 @@ owns must not return `*mut T`, because Python would free it.
 
 ## What can go wrong
 
-- **A Rattle panic ends the whole Python process.** `try`/`except` can't catch it, and `finally` blocks and
-  buffered output are lost. The status is SIGILL (132 in a shell). A stack overflow ends it too. Check your
-  inputs in Python first, or run risky code in a subprocess. `python -X faulthandler` shows which Python line
-  made the call.
+- **A panic** raises `RattlePanic`. See [below](#panics).
+- **A stack overflow or a bad address ends the whole Python process.** `try`/`except` can't catch it, and
+  `finally` blocks and buffered output are lost. `python -X faulthandler` shows which Python line made the call.
 - **Fork.** The Rattle runtime has a thread that a forked child doesn't get. If the parent has made a call,
   a call in the child raises `RattleError`. Use the `spawn` start method, or make the first call after the
   fork.
@@ -131,6 +130,31 @@ owns must not return `*mut T`, because Python would free it.
   a call in another uses it. Calls that use the same handle run one at a time.
 - **Struct objects** made with ctypes methods such as `from_buffer` skip the field checks.
 - A library stays loaded until the process ends.
+
+### Panics
+
+```python
+try:
+    text.check(data)
+except rattle_native.RattlePanic as error:
+    print(error)  # panicked at text/src/lib.rt:12:5: ...
+```
+
+This is a safety net, and not a way to report ordinary errors. **After a panic the library can't be used
+again in this process.** Every later call raises `RattlePanic` with `error.refused` set, and so does one that
+waits for a lock at that moment. Other libraries go on working.
+
+- No destructor runs. The memory of the library is lost, its locks stay held, and its files and threads stay
+  open. Freeing one of its handles does nothing. A buffer that the call borrowed stays borrowed, so a
+  `bytearray` can't be resized.
+- The message also goes to standard error. A crate that isn't in the Rust dialect prints none for `panic!`
+  and `assert!`, and then the exception says only that it panicked.
+- `std::process::abort()` raises `RattlePanic` too, because it is the same machine code.
+- A panic still ends the process, with SIGILL, on a thread that Rattle started, and in a call that came from
+  a callback of another Rattle call.
+- Nothing about this is proved.
+- It adds about 0.08 µs to a call (Apple M3 Pro). `build(..., catch_panics=False)`, or `catch_panics = false`
+  in pyproject.toml, leaves it out. Then every panic ends the process.
 
 ## Put a crate in a wheel
 

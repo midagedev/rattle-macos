@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
+mod catch;
+
 use std::{fs, path::Path};
 
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().collect();
+    if args[1] == "--redirect" {
+        let object = fs::read(&args[2]).map_err(|e| format!("{}: {e}", args[2]))?;
+        let object = catch::redirect(&object).map_err(|e| format!("{}: {e}", args[2]))?;
+        return fs::write(&args[3], object).map_err(|e| format!("{}: {e}", args[3]));
+    }
     let prove = args.get(4).is_some_and(|a| a == "prove");
     let mut config = rattle_build::Config::new().out_dir(&args[3]).prove(prove);
     if args[1] == "--crates" {

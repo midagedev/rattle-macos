@@ -275,6 +275,32 @@ a module with checked arguments.
 and stops if a contract doesn't hold. It proves the crates' MIR and nothing
 about the library that is made from them.
 
+`--catch-panics`, with `--dynamic`, lets a caller go on after a panic. The
+dylib then also exports `rattle_catch_call_NAME` for each export `NAME`, with
+the same arguments. If the export panics, this stub returns zeros. After each
+call through a stub, `rattle_catch_outcome` says whether it panicked and gives
+the message. From the first panic on, the stubs refuse every call: the state
+that the panic left is never used. No destructor runs, and locks, memory,
+files and threads stay as they were.
+
+- It is not proved, and `--prove` says nothing about it. It changes one
+  instruction and seven imports in the linked Rattle object and adds
+  [catch.c](library/catch.c) and [catch.s](library/catch.s), which say why this
+  should be safe. The archive in the output is the ordinary one, and without
+  the option nothing changes.
+- Rattle frames are abandoned, and never resumed. If the call entered Rattle a
+  second time, as through a callback, or if a thread that Rattle started
+  panics, the process ends as before. So it does for a stack overflow, a bad
+  address and a panic in a call that didn't use a stub.
+- `std::process::abort()` comes back too. The compiler makes the same call for
+  it as for a `panic!` that prints nothing.
+- Other calls that run at that moment go on. One that waits for a lock or a
+  thread gives up within about 50 ms, since the lock may never be free. One
+  that is stuck elsewhere, as in a read, stays there.
+- Keep what the arguments of an abandoned call point to. Threads of the library
+  may still use it.
+- The generated `rattle_bindings.rs` doesn't use the stubs.
+
 `RATTLE_SRC` names another tree to take `library/`, the runtime and the build
 scripts from, such as the one that Homebrew installs beside the compiler.
 
@@ -295,7 +321,9 @@ below apply here too.
 - Startup parks one thread until process exit. Do not unload the library or
   reuse the initialized runtime in a forked child. Host and library share
   process state. Exit, panic or stack exhaustion can terminate the host.
-  Neither side may unwind or longjmp through a foreign call.
+  Neither side may unwind or longjmp through a foreign call. The one
+  exception is a dylib from `--catch-panics`, which jumps from its own panic
+  routine to the caller of its own stub.
 - The C header declares startup only. Match each exported symbol and its
   Apple arm64 C ABI exactly. Check argument order, scalar widths, alignment,
   struct layout and return type against the generated Rust ffi declarations.

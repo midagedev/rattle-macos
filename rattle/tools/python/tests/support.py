@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -14,6 +15,7 @@ PACKAGE = HERE.parent
 RATTLE = PACKAGE.parents[1]
 KIT = RATTLE / "tools/cargo/tests/boundary/rattle/kit"
 TYPES = HERE / "crates/types"
+PANICS = HERE / "crates/panics"
 MULTI = RATTLE / "tests/rattle-mac/library/multi/library.crates"
 
 # RATTLE_NATIVE_INSTALLED=1 tests the package that is installed, and not the one in the checkout.
@@ -25,6 +27,31 @@ if not os.environ.get("RATTLE_NATIVE_CACHE"):
     folder = tempfile.mkdtemp(prefix="rattle-native-tests-")
     atexit.register(shutil.rmtree, folder, ignore_errors=True)
     os.environ["RATTLE_NATIVE_CACHE"] = folder
+
+
+LOAD = "import sys, importlib.util as u\n" + (
+    "def load(path, name='kit'):\n"
+    "    spec = u.spec_from_file_location(name, path)\n"
+    "    module = u.module_from_spec(spec)\n"
+    "    spec.loader.exec_module(module)\n"
+    "    return module\n"
+    "kit = load(sys.argv[1])\n"
+)
+
+# A trap then ends the process through C's _exit with the signal's number, and macOS reports no crash.
+QUIET = (
+    "import ctypes, signal\n"
+    "libc = ctypes.CDLL(None)\n"
+    "libc.signal.argtypes = (ctypes.c_int, ctypes.c_void_p)\n"
+    "libc.signal.restype = ctypes.c_void_p\n"
+    "for trap in (signal.SIGILL, signal.SIGTRAP, signal.SIGSEGV, signal.SIGBUS):\n"
+    "    libc.signal(trap, ctypes.cast(libc._exit, ctypes.c_void_p))\n"
+)
+
+crashes = unittest.skipUnless(
+    os.environ.get("RATTLE_NATIVE_CRASH_TESTS") == "1",
+    "it crashes a child process, for which macOS shows a dialog: set RATTLE_NATIVE_CRASH_TESTS=1",
+)
 
 
 def python(code, *arguments, env=None, **options):

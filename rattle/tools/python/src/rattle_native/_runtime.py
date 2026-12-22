@@ -10,6 +10,7 @@ import inspect
 import math
 import operator
 import os
+import re
 import threading
 import weakref
 
@@ -26,6 +27,22 @@ class RattleError(RuntimeError):
     """The library can't be used: it didn't start, or this process is a fork."""
 
 
+class RattlePanic(RattleError):
+    """Rattle code panicked, and its library can't be used again in this process.
+
+    The call that panicked raises this with the panic's message, if it printed one. Then `refused`
+    is false. Every later call into the library raises it too, with `refused` true. The library's
+    memory, locks and threads stay as the panic left them. Other libraries go on working.
+    """
+
+    refused = False
+
+
+# The outcomes that catch.c gives.
+PANICKED, REFUSED, GAVE_UP = 1, 2, 3
+_FOLDER = re.compile(r"/\S*/rattle-native-\w+/crates/")
+
+
 class _Native:
     """One loaded dylib and its runtime. Every module over the same file shares it."""
 
@@ -35,6 +52,17 @@ class _Native:
         self.start = self.dll["rattle_library_init"]
         self.start.argtypes = ()
         self.start.restype = ctypes.c_int
+        self.catches = hasattr(self.dll, "rattle_catch_outcome")
+        self.poisoned = b"\0"
+        if self.catches:
+            # The first byte of an int in the library. It isn't zero once a call has panicked.
+            flag = ctypes.c_uint8.in_dll(self.dll, "rattle_catch_poisoned")
+            self.poisoned = memoryview(flag).cast("B")
+            self.outcome = self.dll["rattle_catch_outcome"]
+            self.outcome.argtypes = (ctypes.c_char_p, ctypes.c_size_t)
+            self.outcome.restype = ctypes.c_int
+        self.panic = ""
+        self.kept = []
         self.lock = threading.Lock()
         self.state = NEW
         self.status = 0
@@ -59,6 +87,35 @@ class _Native:
                     "and its threads are not in the child. Use the multiprocessing start method "
                     "'spawn', or make the first call after the fork."
                 )
+
+    def export(self, symbol):
+        """An export, or its stub, which comes back if the export panics."""
+        return self.dll["rattle_catch_call_" + symbol if self.catches else symbol]
+
+    def refuse(self):
+        """Raise for a call that can't be made any more."""
+        error = RattlePanic(
+            f"{os.path.basename(self.path)} can't be used after an earlier panic"
+            + (f": {self.panic}" if self.panic else "")
+        )
+        error.refused = True
+        raise error
+
+    def ask(self, frame=None):
+        """After a call that left the library poisoned: raise, unless this call ended normally."""
+        text = ctypes.create_string_buffer(4097)
+        outcome = self.outcome(text, len(text))
+        if not outcome:
+            return
+        if frame and outcome != REFUSED:
+            # Threads of the library may still use what the call borrowed, so it is never released.
+            frame.kept = True
+            self.kept.append(frame)
+        if outcome != PANICKED:
+            self.refuse()
+        message = _FOLDER.sub("", text.value.decode(errors="replace").strip())
+        self.panic = message or "it panicked without a message"
+        raise RattlePanic(self.panic)
 
 
 def _after_fork():
@@ -115,13 +172,14 @@ _EMPTY_ADDRESS = (ctypes.addressof(_EMPTY) + 15) & ~15
 class _Frame:
     """What one call borrows, until it returns."""
 
-    __slots__ = ("regions", "owned", "buffers", "keep")
+    __slots__ = ("regions", "owned", "buffers", "keep", "kept")
 
     def __init__(self):
         self.regions = []
         self.owned = []
         self.buffers = []
         self.keep = []
+        self.kept = False
 
     def buffer(self, view, mutable):
         held = _PyBuffer()
@@ -148,6 +206,8 @@ class _Frame:
         self.owned.append((owned, mutable))
 
     def release(self):
+        if self.kept:
+            return
         for held, view in self.buffers:
             _release_buffer(held)
             view.release()
@@ -335,7 +395,9 @@ class _Owned:
 
     def take(self):
         """The pointer, once. Zero after that."""
-        if self.native.state != READY:  # a fork: the lock may be held by a thread that is gone
+        # In a fork, the lock may be held by a thread that is gone. After a panic, its holder may be
+        # stuck in the library. Neither can free the value.
+        if self.native.state != READY or self.native.poisoned[0]:
             self.address = 0
             return 0
         with self.lock:
@@ -351,6 +413,8 @@ class _Owned:
         address = self.take() if self.free else 0
         if address:
             self.free(address)
+            if self.native.poisoned[0]:
+                self.native.ask()
 
 
 class Handle:
@@ -390,16 +454,19 @@ class Handle:
         """The raw pointer. The handle still owns it."""
         if not self._owned.address:
             raise ValueError(f"the {type(self).__name__} is closed")
+        if self._owned.native.poisoned[0]:
+            self._owned.native.refuse()
         return self._owned.address
 
     def close(self):
-        """Free the value now. A second call does nothing."""
+        """Free the value now. A second call does nothing, and neither does one after a panic."""
         if self._free is None:
             raise TypeError(f"no function that frees a {type(self).__name__} is known")
         self._owned.dispose()
 
     def release(self):
         """Give up ownership and return the raw pointer. Nothing frees it after this."""
+        self.address
         address = self._owned.take()
         if not address:
             raise ValueError(f"the {type(self).__name__} is closed")
@@ -597,7 +664,7 @@ class Library:
     def handle(self, name, free=None, doc=""):
         release = None
         if free:
-            release = self.native.dll[free]
+            release = self.native.export(free)
             release.argtypes = (ctypes.c_void_p,)
             release.restype = None
             # A plain function would become a method.
@@ -680,7 +747,8 @@ class Library:
             converters.append((convert, takes_frame))
             framed |= takes_frame
         restype, wrap = self._result(_types.parse(result))
-        native_function = native.dll[symbol]
+        native_function = native.export(symbol)
+        poisoned = native.poisoned
         native_function.argtypes = argtypes
         native_function.restype = restype
 
@@ -716,6 +784,8 @@ class Library:
             raw = convert_all(bind(args, kwargs), None)
             native.ready()
             value = native_function(*raw)
+            if poisoned[0]:
+                native.ask()
             return wrap(value) if wrap else value
 
         def borrowing(*args, **kwargs):
@@ -737,6 +807,8 @@ class Library:
                         raise ValueError(f"{name}(): a handle is closed")
                 raw = [item.address if type(item) is _Owned else item for item in raw]
                 value = native_function(*raw)
+                if poisoned[0]:
+                    native.ask(frame)
             finally:
                 for owned in held:
                     owned.busy = False
@@ -757,6 +829,8 @@ class Library:
                 )
             if value.closed:
                 raise ValueError(f"{name}(): the handle is closed")
+            if value._owned.native.poisoned[0]:
+                value._owned.native.refuse()
             value.close()
 
         return self._finish(free, name, (parameter,), doc)

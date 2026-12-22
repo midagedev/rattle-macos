@@ -89,3 +89,16 @@ fi
 perl -e 'alarm 30; exec @ARGV or die $!' ./dynamic-c
 perl -e 'alarm 30; exec @ARGV or die $!' ./dynamic-load "$dyn/libkit.dylib" "$work/dynamic multi/libtop.dylib"
 echo "dylibs passed"
+
+# A dylib whose panics can be caught, from C. A trap that is expected ends its child process quietly.
+catch="$work/catch output"
+"$mac/library.sh" --dynamic --catch-panics panics \
+    "$testdir/../../../tools/python/tests/crates/panics/src/lib.rt" "$catch"
+clang -arch arm64 -Wall -Wextra -Werror -O2 -I"$catch" "$testdir/catch.c" "$catch/libpanics.dylib" \
+    -Wl,-rpath,"$catch" -o catch-test
+perl -e 'alarm 120; exec @ARGV or die $!' ./catch-test 2>panics.log
+echo "caught panics passed"
+if "$mac/library.sh" --catch-panics panics missing.rt "$work/no-dylib" 2>/dev/null; then
+    echo "--catch-panics was accepted without --dynamic" >&2
+    exit 1
+fi
