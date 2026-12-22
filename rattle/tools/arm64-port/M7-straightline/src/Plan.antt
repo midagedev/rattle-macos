@@ -1,71 +1,33 @@
 -- SPDX-License-Identifier: Apache-2.0
--- The decision tree of a structured MIR body.
-from Prim.Native.Nat use ℕ
-from native.Bool use eqb
-from std.Bool use Bool, cond, true, false
-from std.Logic use inl, inr
-from std.Option use Option, some
-from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
-from A64Straight.Term use Term, Regs, put, put-value, subst, value, value-subst
-from A64Straight.Control use Tree, leaf, fork, at
-from A64Straight.Mir use meaning, term-of
-from A64Straight.Source use Code, done, step, compare, branch, ret, compared, eval, thereafter, Outcome
-from A64Straight.Match use answer
+-- The decision trees of a structured MIR body: one from its start and one
+-- from the head of each loop.
+from Prim.Native.Nat use ℕ, zero, suc
+from std.Bool use Bool
+from A64Straight.Control use Tree, leaf, fork, again
+from A64Straight.Mir use meaning, term-of, Lift
+from A64Straight.Source use Code, done, step, compare, branch, block, loop, exit, ret, compared
+from A64Straight.Term use Term, put, subst
 
 abbrev pub Env : Type 0
 Env = ℕ → Term
 
-abbrev pub plan : (lift wide : Bool) → Code → Env → (Env → Tree) → Tree
-plan lift wide done env k = k env
-plan lift wide (step s rest) env k =
-    let t = meaning lift wide s in plan lift wide rest (put env t.target (subst env t.term)) k
-plan lift wide (compare op swapped d a b rest) env k =
-    plan lift wide rest (put env d (subst env (compared wide op swapped a b))) k
-plan lift wide (branch c one two rest) env k =
-    let later = λ (e : Env). plan lift wide rest e k in
-    fork (env c) (plan lift wide one env later) (plan lift wide two env later)
-plan lift wide (ret a) env k = leaf (λ _. subst env (term-of a))
+-- Leaving a block goes on after it, or leaves the blocks around it.
+abbrev pub under : (Env → Tree) → (ℕ → Env → Tree) → ℕ → Env → Tree
+under next exits zero = next
+under next exits (suc d) = exits d
 
-abbrev pub settle : Outcome → (Regs → Option ℕ) → Option ℕ
-settle (inl vals) f = f vals
-settle (inr n) f = some n
-
-pub settle-after : (o : Outcome) (f : Regs → Outcome) (g : Regs → Option ℕ) →
-    settle (thereafter o f) g ≡ settle o (λ v. settle (f v) g)
-settle-after (inl vals) f g = refl
-settle-after (inr n) f g = refl
-
-pub stored : (regs : Regs) (env : Env) (d : ℕ) (t : Term) →
-    at regs (put env d (subst env t)) ≡ put (at regs env) d (value (at regs env) t)
-stored regs env d t =
-    put-value regs env d (subst env t) ∙ ap (put (at regs env) d) (value-subst regs env t)
-
-pub plan-sound : (lift wide : Bool) (regs : Regs) (out : ℕ) (code : Code) (env : Env)
-    (k : Env → Tree) (f : Regs → Option ℕ) →
-    ((e : Env) → answer out (k e) regs ≡ f (at regs e)) →
-    answer out (plan lift wide code env k) regs ≡ settle (eval lift wide code (at regs env)) f
-plan-sound lift wide regs out done env k f h = h env
-plan-sound lift wide regs out (step s rest) env k f h =
-    let t = meaning lift wide s in
-    plan-sound lift wide regs out rest (put env t.target (subst env t.term)) k f h ∙
-    ap (λ v. settle (eval lift wide rest v) f) (stored regs env t.target t.term)
-plan-sound lift wide regs out (compare op swapped d a b rest) env k f h =
-    let t = compared wide op swapped a b in
-    plan-sound lift wide regs out rest (put env d (subst env t)) k f h ∙
-    ap (λ v. settle (eval lift wide rest v) f) (stored regs env d t)
-plan-sound lift wide regs out (branch c one two rest) env k f h =
-    let later = λ (e : Env). plan lift wide rest e k in
-    let g = λ (v : Regs). settle (eval lift wide rest v) f in
-    let more = λ (e : Env). plan-sound lift wide regs out rest e k f h in
-    rw (plan-sound lift wide regs out one env later g more,
-        plan-sound lift wide regs out two env later g more)
-        (pick (eqb (value regs (env c)) 0))
-  where
-    pick : (b : Bool) →
-        let v = at regs env in
-        let g = λ (w : Regs). settle (eval lift wide rest w) f in
-        cond b (settle (eval lift wide two v) g) (settle (eval lift wide one v) g)
-        ≡ settle (thereafter (cond b (eval lift wide two v) (eval lift wide one v)) (eval lift wide rest)) f
-    pick true = sym (settle-after (eval lift wide two (at regs env)) (eval lift wide rest) f)
-    pick false = sym (settle-after (eval lift wide one (at regs env)) (eval lift wide rest) f)
-plan-sound lift wide regs out (ret a) env k f h = ap some (value-subst regs env (term-of a))
+abbrev pub plan : (lift : Lift) (wide : Bool) → Code → Env → (Env → Tree) → (ℕ → Env → Tree) → Tree
+plan lift wide done env next exits = next env
+plan lift wide (step s rest) env next exits =
+    let t = meaning lift wide s in plan lift wide rest (put env t.target (subst env t.term)) next exits
+plan lift wide (compare op swapped d a b rest) env next exits =
+    plan lift wide rest (put env d (subst env (compared lift wide op swapped a b))) next exits
+plan lift wide (branch c one two rest) env next exits =
+    let later = λ (e : Env). plan lift wide rest e next exits in
+    fork (env c) (plan lift wide one env later exits) (plan lift wide two env later exits)
+plan lift wide (block after inside rest) env next exits =
+    let later = λ (e : Env). plan lift wide rest e next exits in
+    plan lift wide inside env later (under later exits)
+plan lift wide (loop label head inside) env next exits = again label env
+plan lift wide (exit d) env next exits = exits d env
+plan lift wide (ret a) env next exits = leaf (λ _. subst env (term-of a))

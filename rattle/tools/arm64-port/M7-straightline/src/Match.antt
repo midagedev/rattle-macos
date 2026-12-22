@@ -1,13 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
--- Compare the decision tree of the machine code with that of the MIR.
+-- Compare terms after dropping what a compiler adds around a comparison.
 from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and
 from native.Bool use eqb
 from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
 from std.Logic use inl, inr
-from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
 from A64Straight.Agree use both, either, check, check-sound, Same
-from A64Straight.Control use Tree, leaf, fork, stuck
 from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term, input,
     lit, low, node, Regs, size, alu, value
 
@@ -102,20 +100,8 @@ peel (lit n) = lit n
 peel (low t) = let u = peel t in cond (tiny u) u (low u)
 peel (node wide op a b) = drop-insert wide op (peel a) (peel b)
 
--- Both sides answer with the register `out` of their last environment.
-abbrev pub answer : ℕ → Tree → Regs → Option ℕ
-answer out (leaf env) regs = some (value regs (env out))
-answer out (fork t a b) regs = cond (eqb (value regs t) 0) (answer out b regs) (answer out a regs)
-answer out stuck regs = none
-
 abbrev pub settled : ℕ → Term → Term → Bool
 settled n t u = check n t u || check n (peel t) (peel u)
-
-abbrev pub matches : (n out : ℕ) → Tree → Tree → Bool
-matches n out (leaf e) (leaf f) = settled n (e out) (f out)
-matches n out (fork t a b) (fork u c d) =
-    check n (peel t) (peel u) && (matches n out a c && matches n out b d)
-matches n out _ _ = false
 
 pub bit-byte : (v : ℕ) → v ≤ 1 → bit_and v 255 ≡ v
 bit-byte zero h = refl
@@ -283,18 +269,3 @@ pub settled-sound : (n : ℕ) (t u : Term) → settled n t u ≡ true → Same t
 settled-sound n t u h = elim (either _ _ h) [
   | inl s ↦ check-sound n t u s
   | inr s ↦ peeled n t u s ]
-
-pub matches-sound : (n out : ℕ) (t u : Tree) → matches n out t u ≡ true →
-    (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) → answer out t regs ≡ answer out u regs
-matches-sound n out (leaf e) (leaf f) h regs ok = ap some (settled-sound n (e out) (f out) h regs ok)
-matches-sound n out (fork t a b) (fork u c d) h regs ok =
-    let head = both _ _ h in
-    let tail = both _ _ head.1 in
-    let same : value regs t ≡ value regs u =
-        peeled n t u head.0 regs ok in
-    rw (same, matches-sound n out a c tail.0 regs ok, matches-sound n out b d tail.1 regs ok) refl
-matches-sound n out (leaf e) (fork u c d) h regs ok = absurd grind
-matches-sound n out (leaf e) stuck h regs ok = absurd grind
-matches-sound n out (fork t a b) (leaf f) h regs ok = absurd grind
-matches-sound n out (fork t a b) stuck h regs ok = absurd grind
-matches-sound n out stuck u h regs ok = absurd grind

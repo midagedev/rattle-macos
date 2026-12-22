@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Certify native O3 leaves without loops, memory or calls against their MIR."""
+"""Certify native O3 leaves without calls or heap memory against their MIR."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+import functools
 import importlib.util
+import itertools
 import json
+import math
 import os
 from pathlib import Path
 import random
@@ -15,10 +18,11 @@ import sys
 import tempfile
 
 here = Path(__file__).resolve().parent
-sys.path[:0] = [str(here.parent/name) for name in ("M6-reuse", "M7-writes", "M7-mir-step")]
+sys.path[:0] = [str(here), *(str(here.parent/name) for name in ("M6-reuse", "M7-writes", "M7-mir-step"))]
 from mir import functions
 from boundary import item_id
 from measure import section
+from heads import Stop, guess, source
 
 spec = importlib.util.spec_from_file_location("tidy", here.parent/"M6-tidy/check.py")
 tidy = importlib.util.module_from_spec(spec)
@@ -33,15 +37,19 @@ ORDERS = {"Eq": ("eq", "false"), "Ne": ("ne", "false"), "Lt": ("lt", "false"),
           "Le": ("le", "false"), "Gt": ("lt", "true"), "Ge": ("le", "true")}
 HEAD = """-- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ
+from native.List use get_or
 from std.Bool use true, false
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl
 from RattleLanguage.Syntax use Ty, u32, u64, Function, Statement, skip, assign, return, binary, operand,
     copy, strict, bit_and, bit_or, bit_xor, BinaryOp, Operand, ◌⨾◌
 from A64Straight.Term use Op, and, or, xor, add, sub, mul, eq, ne, lt, le
-from A64Straight.Mir use Step, move, compute, local, constant
-from A64Straight.Source use Code, done, step, compare, branch, ret
-from A64Straight.Frame use Framed
+from A64Straight.Mir use Step, move, compute, local, constant, lifted
+from A64Straight.Source use Code, done, step, compare, branch, block, loop, exit, ret, eval, gave, unset, number, truth
+from A64Straight.Term use input, low
+from A64Straight.Control use Action
+from A64Straight.Actions use actions, found
+from A64Straight.Cut use Heads, Head, nowhere
 from A64Straight.Whole use Certified, certify, leaf, Complete, complete
 """
 
@@ -80,7 +88,15 @@ def translate(fn):
     if own[1] != "Int" or own[2][1] not in ("U32", "U64") or any(t != own for t in fn[3][1:]):
         raise Unsupported("signature")
 
+    loops = itertools.count()
+
     def one(s):
+        if s[1] == "Block":
+            return "block", many(s[2])
+        if s[1] == "Loop":
+            return "loop", next(loops), many(s[2])
+        if s[1] == "Exit":
+            return "exit", s[2][1]
         if s[1] == "Return":
             return "ret", argument(s[2], own)
         if s[1] == "Cond":
@@ -108,15 +124,64 @@ def translate(fn):
         return [one(s) for s in body[1:]]
 
     code = many(fn[7])
-    return {"wide": own[2][1] == "U64", "n": len(fn[3]) - 1, "code": code,
-            "vars": [ty(t) for t in fn[5][1:]], "own": ty(own),
-            "arithmetic": any(s[0] == "compute" and s[1] in ("add", "sub", "mul") for _, s in walk(code))}
+    kinds = [*["number"] * (len(fn[3]) - 1), *("truth" if t[1] == "Bool" else "number" for t in fn[5][1:])]
+    code, heads = alive(code, kinds)
+    return {"heads": heads, "loops": next(loops), "wide": own[2][1] == "U64", "n": len(fn[3]) - 1, "code": code,
+            "vars": [ty(t) for t in fn[5][1:]], "own": ty(own)}
+
+
+def alive(code, kinds):
+    """The code with what is live after each block and at each loop's head."""
+    heads = {}
+
+    def used(a):
+        kind, v = a[0][1:-1].split()
+        return {int(v)} if kind == "local" else set()
+
+    def before(code, live, exits):
+        code = list(code)
+        for i in reversed(range(len(code))):
+            s = code[i]
+            if s[0] == "ret":
+                live = used(s[1])
+            elif s[0] == "exit":
+                live = exits[s[1]]
+            elif s[0] == "move":
+                live = live - {s[1]} | used(s[2])
+            elif s[0] in ("compute", "compare"):
+                live = live - {s[2]} | used(s[3]) | used(s[4])
+            elif s[0] == "branch":
+                one, a = before(s[2], live, exits)
+                two, b = before(s[3], live, exits)
+                code[i], live = (*s[:2], one, two), a | b | {s[1]}
+            elif s[0] == "block":
+                inside, live2 = before(s[1], live, [live, *exits])
+                code[i], live = ("block", inside, listing(live)), live2
+            else:
+                head = set()
+                while True:
+                    inside, more = before(s[2], head, [head, *exits])
+                    if more <= head:
+                        break
+                    head |= more
+                heads[s[1]] = sorted(j for j in head if kinds[j] == "number")
+                code[i], live = ("loop", s[1], inside, listing(head)), head
+        return code, live
+
+    def listing(live):
+        return listed([kinds[j] if j in live else "unset" for j in range(max(live, default=-1) + 1)])
+
+    return before(code, set(), [])[0], heads
 
 
 def walk(code, path=()):
     """Every statement, with the way to it."""
     for i, s in enumerate(code):
         yield (*path, i), s
+        if s[0] == "block":
+            yield from walk(s[1], (*path, i, 1))
+        if s[0] == "loop":
+            yield from walk(s[2], (*path, i, 2))
         if s[0] == "branch":
             yield from walk(s[2], (*path, i, 2))
             yield from walk(s[3], (*path, i, 3))
@@ -134,19 +199,32 @@ def replaced(code, path, new):
 
 
 def render(code, own):
-    """The model's code, Rattle's syntax and the shape of the typing proof."""
-    model, syntax, typing = "done", "skip", "tt"
+    """The model's code, Rattle's syntax and the shapes of the two proofs."""
+    model, syntax, typing, linked = "done", "skip", "tt", "tt"
     for s in reversed(code):
-        if s[0] == "ret":
+        if s[0] in ("ret", "exit", "loop"):
             if model != "done":
-                raise Unsupported("code after a return")
-            model, syntax = f"(ret {s[1][0]})", f"(return {s[1][1]} ⨾ skip)"
+                raise Unsupported(f"code after {s[0]}")
+            if s[0] == "ret":
+                model, syntax = f"(ret {s[1][0]})", f"(return {s[1][1]} ⨾ skip)"
+            elif s[0] == "exit":
+                model, syntax = f"(exit {s[1]})", f"(Statement.exit {s[1]} ⨾ skip)"
+            else:
+                inside = render(s[2], own)
+                model, syntax = f"(loop {s[1]} {s[3]} {inside[0]})", f"(Statement.loop {inside[1]} ⨾ skip)"
+                typing, linked = inside[2], f"(refl, refl, {inside[3]})"
+            continue
+        if s[0] == "block":
+            inside = render(s[1], own)
+            model = f"(block {s[2]} {inside[0]} {model})"
+            syntax = f"(Statement.block {inside[1]} ⨾ {syntax})"
+            typing, linked = f"({inside[2]}, {typing})", f"({inside[3]}, {linked})"
             continue
         if s[0] == "branch":
             yes, no = render(s[2], own), render(s[3], own)
             model = f"(branch {s[1]} {yes[0]} {no[0]} {model})"
             syntax = f"(Statement.cond (copy {s[1]}) {yes[1]} {no[1]} ⨾ {syntax})"
-            typing = f"({yes[2]}, {no[2]}, {typing})"
+            typing, linked = f"({yes[2]}, {no[2]}, {typing})", f"({yes[3]}, {no[3]}, {linked})"
             continue
         if s[0] == "move":
             d, a = s[1:]
@@ -160,7 +238,7 @@ def render(code, own):
                 model, op = f"(step (compute {name} {d} {a[0]} {b[0]}) {model})", SYNTAX[name]
             value = f"binary {op} {own} {a[1]} {b[1]}"
         syntax, typing = f"(assign {d} ({value}) ⨾ {syntax})", f"(refl, {typing})"
-    return model, syntax, typing
+    return model, syntax, typing, linked
 
 
 def linked(path):
@@ -187,11 +265,34 @@ def linked(path):
     return trap, struct.unpack_from("<I", text, trap)[0], code
 
 
-def certificate(label, f, start, trap, trap_word, words, lift=False):
+def sample(f):
+    """A call that returns, so that the theorem says something. None if the
+    tries all overflow or run for long, which some mutants do."""
+    for args in ([9, 5, 3, 7, 2, 1], [3, 5, 9, 1, 2, 7], [0] * 6, [1] * 6, [64] * 6):
+        try:
+            return args[:f["n"]], source(f, args[:f["n"]], 400)[1]
+        except (Stop, KeyError):
+            pass
+
+
+def describe(lift):
+    return "".join(f", X {what}" for what, used in zip(("arithmetic", "logic"), lift or ()) if used)
+
+
+def certificate(label, f, start, trap, trap_word, words, lift=(False, False)):
     push, fp, sub, compare, branch, jump, install, *body = words
     slots = sub // 1024 % 4096 // 8
-    wide, flag = str(f["wide"]).lower(), str(lift).lower()
-    model, syntax, typing = render(f["code"], f["own"])
+    wide, flag = str(f["wide"]).lower(), "(lifted {} {})".format(*(str(x).lower() for x in lift))
+    model, syntax, typing, linked = render(f["code"], f["own"])
+    stops, heads = f["cuts"]
+    seated = [f"record {{ seats = {listed(list(map(str, seats)))}; holds = "
+              + listed([f"record {{ local = {j}; term = {f'low (input {i})' if term == 'low' else f'input {i}'} }}"
+                        for j, term, i in holds]) + " }" for seats, holds in heads]
+    found = sample(f)
+    example = "" if found is None else f"""
+pub sample-{label} : eval {flag} {wide} 70 code-{label} (λ j. get_or {listed(list(map(str, found[0])))} j 0) ≡ gave {found[1]}
+sample-{label} = refl
+"""
     head = f"{flag} {wide} {slots} {f['n']} vars-{label} code-{label}"
     frame = [push, fp, sub, compare, branch, jump, install, trap_word]
     return f"""
@@ -212,13 +313,23 @@ pub same-{label} : image-{label} ≡
     leaf {wide} {f["n"]} (record {{ parameter_count = 0; terms = [] }}) vars-{label} code-{label}
 same-{label} = refl
 
-pub body-{label} : Certified {head} {listed(list(map(str, body)))}
-body-{label} = certify {head} {listed(list(map(str, body)))} (refl, {typing}) refl
+abbrev pub words-{label} : List ℕ
+words-{label} = {listed(list(map(str, body)))}
 
-pub whole-{label} : Complete {head} {start} {trap} {sub} {branch} {jump} {len(body)} body-{label}.0
-whole-{label} = complete {head} {start} {trap} {" ".join(map(str, frame))} {len(body)} {listed(list(map(str, body)))}
+abbrev pub machine-{label} : List Action
+machine-{label} = found (actions words-{label})
+
+abbrev pub heads-{label} : Heads
+heads-{label} h = get_or {listed(seated)} h nowhere
+
+pub body-{label} : Certified {head} machine-{label}
+body-{label} = certify {flag} {wide} heads-{label} {slots} {f["n"]} vars-{label} code-{label}
+    {listed(list(map(str, stops)))} words-{label} machine-{label} refl (refl, {typing}) (refl, refl, {linked})
+
+pub whole-{label} : Complete {head} {start} {trap} {sub} {branch} {jump} {len(body)} machine-{label}
+whole-{label} = complete {head} {start} {trap} {" ".join(map(str, frame))} {len(body)} machine-{label}
     omega omega ({", ".join(["refl"] * 10)}) body-{label}
-"""
+{example}"""
 
 
 def project(work):
@@ -242,10 +353,11 @@ def fixture(work, dev):
     source = (here/"leaves.rt").read_text()
     heads = [(*head, "leaf") for head in
              re.findall(r"^fn (\w+)\(([^)]*)\) -> u(\d+) \{ (.*) \}$", source, re.M)]
-    branches = (here/"branches.rt").read_text()
-    heads += [(name, params, width, expr, "branch") for expr, name, params, width in
-              re.findall(r"^// (.*)\nfn (\w+)\(([^)]*)\) -> u(\d+)", branches, re.M)]
-    source += branches
+    for kind in ("branch", "loop"):
+        more = (here/("branches.rt" if kind == "branch" else "loops.rt")).read_text()
+        heads += [(name, params, width, expr, kind) for expr, name, params, width in
+                  re.findall(r"^// (.*)\nfn (\w+)\(([^)]*)\) -> u(\d+)", more, re.M)]
+        source += more
     rng = random.Random(7)
     calls = []
     for i, (name, params, width, expr, kind) in enumerate(heads):
@@ -253,10 +365,12 @@ def fixture(work, dev):
         done = 0
         while done < 24:
             values = [rng.getrandbits(rng.choice([4, 13, width // 2 - 2, width])) for _ in names]
+            if kind == "loop":
+                values = [rng.randrange(40) for _ in names]
             if kind == "branch" and done % 4 == 0:
                 values[1] = values[0]
             env = dict(zip(names, values))
-            result = eval(expr, {}, env)
+            result = eval(expr, {"functools": functools, "itertools": itertools, "math": math, **env})
             # Stay inside the strict range of every subterm.
             if kind == "leaf" and re.search(r"[-+*]", expr) and (max(values) >= 1 << (width // 2 - 2) or
                     ("-" in expr and env["x"] < env["y"])):
@@ -301,6 +415,8 @@ def mutations(rng, f, words):
             new = (s[0], (SWAP if s[0] == "compute" else ORDER_SWAP)[s[1]], *s[2:])
         elif s[0] == "branch" and s[2] != s[3]:
             new = (s[0], s[1], s[3], s[2])
+        elif s[0] == "exit":
+            new = ("exit", 1 - s[1])
         else:
             continue
         yield "mir", {**f, "code": replaced(f["code"], path, new)}, words
@@ -335,8 +451,10 @@ def main():
             if key != item_id(name.encode()):
                 raise ValueError(name)
             try:
-                ready.append((name, translate(fn), *code.get(name + ".thunk", code.get(name))))
-            except Unsupported as reason:
+                f, (start, words) = translate(fn), code.get(name + ".thunk", code.get(name))
+                f["readings"] = [guess(f, words[7:], low) for low in (False, True)]
+                ready.append((name, f, start, words))
+            except ValueError as reason:
                 refused[str(reason)] += 1
                 print(f"skipped {name}: {reason}")
         checks = work/"proof"
@@ -347,12 +465,15 @@ def main():
 
         def prove(job):
             name, f, start, words, i = job
+            if sample(f) is None:
+                raise ValueError(f"no call of {name} returns")
             own = work/f"leaf{i}"
             project(own)
-            for lift in ([False, True] if f["arithmetic"] and not f["wide"] else [False]):
-                status, output = antt(own, HEAD + certificate("it", f, start, trap, trap_word, words, lift))
+            cuts = f["readings"][:1 if f["readings"][0] == f["readings"][1] else 2]
+            for f["cuts"], sums, orders in itertools.product(cuts, *[(False,) if f["wide"] else (False, True)] * 2):
+                status, output = antt(own, HEAD + certificate("it", f, start, trap, trap_word, words, (sums, orders)))
                 if status == 0:
-                    return lift, ""
+                    return (sums, orders), ""
             return None, output
 
         def attempt(group):
@@ -385,7 +506,7 @@ def main():
             for job, (lift, output) in zip(jobs, pool.map(prove, jobs)):
                 name, f, start, words, i = job
                 print(f"{'certified' if lift is not None else 'REFUSED  '} {name} "
-                      f"({len(words) - 7} words after the entry{', X arithmetic' if lift else ''})")
+                      f"({len(words) - 7} words after the entry{describe(lift)})")
                 if lift is None:
                     refused["proof"] += 1
                     if "-v" in os.environ.get("CHECK", ""):
@@ -406,10 +527,10 @@ def main():
             raise ValueError([job[1] for job, _ in alive])
         # A changed body may still compute the same function. Ask the CPU.
         # The decoder accepted these words, so none touches memory.
-        if alive:
-            ends = [callable_leaf(words) for _, words in alive]
-            news = [callable_leaf(job[4]) for job, _ in alive]
-            if tidy.compare(work, ends, news) is not None:
+        for small in (False, True):
+            pairs = [(job, words) for job, words in alive if bool(job[2]["loops"]) == small]
+            if pairs and tidy.compare(work, [callable_leaf(words) for _, words in pairs],
+                                      [callable_leaf(job[4]) for job, _ in pairs], small) is not None:
                 raise ValueError("certified a body that computes something else")
         print(f"{len(mutants) - len(alive)} of {len(mutants)} mutants refused, "
               f"{len(alive)} harmless ones agree on the CPU")

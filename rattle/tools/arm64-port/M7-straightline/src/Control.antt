@@ -1,15 +1,13 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Code with forward or backward branches, and the decision tree that it
--- computes. `explore` walks each path with a bounded number of steps, so
--- a loop that it can't finish is refused, never accepted.
+-- computes between its stops, which are the heads of the loops.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
 from native.Bool use eqb
 from native.List use get_elem?
-from std.Bool use Bool, cond, true, false
-from std.List use List
+from std.Bool use Bool, cond
+from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
-from A64Straight.Term use Assign, Regs, Term, run, run-symbolic, subst, symbolic, value, value-subst
+from A64Straight.Term use Assign, Regs, Term, run, subst, symbolic, value
 
 pub data Action : Type 0 where
   act : List Assign → Action
@@ -40,15 +38,12 @@ execute zero code pc regs = none
 execute (suc fuel) code pc regs =
     one (get_elem? code pc) (execute fuel code) pc regs
 
+-- `again` arrives at the head of a loop.
 pub data Tree : Type 0 where
   leaf : (ℕ → Term) → Tree
   fork : Term → (nonzero zero : Tree) → Tree
+  again : (label : ℕ) → (ℕ → Term) → Tree
   stuck : Tree
-
-abbrev pub follow : Tree → Regs → Option Regs
-follow (leaf env) regs = some (λ j. value regs (env j))
-follow (fork t a b) regs = cond (eqb (value regs t) 0) (follow b regs) (follow a regs)
-follow stuck regs = none
 
 abbrev pub grow : Option Action → (ℕ → (ℕ → Term) → Tree) → ℕ → (ℕ → Term) → Tree
 grow (some (act code)) next pc env = next (pc + 1) (symbolic code env)
@@ -61,39 +56,23 @@ grow (some leave) next pc env = leaf env
 grow (some halt) next pc env = stuck
 grow none next pc env = stuck
 
-abbrev pub explore : ℕ → List Action → ℕ → (ℕ → Term) → Tree
-explore zero code pc env = stuck
-explore (suc fuel) code pc env =
-    grow (get_elem? code pc) (explore fuel code) pc env
+abbrev pub stop-at : List ℕ → (pc label : ℕ) → Option ℕ
+stop-at [] pc label = none
+stop-at (s ∷ rest) pc label = cond (eqb s pc) (some label) (stop-at rest pc (label + 1))
+
+abbrev pub unless : Option ℕ → (ℕ → Term) → Tree → Tree
+unless (some label) env tree = again label env
+unless none env tree = tree
+
+-- Walk every path up to a return or one of the stops. Label i is the
+-- i-th stop. `segment` takes its first step even from a stop.
+abbrev pub explore : ℕ → List ℕ → List Action → ℕ → (ℕ → Term) → Tree
+explore zero stops code pc env = stuck
+explore (suc fuel) stops code pc env =
+    unless (stop-at stops pc 0) env (grow (get_elem? code pc) (explore fuel stops code) pc env)
+
+abbrev pub segment : ℕ → List ℕ → List Action → ℕ → (ℕ → Term) → Tree
+segment fuel stops code pc env = grow (get_elem? code pc) (explore fuel stops code) pc env
 
 abbrev pub at : Regs → (ℕ → Term) → Regs
 at regs env j = value regs (env j)
-
-pub follow-choose : (regs : Regs) (n : ℕ) (nonzero : Bool) (go stay : Tree) →
-    cond (eqb n 0) (follow (cond nonzero stay go) regs) (follow (cond nonzero go stay) regs)
-        ≡ choose nonzero n (follow go regs) (follow stay regs)
-follow-choose regs n true go stay = refl
-follow-choose regs n false go stay = refl
-
-pub grow-sound : (regs : Regs) (a : Option Action) (next : Next)
-    (tree : ℕ → (ℕ → Term) → Tree) →
-    ((pc : ℕ) (env : ℕ → Term) → next pc (at regs env) ≡ follow (tree pc env) regs) →
-    (pc : ℕ) (env : ℕ → Term) →
-    one a next pc (at regs env) ≡ follow (grow a tree pc env) regs
-grow-sound regs (some (act code)) next tree h pc env =
-    ap (next (pc + 1)) (fun_ext λ j. run-symbolic code regs env j) ∙ h (pc + 1) (symbolic code env)
-grow-sound regs (some (jump t)) next tree h pc env = h t env
-grow-sound regs (some (branch nonzero u t)) next tree h pc env =
-    rw (h t env, h (pc + 1) env, value-subst regs env u)
-        (sym (follow-choose regs (value (at regs env) u) nonzero (tree t env) (tree (pc + 1) env)))
-grow-sound regs (some leave) next tree h pc env = refl
-grow-sound regs (some halt) next tree h pc env = refl
-grow-sound regs none next tree h pc env = refl
-
--- Every run follows the tree, for all register values.
-pub explore-sound : (regs : Regs) (fuel : ℕ) (code : List Action) (pc : ℕ) (env : ℕ → Term) →
-    execute fuel code pc (at regs env) ≡ follow (explore fuel code pc env) regs
-explore-sound regs zero code pc env = refl
-explore-sound regs (suc fuel) code pc env =
-    grow-sound regs (get_elem? code pc) (execute fuel code)
-        (explore fuel code) (explore-sound regs fuel code) pc env

@@ -60,15 +60,26 @@ statement wide (move d a) = assign d (operand (operand-of wide a))
 statement wide (compute op d a b) =
     assign d (binary (operator op) (Ty.int (int-type wide)) (operand-of wide a) (operand-of wide b))
 
--- Strict arithmetic on u32 fits, so an X instruction gives the same
--- number. `lift` selects that reading for a whole function.
-abbrev pub lane : (lift wide : Bool) → Op → Bool
-lane lift wide add = lift || wide
-lane lift wide sub = lift || wide
-lane lift wide mul = lift || wide
+-- Numbers of type u32 are below 2^32 and strict arithmetic on them fits, so
+-- instructions on X registers give the same results. A `Lift` says where the
+-- code uses them: in arithmetic, and in logic and comparisons.
+pub record Lift : Type 0 where
+  pub sums : Bool
+  pub orders : Bool
+
+abbrev pub lifted : Bool → Bool → Lift
+lifted s o = record { sums = s; orders = o }
+
+abbrev pub lane : Lift → Bool → Op → Bool
+lane lift wide add = lift.sums || wide
+lane lift wide sub = lift.sums || wide
+lane lift wide mul = lift.sums || wide
+lane lift wide and = lift.orders || wide
+lane lift wide or = lift.orders || wide
+lane lift wide xor = lift.orders || wide
 lane lift wide _ = wide
 
-abbrev pub meaning : (lift wide : Bool) → Step → Assign
+abbrev pub meaning : Lift → Bool → Step → Assign
 meaning lift wide (move d a) = record { target = d; term = term-of a }
 meaning lift wide (compute op d a b) = record { target = d; term = node (lane lift wide op) op (term-of a) (term-of b) }
 
@@ -123,41 +134,43 @@ reduced wide op a b p q =
     ap (λ v. alu (size wide) op v b) (sym (mod-eq_of_lt p)) ∙
     ap (alu (size wide) op (a % 2 ^ size wide)) (sym (mod-eq_of_lt q))
 
-pub same-lane : (lift wide : Bool) (op : Op) (a b : ℕ) →
+pub strict-add : (long wide : Bool) (a b : ℕ) → a < 2 ^ size wide → b < 2 ^ size wide → Fits (size wide) add a b →
+    alu (size wide) add a b ≡ alu (size (long || wide)) add a b
+strict-add false wide a b p q h = refl
+strict-add true true a b p q h = refl
+strict-add true false a b p q h = omega
+
+pub strict-sub : (long wide : Bool) (a b : ℕ) → a < 2 ^ size wide → b < 2 ^ size wide → Fits (size wide) sub a b →
+    alu (size wide) sub a b ≡ alu (size (long || wide)) sub a b
+strict-sub false wide a b p q h = refl
+strict-sub true true a b p q h = refl
+strict-sub true false a b p q h = omega
+
+pub strict-mul : (long wide : Bool) (a b : ℕ) → a < 2 ^ size wide → b < 2 ^ size wide → Fits (size wide) mul a b →
+    alu (size wide) mul a b ≡ alu (size (long || wide)) mul a b
+strict-mul false wide a b p q h = refl
+strict-mul true true a b p q h = refl
+strict-mul true false a b p q h = let big : a * b < 2 ^ 64 = omega h in rw (mod-eq_of_lt h, mod-eq_of_lt big) refl
+
+-- Both widths of a register hold a number of the type.
+pub held : (long wide : Bool) (a : ℕ) → a < 2 ^ size wide → a % 2 ^ size (long || wide) ≡ a
+held true wide a h = mod-eq_of_lt (below wide h)
+  where
+    below : (w : Bool) → a < 2 ^ size w → a < 2 ^ 64
+    below true h = h
+    below false h = omega
+held false wide a h = mod-eq_of_lt h
+
+pub same-lane : (lift : Lift) (wide : Bool) (op : Op) (a b : ℕ) →
     a < 2 ^ size wide → b < 2 ^ size wide → Fits (size wide) op a b →
     let long = size (lane lift wide op) in
     alu (size wide) op a b ≡ alu long op (a % 2 ^ long) (b % 2 ^ long)
-same-lane lift true add a b p q h = go lift
-  where
-    go : (l : Bool) → let long = size (l || true) in
-        alu 64 add a b ≡ alu long add (a % 2 ^ long) (b % 2 ^ long)
-    go true = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-    go false = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-same-lane lift true sub a b p q h = go lift
-  where
-    go : (l : Bool) → let long = size (l || true) in
-        alu 64 sub a b ≡ alu long sub (a % 2 ^ long) (b % 2 ^ long)
-    go true = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-    go false = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-same-lane lift true mul a b p q h = go lift
-  where
-    go : (l : Bool) → let long = size (l || true) in
-        alu 64 mul a b ≡ alu long mul (a % 2 ^ long) (b % 2 ^ long)
-    go true = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-    go false = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-same-lane false false add a b p q h = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-same-lane false false sub a b p q h = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-same-lane false false mul a b p q h = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
-same-lane true false add a b p q h = omega
-same-lane true false sub a b p q h = omega
-same-lane true false mul a b p q h =
-    let x : a % 2 ^ 64 ≡ a = omega in
-    let y : b % 2 ^ 64 ≡ b = omega in
-    let big : a * b < 2 ^ 64 = omega h in
-    rw (x, y, mod-eq_of_lt h, mod-eq_of_lt big) refl
-same-lane lift wide and a b p q h = reduced wide and a b p q
-same-lane lift wide or a b p q h = reduced wide or a b p q
-same-lane lift wide xor a b p q h = reduced wide xor a b p q
+same-lane lift wide add a b p q h = rw (held lift.sums wide a p, held lift.sums wide b q) (strict-add lift.sums wide a b p q h)
+same-lane lift wide sub a b p q h = rw (held lift.sums wide a p, held lift.sums wide b q) (strict-sub lift.sums wide a b p q h)
+same-lane lift wide mul a b p q h = rw (held lift.sums wide a p, held lift.sums wide b q) (strict-mul lift.sums wide a b p q h)
+same-lane lift wide and a b p q h = rw (held lift.orders wide a p, held lift.orders wide b q) refl
+same-lane lift wide or a b p q h = rw (held lift.orders wide a p, held lift.orders wide b q) refl
+same-lane lift wide xor a b p q h = rw (held lift.orders wide a p, held lift.orders wide b q) refl
 same-lane lift wide bic a b p q h = reduced wide bic a b p q
 same-lane lift wide orn a b p q h = reduced wide orn a b p q
 same-lane lift wide shl a b p q h = reduced wide shl a b p q
