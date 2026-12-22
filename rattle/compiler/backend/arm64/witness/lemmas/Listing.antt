@@ -10,8 +10,9 @@ from Rattle.assembler.specs.Assembler use
 from Rattle.assembler.specs.Encoding use
     FitsTypes, IsI32, SourceFitsTypes, code_bytes, encode, relative_opcode, supports
 from Rattle.assembler.specs.Instructions use
-    Alu, EqualWide, Imm, Imul, Instruction, Jump, Lea, LeaWide, Load, LoadAddress, LoadWide,
-    Locked, Mem, Mov, MovAbs, Reg, Register, Relative, RelativeOp, Rorx, ShiftImm, Source, Store, StoreWide
+    Alu, EqualWide, Imm, Imul, Instruction, Jump, Lea, LeaWide, Load, LoadAcquire,
+    LoadAddress, LoadWide, Locked, Mem, Mov, MovAbs, Reg, Register, Relative, RelativeOp, Rorx,
+    ShiftImm, Source, Store, StoreRelease, StoreWide
 from Rattle.assembler.specs.Lemmas.Appends use
     appends_binding, appends_instruction, appends_jump, appends_label, appends_nothing,
     finished_meets, opcode_is_in_words, valid_bound_at, valid_with_instruction, valid_with_jump,
@@ -58,6 +59,8 @@ is_in_range (MovAbs _ n) = ltb n (2 ^ 64)
 is_in_range (Lea _ a) = is_i32 a.offset
 is_in_range (Load _ _ a) = is_i32 a.offset
 is_in_range (Store _ a _) = is_i32 a.offset
+is_in_range (LoadAcquire _ _ a) = is_i32 a.offset
+is_in_range (StoreRelease _ a _) = is_i32 a.offset
 is_in_range (LoadWide a) = is_i32 a.offset
 is_in_range (StoreWide a) = is_i32 a.offset
 is_in_range (EqualWide a) = is_i32 a.offset
@@ -85,6 +88,8 @@ instruction_fits (MovAbs _ _) passes = grind_qf only passes
 instruction_fits (Lea _ a) passes = i32_fits a.offset passes
 instruction_fits (Load _ _ a) passes = i32_fits a.offset passes
 instruction_fits (Store _ a _) passes = i32_fits a.offset passes
+instruction_fits (LoadAcquire _ _ a) passes = i32_fits a.offset passes
+instruction_fits (StoreRelease _ a _) passes = i32_fits a.offset passes
 instruction_fits (LoadWide a) passes = i32_fits a.offset passes
 instruction_fits (StoreWide a) passes = i32_fits a.offset passes
 instruction_fits (EqualWide a) passes = i32_fits a.offset passes

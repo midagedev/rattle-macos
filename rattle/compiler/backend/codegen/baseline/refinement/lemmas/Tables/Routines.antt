@@ -26,7 +26,7 @@ from Rattle.x64_refinement.specs.Lemmas.Intrinsics.Synchronizing use is_hidden
 from Rattle.x64_refinement.specs.Lemmas.Invariant use
     IsOwn, IsScratch, Kept, Ready, Scope, bounds, kept, the_start
 from Rattle.x64_refinement.specs.Lemmas.Tables.Reading use
-    IsTable, reads_at, run_load_known, same_declarations, seeing_cache
+    IsTable, reads_at, run_shared_known, same_declarations, seeing_cache
 from RattleDenotation.Denotation use context_of
 from RattleDenotation.Expressions use Locals, method_of
 from RattleDenotation.Program use Program
@@ -464,7 +464,7 @@ mod _ (at : Placement) {this : Activation at.image} {aim : Aim this} {tree : Com
   run_load_shared into word address code _ is_at (inr exists) rest = seeing_cache λ cache.
       let (n, is_filled) = value_in (h.shared.tables.view.word address) exists in
       let (is_low, can_read, has_word) = cache.word address n is_filled in
-      run_load_known s _ code
+      run_shared_known s _ code
         (reads_at this h s word address _ (is_at is_low) can_read
           (has_word ∙ ap or_zero (sym is_filled)))
         (rest h.shared.tables s.bytes
