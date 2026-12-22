@@ -60,3 +60,45 @@ raises ValueError for malformed inputs or insufficient room. A caller
 can retain its existing relocation certificate for the longer profile.
 It must never downgrade a failed proof. The predicate is a prefilter
 for M7-validate, which separately validates the image and startup.
+
+## Optional recipe and dyld proof
+
+Add `--recipes` to the standalone command. In the native validator, use
+`recipe_limitation(image)` after the layout prefilter. It returns a reason
+for an unsupported profile, or None if `render_recipes()` can supply
+ObjectWrite and ObjectRecipes. `supports_recipes(image)` is the Boolean
+form. Malformed headers raise. This second gate recognizes the shared
+shape of the eight baseline samples (36-byte first data section,
+368-byte classic rebase stream, 2728-byte normal binding stream, no
+weak or lazy binds). It deliberately avoids inspecting target values,
+instruction bytes, or opcodes. A rejected proof cannot be downgraded to
+an unsupported input.
+
+* `recipes : Recipes` checks the remaining two 16-byte text slots. The
+  low and high words at offsets 6 and 10 point to the two descriptors in
+  the first writable section. Their stored pointers are the entry PCs
+  computed by ObjectLayout. Each eight-byte slot is followed by eight
+  zero bytes.
+* The AnTT decoder follows the pointer rebase stream from its first
+  byte. Earlier operations stay in DATA_CONST. The sole DATA suffix
+  rebases offsets 0 and 16, then terminates. The restricted decoder
+  accepts immediate counts, ADD_ADDR and ULEB counts with at most two
+  canonical bytes. It also checks segment bounds, command uniqueness
+  and the readable/writable mapping. The two memory writes use
+  M7-fixups/Lib.antt as ObjectWrite.
+* `rebase-loaded z m fits` proves both recipe distances under a common
+  slide and both pointer loads after rebasing, together with Loaded.
+  Memory outside the two installed pointer words is arbitrary. The
+  contents of unrelated constant rebases are outside this result.
+* `after-binding z m values fits` proves both pointers survive later
+  binding writes, for arbitrary bound values supplied by destination
+  address. The decoder reads every ordinary bind in the image. These
+  samples have 163 writes, one of them in DATA at byte 36. Only writes
+  in DATA_CONST or beyond the two descriptor slots are allowed.
+
+The proof models the relevant writes. It assumes dyld follows these
+opcodes and that the process has a valid mapping with the specified
+slide. It leaves symbol value resolution, concurrent stores and execution
+of the Darwin loader outside the model. The mutation suite changes both
+recipe fields, a stored pointer, the rebase skip and the DATA binding
+offset in disposable image pages.
