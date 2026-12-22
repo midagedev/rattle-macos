@@ -1,0 +1,174 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb-eq-false_iff
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, false
+from std.List use List
+from std.Logic use inl, inr, ◌⊎◌
+from Validate.Directory use Groups
+from Validate.Bridge use fetch, Evidence as ByteEvidence, Agreement as ByteAgreement
+from Validate.Wide use Lane, bits, byteLane, half, single, full, words as wide-words,
+    Evidence as WideEvidence, Agreement as WideAgreement
+from Validate.Pair use words as pair-words, Evidence as PairEvidence, Agreement as PairAgreement
+from Validate.Logical use words as logical-words, Evidence as LogicalEvidence, Agreement as LogicalAgreement
+from Validate.Compare use words as compare-words, Evidence as CompareEvidence, Agreement as CompareAgreement
+from Validate.Select use words as select-words, Evidence as SelectEvidence, Agreement as SelectAgreement
+from ValidateLeaf use Store, Cpu, cpu, write, run, Safe, result
+from ValidateLeaf.Wide use runWide, fuelWide, SafeWide
+from ValidateLeaf.Pair use pair, runPair, fuelPair, SafePair
+from ValidateLeaf.Logical use runLogical, fuel as logic-fuel, logicalResult
+from ValidateLeaf.Compare use runCompare, fuel as cmp-fuel, result as cmp
+from ValidateLeaf.Select use runSelect, fuel as pick-fuel, choose
+
+-- Each constructor fixes one interpreter, the fetch count and a
+-- validation predicate for the very same bytes and typed MIR position.
+pub data Op : Type 0 where
+    imm8 : Bool → ℕ → Op
+    imm : Lane → Bool → ℕ → Op
+    arith : Lane → Bool → Op
+    logic : Lane → ℕ → Op
+    compare : Lane → ℕ → Op
+    pick : Lane → Bool → Op
+
+abbrev pub Link : Op → Groups → List (List ℕ) → ℕ → ℕ → ℕ → Type 0
+Link (imm8 sub c) gs path at pc trap = ByteEvidence gs path at pc trap sub c
+Link (imm n sub c) gs path at pc trap = WideEvidence gs path at pc trap n sub c
+Link (arith n sub) gs path at pc trap = PairEvidence gs path at pc trap n sub
+Link (logic n op) gs path at pc trap = LogicalEvidence gs path at pc trap n op
+Link (compare n op) gs path at pc trap = CompareEvidence gs path at pc trap n op
+Link (pick n op) gs path at pc trap = SelectEvidence gs path at pc trap n op
+
+abbrev pub Agrees : Op → ℕ → ℕ → ℕ → Type 0
+Agrees (imm8 sub c) at pc trap = ByteAgreement at pc trap sub c
+Agrees (imm n sub c) at pc trap = WideAgreement at pc trap n sub c
+Agrees (arith n sub) at pc trap = PairAgreement at pc trap n sub
+Agrees (logic n op) at pc trap = LogicalAgreement at pc trap n op
+Agrees (compare n op) at pc trap = CompareAgreement at pc trap n op
+Agrees (pick n op) at pc trap = SelectAgreement at pc trap n op
+
+abbrev pub Allowed : Op → ℕ → ℕ → Type 0
+Allowed (imm8 sub c) x y = (x < 256) × (y ≡ 0) × Safe sub x c
+Allowed (imm n sub c) x y = (x < 2 ^ bits n) × (y ≡ 0) × SafeWide (bits n) sub x c
+Allowed (arith n sub) x y = (x < 2 ^ bits n) × (y < 2 ^ bits n) × SafePair (bits n) sub x y
+Allowed (logic n op) x y = (x < 2 ^ bits n) × (y < 2 ^ bits n)
+Allowed (compare n op) x y = (x < 2 ^ bits n) × (y < 2 ^ bits n)
+Allowed (pick n op) x y = (x < 2 ^ bits n) × (y < 2 ^ bits n)
+
+abbrev pub answer : Op → ℕ → ℕ → ℕ
+answer (imm8 sub c) x y = result sub (x % 256) c
+answer (imm n sub c) x y = result sub (x % (2 ^ bits n)) c
+answer (arith n sub) x y = result sub (x % (2 ^ bits n)) (y % (2 ^ bits n))
+answer (logic n op) x y = logicalResult op (x % (2 ^ bits n)) (y % (2 ^ bits n))
+answer (compare n op) x y = cmp op (x % (2 ^ bits n)) (y % (2 ^ bits n))
+answer (pick n op) x y = choose op (x % (2 ^ bits n)) (y % (2 ^ bits n))
+
+abbrev pub invoke : Op → ℕ → ℕ → Cpu → ℕ → ℕ → Cpu
+invoke (imm8 sub c) pc k r y t = run 16 (fetch pc 17) k r
+invoke (imm n sub c) pc k r y t = runWide (fuelWide (bits n)) (wide-words n pc) k r
+invoke (arith n sub) pc k r y t = (runPair (fuelPair (bits n)) (pair-words n pc) k (pair r y t)).base
+invoke (logic n op) pc k r y t = (runLogical (logic-fuel (bits n) op) (logical-words n op pc) k (pair r y t)).base
+invoke (compare n op) pc k r y t = (runCompare (cmp-fuel (bits n)) (compare-words n pc) k (pair r y t)).base
+invoke (pick n op) pc k r y t = (runSelect (pick-fuel (bits n)) (select-words n pc) k (pair r y t)).base
+
+abbrev pub Frame : ℕ → ℕ → ℕ → Store → ℕ → Cpu → Type 0
+Frame s f l m expected out =
+    (out.pc ≡ l) × (out.sp ≡ s) × (out.fp ≡ f) × (out.lr ≡ l) × (out.acc ≡ expected) ×
+    ((i : ℕ) → s ≤ i → out.mem i ≡ m i) × ((i : ℕ) → i < s - 64 → out.mem i ≡ m i)
+
+abbrev pub Preserves : Op → ℕ → ℕ → ℕ → ℕ → Type 0
+Preserves op pc x y expected =
+    (s k f l b t : ℕ) → (g : Bool) → (m : Store) → s < 2 ^ 63 → k + 128 ≤ s →
+    Frame s f l m expected (invoke op pc k (cpu 0 s f l x b g m) y t)
+
+pub lane : (n : Lane) → 2 ^ bits n ≤ 2 ^ 64
+lane byteLane = omega
+lane half = omega
+lane single = omega
+lane full = omega
+
+abbrev pub Local : ℕ → Store → Store → Type 0
+Local s m out = (i : ℕ) → (i < s - 64) ⊎ (s ≤ i) → out i ≡ m i
+
+pub push : (s : ℕ) (m current : Store) (a v : ℕ) → Local s m current →
+    s - 64 ≤ a → a < s → Local s m (write current a v)
+push s m current a v kept low high i outside =
+    rw ((eqb-eq-false_iff a i).1 omega) (kept i outside)
+
+pub initial-writes : (s f l u w : ℕ) (m : Store) → 64 ≤ s →
+    let a = write (write m (s - 16) f) (s - 8) l in
+    Local s m (write (write a (s - 40) u) (s - 48) w)
+initial-writes s f l u w m room =
+    let a = push s m m (s - 16) f (λ i h. refl) omega omega in
+    let b = push s m _ (s - 8) l a omega omega in
+    let c = push s m _ (s - 40) u b omega omega in
+    let d = push s m _ (s - 48) w c omega omega in
+    d
+
+pub finish : (s f l x v u w : ℕ) (g : Bool) (m : Store) → 64 ≤ s →
+    let a = write (write m (s - 16) f) (s - 8) l in
+    let b = write (write a (s - 40) u) (s - 48) w in
+    Frame s f l m v (cpu l s f l x v g b)
+finish s f l x v u w g m room =
+    let d = initial-writes s f l u w m room in
+    (refl, refl, refl, refl, refl, λ i high. d i (inr high), λ i low. d i (inl low))
+
+pub pair-end : (s f l x v u w : ℕ) (g : Bool) (m : Store) → 64 ≤ s →
+    let a = write (write m (s - 16) f) (s - 8) l in
+    let b = write (write a (s - 40) u) (s - 48) w in
+    Frame s f l m v (cpu l s f l x v g (write b (s - 56) v))
+pair-end s f l x v u w g m room =
+    let d = initial-writes s f l u w m room in
+    let e = push s m _ (s - 56) v d omega omega in
+    (refl, refl, refl, refl, refl, λ i high. e i (inr high), λ i low. e i (inl low))
+
+pub select-end : (s f l x v u w z : ℕ) (g : Bool) (m : Store) → 64 ≤ s →
+    let a = write (write m (s - 16) f) (s - 8) l in
+    let b = write (write a (s - 40) u) (s - 48) w in
+    Frame s f l m v (cpu l s f l x v g (write (write b (s - 64) z) (s - 56) v))
+select-end s f l x v u w z g m room =
+    let d = initial-writes s f l u w m room in
+    let e = push s m _ (s - 64) z d omega omega in
+    let last = push s m _ (s - 56) v e omega omega in
+    (refl, refl, refl, refl, refl, λ i high. last i (inr high), λ i low. last i (inl low))
+
+pub run-ok : (op : Op) (at pc trap x y : ℕ) → Agrees op at pc trap → Allowed op x y →
+    Preserves op pc x y (answer op x y)
+run-ok (imm8 sub c) at pc trap x y ok arg s k f l b t g m small room =
+    rw (ok.1 s k f l x b g m small omega arg.2) (finish s f l x _ _ _ false m omega)
+run-ok (imm n sub c) at pc trap x y ok arg s k f l b t g m small room =
+    rw (ok.1 s k f l x b g m small omega (omega (lane n, arg.0)) arg.2)
+        (finish s f l x _ _ _ false m omega)
+run-ok (arith n sub) at pc trap x y ok arg s k f l b t g m small room =
+    rw (ok.1 s k f l x y b t g m small omega (omega (lane n, arg.0)) (omega (lane n, arg.1)) arg.2)
+        (pair-end s f l x _ _ _ false m omega)
+run-ok (logic n op) at pc trap x y ok arg s k f l b t g m small room =
+    rw (ok.1 s k f l x y b t g m small omega (omega (lane n, arg.0)) (omega (lane n, arg.1)))
+        (pair-end s f l x _ _ _ false m omega)
+run-ok (compare n op) at pc trap x y ok arg s k f l b t g m small room =
+    rw (ok.1 s k f l x y b t g m small omega (omega (lane n, arg.0)) (omega (lane n, arg.1)))
+        (pair-end s f l x _ _ _ false m omega)
+run-ok (pick n op) at pc trap x y ok arg s k f l b t g m small room =
+    rw (ok.1 s k f l x y b t g m small room (omega (lane n, arg.0)) (omega (lane n, arg.1)))
+        (select-end s f l x _ _ _ _ false m omega)
+
+-- A witness must validate the actual name, MIR row, trap and fetch
+-- together. It cannot simply assert a pure arithmetic result.
+pub record ReturnsAt (gs : Groups) (pc x y v : ℕ) : Type 0 where
+    pub path : List (List ℕ)
+    pub pos : ℕ
+    pub trap : ℕ
+    pub op : Op
+    pub linked : Link op gs path pos pc trap
+    pub agreement : Agrees op pos pc trap
+    pub safe : Allowed op x y
+    pub expected : answer op x y ≡ v
+    pub returns : Preserves op pc x y v
+
+pub certify-leaf : (gs : Groups) (op : Op) (name : List (List ℕ)) (pos pc trap x y v : ℕ) →
+    Link op gs name pos pc trap → Agrees op pos pc trap → Allowed op x y → answer op x y ≡ v →
+    ReturnsAt gs pc x y v
+certify-leaf gs op name pos pc trap x y v linked agrees safe expected = record {
+    path = name; pos = pos; trap = trap; op = op;
+    linked = linked; agreement = agrees; safe = safe; expected = expected;
+    returns = rw (← expected) (run-ok op pos pc trap x y agrees safe)
+}

@@ -1,0 +1,30 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- These controls apply to the 78-leaf matrix fixture.
+pub bad-target : Returns (test-0.pc + 4) 41 0 42
+bad-target = machine-0
+
+pub bad-argument : Returns test-0.pc 40 0 42
+bad-argument = machine-0
+
+pub bad-output : Returns test-0.pc 41 0 43
+bad-output = machine-0
+
+pub bad-extra : Allowed (imm8 false 1) 41 9
+bad-extra = (omega, refl, omega)
+
+pub bad-overflow : Allowed (imm8 false 1) 255 0
+bad-overflow = (omega, refl, omega)
+
+pub bad-underflow : Allowed (arith byteLane true) 3 4
+bad-underflow = (omega, omega, omega)
+
+pub bad-lane : Allowed (compare byteLane 0) 256 0
+bad-lane = (omega, omega)
+
+pub bad-row : Returns test-0.pc 41 0 42
+bad-row = certify-leaf groups (imm8 false 1) test-0.name test-1.pos test-0.pc 4294999808 41 0 42
+    evidence-0 agreement-0.1 allowed-0 refl
+
+pub bad-name : Returns test-0.pc 41 0 42
+bad-name = certify-leaf groups (imm8 false 1) test-1.name test-0.pos test-0.pc 4294999808 41 0 42
+    evidence-0 agreement-0.1 allowed-0 refl
