@@ -3274,6 +3274,31 @@ acquired_reuse guard acquire ok =
 pub acquired_impossible : ¬ External (reuse observe)
 acquired_impossible = acquired_reuse observe ((omega, refl), inl refl)
 
+-- ArmOB knows one LDAR, `observe`. Here that word stands for each LDAR, whatever its size and
+-- registers; any other word stands for itself, so an LDUR stays ordinary.
+abbrev pub access_class : ℕ → ℕ
+access_class word = cond (eqb (word / 1024 % 1048576) 0x237FF) observe word
+
+-- The outcome of `stale_reuse`, new task and old Job, breaks External when this word reads the task.
+pub record NeverStale (read : ℕ) : Type 0 where
+  pub shape : ReuseShape (reuse (access_class read))
+  pub refused : ¬ External (reuse (access_class read))
+
+pub never_stale : (read : ℕ) → read / 1024 % 1048576 ≡ 0x237FF → NeverStale read
+never_stale read ldar =
+    let same : access_class read ≡ observe = rw ldar refl in
+    record {
+      shape = reuse_shape (access_class read);
+      refused = acquired_reuse (access_class read) ((omega, refl), inl same);
+    }
+
+-- SUB X17, X6, #16 and LDAR X1, [X17]: a 64-bit load-acquire of the word at X6 - 16.
+abbrev pub AcquireLoad : (address read : ℕ) → Type 0
+AcquireLoad address read =
+    (address / 4194304 ≡ 0x344) × (address / 1024 % 4096 ≡ 16)
+    × (base address ≡ 6) × (address % 32 ≡ 17)
+    × (read / 1024 ≡ 0x3237FF) × (base read ≡ 17) × (read % 32 ≡ 1)
+
 -- The successful hot path stores the unchanged X6 root at FP-8, stores
 -- two private scratch addresses, then reloads the root for Job lookup.
 abbrev pub hot_frame : Bytes → ℕ → ℕ → Bytes
@@ -3313,13 +3338,12 @@ published_reuse g spawn entry values m fp root j t pc ok sync valid fits separat
         at_entry g spawn entry values (root - 24) j (load 8 m (root - 24)) ok sync seen_j in
     (rw ready (grind), ptr, rw ptr job)
 
-abbrev pub ReuseCode : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
-ReuseCode casal guard save reload read =
+abbrev pub ReuseCode : ℕ → ℕ → ℕ → ℕ → Type 0
+ReuseCode casal save reload read =
     (casal ≡ 0xC8F0FE20) × (casal / 1073741824 ≡ 3)
     × (casal / 4194304 % 2 ≡ 1) × (casal / 32768 % 2 ≡ 1)
     × (base casal ≡ 17) × (casal / 65536 % 32 ≡ 16) × (casal % 32 ≡ 0)
-    × (memory_op guard ≡ scalar_op true 8 6 1 1008)
     × (memory_op save ≡ scalar_op false 8 29 6 1016)
     × (memory_op reload ≡ scalar_op true 8 29 3 1016)
     × (memory_op read ≡ scalar_op true 8 3 3 1000)
-    × (hot.opcode 7 ≡ guard) × (hot.opcode 2 ≡ read)
+    × (hot.opcode 2 ≡ read)
