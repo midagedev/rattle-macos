@@ -127,10 +127,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   covers all inputs from 0 through 41 for the same instruction layout.
   The [stack proof](rattle/tools/arm64-port/M7-execution/#writable-stack-and-early-faults)
   gives the writable reserve needed for both frame saves in that example.
-  [MIR decoding](rattle/tools/arm64-port/M7-execution/#from-the-verdict-to-the-call)
-  checks the first eight records. [AnTT selects the caller and callee](rattle/tools/arm64-port/M7-grammar/)
-  from those records and checks the result in X6 after 30 ARM64 steps.
-  Python still locates the separate Lease declaration and reads the Mach-O text section.
+  For this example, [AnTT checks the complete MIR file](rattle/tools/arm64-port/M7-grammar/),
+  including 340 distinct item IDs. It locates the Lease declaration, selects
+  the caller and callee and checks the result in X6 after 30 ARM64 steps.
+  Python still handles file checksums, replay filtering and Mach-O text extraction.
   All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
