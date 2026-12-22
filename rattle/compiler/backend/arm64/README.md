@@ -58,6 +58,9 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 
 - `arm64_follows`: the model follows every instruction of the small machine but `Syscall`, which the machine itself doesn't run.
 - The assembler in `over/` writes exactly the words that its specification says.
+- Atomic accesses are aligned. `Allows` in [`Follows.antt`](over/compiler/backend/x86/assembler/specs/Follows.antt) asks
+  it of each, and the model runs none that isn't. A program's own come from the MIR's semantics, where an unaligned
+  one faults, and the slots of tables from `is_cache_word`. The runtime's locks aren't covered, as `runtime/theory` isn't here.
 - `arm64_implements`: in a program in memory that has what the generator's specification asks, laid out as
   `linking/specs` says, every function's code does what its MIR says.
 - `linked_implements`: the same for a file from the linker, once it is loaded and started.
@@ -71,8 +74,6 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   nothing about the order of memory.
 - **Memory order.** Plain LDUR and STUR stand for atomic accesses, and threads see each other's writes as on x86.
   ARM64 doesn't give that. Until LDAR and STLR take their place, nothing here holds for memory that threads share.
-- **Alignment.** The model makes an atomic access in one step at any address. ARM64 promises that only for aligned
-  ones, and no premise here asks for it.
 - **The loader** is the original's model of Linux on x86, with an ELF file.
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
