@@ -1,0 +1,90 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Stage after FetchSlide and FetchPair to reuse the mapped word proof
+-- and both unchanged stack-guard layouts.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool
+from std.List use List
+from std.Path use ◌≡◌, ◌∙◌
+from std.Option use some
+from Validate.Machine use checked, mapped, address, text-size, vm, vm-size
+from Validate.Bridge use fetch, read-word
+from Validate.FetchSlide use Span, span, shifted, shiftedFetch, sameWord, sameFetch, trapHit
+from Validate.FetchPair use OuterHalt, outerHalt, InnerHalt, innerHalt
+from ValidateLeaf use Store, cpu, TrapAt, slideTrap
+from ValidateLeaf.Pair use pair
+from ValidateLeaf.Logical use AcceptedLogical
+from ValidateLeaf.CallerPair use AcceptedCaller, slideCaller, advance, sent, throughBL,
+    CallerTraps, validateCallerTrap
+from ValidateLeaf.CallerLogical use size, CallReturns, validateCall, ChildTraps, validateChildTrap,
+    CallMemory, validateMemory
+
+-- PCs here are the addresses after sliding. Reusing the theorem at
+-- these PCs also rebases the saved return address in the byte image.
+pub record AtSlide (arg c pc dst : ℕ) (caller : List ℕ) (op : ℕ)
+        (leaf : List ℕ) (trap ins : ℕ) : Type 0 where
+    pub entry : AcceptedCaller arg c pc dst caller
+    pub outerSite : TrapAt caller pc trap ins
+    pub innerSite : TrapAt leaf dst trap ins
+    pub link : (s k f l x y b t : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 96 ≤ s →
+        advance 9 pc caller k (pair (cpu 0 s f l x b g m) y t) ≡ sent pc dst s f l arg c t m
+    pub returns : CallReturns arg c pc dst caller op leaf
+    pub memory : CallMemory arg c pc dst caller op leaf
+    pub outerStack : OuterHalt pc caller trap ins
+    pub innerStack : InnerHalt pc dst caller leaf trap ins
+    pub outerFailure : CallerTraps caller pc trap ins
+    pub innerFailure : ChildTraps arg c pc dst caller leaf trap ins
+
+pub instantiate : (arg c pc dst : ℕ) (caller : List ℕ) (op : ℕ) (leaf : List ℕ) →
+    AcceptedCaller arg c pc dst caller → AcceptedLogical 8 op leaf → (trap ins : ℕ) →
+    TrapAt caller pc trap ins → TrapAt leaf dst trap ins →
+    AtSlide arg c pc dst caller op leaf trap ins
+instantiate arg c p d caller op leaf main child t ins first second =
+    let a = validateCallerTrap arg c p d caller main t ins first in
+    let b = validateChildTrap arg c p d caller op leaf main child t ins second in
+    record {
+        entry = main;
+        outerSite = first;
+        innerSite = second;
+        link = throughBL arg c p d caller main;
+        returns = validateCall arg c p d caller op leaf main child;
+        memory = validateMemory arg c p d caller op leaf main child;
+        outerStack = outerHalt p caller t ins a;
+        innerStack = innerHalt arg c p d caller leaf t ins main b;
+        outerFailure = a;
+        innerFailure = b
+    }
+
+pub record Rebased (arg c pc dst : ℕ) (op : ℕ) (trap z : ℕ) : Type 0 where
+    pub mainRX : Span pc 16 z
+    pub leafRX : Span dst (size op) z
+    pub trapRX : shifted z (trap + z) ≡ some 0xd4200000
+    pub call : AtSlide arg c (pc + z) (dst + z) (shiftedFetch z (pc + z) 16) op
+        (shiftedFetch z (dst + z) (size op)) (trap + z) (read-word (shifted z (trap + z)))
+
+abbrev pub MappedCall : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+MappedCall arg c pc dst op trap =
+    (z : ℕ) → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → Rebased arg c pc dst op trap z
+
+pub mappedCall : (arg c pc dst : ℕ) (op : ℕ) (trap : ℕ) →
+    AcceptedCaller arg c pc dst (fetch pc 16) → AcceptedLogical 8 op (fetch dst (size op)) →
+    TrapAt (fetch pc 16) pc trap (read-word (checked trap)) →
+    TrapAt (fetch dst (size op)) dst trap (read-word (checked trap)) →
+    address ≤ pc → pc + 64 ≤ address + text-size → pc % 4 ≡ 0 →
+    address ≤ dst → dst + 4 * size op ≤ address + text-size → dst % 4 ≡ 0 →
+    address ≤ trap → trap + 4 ≤ address + text-size →
+    MappedCall arg c pc dst op trap
+mappedCall arg c pc dst op trap ok child site childSite mainLo mainHi mainAligned childLo childHi
+        childAligned trapLo trapHi z even fits =
+    let inside : address + text-size + z ≤ 2 ^ 64 = omega (mapped.3) in
+    let ins = read-word (checked trap) in
+    let main = slideCaller arg c pc dst (fetch pc 16) ok z omega omega in
+    let first = slideTrap (fetch pc 16) pc trap ins z site omega in
+    let second = slideTrap (fetch dst (size op)) dst trap ins z childSite omega in
+    let moved = instantiate arg c (pc + z) (dst + z) (fetch pc 16) op (fetch dst (size op))
+        main child (trap + z) ins first second in
+    record {
+        mainRX = span pc 16 z mainLo mainHi mainAligned even fits;
+        leafRX = span dst (size op) z childLo childHi childAligned even fits;
+        trapRX = sameWord trap z even ∙ trapHit (checked trap) site.1;
+        call = rw (sameFetch pc 16 z even, sameFetch dst (size op) z even, sameWord trap z even) moved
+    }

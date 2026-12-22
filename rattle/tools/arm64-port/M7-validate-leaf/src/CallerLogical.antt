@@ -1,0 +1,81 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use ltb
+from native.List use get_or, length
+from std.Bool use Bool, true
+from std.List use List
+from std.Path use ap, refl, ◌≡◌, ◌∙◌
+from ValidateLeaf use Store, saved, TrapAt, dispatch
+from ValidateLeaf.Pair use PairCpu, runPair
+from ValidateLeaf.CallerPair use AcceptedCaller, sent, entered, ChildTraps as PairTraps
+from ValidateLeaf.CallerValue use Leaf, invoke, Returns, Memory, compose, memory
+from ValidateLeaf.Logical use AcceptedLogical, body, fuel, runLogical, fits,
+    logicalResult, validateLogical, validateTrapLogical
+
+abbrev pub size : ℕ → ℕ
+size op = 1 + fuel 8 op
+
+-- Derive the step count from the supplied words, not the claimed operation.
+-- The returning path skips the external B in the stack guard.
+abbrev pub execute : List ℕ → Leaf
+execute words = runLogical (length words - 1) words
+
+pub count : (op trap : ℕ) → length (body 8 op trap) - 1 ≡ fuel 8 op
+count zero trap = refl
+count (suc zero) trap = refl
+count (suc (suc n)) trap = refl
+
+abbrev pub runCall : ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → PairCpu
+runCall pc dst caller leaf = invoke (execute leaf) pc dst caller
+
+abbrev pub CallReturns : ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → List ℕ → Type 0
+CallReturns a b pc dst caller op leaf =
+    Returns a b pc dst caller (logicalResult op a b) b true (execute leaf)
+
+pub validateCall : (a b pc dst : ℕ) (caller : List ℕ) (op : ℕ) (leaf : List ℕ) →
+    AcceptedCaller a b pc dst caller → AcceptedLogical 8 op leaf → CallReturns a b pc dst caller op leaf
+validateCall a b pc dst caller op leaf ok cert =
+    let left : a < 256 = grind (ok.0) in
+    let right : b < 256 = grind (ok.1) in
+    let first : a % 256 ≡ a = omega in
+    let second : b % 256 ≡ b = omega in
+    let v = logicalResult op a b in
+    let small = fits op 8 a b left right in
+    let ge : ltb v (2 ^ 63) ≡ true = grind (small) in
+    let steps : length leaf - 1 ≡ fuel 8 op =
+        ap (λ ws. length ws - 1) cert.2 ∙ count op (get_or leaf 5 0 % 67108864) in
+    compose a b pc dst caller v b true (execute leaf) ok small
+        (λ s k f l t m low room.
+            ap (λ n. runLogical n leaf k (sent pc 0 s f l a b t m)) steps ∙
+            validateLogical 8 op leaf cert (s - 96) k (s - 16) (pc + 40) a b (s - 96) t true
+                (saved s f l m) omega omega omega omega ∙ rw (first, second, ge) refl)
+
+abbrev pub CallMemory : ℕ → ℕ → ℕ → ℕ → List ℕ → ℕ → List ℕ → Type 0
+CallMemory a b pc dst caller op leaf =
+    Memory a b pc dst caller (logicalResult op a b) (execute leaf)
+
+pub validateMemory : (a b pc dst : ℕ) (caller : List ℕ) (op : ℕ) (leaf : List ℕ) →
+    AcceptedCaller a b pc dst caller → AcceptedLogical 8 op leaf → CallMemory a b pc dst caller op leaf
+validateMemory a b pc dst caller op leaf ok cert =
+    memory a b pc dst caller (logicalResult op a b) b true (execute leaf) ok
+        (fits op 8 a b (grind (ok.0)) (grind (ok.1))) (validateCall a b pc dst caller op leaf ok cert)
+
+-- Pair's guard has exactly the same five steps before the external B.
+-- Prove equality on the state reached by the caller to reuse its trap layout.
+abbrev pub ChildTraps : ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → Type 0
+ChildTraps = PairTraps
+
+pub guard : (a b pc op s k f l t : ℕ) (m : Store) (leaf : List ℕ) → AcceptedLogical 8 op leaf →
+    let start = sent pc 0 s f l a b t m in
+    runPair 5 leaf k start ≡ runLogical 5 leaf k start
+guard a b pc op s k f l t m leaf cert = rw cert.2 refl
+
+pub validateChildTrap : (a b pc dst : ℕ) (caller : List ℕ) (op : ℕ) (leaf : List ℕ) →
+    AcceptedCaller a b pc dst caller → AcceptedLogical 8 op leaf →
+    (target ins : ℕ) → TrapAt leaf dst target ins → ChildTraps a b pc dst caller leaf target ins
+validateChildTrap a b pc dst caller op leaf ok cert target ins site s k f l x y r t g m room low top short =
+    ap (λ q. dispatch leaf dst target ins (runPair 5 leaf k q).base)
+        (entered a b pc dst caller ok s k f l x y r t g m low top) ∙
+    ap (λ q. dispatch leaf dst target ins q.base) (guard a b pc op s k f l t m leaf cert) ∙
+    (validateTrapLogical 8 op leaf cert dst target ins site (s - 96) k (s - 16) (pc + 40) a b
+        (s - 96) t true (saved s f l m) omega omega omega omega).1

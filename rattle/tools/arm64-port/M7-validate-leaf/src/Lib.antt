@@ -7,6 +7,7 @@ pub mod CallerValue
 pub mod Bytes
 pub mod Slide
 pub mod Logical
+pub mod CallerLogical
 pub mod Compare
 pub mod Select
 pub mod CallerSelect
