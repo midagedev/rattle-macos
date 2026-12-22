@@ -5,7 +5,8 @@
 //! `ld` and no `codesign`: Rattle's own object (from [`super::object`]) and any others, such as the
 //! objects that clang made of the runtime's C half and the shim. Each symbol that no object defines
 //! is imported from libSystem, but `__mh_execute_header`, which is the image's header. C's common
-//! symbols become one variable each, in `__common` (see [`super::commons`]).
+//! symbols become one variable each, in `__common` (see [`super::commons`]). One difference from `ld`:
+//! of two that are as large, `ld` keeps the first one's alignment, and this keeps the larger.
 //!
 //! | Segment        | Holds, in this order                                                          |
 //! |----------------|-------------------------------------------------------------------------------|
