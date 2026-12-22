@@ -28,7 +28,7 @@ from each function and declaration stream in the checked directory.
   outer frame only. Unlike the function proofs it has no independent
   list checks.
 
-## Scope
+## Scope of the typed framing proof
 
 The parser is total. Empty input can yield default values. These checks
 establish framing, assuming the upstream producer's validation of the
@@ -63,12 +63,25 @@ witnesses and eight controls.
 
 ## Strict recursive shapes
 
-Run the independent check with the retained standalone validator project
-(containing `antt-project.json` and `src/Directory.antt`) and the verdict.
+Run the independent check with the retained portable validator project
+for this verdict. The project must contain its original absolute mounts,
+page data, directory and proposed groups. Use the second command for
+the 347-row entry regression fixture.
 
 ```sh
 python3 -B canonical.py /path/to/validator/project /path/to/entry.mir
+python3 -B check_canonical.py /path/to/validator/project /path/to/entry.mir
 ```
+
+`canonical.verify(project, data, work, checker)` takes the same project,
+the exact verdict bytes, an existing work directory and an AnTT executable.
+It creates a fresh `work/canonical/`, checks all modules without a cache
+and requires a positive admission count with no refusals or holes for each.
+It checks for changed files before writing `manifest.json`. The returned
+counts and digests cover the verdict, local sources and project config.
+The digest includes absolute mount paths. It does not hash the contents
+of mounted dependencies or authenticate a prior run. The helper assumes
+a trusted portable validator project and a trusted checker.
 
 [canonical.py](canonical.py) stages the upstream MIR parser, variant
 tables and recursive soundness test in a temporary project. Four guarded
@@ -86,7 +99,10 @@ The 347-row entry, 340-row call and 373-row pairs fixtures passed.
 Replacing the entry caller's integer type tag with 255 and recomputing
 the file checksum failed at `strict-14`. The checker trusts source staging,
 the validator mounts and Python's file checksum check. This separate
-result concerns wire encodings only. It does not establish type safety
+result concerns wire encodings only. The shape test uses the upstream
+variant tables. Agreement of those tables with the type-producing
+grammar is assumed. A counted system call name is a byte string here.
+Its spelling and availability on Darwin are outside the shape proof. It does not establish type safety
 or a universal inverse theorem for the writer. Encoding a packed item
 via [packed.rt](../../../compiler/mir/src/packed.rt) copies its stored
 bytes and would preserve redundant encodings.
