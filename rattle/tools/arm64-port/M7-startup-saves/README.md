@@ -56,3 +56,14 @@ saved range. Overwriting the saved X30 with zero provably makes the
 helper return to zero and contradicts the frame condition. The six
 negative controls include a shifted slot, wrong PC, wrong X23, two
 out-of-contract writes and a wrong post-call link value.
+
+## Bound images
+
+`clear-pre p m clear` carries the input separation proof to a replacement
+prior byte function. The caller separately proves the corresponding
+World, for example with the loader's resolved import table. For every
+address below the slid settings base, `save-lower-post` proves that
+the byte after execution still equals the original loaded byte before
+the helper saves. This covers pointer tables placed in that interval
+without assuming what any target address contains. A seventh negative
+control tries to extend this result to the first settings byte.

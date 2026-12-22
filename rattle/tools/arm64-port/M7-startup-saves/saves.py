@@ -7,6 +7,8 @@ HERE = Path(__file__).resolve().parent
 IMPORTS = """from Validate.StartupSaves use pushed as push-frame, entered as save-entered,
     Clear as ClearInputs, Foreign as SaveFrame, returned as save-returned,
     restored as save-restored, clear-sample as save-clear, exact as save-exact
+from Validate.StartupLive use old as save-old
+from Validate.StartupSaves use lower as save-lower
 from Validate.Startup use entry as startup-entry
 from DarwinMemory use after as past-store
 from std.Path use sym as save-sym, subst as save-subst

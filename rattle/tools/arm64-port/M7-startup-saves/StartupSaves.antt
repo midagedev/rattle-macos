@@ -216,3 +216,10 @@ pushed-sample = entered sample sample-world clear-sample
 
 pub exact : (p : Plan) → Foreign p (raw (pushed p))
 exact p i lo hi = refl
+
+-- A pre-memory overlay changes no input addresses. Re-index the
+-- separation record when applying it to an externally bound image.
+pub clear-pre : (p : Plan) (m : Bytes) → Clear p → Clear (record p { pre = m })
+clear-pre p m clear = record {
+    argv = clear.argv; envp = clear.envp; args = clear.args; env = clear.env
+}

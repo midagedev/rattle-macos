@@ -32,7 +32,19 @@ detects-damage accepted =
     let restored = (save-restored input-sample input-sample.r damaged input-witness save-clear accepted).0 in
     absurd (omega (damaged-link, restored))
 
+pub good-last-lower :
+    live-image (push-frame input-sample) input-sample.r (settings + 16384 - 1) ≡
+    save-old input-sample (settings + 16384 - 1)
+good-last-lower =
+    save-lower-post input-sample input-sample.r input-witness save-clear (settings + 16384 - 1) omega
+
 -- Negative controls
+pub bad-crossing :
+    live-image (push-frame input-sample) input-sample.r (settings + 16384) ≡
+    save-old input-sample (settings + 16384)
+bad-crossing =
+    save-lower-post input-sample input-sample.r input-witness save-clear (settings + 16384) omega
+
 pub bad-shift : load 8 test-memory (2 ^ 46 - 112) ≡ startup-entry + 16384 + 84
 bad-shift = good-reload
 
