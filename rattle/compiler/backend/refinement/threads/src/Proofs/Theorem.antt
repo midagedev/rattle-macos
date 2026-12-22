@@ -28,10 +28,11 @@ from RattleThreads.Proofs.Solo.Beginning use follows_from_start
 from RattleThreads.Proofs.Solo.Obeys use has_protocol
 from RattleThreads.Proofs.Steps.Forward use IsFirst, forward_from
 from RattleThreads.Proofs.Steps.Invariant use IsSetUp, Premises
-from RattleThreads.Start use IsNew, IsPrepared
-from RattleThreads.Theorem use IsLinked, ThreadsAreCorrect
+from RattleThreads.Start use IsNew, IsPrepared, starts_with_none
+from RattleThreads.Theorem use IsLinked, ThreadsAreCorrect, ThreadsAreCorrectWith
 from std.Bool use false, false≢true
 from std.List use []
+from std.Option use none
 from std.Path use ap, refl, subst, sym, transport, ◌∙◌, ◌≡◌
 
 abbrev MayBegin : {processor : Processor} → Source → Memory → Process processor → Type 0
@@ -116,8 +117,8 @@ once_prepared {processor} build main_region statics now registers linked
     } in
     forward_from given now main_region statics tables safe main is_first drained
 
-pub threads_are_correct : ThreadsAreCorrect
-threads_are_correct processor host source layouts first linked it safe =
+pub threads_are_correct_with : ThreadsAreCorrectWith
+threads_are_correct_with processor host source layouts _ first linked it safe =
     follows_from_start first it λ now booted.
       let (place, has_pages, placement, statics, is_initial, prepared) = booted.holds in
       let early = booted.is_early in
@@ -162,3 +163,8 @@ threads_are_correct processor host source layouts first linked it safe =
           (λ address.
             grind_qf only ((claimed address).1, ap (λ own. in_range own address) has_pages))
           inner)
+
+pub threads_are_correct : ThreadsAreCorrect
+threads_are_correct processor host source layouts first linked it =
+    threads_are_correct_with processor host source layouts none first linked
+      (starts_with_none host layouts it)

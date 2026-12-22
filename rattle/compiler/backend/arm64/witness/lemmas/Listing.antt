@@ -120,11 +120,11 @@ with_lines draft [] = draft
 with_lines draft (first ∷ rest) = with_lines (with_line draft first) rest
 
 -- A draft with this many labels, none of which is bound.
-abbrev opened : (count : ℕ) → Draft
+abbrev pub opened : (count : ℕ) → Draft
 opened zero = empty
 opened (suc count) = record (opened count) { labels = (opened count).labels ++ [ none ] }
 
-abbrev label_count : ℕ
+abbrev pub label_count : ℕ
 label_count = 64
 
 unfoldable pub draft_of : List Line → Draft
@@ -165,13 +165,13 @@ which (some none) _ = refl
 which (some (some _)) never = absurd (cc only never)
 which none never = absurd (cc only never)
 
-abbrev is_fine : Line → (size : ℕ) → Labels → Bool
+abbrev pub is_fine : Line → (size : ℕ) → Labels → Bool
 is_fine (Emit i) _ _ = is_in_range i && supports i
 is_fine (Goto op _) size _ = ltb (size + (length (relative_opcode op) + 4)) (2 ^ 31)
 is_fine (Bind name) size labels = is_unbound (get_elem? labels name) && ltb size (2 ^ 31)
 is_fine _ _ _ = true
 
-abbrev labels_after : Line → (size : ℕ) → Labels → Labels
+abbrev pub labels_after : Line → (size : ℕ) → Labels → Labels
 labels_after (Bind name) size labels = set labels name (some size)
 labels_after _ _ labels = labels
 
@@ -274,7 +274,7 @@ bytes-with draft op are_bytes =
       (joined_bytes draft.code.bytes (relative_opcode op) are_bytes (opcode_has_bytes op))
       (little_endian_bytes 4 0)
 
-abbrev Follows : Draft → Line → (size : ℕ) → Labels → Type 0
+abbrev pub Follows : Draft → Line → (size : ℕ) → Labels → Type 0
 Follows draft line size labels =
     Tracks (with_line draft line) (size + size_of line) (labels_after line size labels)
     × Appends draft (with_line draft line) (IsListed sample_limits (λ name. name) line)
@@ -307,7 +307,7 @@ mod _ {draft : Draft} {size : ℕ} {labels : Labels} (so_far : Tracks draft size
       },
         appends_reference op symbol so_far.valid)
 
-  follows : (line : Line) → is_fine line size labels ≡ true → Follows draft line size labels
+  pub follows : (line : Line) → is_fine line size labels ≡ true → Follows draft line size labels
   follows (Emit i) fine =
       with_one i (instruction_fits i (grind_qf only fine)) (grind_qf only fine)
   follows (LoadLimit to Limit.TypeDepth) _ =
@@ -375,7 +375,7 @@ starts_empty = record {
   are_bytes = λ _. omega only;
 }
 
-starts : (count : ℕ)
+pub starts : (count : ℕ)
     → Tracks (opened count) 0 (opened count).labels × Appends empty (opened count) Nothing
 starts zero = (starts_empty, appends_nothing)
 starts (suc count) =

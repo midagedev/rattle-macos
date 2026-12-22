@@ -14,7 +14,7 @@ from RattleInstances.Behavior use Source
 from RattleInstances.Machine use exhausts, moves, schedules
 from RattleInstances.Program use bare, callee_of, or_instance, own_tree, picked
 from RattleInstances.Thread use ThreadStep, calls, chooses
-from RattleLanguage.Bytes use is_inside, range
+from RattleLanguage.Bytes use Range, is_inside, range
 from RattleLanguage.Options use any, is_some
 from RattleLanguage.Syntax use FunctionId, stack_overflow
 from RattleMachine.History use Message, empty_history
@@ -37,14 +37,14 @@ from RattleThreads.Proofs.Solo.Stretches use both_hold
 from RattleThreads.Runs use
     AsksOnly, HasStatus, IsDelivered, IsSound, MayRead, MayWrite, is_being_filled, is_buffered,
     is_leaving, is_pinned, is_stuck, is_unmapping, is_waiting_on, may_stay, service_of
-from RattleThreads.Start use IsPreparedIn, IsStart, Layouts
+from RattleThreads.Start use IsPreparedIn, IsStartWith, Layouts
 from RattleTrees.Node use choose, ω
 from RattleTrees.Proofs.Tree use root-node
 from RattleTrees.Tree use pure, root
 from std.Bool use Bool, false, false≢true, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
-from std.Option use none, none-ne-some, some
+from std.Option use Option, none, none-ne-some, some
 from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub first_state : Source → (statics : Memory) → State
@@ -361,8 +361,8 @@ mod _ {processor : Processor} {host : Host processor} (boot : MayBoot host) wher
 
 abbrev pub can_boot :
     {processor : Processor} {host : Host processor} {source : Source}
-    {layouts : Layouts host source} {first : Process processor}
-    → IsStart host layouts first
+    {layouts : Layouts host source} {given : Option Range} {first : Process processor}
+    → IsStartWith host layouts given first
     → MayBoot host
 can_boot {host} {layouts} {first} it = record {
   Then = IsPreparedIn host layouts;

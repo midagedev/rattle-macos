@@ -1,0 +1,177 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Small code beside a libSystem, so that `is_darwin` isn't about nothing: each premise of each field of
+-- `IsDarwin` holds somewhere here.
+
+from Arm64.Decode use decode, hint
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.System use
+    AreDistinct, AreOutside, all_calls, darwin_kernel, is_darwin
+from Rattle.arm64_darwin.specs.MachO use Name
+from Rattle.arm64_darwin.specs.System use
+    Call, IsDarwin, argument, break_word, can_call, exits, gives_way, maps_pages, reads_file,
+    service_for, symbol_of, unmaps_pages, waits_on, wakes_all, wakes_one, writes_file
+from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip
+use Rattle.assembler.specs.Lemmas.Running
+from RattleFunction.Processor use Image, plain
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use Range, range
+from RattleLanguage.Options use find
+from RattleThreads.Kernel use maps
+from native.Bool use eqb, leb, ltb
+from native.List use get_or, get_or-eq_default, length
+from std.Bool use false, true, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev sum_of : Name → ℕ
+sum_of [] = 0
+sum_of (c ∷ rest) = 1000 + c + sum_of rest
+
+abbrev pub example_address : Name → ℕ
+example_address name = 2 ^ 40 + 4 * (sum_of name % 2 ^ 20)
+
+-- `UDF #0`, `BRK #1` and `NOP`.
+abbrev words : List ℕ
+words = [ 0, break_word, 0xD503201F ]
+
+abbrev code_start : ℕ
+code_start = 2 ^ 32 + 2 ^ 14
+
+abbrev pub example_image : Image
+example_image = record {
+  bytes = λ address.
+      some let at = address - code_start in get_or words (at / 4) 0 / 256 ^ (at % 4) % 256;
+  code = range code_start 12;
+  entry = λ _. none;
+  static_address = λ _. 0;
+  thread_local_offset = λ _ _ _. none;
+  cache_words = range 0 0;
+  table_space = range 0 0;
+  instance = λ _. [];
+}
+
+found_call : (call : Call)
+    → find
+        (λ other. eqb (example_address (symbol_of call)) (example_address (symbol_of other)))
+        all_calls
+      ≡ some call
+found_call exits = refl
+found_call maps_pages = refl
+found_call unmaps_pages = refl
+found_call reads_file = refl
+found_call writes_file = refl
+found_call waits_on = refl
+found_call wakes_one = refl
+found_call wakes_all = refl
+found_call gives_way = refl
+
+pub are_distinct : AreDistinct example_address
+are_distinct a b same = some-injective _ _ (
+    sym (found_call a)
+    ∙ ap (λ at. find (λ other. eqb at (example_address (symbol_of other))) all_calls) same
+    ∙ found_call b)
+
+pub are_outside : AreOutside example_address example_image
+are_outside exits = refl
+are_outside maps_pages = refl
+are_outside unmaps_pages = refl
+are_outside reads_file = refl
+are_outside writes_file = refl
+are_outside waits_on = refl
+are_outside wakes_one = refl
+are_outside wakes_all = refl
+are_outside gives_way = refl
+
+abbrev pub example_stack : Range
+example_stack = range (2 ^ 41) (2 ^ 23)
+
+pub example_is_darwin : (abi : Running.Abi arm64_chip)
+    → IsDarwin abi
+        (darwin_kernel example_address example_image abi)
+        example_image example_address example_stack
+example_is_darwin abi =
+    is_darwin example_address example_image abi are_distinct are_outside example_stack
+
+-- ## The premises of its fields
+
+has_word : (k word : ℕ)
+    → k < 3
+    → get_or words k 0 ≡ word
+    → word < 2 ^ 32
+    → HasWord example_image (code_start + 4 * k) word
+has_word k word inside is fits = record {
+  is_word = fits;
+  byte = λ i low.
+      let index : (code_start + 4 * k + i - code_start) / 4 ≡ k = omega only low in
+      let rest : (code_start + 4 * k + i - code_start) % 4 ≡ i = omega only low in
+      rw (index, rest, is) refl;
+  is_code = λ i low. grind_qf only (inside, low);
+}
+
+pub has_panic : HasWord example_image code_start 0
+has_panic = has_word 0 0 omega refl omega
+
+pub has_break : HasWord example_image (code_start + 4) break_word
+has_break = has_word 1 break_word omega refl omega
+
+abbrev registers_at : (pc x0 x1 x2 x3 x4 : ℕ) → Registers
+registers_at pc x0 x1 x2 x3 x4 = record {
+  x = λ i. get_or [ x0, x1, x2, x3, x4, 0 ] i 0;
+  sp = 2 ^ 41 + 2 ^ 20;
+  pc = pc;
+  n = false;
+  z = false;
+  c = false;
+  v = false;
+  q = λ _. 0;
+}
+
+is_nop : decode 0xD503201F ≡ some hint
+unfolding decode Arm64.Decode.decode_more Arm64.Richer.decode_richer
+is_nop = refl
+
+pub may_run :
+    arm64_chip.MayRun example_image
+      (plain (λ _. true) λ _. true)
+      (record { registers = registers_at (code_start + 8) 0 0 0 0 0; bytes = λ _. 0 })
+may_run = (hint,
+    record {
+      word = 0xD503201F;
+      is_aligned = refl;
+      has_word = has_word 2 0xD503201F omega refl omega;
+      means = is_nop;
+      is_predictable = refl;
+    },
+    tt)
+
+-- A thread that maps a page, and gets one.
+abbrev asks : Registers
+asks = registers_at (example_address (symbol_of maps_pages)) 0 16384 3 0x1002 (2 ^ 64 - 1)
+
+abbrev gets : Registers
+gets = record asks { pc = 0; x = λ i. get_or [ 2 ^ 42 ] i 0 }
+
+pub asks_for_pages :
+    (can_call example_stack asks ≡ true)
+    × (service_for maps_pages (argument asks) ≡ some (maps 16384))
+asks_for_pages = (refl, refl)
+
+pub gets_pages : (abi : Running.Abi arm64_chip)
+    → (darwin_kernel example_address example_image abi).Resumes asks (pos (2 ^ 42)) gets
+gets_pages _ = (maps 16384, refl,
+    record {
+      to_caller = refl;
+      gives = (refl, refl);
+      keeps_stack = refl;
+      keeps = kept;
+      keeps_doubles = λ _ _ _. refl;
+    })
+  where
+    kept : (i : ℕ) → leb 19 i && ltb i 30 ≡ true → gets.x i ≡ asks.x i
+    kept i is =
+        let past = λ (values : List ℕ) (short : length values ≤ 6).
+          get_or-eq_default values 0 {n = i} (grind only (is, short)) in
+        past [ 2 ^ 42 ] omega ∙ sym (past [ 0, 16384, 3, 0x1002, 2 ^ 64 - 1, 0 ] omega)

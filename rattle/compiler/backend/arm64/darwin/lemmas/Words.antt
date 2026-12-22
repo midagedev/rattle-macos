@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The words of the start code. `Start.antt` and `Entering.antt` run them on the model of the processor, and
+-- `../tests/run.py` on a real one.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌∷◌
+
+-- ## The settings
+
+abbrev pub store_words : (rest : List ℕ) → List ℕ
+store_words rest =
+    0x8B110211  -- ADD X17, X16, X17
+    ∷ 0xF8000211  -- STUR X17, [X16]
+    ∷ 0xD2820011  -- MOV X17, #4096
+    ∷ 0xF8008211  -- STUR X17, [X16, #8]
+    ∷ rest
+
+-- The settings are as far from the word after the distance as it says.
+abbrev pub start_words : (gap : ℕ) (rest : List ℕ) → List ℕ
+start_words gap rest =
+    0x100000B0  -- ADR X16, the address after the distance
+    ∷ 0x98000071  -- LDRSW X17, the distance
+    ∷ 0x8B110210  -- ADD X16, X16, X17
+    ∷ 0x14000002  -- B past the distance
+    ∷ gap
+    ∷ 0xD2801011  -- MOV X17, #128
+    ∷ store_words rest
+
+-- ## The rest
+
+-- Puts an address in X16, which is as far from the word after the distance as that says.
+abbrev pub address_words : (gap : ℕ) (rest : List ℕ) → List ℕ
+address_words gap rest =
+    0x100000B0  -- ADR X16, the address after the distance
+    ∷ 0x98000071  -- LDRSW X17, the distance
+    ∷ 0x8B110210  -- ADD X16, X16, X17
+    ∷ 0x14000002  -- B past the distance
+    ∷ gap ∷ rest
+
+-- The same, and goes there.
+abbrev pub jump_words : (gap : ℕ) (rest : List ℕ) → List ℕ
+jump_words gap rest =
+    0x100000B0  -- ADR X16, the address after the distance
+    ∷ 0x98000071  -- LDRSW X17, the distance
+    ∷ 0x8B110210  -- ADD X16, X16, X17
+    ∷ 0xD61F0200  -- BR X16
+    ∷ gap ∷ rest
+
+abbrev pub leave_words : List ℕ
+leave_words = [
+  0x9100019F,  -- MOV SP, X12
+  0xD61F01A0,  -- BR X13
+]
+
+abbrev pub call_words : (to_main : ℕ) → List ℕ
+call_words to_main =
+    0x100000F0  -- ADR X16, where `main` returns to
+    ∷ 0xF8000090  -- STUR X16, [X4]
+    ∷ jump_words to_main leave_words
+
+-- `main` finds a thread local as far from X14 as it is from the first one in the file.
+abbrev pub local_words : (to_main : ℕ) → List ℕ
+local_words to_main =
+    0xCB1001CE  -- SUB X14, X14, X16
+    ∷ call_words to_main
+
+abbrev pub stack_words : (to_locals to_main : ℕ) → List ℕ
+stack_words to_locals to_main =
+    0xD2820211  -- MOV X17, #4112
+    ∷ 0x8B11020F  -- ADD X15, X16, X17
+    ∷ 0xD29DFF11  -- MOV X17, #61432
+    ∷ 0x8B110204  -- ADD X4, X16, X17
+    ∷ 0xD29E0011  -- MOV X17, #61440
+    ∷ 0x8B11020E  -- ADD X14, X16, X17
+    ∷ address_words to_locals (local_words to_main)
+
+-- `_exit` is the first import, so its address is the first word of the table.
+abbrev pub enter_words : (to_table to_room to_locals to_main : ℕ) → List ℕ
+enter_words to_table to_room to_locals to_main =
+    0x910003EC  -- MOV X12, SP
+    ∷ address_words to_table (
+        0xF840020D  -- LDUR X13, [X16]
+        ∷ address_words to_room (stack_words to_locals to_main))
+
+-- ## The pointers in constants
+
+-- The linker lists them in entries of three words: where the pointer goes, a tag, and what it points to.
+-- The first and the last count from the load address. This is the loop of the original's start code.
+abbrev pub turn_words : (rest : List ℕ) → List ℕ
+turn_words rest =
+    0xF841052B  -- LDR X11, [X9], #16
+    ∷ 0xF840852C  -- LDR X12, [X9], #8
+    ∷ 0x8B10016B  -- ADD X11, X11, X16
+    ∷ 0x8B10018C  -- ADD X12, X12, X16
+    ∷ 0xF800016C  -- STUR X12, [X11]
+    ∷ 0xCB090151  -- SUB X17, X10, X9
+    ∷ 0xB5FFFF51  -- CBNZ X17, the first of these
+    ∷ rest
+
+abbrev pub fill_words : (to_first to_end to_base : ℕ) (rest : List ℕ) → List ℕ
+fill_words to_first to_end to_base rest = address_words to_first (
+    0x8B1F0209  -- MOV X9, X16
+    ∷ address_words to_end (
+        0x8B1F020A  -- MOV X10, X16
+        ∷ address_words to_base (
+            0x14000006  -- B to the test
+            ∷ turn_words rest)))

@@ -73,7 +73,7 @@ mod _ (address : Symbol → ℕ) where
     abbrev pub Misses : Definition → Type 0
     Misses it = (ram : ℕ → ℕ) → fill_in address it ram at ≡ ram at
 
-    all_miss : (all : List Definition)
+    pub all_miss : (all : List Definition)
         → All Misses all
         → (ram : ℕ → ℕ) → fill_all address all ram at ≡ ram at
     all_miss [] _ _ = refl

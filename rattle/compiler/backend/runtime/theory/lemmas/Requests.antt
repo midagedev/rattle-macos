@@ -9,11 +9,11 @@ from Rattle.assembler.specs.Follows use AllPass
 from Rattle.assembler.specs.Lemmas.Bytes use load_cong, load_unchanged, stored_writes
 from Rattle.assembler.specs.Loaded use IsUserAddress
 from Rattle.assembler.specs.Machine use Core, compared, load, set_flags, set_register, stored
-from Rattle.assembler.types use R11, Rax, Rcx, Ret, Rsp, Syscall
+from Rattle.assembler.types use R11, Rax, Rcx, Ret, Rsp
 from Rattle.runtime.specs.Routines use Calls, JumpsIfFailed
 from Rattle.runtime_theory.specs.Lemmas.Runs use
     Has, Performs, Runs, Site, Task, branches, goes_on, plainly, regroups, stops, ◌◁◌
-from Rattle.runtime_theory.specs.Linux use IsAt, Names
+from Rattle.runtime_theory.specs.Linux use IsCall, Names
 from Rattle.x64_refinement.specs.Convention use callee_saved
 from RattleFunction.Processor use Image
 from RattleLanguage.Bytes use range
@@ -50,7 +50,7 @@ resume result other before = record other {
 -- The next instruction makes this system call, and the goal holds of whatever it returns.
 pub record IsRequest (image : Image) (scratch : ℕ → Bool) (words : List ℕ)
     (Then : (result : ℕ) → Goal) (pc : ℕ) (s : Core) : Type 0 where
-  pub call : IsAt image Syscall pc
+  pub call : IsCall image pc
   pub names : Names words s.register
   pub after : (result : ℕ) (other : Core)
       → result < 2 ^ 64

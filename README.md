@@ -192,6 +192,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     covers shared symbols and thread cleanup dependencies.
     [Startup calls](rattle/tools/arm64-port/M7-startup-stubs/) follow 27 call sites
     through library stubs to the named imports. The system supplies the addresses.
+    A [model of macOS](rattle/compiler/backend/arm64/darwin/README.md) says what `dyld` and libSystem do, with its
+    assumptions listed and numbered. The start code is proved from the file's entry point to `_exit`.
+    So far a program can only end; other calls, C's calling convention and errors are left.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. An [ARM64 target](rattle/tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
@@ -204,6 +207,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.8 — End-to-end proof.** Compose these results from the exact MIR accepted
     by the verifier to the linked bytes and their execution. State the trusted assumptions
     and identify which backends the theorem covers.
+    [Two small programs](rattle/compiler/backend/arm64/darwin/README.md) are proved whole, with the adapted baseline:
+    from the bytes of the Mach-O file, through loading and start, to the exit status that their MIR gives.
+    A script writes those files. Our own linker and generator aren't in that proof yet.
 
 ### Before calling the Apple Silicon port complete
 

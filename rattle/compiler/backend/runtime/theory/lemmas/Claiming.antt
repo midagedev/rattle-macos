@@ -10,8 +10,7 @@ from Rattle.assembler.specs.Follows use AllPass
 from Rattle.assembler.specs.Lemmas.Running use starts_low
 from Rattle.assembler.specs.Loaded use IsUserAddress
 from Rattle.assembler.specs.Machine use Core, load, set_register, wrap
-from Rattle.assembler.types use
-    R10, R12, R13, R14, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp, Syscall
+from Rattle.assembler.types use R10, R12, R13, R14, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Rsi, Rsp
 from Rattle.object.types use Overflow, symbol-Symbol as Symbol, symbol-Symbol as Symbols
 from Rattle.runtime.specs.Inputs use bounds_symbol
 from Rattle.runtime.specs.Launch use
@@ -29,7 +28,7 @@ from Rattle.runtime_theory.specs.Lemmas.Runs use
     takes_address, within, ◌◁◌
 from Rattle.runtime_theory.specs.Lemmas.Start use
     HasRecorded, Space, records_settings, with_settings, word_passes
-from Rattle.runtime_theory.specs.Linux use IsAt, Names
+from Rattle.runtime_theory.specs.Linux use IsCall, Names
 from RattleIntegers.Integer use pos
 from RattleLanguage.Bytes use range
 from X86.Std.List use length
@@ -205,7 +204,7 @@ mod _ (site : Site) (main : Symbol) (Fills : Fragment) (default tables reserve r
   }
 
   pub record IsMeasuring (has_clock : Bool) (pc : ℕ) (s : Core) : Type 0 where
-    pub call : IsAt site.image Syscall pc
+    pub call : IsCall site.image pc
     pub names : Names [ 99, settings_address site.at.image ] s.register
     pub failed : Label
     pub to : ℕ
@@ -337,7 +336,7 @@ mod _ (site : Site) (main : Symbol) (Fills : Fragment) (default tables reserve r
                                     }
 
   pub record IsAsking (pc : ℕ) (s : Core) : Type 0 where
-    pub call : IsAt site.image Syscall pc
+    pub call : IsCall site.image pc
     pub names : Names [ 97, 3, settings_address site.at.image ] s.register
     pub failed : Label
     pub to : ℕ
@@ -468,7 +467,7 @@ mod _ (site : Site) (main : Symbol) (Fills : Fragment) (default tables reserve r
 
   mod _ (loop : Loop) (size : ℕ) where
     pub record IsProbing (pc : ℕ) (s : Core) : Type 0 where
-      pub call : IsAt site.image Syscall pc
+      pub call : IsCall site.image pc
       pub names : Names [ 14, 3, probe_for top size, 0, 8 ] s.register
       pub to : ℕ
       pub code : AfterProbe loop.again loop.claimed loop.failed site.at call.next to

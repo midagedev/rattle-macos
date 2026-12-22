@@ -19,6 +19,7 @@ Anthropic's originals, and keep their header.
 | `theory/` | The model as a processor, and `arm64_follows` |
 | `linking/` | `arm64_implements` |
 | `loading/` | `linked_implements`, and `can_be_started` |
+| `darwin/` | macOS in place of Linux, and `a_whole_program`: see [its README](darwin/README.md) |
 | `witness/` | A program that meets the premises of `arm64_implements` |
 | `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
 
@@ -42,7 +43,9 @@ Our changes:
   So what is proved is the original's generator with roscopeco's changes, not the one our compiler uses.
   `division.rt` is adapted from compiler-builtins, whose license is in `third_party/compiler-builtins`.
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
-- Some names in `witness/lemmas` are `pub` now, for proofs about macOS.
+- Some names in `witness/lemmas` are `pub` now, for `darwin/`.
+- `darwin/` is ours. For its start code `model/` has one more instruction, `add_stack`: `ADD` of a constant where a
+  register is SP. It is decoded only where nothing was before. `darwin/tests/run.py` compares it with this Mac.
 
 ## Checking it
 
@@ -51,7 +54,7 @@ Our changes:
 It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
-- the five crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- the six crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
 - each of 8 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
 - the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
 - this Mac disagrees with each of 6 wrong models.

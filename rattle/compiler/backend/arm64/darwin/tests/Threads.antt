@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What a process with a stack of its own has to be isn't contradictory: whatever starts without one also
+-- starts with one, if its first instructions get on with that. `has_stack_and_none` has to be refused, and
+-- `finds_one` accepted.
+
+from Prim.Native.Nat use ℕ
+from RattleFunction.Processor use Processor
+from RattleInstances.Behavior use Source
+from RattleLanguage.Bytes use Range, in_range
+from RattleThreads.Machine use Host, Process
+from RattleThreads.Start use AreFree, IsPreparedIn, IsStart, IsStartWith, Layouts, Prepares
+from std.Bool use true
+from std.Option use none, some
+from std.Path use refl
+
+mod _ {processor : Processor} (host : Host processor) {source : Source} (layouts : Layouts host source)
+    (first : Process processor) (it : IsStart host layouts first) (pages : Range)
+    (are_free : AreFree host pages first.memory.ram) where
+  abbrev with_stack : Process processor
+  with_stack = record first { mapped = in_range pages; has_stack = true; main_stack = pages }
+
+  starts_with_stack :
+      Prepares host
+        (IsPreparedIn host layouts)
+        (some pages)
+        (record { registers = it.registers; bytes = first.memory.ram })
+      → IsStartWith host layouts (some pages) with_stack
+  starts_with_stack prepares = record {
+    registers = it.registers;
+    is_new = record {
+      one_task = it.is_new.one_task;
+      no_others = it.is_new.no_others;
+      no_other_stores = it.is_new.no_other_stores;
+      no_trace = it.is_new.no_trace;
+      is_running = it.is_new.is_running;
+      asks_nothing = it.is_new.asks_nothing;
+    };
+    is_ready = it.is_ready;
+    no_stores = it.no_stores;
+    has_stack = refl;
+    has_pages = λ _ _. (refl, refl);
+    pages_are_apart = λ address inside. (are_free address inside).0;
+    none_leaving = it.none_leaving;
+    has_bytes = it.has_bytes;
+    has_code = it.has_code;
+    code_is_fixed = it.code_is_fixed;
+    writable_is_loaded = it.writable_is_loaded;
+    requests_are_not_run = it.requests_are_not_run;
+    placement = it.placement;
+    statics = it.statics;
+    is_initial = it.is_initial;
+    prepares = prepares;
+  }
+
+  has_stack_and_none : IsStartWith host layouts (some pages) with_stack → ⊥
+  has_stack_and_none other = grind only (other, it, are_free)
+
+  finds_one : IsStartWith host layouts none with_stack → ⊥
+  finds_one other = grind only (other.has_stack)

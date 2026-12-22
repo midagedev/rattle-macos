@@ -1,0 +1,135 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Whole processes, with no premise left: one that returns a constant, and one whose status is a number that
+-- its contract promises.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Arriving use arrives_home
+from Rattle.arm64_darwin.specs.Lemmas.Calling use begun, call_of, processor
+use Rattle.arm64_darwin.specs.Lemmas.Main
+from Rattle.arm64_darwin.specs.Lemmas.Program use Compiled, program
+from Rattle.arm64_darwin.specs.Lemmas.Returning use Returns, gives
+use Rattle.arm64_darwin.specs.Lemmas.Sum
+use Rattle.arm64_darwin.specs.Lemmas.SumCode
+from Rattle.arm64_darwin.specs.Lemmas.Witness use
+    IsReady, IsWhole, RunsMain, code_seen, is_whole_program, linking, runs_main, setting, the_image,
+    the_process
+from Rattle.arm64_darwin.specs.MachO use page
+from Rattle.arm64_darwin.specs.System use IsDarwin
+from Rattle.arm64_loading.specs.Started use Started
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Follows use Runs
+from Rattle.x64_refinement.specs.Linking use abi_of
+from RattleBehavior.Behavior use exited
+from RattleDenotation.Operations use Invocation
+use RattleDenotation.Program as Mir
+from RattleDenotation.Program use Program
+from RattleFunction.Processor use Cpu, plain, program_in
+from RattleFunction.Proofs.Compose use reaches_then
+from RattleFunction.Simulation use Reaches, arrives
+from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
+from RattleInstances.Program use enter
+from RattleIntegers.Integer use pos
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use int
+from RattleMachine.Thread use at_node
+from RattleThreads.Kernel use Kernel, ends_process
+from RattleTrees.Tree use root
+from std.List use []
+from std.Option use some
+from std.Path use refl, subst, subst⁻¹, ◌≡◌
+
+-- ## A status that MIR computes
+
+mod _ (it : Compiled) (code slide : ℕ) (is_whole : slide % page ≡ 0) (is_low : slide ≤ 2 ^ 32) where
+  -- Unless its stack runs out, `main` returns after finitely many moves and the process ends with that
+  -- status.
+  pub record EndsWith (now : Cpu Registers) : Type 1 where
+    pub started : Started _ (the_image it slide is_whole is_low) now.bytes
+    pub ends :
+        let its = linking it slide is_whole is_low now.bytes started in
+        let at = setting it slide is_whole is_low now.bytes started in
+        let process = the_process it slide is_whole is_low in
+        (kernel : Kernel (processor its at 0))
+        → IsDarwin (abi_of arm64_chip its) kernel at.image process.address_of process.stack
+        → Reaches
+            (processor its at 0)
+            at
+            (λ last.
+              Runs arm64_chip
+                (code_seen it slide is_whole is_low)
+                (plain process.may_read process.may_write)
+                (λ end. kernel.service_at end.registers ≡ some (ends_process (exited code)))
+                last.cpu)
+            (begun its at 0 now)
+
+  -- No function has an instance of its own, so what a call enters is what MIR says.
+  enters_the_same :
+      (now : Cpu Registers) (started : Started _ (the_image it slide is_whole is_low) now.bytes)
+      (invocation : Invocation)
+      → Mir.enter (program it) invocation
+        ≡ enter (program_in (setting it slide is_whole is_low now.bytes started)) invocation
+  enters_the_same _ _ _ = refl
+
+  pub ends_with : (steps : ℕ)
+      → Returns
+          (Mir.enter (program it))
+          (int u8 (pos code))
+          steps
+          (at_node (root (Mir.enter (program it) (main_call 0))) [])
+      → (now : Cpu Registers) → IsReady it slide is_whole is_low now
+      → EndsWith now
+  ends_with steps computes now ready =
+      let runs = runs_main it slide is_whole is_low now ready in
+      let its = linking it slide is_whole is_low now.bytes runs.started in
+      let at = setting it slide is_whole is_low now.bytes runs.started in
+      record {
+        started = runs.started;
+        ends = λ kernel is_darwin.
+            reaches_then 0 0
+              (λ last _ _ home.
+                arrives (runs.ends kernel is_darwin last home.exit code home.is_value))
+              (arrives_home (int u8 (pos code)) (call_of 0) refl (begun its at 0 now)
+                runs.follows_calls steps
+                (subst
+                  (λ enters. Returns enters (int u8 (pos code)) steps (begun its at 0 now).thread)
+                  (λ i invocation. enters_the_same now runs.started invocation i) computes))
+              (omega only) (omega only);
+      }
+
+-- ## The programs
+
+pub a_whole_program : IsWhole Main.compiled 0 refl (omega only)
+a_whole_program = is_whole_program Main.compiled 0 refl (omega only)
+
+-- The other program adds the numbers up to ten, in a loop that calls a function.
+pub sum_is_whole : IsWhole SumCode.compiled 0 refl (omega only)
+sum_is_whole = is_whole_program SumCode.compiled 0 refl (omega only)
+
+abbrev the_sum : Program
+the_sum = program SumCode.compiled
+
+abbrev Computes : Program → Type 0
+Computes its =
+    Returns (Mir.enter its) (int u8 (pos 55)) 200 (at_node (root (Mir.enter its (main_call 0))) [])
+
+computes_the_sum : Computes the_sum
+computes_the_sum = subst Computes SumCode.is_of_the_sum Sum.computes
+
+-- Its contract is that it returns 55, and it keeps that.
+pub sum_is_correct : IsCorrect the_sum 0 (gives 55)
+sum_is_correct =
+    subst (λ (its : Program). IsCorrect its 0 (gives 55)) SumCode.is_of_the_sum Sum.is_correct
+
+-- So that is the status that the process ends with.
+pub sum_ends_with_55 : (now : Cpu Registers)
+    → IsReady SumCode.compiled 0 refl (omega only) now
+    → EndsWith SumCode.compiled 55 0 refl (omega only) now
+sum_ends_with_55 = ends_with SumCode.compiled 55 0 refl (omega only) 200 computes_the_sum
+
+-- And it is what any contract of it promises.
+pub sum_is_promised : (claim : Claim {0, 0}) → IsCorrect the_sum 0 claim → ∥ claim.ensures 55 [] ∥₁
+sum_is_promised claim correct =
+    Sum.is_promised claim
+      (subst⁻¹ (λ (its : Program). IsCorrect its 0 claim) SumCode.is_of_the_sum correct)

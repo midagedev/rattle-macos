@@ -1,0 +1,191 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- How the start code of `Entering.antt` meets the contract of `main`.
+--
+-- What it leaves in the registers is what the convention asks for at a call of a function that takes
+-- nothing and returns a `u8`. What the convention promises of the return is what the rest of the start
+-- code needs. After `main_begins` in `runtime/theory/lemmas/Threads.antt`.
+
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows, stack_size
+from Rattle.arm64_darwin.specs.Lemmas.Word use holds_u8, read_u8
+from Rattle.arm64_theory.specs.Chip use arm64_chip
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored
+from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.x64_refinement.specs.Linking use Linking, abi_of
+from RattleDenotation.Operations use call
+from RattleFunction.Cache use no_updates
+from RattleFunction.Frames use call_frame
+from RattleFunction.Function use CallSite, IsEntry, IsExit, routine_of
+from RattleFunction.Operations use resumed
+from RattleFunction.Processor use Cpu, Processor, Setting, program_in
+from RattleFunction.Simulation use State, the_cache
+from RattleInstances.Program use enter
+from RattleIntegers.Integer use pos
+from RattleLanguage.Bytes use range
+from RattleLanguage.Syntax use FunctionId, Ty, u8
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Types use Concrete, scalar
+from RattleLanguage.Value use int
+from RattleMachine.Thread use at_node
+from RattleTrees.Node use ret
+from native.Bool use eqb
+from native.List use get_or
+from std.Bool use cond
+from std.List use [], ◌∷◌
+from std.Option use none-ne-some, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub status : Concrete
+status = scalar (Ty.int u8)
+
+abbrev pub call_of : FunctionId → CallSite
+call_of id = record {
+  callee = record { id = id; generic_args = [] };
+  arguments = [];
+  result_type = status;
+  way = 0;
+  callers = [];
+}
+
+mod _ (linking : Linking) (setting : Setting) (id : FunctionId) where
+  abbrev pub processor : Processor
+  processor = processor_of arm64_chip (abi_of arm64_chip linking)
+
+  -- MIR has just called `main`, with the processor at its first instruction. There is no memory yet, as
+  -- in a program without statics.
+  abbrev pub begun : Cpu Registers → State processor
+  begun cpu = record {
+    thread =
+        resumed
+          (enter (program_in setting) (call (record { id = id; generic_args = [] }) [] status)) [];
+    memory = [];
+    frames = [ call_frame ];
+    touched = [];
+    steps = 0;
+    cpu = cpu;
+    tables = linking.growth.first;
+    instructions = 0;
+  }
+
+  mod _ (main room pointer sp leave back : ℕ) (ram : ℕ → ℕ)
+      (has_main : setting.image.entry (routine_of (call_of id)) ≡ some main)
+      (has_stack : setting.stack ≡ range room stack_size)
+      (has_pointer : setting.thread_pointer % 2 ^ 64 ≡ pointer) (room_is_whole : room % 16 ≡ 0)
+      (room_is_low : room + 65536 < 2 ^ 47) (back_is_low : back < 2 ^ 47) where
+    abbrev pub top : ℕ
+    top = room + 61432
+
+    abbrev pub Given : Cpu Registers → Type 0
+    Given =
+        Knows main sp [ (4, top), (14, pointer), (15, room + 4112), (13, leave), (12, sp) ]
+          (stored 8 top back ram)
+
+    returns_there : load 8 top (stored 8 top back ram) ≡ back
+    returns_there = load-stored 8 top back ram ∙ omega only back_is_low
+
+    pub is_entry :
+        (cpu : Cpu Registers) → Given cpu → IsEntry processor setting (call_of id) (begun cpu)
+    is_entry cpu given =
+        let returns : load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes ≡ back =
+          rw (given.has.0, given.has_ram) returns_there in
+        record {
+          has_entered = refl;
+          is_call = record {
+            is_at = has_main ∙ ap some (sym given.at);
+            in_sync = λ _ _ _ never _. absurd (none-ne-some _ never);
+            passes = record {
+              has_arguments = tt;
+              has_descriptor = λ _ never. absurd (omega only never);
+              has_result_place = record {
+                is_above = rw (has_stack, given.has.0) (omega only, omega only);
+                each = λ _ never. grind_qf only never;
+              };
+              can_return = rw returns back_is_low;
+              is_aligned = rw given.has.0 (omega only room_is_whole);
+              has_thread_pointer = given.has.1.0 ∙ sym has_pointer;
+              has_limit = rw (has_stack, given.has.1.1.0) refl;
+              is_above_limit = rw (given.has.0, given.has.1.1.0) (omega only);
+            };
+            stack_is_free = λ _ _ never. absurd (none-ne-some _ never);
+          };
+          has_frame = refl;
+        }
+
+    -- What `main` leaves for the start code, when it returns this status.
+    pub record HasEnded (code : ℕ) (now : Cpu Registers) : Type 0 where
+      pub is_back : now.registers.pc ≡ back
+      pub has_status : now.registers.x 0 % 256 ≡ code
+      pub keeps : (now.registers.x 12 % 2 ^ 64 ≡ sp) × (now.registers.x 13 % 2 ^ 64 ≡ leave)
+
+    pub has_ended :
+        (is_for_x86 : setting.program.declarations.target ≡ x86_64) (cpu : Cpu Registers)
+        (given : Given cpu) (last : State processor)
+        (exit : IsExit processor setting (call_of id) (begun cpu) last) (code : ℕ)
+        → exit.result ≡ int u8 (pos code)
+        → HasEnded code last.cpu
+    has_ended is_for_x86 cpu given last exit code is_code =
+        let returned = rw is_code at exit.is_return.returns in
+        let returns : load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes ≡ back =
+          rw (given.has.0, given.has_ram) returns_there in
+        let same = λ (k : ℕ). ap (λ saved. get_or saved k 0) returned.keeps_registers in
+        record {
+          is_back = returned.is_back.0 ∙ returns;
+          has_status = grind_qf only (
+              read_u8 ((the_cache processor setting).Describes last.tables) last.memory
+                setting.program.declarations is_for_x86 code (last.cpu.registers.x 0 % 2 ^ 64)
+                returned.has_result);
+          keeps = (same 2 ∙ given.has.1.1.1.1.0, same 3 ∙ given.has.1.1.1.0);
+        }
+
+    -- ## That such a return exists
+
+    -- The registers and memory after a `main` that did nothing but return `code`.
+    abbrev after_main : (code : ℕ) → Cpu Registers → Cpu Registers
+    after_main code cpu = record {
+      registers = record cpu.registers {
+        pc = back;
+        x = λ k. cond (eqb k 0) code (cond (eqb k 4) (top + 8) (cpu.registers.x k));
+      };
+      bytes = cpu.bytes;
+    }
+
+    abbrev pub ended : (code : ℕ) → Cpu Registers → State processor
+    ended code cpu = record (begun cpu) {
+      thread = at_node (ret (int u8 (pos code))) [];
+      cpu = after_main code cpu;
+    }
+
+    pub can_end :
+        (is_for_x86 : setting.program.declarations.target ≡ x86_64) (cpu : Cpu Registers)
+        (given : Given cpu) (code : ℕ)
+        → code < 256
+        → (exit : IsExit processor setting (call_of id) (begun cpu) (ended code cpu)) × (exit.result
+            ≡ int u8 (pos code))
+    can_end is_for_x86 cpu given code fits =
+        let returns : load 8 (cpu.registers.x 4 % 2 ^ 64) cpu.bytes ≡ back =
+          rw (given.has.0, given.has_ram) returns_there in
+        (record {
+          result = int u8 (pos code);
+          is_returning = refl;
+          is_return = record {
+            in_sync = λ _ _ _ never _. absurd (none-ne-some _ never);
+            returns = record {
+              has_result =
+                  holds_u8 ((the_cache processor setting).Describes (begun cpu).tables) []
+                    setting.program.declarations is_for_x86 code fits;
+              is_back = (sym returns, rw given.has.0 (omega only room_is_low));
+              keeps_registers = refl;
+            };
+            memory = record {
+              same_addresses = λ _ _ never _. absurd (none-ne-some _ never);
+              same_stack_blocks = λ _. refl;
+              same_private_bytes = λ _ _ _. refl;
+            };
+            tables = no_updates;
+          };
+          same_frames = refl;
+        },
+          refl)
