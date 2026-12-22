@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, bit_or, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb
+from native.Bits use bit_or-lt-two-pow, test_bit, test_bit-bit_or
+from std.Bool use cond, false, ◌||◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub pair : ℕ → ℕ → ℕ → ℕ
+pair op d n = op + n * 32 + d
+
+abbrev pub transfer : ℕ → ℕ → ℕ → ℕ → ℕ
+transfer out lane d n = pair (0x4e081c00 + lane * 1048576 + out * 8192) d n
+
+abbrev pub high : ℕ → ℕ → ℕ → ℕ
+high into d n = pair (0x9eae0000 + into * 65536) d n
+
+abbrev pub orr : ℕ → ℕ → ℕ → ℕ
+orr d n m = pair (0x4ea01c00 + m * 65536) d n
+
+pub decode : (d n m lane flag : ℕ) → d < 32 → n < 32 → m < 32 → lane < 2 → flag < 2 →
+    let a = transfer flag lane d n in
+    let b = high flag d n in
+    let c = orr d n m in
+    (a / 1048576 % 2 ≡ lane) × (a / 8192 % 2 ≡ flag) ×
+    (a % 32 ≡ d) × (a / 32 % 32 ≡ n) ×
+    (b / 65536 % 2 ≡ flag) × (b % 32 ≡ d) × (b / 32 % 32 ≡ n) ×
+    (c / 65536 % 32 ≡ m) × (c % 32 ≡ d) × (c / 32 % 32 ≡ n) ×
+    ((0x6f00e400 + d) % 32 ≡ d)
+decode d n m lane flag dd nn mm ll ff =
+    (omega, omega, omega, omega, omega, omega, omega, omega, omega, omega, omega)
+
+pub record State : Type 0 where
+    pub x : ℕ → ℕ
+    pub v : ℕ → ℕ → ℕ
+
+abbrev pub replace : (ℕ → ℕ) → ℕ → ℕ → ℕ → ℕ
+replace v lane val i = cond (eqb i lane) val (v i)
+
+pub preserve : (v : ℕ → ℕ) (lane val i : ℕ) →
+    (replace v lane val lane ≡ val) ×
+    (i < lane → replace v lane val i ≡ v i) × (lane < i → replace v lane val i ≡ v i)
+preserve v lane val i = (grind, λ h. grind, λ h. grind)
+
+pub logic : (a b i : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 →
+    (bit_or a b < 2 ^ 64) × (test_bit (bit_or a b) i ≡ (test_bit a i || test_bit b i))
+logic a b i aa bb = (bit_or-lt-two-pow 64 a b aa bb, test_bit-bit_or a b i)
+
+-- Restricted to the checked instruction templates. X31 is a zero source
+-- and discards writes. V31 is an ordinary vector.
+abbrev pub execute : State → ℕ → State
+execute s w =
+    let d = w % 32 in
+    let n = w / 32 % 32 in
+    let m = w / 65536 % 32 in
+    let special = eqb (w / 16777216) 0x9e in
+    let lane = cond special 1 (w / 1048576 % 2) in
+    let out = cond special (eqb (m % 2) 0) (eqb (w / 8192 % 2) 1) in
+    let clear = eqb (w / 16777216) 0x6f in
+    let merge = eqb (w / 2097152) (0x4ea01c00 / 2097152) in
+    let toX = cond clear false (cond merge false out) in
+    let src = cond (eqb n 31) 0 (s.x n) in
+    record {
+        x = λ r. cond toX (cond (eqb d 31) (s.x r) (replace s.x d (s.v n lane) r)) (s.x r);
+        v = λ r i. cond toX (s.v r i) (cond (eqb r d)
+            (cond clear 0 (cond merge (bit_or (s.v n i) (s.v m i)) (replace (s.v r) lane src i)))
+            (s.v r i))
+    }
+
+pub roundtrip : (s : State) →
+    let a = execute s (transfer 0 0 0 1) in
+    let b = execute s (high 1 0 1) in
+    ((execute a (transfer 1 0 2 0)).x 2 ≡ s.x 1) ×
+    ((execute b (transfer 1 1 2 0)).x 2 ≡ s.x 1) ×
+    ((execute (execute s (transfer 0 1 0 1)) (high 0 2 0)).x 2 ≡ s.x 1)
+roundtrip s = (refl, refl, refl)

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::float;
+
+fn main() -> u8 {
+    for d in 0u32..32 {
+        if float::vector_zero(d) != 0x6f00e400 + d { return 1; }
+        for n in 0u32..32 {
+            let fields = n * 32 + d;
+            if float::move_high(true,d,n) != 0x9eae0000 + fields { return 2; }
+            if float::move_high(false,d,n) != 0x9eaf0000 + fields { return 3; }
+            for lane in 0u32..2 {
+                let off = lane * 1048576 + fields;
+                if float::insert_d(d,lane,n) != 0x4e081c00 + off { return 4; }
+                if float::extract_d(d,n,lane) != 0x4e083c00 + off { return 5; }
+            }
+            for m in 0u32..32 {
+                if float::vector_orr(d,n,m) != 0x4ea01c00 + m * 65536 + fields { return 6; }
+            }
+        }
+    }
+    0
+}
