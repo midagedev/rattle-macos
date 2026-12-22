@@ -44,6 +44,10 @@ generator, linker and runtime.
 the old one serves requests, migrate sessions one at a time and roll back. This experimental
 demo runs in a separate host. AnTT checks the [migration model](hotswap/README.md#the-theorems).
 
+**[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
+arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with
+the answers compared. The package `rattle-native` is experimental, and proves nothing unless you ask for it.
+
 [Compare Apple Silicon ports](rattle/docs/MACOS-PORTS.md#apple-silicon-comparison) · Side-by-side table of installation, code generation, libraries and proof coverage.
 
 ## Apple Silicon TODO
