@@ -251,6 +251,8 @@ fn emit_a64(asm: &mut Assembler, instruction: Instruction, kind: Kind) {
             if !is_rsp(from.base) {
                 // The fence's second word: dmb ish. ldar would need the word aligned, and recipes
                 // aren't.
+                // Don't remove it: that threads see a table's fixed words in order rests on it, and no
+                // proof covers that yet (compiler/backend/arm64/README.md, "What isn't shown").
                 asm.emit(Instruction::fence(from)[1]);
             }
         }
