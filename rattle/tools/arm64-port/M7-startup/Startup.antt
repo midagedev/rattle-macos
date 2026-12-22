@@ -1,0 +1,317 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, eqb-eq-true_iff
+from native.List use get_or
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, subst, sym
+from Validate.Machine use file, vm, vm-size, word, wide, file-byte
+from Validate.Symbols use Named, certify, next, row, named, value, count, overflowName
+from Validate.Bridge use fetch
+from Validate.FetchSlide use span, Span, sameFetch, shiftedFetch, shifted, sameWord
+from ValidateLeaf use branch
+from RattleLemmas.Tests use if◌then◌else◌
+
+abbrev pub commands : ℕ → ℕ → List ℕ
+commands zero p = []
+commands (suc k) p =
+    let rest = commands k (next p) in
+    cond (eqb (word p) 0x80000028) (p ∷ rest) rest
+
+abbrev pub main-cmd : ℕ
+main-cmd = get_or (commands (word 16) 32) 0 0
+
+abbrev pub entry : ℕ
+entry = vm + wide (main-cmd + 8)
+
+abbrev pub Data : List ℕ → ℕ → ℕ → ℕ → Type 0
+Data name i section addr = (i < count) × (named name i ≡ true)
+    × (file-byte (row i + 4) ≡ 14) × (file-byte (row i + 5) ≡ section) × (value i ≡ addr)
+
+abbrev pub Header : ℕ → ℕ → Type 0
+Header target trap =
+    (commands (word 16) 32 ≡ [ main-cmd ]) × (word (main-cmd + 4) ≡ 24)
+    × (wide (main-cmd + 16) ≡ 0) × (file ≡ 0)
+    × Named MAIN_NAME entry × Named DARWIN_NAME DARWIN_PC
+    × Named THUNK_NAME target × Named overflowName trap
+    × Data BOUNDS_NAME BOUNDS_ROW 12 BOUNDS_PC × Data SETTINGS_NAME SETTINGS_ROW 12 SETTINGS_PC
+    × Data FIRST_NAME FIRST_ROW 14 FIRST_PC × Data LAST_NAME LAST_ROW 14 FIRST_PC
+
+pub header : Header THUNK_PC OVERFLOW_PC
+header = (refl, refl, refl, refl,
+    certify MAIN_NAME entry MAIN_ROW refl, certify DARWIN_NAME DARWIN_PC DARWIN_ROW refl,
+    certify THUNK_NAME THUNK_PC THUNK_ROW refl, certify overflowName OVERFLOW_PC OVERFLOW_ROW refl,
+    (omega, refl, refl, refl, refl), (omega, refl, refl, refl, refl),
+    (omega, refl, refl, refl, refl), (omega, refl, refl, refl, refl))
+
+-- The C frame is modeled as slots indexed relative to the 96-byte save area.
+-- Register 31 denotes SP for the addressing forms admitted here.
+abbrev pub Bank : Type 0
+Bank = ℕ → ℕ
+
+abbrev pub put : Bank → ℕ → ℕ → Bank
+put r d v = λ i. cond (eqb i d) v (r i)
+
+pub record State : Type 0 where
+    pub pc : ℕ
+    pub regs : Bank
+    pub slots : Bank
+    pub settings : Bank
+    pub equal : Bool
+
+abbrev pub write : State → ℕ → ℕ → State
+write s d v = record s { regs = put s.regs d v; pc = s.pc + 4 }
+
+abbrev pub pairStore : State → ℕ → ℕ → ℕ → State
+pairStore s a b off = record s {
+    pc = s.pc + 4; slots = put (put s.slots off (s.regs a)) (off + 8) (s.regs b)
+}
+
+abbrev pub pairLoad : State → ℕ → ℕ → ℕ → State
+pairLoad s a b off = record s {
+    pc = s.pc + 4; regs = put (put s.regs a (s.slots off)) b (s.slots (off + 8))
+}
+
+abbrev pub adr : ℕ → ℕ → ℕ
+adr pc w =
+    let pages = w / 32 % 524288 * 4 + w / 536870912 % 4 in
+    let bias = cond (ltb pages 1048576) 0 2097152 in
+    (pc / 4096 + pages - bias) * 4096
+
+abbrev pub step : ℕ → State → State
+step w s =
+    let a = w % 32 in
+    let n = w / 32 % 32 in
+    let b = w / 1024 % 32 in
+    let slot = w / 32768 % 128 * 8 in
+    let half = w / 32 % 65536 in
+    let place = 2 ^ (w / 2097152 % 4 * 16) in
+    let imm = w / 1024 % 4096 in
+    let r = s.regs in
+    let next = s.pc + 4 in
+    if eqb w 0xa9ba7bfd then pairStore (record s { regs = put r 31 (r 31 - 96) }) 29 30 0
+    else if eqb w 0xa8c67bfd then pairLoad (record s { regs = put r 31 (r 31 + 96) }) 29 30 0
+    else if eqb (w / 4194304) 0x2a4 then pairStore s a b slot
+    else if eqb (w / 4194304) 0x2a5 then pairLoad s a b slot
+    else if eqb (w / 16777216) 0x91 then write s a (r n + imm)
+    else if eqb (w / 16777216) 0xaa then write s a (r (w / 65536 % 32))
+    else if eqb (w / 16777216) 0x90 then write s a (adr s.pc w)
+    else if eqb (w / 8388608) 0x1a5 then write s a (half * place)
+    else if eqb (w / 8388608) 0x1e5 then write s a
+        (r a % place + half * place + r a / (place * 65536) * (place * 65536))
+    else if eqb (w / 67108864) 37 then record s { pc = branch s.pc 0 w; regs = put r 30 next }
+    else if eqb (w / 67108864) 5 then record s { pc = branch s.pc 0 w }
+    else if eqb w 0xb5000040 then record s { pc = cond (eqb (r 0) 0) next (s.pc + 8) }
+    else if eqb (w / 4194304) 0x3e4 then record s { pc = next; settings = put s.settings (imm * 8) (r a) }
+    else if eqb w 0xeb0b015f then record s { pc = next; equal = eqb (r 10) (r 11) }
+    else if eqb w 0x54000100 then record s { pc = cond s.equal (s.pc + 32) next }
+    else if eqb w 0x12001cc0 then write s a (r n % (2 ^ (b + 1)))
+    else if eqb w 0xd65f03c0 then record s { pc = r 30 }
+    else s
+
+abbrev pub run : List ℕ → State → State
+run [] s = s
+run (w ∷ ws) s = run ws (step w s)
+
+-- Pin every instruction before applying the specialized interpreter. Branch
+-- payloads vary with the size of main, the code around it and the runtime.
+abbrev pub template : List ℕ
+template =
+    let ws = fetch entry 60 in
+    [ 0xa9ba7bfd, 0x910003fd, 0xa90153f3, 0xa9025bf5, 0xa90363f7, 0xa9046bf9, 0xa90573fb,
+      0x90080143, 0x91024063, 0x90000144, 0x91000084, 0xaa0403f7,
+      0xd2800005, 0xf2a01005, 0xf2c00005, 0xf2e00005,
+      0xd2920006, 0xf2a00026, 0xf2c00006, 0xf2e00006,
+      0x94000000 + get_or ws 20 0 % 67108864, 0xb5000040,
+      0x14000000 + get_or ws 22 0 % 67108864,
+      0x910202e9, 0xf90002e9, 0xd280000a, 0xf2a2000a, 0xf2c0000a, 0xf2e0000a, 0xf90006ea,
+      0x910003f6, 0x9100001f, 0xaa0103fb, 0xd280001c, 0xd280001d,
+      0x90ffffe9, 0x91000129, 0x9008016a, 0x9100014a, 0x9008016b, 0x9100016b,
+      0xeb0b015f, 0x54000100, 0xf940014c, 0xf940094d, 0x8b09018c, 0x8b0901ad,
+      0xf900018d, 0x9100614a, 0x17fffff8,
+      0x94000000 + get_or ws 50 0 % 67108864, 0x12001cc0, 0x910002df,
+      0xa94153f3, 0xa9425bf5, 0xa94363f7, 0xa9446bf9, 0xa94573fb, 0xa8c67bfd, 0xd65f03c0 ]
+
+pub shape : fetch entry 60 ≡ template
+shape = refl
+
+abbrev pub block : ℕ → ℕ → ℕ → State → State
+block z off n s = run (shiftedFetch z (entry + off + z) n) s
+
+abbrev pub begin : ℕ → Bank → State
+begin z regs = record {
+    pc = entry + z; regs = regs; slots = λ _. 0; settings = λ _. 0; equal = false
+}
+
+abbrev pub head : ℕ → Bank → State
+head z r = block z 0 21 (begin z r)
+
+abbrev pub Arguments : ℕ → Bank → State → Type 0
+Arguments z r h = (h.pc ≡ DARWIN_PC + z) × (h.regs 30 ≡ entry + z + 84)
+    × (h.regs 31 ≡ r 31 - 96) × (h.regs 0 ≡ r 0) × (h.regs 1 ≡ r 1) × (h.regs 2 ≡ r 2)
+    × (h.regs 3 ≡ BOUNDS_PC + z) × (h.regs 4 ≡ SETTINGS_PC + z)
+    × (h.regs 23 ≡ SETTINGS_PC + z) × (h.regs 5 ≡ 8388608) × (h.regs 6 ≡ 102400)
+
+pub arguments : (z : ℕ) (r : Bank) → z % 4096 ≡ 0 → DARWIN_PC + z < 2 ^ 64 →
+    Arguments z r (head z r)
+arguments z r aligned fits =
+    let even : z % 4 ≡ 0 = omega in
+    subst (λ ws. Arguments z r (run ws (begin z r))) (sym (sameFetch (entry + 0) 21 z even))
+      (omega, omega, refl, refl, refl, refl, omega, omega, omega, refl, refl)
+
+-- On return from the platform helper, x0/x1 are the Rattle stack top/limit.
+-- Only x23, the C SP, the saved slots and the return PC matter here.
+abbrev pub resumed : ℕ → Bank → Bank → ℕ → ℕ → State
+resumed z r clobber top limit = record {
+    pc = entry + z + 84;
+    regs = put (put (put (put clobber 23 (SETTINGS_PC + z)) 31 (r 31 - 96)) 0 top) 1 limit;
+    slots = (head z r).slots; settings = λ _. 0; equal = false
+}
+
+pub failed : (z : ℕ) (r c : Bank) (limit : ℕ) → z % 4 ≡ 0 → OVERFLOW_PC + z < 2 ^ 64 →
+    (block z 84 2 (resumed z r c 0 limit)).pc ≡ OVERFLOW_PC + z
+failed z r c limit even fits =
+    ap (λ ws. (run ws (resumed z r c 0 limit)).pc) (sameFetch (entry + 84) 2 z even) ∙ omega
+
+abbrev pub mapped : ℕ → State → State
+mapped z s = block z 84 1 s
+
+pub nonzero : (z : ℕ) (r c : Bank) (top limit : ℕ) → z % 4 ≡ 0 → eqb top 0 ≡ false →
+    mapped z (resumed z r c top limit) ≡ record (resumed z r c top limit) { pc = entry + z + 84 + 8 }
+nonzero z r c top limit even ok =
+    ap (λ ws. run ws (resumed z r c top limit)) (sameFetch (entry + 84) 1 z even) ∙
+    ap (λ b. record (resumed z r c top limit) {
+        pc = cond b (entry + z + 84 + 4) (entry + z + 84 + 8)
+    }) ok
+
+abbrev pub ready : ℕ → Bank → Bank → ℕ → ℕ → State
+ready z r c top limit = block z 92 19 (mapped z (resumed z r c top limit))
+
+abbrev pub Prepared : ℕ → Bank → ℕ → ℕ → State → Type 0
+Prepared z r top limit s = (s.pc ≡ entry + z + 168)
+    × (s.regs 22 ≡ r 31 - 96) × (s.regs 31 ≡ top) × (s.regs 27 ≡ limit)
+    × (s.regs 28 ≡ 0) × (s.regs 29 ≡ 0)
+    × (s.regs 9 ≡ vm + z) × (s.regs 10 ≡ FIRST_PC + z) × (s.regs 11 ≡ FIRST_PC + z)
+    × (s.equal ≡ true) × (s.regs 23 ≡ SETTINGS_PC + z)
+    × (s.settings 0 ≡ SETTINGS_PC + z + 128) × (s.settings 8 ≡ 268435456)
+    × (s.slots ≡ (head z r).slots)
+
+pub setup : (z : ℕ) (r c : Bank) (top limit : ℕ) → z % 4096 ≡ 0 → eqb top 0 ≡ false →
+    Prepared z r top limit (ready z r c top limit)
+setup z r c top limit aligned ok =
+    let even : z % 4 ≡ 0 = omega in
+    let current = record (resumed z r c top limit) { pc = entry + z + 84 + 8 } in
+    subst (λ s. Prepared z r top limit (block z 92 19 s)) (sym (nonzero z r c top limit even ok))
+    (subst (λ ws. Prepared z r top limit (run ws current)) (sym (sameFetch (entry + 92) 19 z even))
+     (omega, omega, omega, refl, refl, refl, omega, omega, omega,
+      (eqb-eq-true_iff _ _).1 omega, refl, refl, refl, refl))
+
+abbrev pub called : ℕ → State → State
+called z s = block z 200 1 (block z 168 1 s)
+
+abbrev pub Sent : ℕ → ℕ → Bank → ℕ → ℕ → State → Type 0
+Sent target z r top limit s = (s.pc ≡ target + z) × (s.regs 30 ≡ entry + z + 204)
+    × (s.regs 22 ≡ r 31 - 96) × (s.regs 31 ≡ top) × (s.regs 27 ≡ limit)
+    × (s.regs 28 ≡ 0) × (s.regs 29 ≡ 0) × (s.slots ≡ (head z r).slots)
+
+pub call : (z : ℕ) (r : Bank) (top limit : ℕ) (s : State) → z % 4 ≡ 0 →
+    THUNK_PC + z < 2 ^ 64 → Prepared z r top limit s → Sent THUNK_PC z r top limit (called z s)
+call z r top limit s even fits p =
+    let skip = run (fetch (entry + 168) 1) s in
+    let at : skip.pc ≡ entry + z + 200 =
+        ap (λ flag. cond flag (s.pc + 32) (s.pc + 4)) p.9 ∙ omega (p.0) in
+    subst (λ state. Sent THUNK_PC z r top limit (block z 200 1 state))
+        (sym (ap (λ ws. run ws s) (sameFetch (entry + 168) 1 z even)))
+    (subst (λ ws. Sent THUNK_PC z r top limit (run ws skip)) (sym (sameFetch (entry + 200) 1 z even))
+        (omega (at), omega (at), p.1, p.2, p.3, p.4, p.5, p.13))
+
+-- Normal return from the MIR thunk, preserving x22 and the saved C slots.
+abbrev pub returned : State → Bank → ℕ → State
+returned s clobber result = record s {
+    pc = s.regs 30; regs = put (put clobber 6 result) 22 (s.regs 22)
+}
+
+abbrev pub exit-state : ℕ → State → State
+exit-state z s = block z 204 9 s
+
+abbrev pub Exited : Bank → ℕ → State → Type 0
+Exited r result s = (s.pc ≡ r 30) × (s.regs 0 ≡ result % 256)
+    × (s.regs 31 ≡ r 31) × (s.regs 19 ≡ r 19) × (s.regs 20 ≡ r 20)
+    × (s.regs 21 ≡ r 21) × (s.regs 22 ≡ r 22) × (s.regs 23 ≡ r 23)
+    × (s.regs 24 ≡ r 24) × (s.regs 25 ≡ r 25) × (s.regs 26 ≡ r 26)
+    × (s.regs 27 ≡ r 27) × (s.regs 28 ≡ r 28) × (s.regs 29 ≡ r 29)
+    × (s.regs 30 ≡ r 30)
+
+pub finish : (target z : ℕ) (r : Bank) (top limit : ℕ) (s : State) (c : Bank) (v : ℕ) →
+    z % 4 ≡ 0 → 96 ≤ r 31 → Sent target z r top limit s →
+    Exited r v (exit-state z (returned s c v))
+finish target z r top limit s c v even room sent =
+    let restored = returned s c v in
+    let exact = sent.7 ∙ ap (λ ws. (run ws (begin z r)).slots) (sameFetch (entry + 0) 21 z even) in
+    subst (λ frame. Exited r v (exit-state z (record restored { slots = frame }))) (sym exact)
+    (subst (λ ws. Exited r v (run ws (record restored { slots = (run (fetch (entry + 0) 21) (begin z r)).slots })))
+        (sym (sameFetch (entry + 204) 9 z even))
+        (refl, refl, omega (sent.2), refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl))
+
+abbrev pub delivered : ℕ → Bank → Bank → ℕ → ℕ → State
+delivered z r c top limit = called z (ready z r c top limit)
+
+pub record Normal (target z : ℕ) (r c : Bank) (top limit : ℕ) : Type 0 where
+    pub helper : Arguments z r (head z r)
+    pub mappedPC : (mapped z (resumed z r c top limit)).pc ≡ entry + z + 92
+    pub prepared : Prepared z r top limit (ready z r c top limit)
+    pub skip : (block z 168 1 (ready z r c top limit)).pc ≡ entry + z + 200
+    pub entered : Sent target z r top limit (delivered z r c top limit)
+    pub status : (after : Bank) (v : ℕ) → 96 ≤ r 31 →
+        Exited r v (exit-state z (returned (delivered z r c top limit) after v))
+    pub exact : (after : Bank) (v : ℕ) → 96 ≤ r 31 → v < 256 →
+        (exit-state z (returned (delivered z r c top limit) after v)).regs 0 ≡ v
+
+abbrev pub Fits : ℕ → Type 0
+Fits z = (z % 4096 ≡ 0) × (vm + vm-size + z ≤ 2 ^ 64) × (FIRST_PC + z < 2 ^ 64)
+
+pub normal : (z : ℕ) (r c : Bank) (top limit : ℕ) →
+    Fits z → eqb top 0 ≡ false → Normal THUNK_PC z r c top limit
+normal z r c top limit fits nz =
+    let even : z % 4 ≡ 0 = omega (fits.0) in
+    let s = ready z r c top limit in
+    let p = setup z r c top limit fits.0 nz in
+    let sent = call z r top limit s even (omega (fits.2)) p in
+    let exit = λ (after : Bank) (v : ℕ) (room : 96 ≤ r 31).
+        finish THUNK_PC z r top limit (delivered z r c top limit) after v even room sent in
+    record {
+        helper = arguments z r fits.0 (omega (fits.2));
+        mappedPC = ap (λ state. state.pc) (nonzero z r c top limit even nz) ∙ omega;
+        prepared = p;
+        skip = ap (λ ws. (run ws s).pc) (sameFetch (entry + 168) 1 z even) ∙
+            ap (λ flag. cond flag (s.pc + 32) (s.pc + 4)) p.9 ∙ omega (p.0);
+        entered = sent;
+        status = exit;
+        exact = λ after v room small. (exit after v room).1 ∙ omega;
+    }
+
+pub record Startup (target trap : ℕ) : Type 0 where
+    pub origin : Header target trap
+    pub code : fetch entry 60 ≡ template
+    pub rx : (z : ℕ) → Fits z → Span entry 60 z
+    pub slid : (z : ℕ) → Fits z → shiftedFetch z (entry + z) 60 ≡ template
+    pub mappedStack : (z : ℕ) (r c : Bank) (top limit : ℕ) →
+        Fits z → eqb top 0 ≡ false → Normal target z r c top limit
+    pub noStack : (z : ℕ) (r c : Bank) (limit : ℕ) → Fits z →
+        (block z 84 1 (resumed z r c 0 limit)).pc ≡ entry + z + 88
+        × (block z 84 2 (resumed z r c 0 limit)).pc ≡ trap + z
+        × shifted z (trap + z) ≡ some 0xd4200000
+
+pub startup : Startup THUNK_PC OVERFLOW_PC
+startup = record {
+    origin = header;
+    code = shape;
+    rx = λ z fit. span entry 60 z omega omega refl (omega (fit.0)) fit.1;
+    slid = λ z fit. sameFetch entry 60 z (omega (fit.0)) ∙ shape;
+    mappedStack = normal;
+    noStack = λ z r c limit fit.
+        let even : z % 4 ≡ 0 = omega (fit.0) in
+        (ap (λ ws. (run ws (resumed z r c 0 limit)).pc) (sameFetch (entry + 84) 1 z even) ∙ omega,
+         failed z r c limit even (omega (fit.2)), sameWord OVERFLOW_PC z even ∙ refl);
+}
