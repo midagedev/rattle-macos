@@ -98,7 +98,8 @@ finds_header file c at size starts imports names count s rest is_at is_size insi
     let same : eqb (suc (suc (length rest))) (suc (length (s ∷ rest))) ≡ true = grind in
     rw (is_at, is_size, inside, a, b, d, e, f, g, h, i, j, same, own) refl
 
-import_words_length : (at : ℕ) (names : List Name) → length (import_words at names) ≡ length names
+pub import_words_length :
+    (at : ℕ) (names : List Name) → length (import_words at names) ≡ length names
 import_words_length _ [] = refl
 import_words_length at (name ∷ rest) = ap suc (import_words_length (at + length name + 1) rest)
 

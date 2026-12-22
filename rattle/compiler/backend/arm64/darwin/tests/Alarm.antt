@@ -50,9 +50,11 @@ has_library _ _ distinct outside = grind (distinct, outside)
 
 is_written : (plan : Plan) (body file : Bytes) → IsWritten plan body file → ⊥
 is_written _ _ _ it =
-    grind (it, it.fits, it.size, it.has_headers, it.has_body, it.body_size, it.has_table, it.has_links)
+    grind
+      (it, it.fits, it.size, it.has_headers, it.has_body, it.body_size, it.has_table, it.has_links)
 
-holds_body : (sizes : Sizes) (body : Bytes) (base : ℕ) (ram : ℕ → ℕ) → HoldsBody sizes body base ram → ⊥
+holds_body :
+    (sizes : Sizes) (body : Bytes) (base : ℕ) (ram : ℕ → ℕ) → HoldsBody sizes body base ram → ⊥
 holds_body _ _ _ _ it =
     grind (it, it.is_aligned, it.is_above_null, it.in_user_space, it.are_bytes, it.has_bytes)
 

@@ -1,0 +1,98 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What is made of bytes has only bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌
+from Rattle.arm64_darwin.specs.Lemmas.Written use file_for, filled
+from Rattle.arm64_darwin.specs.MachO use Name, page
+from Rattle.arm64_darwin.specs.Writing use
+    Plan, digits, header_words, headers_of, import_words, is_name, links_of, links_start, longs,
+    name_bytes, table_words, words
+from Rattle.base.specs.Text use Bytes
+from RattleLanguage.Options use all
+from RattleLemmas.Lists use flat_map
+from RattleLemmas.Proofs.Quantifiers use All-tail
+from RattleLemmas.Quantifiers use All
+from native.Bool use ltb
+from native.List use get_or, length, replicate
+from std.Bool use true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub AreBytes : Bytes → Type 0
+AreBytes bytes = (i : ℕ) → get_or bytes i 0 < 256
+
+pub none_there : AreBytes []
+none_there _ = omega
+
+pub one_more : (first : ℕ) (rest : Bytes) → first < 256 → AreBytes rest → AreBytes (first ∷ rest)
+one_more _ _ is _ zero = is
+one_more _ _ _ are (suc i) = are i
+
+pub both : (a b : Bytes) → AreBytes a → AreBytes b → AreBytes (a ++ b)
+both [] _ _ are = are
+both (first ∷ rest) b are_a are_b =
+    one_more first (rest ++ b) (are_a 0) (both rest b (λ i. are_a (suc i)) are_b)
+
+pub each_of : {A : Type 0} (part : A → Bytes) (all : List A)
+    → ((it : A) → AreBytes (part it))
+    → AreBytes (flat_map part all)
+each_of _ [] _ = none_there
+each_of part (it ∷ rest) are = both (part it) (flat_map part rest) (are it) (each_of part rest are)
+
+pub each_in : {A : Type 0} (part : A → Bytes) (all : List A)
+    → All (λ it. AreBytes (part it)) all
+    → AreBytes (flat_map part all)
+each_in _ [] _ = none_there
+each_in part (it ∷ rest) are =
+    both (part it) (flat_map part rest) (are 0 it omega)
+      (each_in part rest (All-tail (λ it. AreBytes (part it)) it rest are))
+
+pub same_byte : (count byte : ℕ) → byte < 256 → AreBytes (replicate count byte)
+unfolding replicate
+same_byte zero _ _ = none_there
+same_byte (suc count) byte is = one_more byte (replicate count byte) is (same_byte count byte is)
+
+pub digits_are : (n number : ℕ) → AreBytes (digits n number)
+digits_are zero _ = none_there
+digits_are (suc n) number =
+    one_more (number % 256) (digits n (number / 256)) omega (digits_are n (number / 256))
+
+names_are : (names : List Name) → all is_name names ≡ true → AreBytes (name_bytes names)
+names_are [] _ = none_there
+names_are (name ∷ rest) good =
+    let split : (all (λ byte. ltb 0 byte && ltb byte 256) name ≡ true) × (all is_name rest ≡ true) =
+      grind_qf only good in
+    both name (0 ∷ name_bytes rest) (own name split.0)
+      (one_more 0 (name_bytes rest) omega (names_are rest split.1))
+  where
+    own : (name : Name) → all (λ byte. ltb 0 byte && ltb byte 256) name ≡ true → AreBytes name
+    own [] _ = none_there
+    own (first ∷ rest) good =
+        one_more first rest (grind_qf only good) (own rest (grind_qf only good))
+
+filled_are : (size : ℕ) (bytes : Bytes) → AreBytes bytes → AreBytes (filled size bytes)
+filled_are size bytes are =
+    both bytes (replicate (size - length bytes) 0) are (same_byte (size - length bytes) 0 omega)
+
+pub file_are : (plan : Plan) (body signature : Bytes)
+    → all is_name plan.imports ≡ true
+    → AreBytes body
+    → AreBytes signature
+    → AreBytes (file_for plan body signature)
+file_are plan body signature good body_are signature_are =
+    let table = longs (table_words 0 plan.imports) in
+    let words_are = λ (ws : List ℕ). each_of (digits 4) ws (digits_are 4) in
+    let links_are : AreBytes (links_of plan) =
+      both (words (links_start plan)) _ (words_are (links_start plan)) (
+        both (words (import_words 1 plan.imports)) (0 ∷ name_bytes plan.imports)
+          (words_are (import_words 1 plan.imports))
+          (one_more 0 (name_bytes plan.imports) omega (names_are plan.imports good))) in
+    both (filled page (headers_of plan)) _
+      (filled_are page (headers_of plan) (words_are (header_words plan)))
+      (both body _ body_are (
+        both (filled page table) _
+          (filled_are page table (each_of (digits 8) (table_words 0 plan.imports) (digits_are 8)))
+          (both (filled (plan.signature - (plan.zeros + page)) (links_of plan)) signature
+            (filled_are (plan.signature - (plan.zeros + page)) (links_of plan) links_are)
+            signature_are)))

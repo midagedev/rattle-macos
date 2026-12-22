@@ -1,0 +1,286 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- There is a layout for all definitions that can be laid out, if none is a thread local and none asks for
+-- more than 4 KiB of alignment. So `IsLayoutOf` isn't about nothing.
+--
+-- The linker's own table has shards and hashes. This one has a single shard, with the items in order.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Rattle.link.specs.Internal.Contents use IsContentsOf, part_of
+from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in, find
+from Rattle.link.specs.Internal.Measure use AreSizesOf, definitions_in, slot_after
+from Rattle.link.specs.Internal.Sections use
+    room_for_all, room_in, same_section, section_of, site_at, size_in
+from Rattle.link.specs.Internal.Shards use shard_of
+from Rattle.link.specs.Link use CanLayOut, footprint, slot_size
+from Rattle.link.specs.Memory use initial_bytes
+from Rattle.link.specs.Types.Layout use Layout
+from Rattle.link.specs.Types.SectionSizes use Sizes
+from Rattle.link.types use
+    Bss, Data, Pointers, Rodata, Tables, Text, ThreadLocals, layout-measure-Placed as Placed,
+    layout-table-Entry as Entry, section-Section as Section
+from Rattle.object.specs.Contents use align_of, size_of
+from Rattle.object.specs.Lemmas.Keys use key_of-injective
+from Rattle.object.specs.Object use Definition, symbol_of
+from Rattle.object.specs.Symbol use key_of
+from Rattle.object.specs.Types.Contents use Contents
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.std_lemmas.specs.Maps use get
+from RattleLemmas.Lists use flat_map, sum_by
+from RattleLemmas.Options use IsSome
+from RattleLemmas.Proofs.Lists.Sums use sum_by-cons
+from RattleLemmas.Proofs.Quantifiers use All-tail, Any-cons, Any-head
+from RattleLemmas.Quantifiers use All, AllPairs, Any
+from native.Bool use eqb
+from native.List use get_or, length, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Logic use ◌≢◌
+from std.Option use none, some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+abbrev pub IsPlain : Definition → Type 0
+IsPlain it = (align_of it.contents ≤ 4096) × (section_of it.contents ≢ ThreadLocals)
+
+one_room : (section : Section) (n : ℕ)
+    → cond (same_section Rodata section) n 0
+        + cond (same_section Text section) n 0
+        + cond (same_section Data section) n 0
+        + cond (same_section Bss section) n 0
+        + cond (same_section Tables section) n 0
+        + cond (same_section ThreadLocals section) n 0
+      ≡ cond (same_section Pointers section) 0 n
+one_room Pointers _ = refl
+one_room Rodata _ = omega
+one_room Text _ = omega
+one_room Data _ = omega
+one_room Bss _ = omega
+one_room Tables _ = omega
+one_room ThreadLocals _ = omega
+
+not_local : (section : Section) → section ≢ ThreadLocals → same_section ThreadLocals section ≡ false
+not_local Pointers _ = refl
+not_local Rodata _ = refl
+not_local Text _ = refl
+not_local Data _ = refl
+not_local Bss _ = refl
+not_local Tables _ = refl
+not_local ThreadLocals differs = absurd (differs refl)
+
+never_pointers : (contents : Contents) → same_section Pointers (section_of contents) ≡ false
+never_pointers contents = grind_qf
+
+by_test : {R : Type 0} (test : Bool) → (test ≡ true → R) → (test ≡ false → R) → R
+by_test true if_so _ = if_so refl
+by_test false _ if_not = if_not refl
+
+each_room : (it : Definition)
+    → room_in Pointers it.contents
+        + room_in Rodata it.contents
+        + room_in Text it.contents
+        + room_in Data it.contents
+        + room_in Bss it.contents
+        + room_in Tables it.contents
+        + room_in ThreadLocals it.contents
+      ≡ footprint it.contents
+each_room it =
+    let rooms =
+      rw (never_pointers it.contents) at
+        (one_room (section_of it.contents) (slot_size it.contents)) in
+    omega rooms
+
+pub all_rooms : (all : List Definition)
+    → room_for_all Pointers all
+        + room_for_all Rodata all
+        + room_for_all Text all
+        + room_for_all Data all
+        + room_for_all Bss all
+        + room_for_all Tables all
+        + room_for_all ThreadLocals all
+      ≡ sum_by (λ it. footprint it.contents) all
+all_rooms [] = refl
+all_rooms (it ∷ rest) = omega (all_rooms rest, each_room it,
+    sum_by-cons (λ it. footprint it.contents) it rest,
+    sum_by-cons (λ it. room_in Pointers it.contents) it rest,
+    sum_by-cons (λ it. room_in Rodata it.contents) it rest,
+    sum_by-cons (λ it. room_in Text it.contents) it rest,
+    sum_by-cons (λ it. room_in Data it.contents) it rest,
+    sum_by-cons (λ it. room_in Bss it.contents) it rest,
+    sum_by-cons (λ it. room_in Tables it.contents) it rest,
+    sum_by-cons (λ it. room_in ThreadLocals it.contents) it rest)
+
+mod _ (sizes : Sizes) where
+  abbrev pub entry_after : (before : List Definition) → Definition → Entry
+  entry_after before it = record {
+    declaration = record { now = it.declaration };
+    index = length before;
+    site = site_at sizes it.contents (slot_after before it);
+  }
+
+  abbrev pub entries_after : (before : List Definition) → List Definition → List (ℕ × Entry)
+  entries_after _ [] = []
+  entries_after before (it ∷ rest) =
+      (key_of (symbol_of it), entry_after before it) ∷ entries_after (before ++ [ it ]) rest
+
+  finds_each : (before all : List Definition) (k : ℕ) (default : Definition)
+      → AllPairs (λ a b. symbol_of a ≢ symbol_of b) all
+      → k < length all
+      → get eqb (entries_after before all) (key_of (symbol_of (get_or all k default)))
+        ≡ some (entry_after (before ++ take k all) (get_or all k default))
+  finds_each _ [] _ _ _ never = absurd (omega only never)
+  finds_each before (it ∷ rest) zero default _ _ =
+      let same : eqb (key_of (symbol_of it)) (key_of (symbol_of it)) ≡ true = grind in
+      rw (same, append-nil before) refl
+  finds_each before (it ∷ rest) (suc k) default distinct inside =
+      let other = get_or rest k default in
+      let differs : eqb (key_of (symbol_of other)) (key_of (symbol_of it)) ≡ false =
+        let apart = distinct 0 (suc k) default omega inside in
+        by_test (eqb (key_of (symbol_of other)) (key_of (symbol_of it)))
+          (λ is. absurd (apart (sym (key_of-injective _ _ (grind_qf only is))))) λ is. is in
+      rw differs (
+        finds_each (before ++ [ it ]) rest k default
+          (λ i j d less low. distinct (suc i) (suc j) d (omega only less) (omega only low))
+          (omega only inside)
+        ∙ ap (λ front. some (entry_after front other)) (append_assoc before [ it ] (take k rest)))
+
+  finds_only : (before all : List Definition) (symbol : Symbol)
+      → IsSome (get eqb (entries_after before all) (key_of symbol))
+      → Any (λ it. symbol_of it ≡ symbol) all
+  finds_only _ [] _ never = absurd (cc only never)
+  finds_only before (it ∷ rest) symbol found =
+      by_test (eqb (key_of symbol) (key_of (symbol_of it)))
+        (λ is.
+          Any-head (λ it. symbol_of it ≡ symbol) it rest
+            (sym (key_of-injective symbol (symbol_of it) (grind_qf only is))))
+        λ is.
+          Any-cons (λ it. symbol_of it ≡ symbol) it rest
+            (finds_only (before ++ [ it ]) rest symbol (rw is at found))
+
+abbrev pub placed_after : (before : List Definition) → List Definition → List Placed
+placed_after _ [] = []
+placed_after before (it ∷ rest) =
+    record { definition = record { now = it }; slot = slot_after before it }
+    ∷ placed_after (before ++ [ it ]) rest
+
+has_definitions : (before all : List Definition) → definitions_in (placed_after before all) ≡ all
+has_definitions _ [] = refl
+has_definitions before (it ∷ rest) = ap (it ∷◌) (has_definitions (before ++ [ it ]) rest)
+
+has_slots : (before all : List Definition) (k : ℕ) (default : Placed)
+    → k < length (placed_after before all)
+    → let it = get_or (placed_after before all) k default in
+      it.slot ≡ slot_after (before ++ take k all) it.definition.now
+has_slots _ [] _ _ never = absurd (omega only never)
+has_slots before (it ∷ rest) zero _ _ = rw (append-nil before) refl
+has_slots before (it ∷ rest) (suc k) default inside =
+    has_slots (before ++ [ it ]) rest k default (omega only inside)
+    ∙ ap
+        (λ front.
+          slot_after front (get_or (placed_after (before ++ [ it ]) rest) k default).definition.now)
+        (append_assoc before [ it ] (take k rest))
+
+mod _ (all : List Definition) (can : CanLayOut all) (are_plain : All IsPlain all) where
+  no_locals : room_for_all ThreadLocals all ≡ 0
+  no_locals = without all are_plain
+    where
+      without :
+          (some_of : List Definition) → All IsPlain some_of → room_for_all ThreadLocals some_of ≡ 0
+      without [] _ = refl
+      without (it ∷ rest) plain =
+          let own : room_in ThreadLocals it.contents ≡ 0 =
+            rw (not_local (section_of it.contents) (plain 0 it omega).1) refl in
+          omega (own, without rest (All-tail IsPlain it rest plain),
+            sum_by-cons (λ it. room_in ThreadLocals it.contents) it rest)
+
+  abbrev pub sizes_there : Sizes
+  sizes_there = record {
+    pointers = room_for_all Pointers all;
+    rodata = room_for_all Rodata all;
+    text = room_for_all Text all;
+    variables = room_for_all Data all;
+    bss = room_for_all Bss all;
+    tables = room_for_all Tables all;
+    thread_locals = room_for_all ThreadLocals all;
+    align = 4096;
+    widest = record {
+      align = 4096;
+      slot = 0;
+      room = 0;
+      fits = ((omega, refl), omega, omega, omega, λ _. refl);
+    };
+    aligns = ((omega, refl), omega, omega);
+    fits = omega only (all_rooms all, can.fits);
+  }
+
+  abbrev pub layout_there : Layout
+  layout_there = record {
+    table = record {
+      shards = [ record { entries = entries_after sizes_there [] all; conflict = none } ];
+    };
+    sizes = sizes_there;
+    items = placed_after [] all;
+  }
+
+  each_size : (section : Section) → size_in sizes_there section ≡ room_for_all section all
+  each_size Pointers = refl
+  each_size Rodata = refl
+  each_size Text = refl
+  each_size Data = refl
+  each_size Bss = refl
+  each_size Tables = refl
+  each_size ThreadLocals = refl
+
+  finds_there : (symbol : Symbol)
+      → find layout_there symbol ≡ get eqb (entries_after sizes_there [] all) (key_of symbol)
+  unfolding shard_of
+  finds_there symbol = let only : key_of symbol / 16 % 256 * 1 / 256 ≡ 0 = omega in rw only refl
+
+  are_sizes : AreSizesOf sizes_there all
+  are_sizes = record {
+    are_placeable = can.are_placeable;
+    each = each_size;
+    in_total = all_rooms all;
+    align_is_least = λ _ low _. low;
+    are_counted = λ k default inside. record {
+      in_align = (are_plain k default inside).0;
+      is_beside = λ is_local. absurd ((are_plain k default inside).1 is_local);
+    };
+  }
+
+  pub is_layout_there : IsLayoutOf layout_there all
+  is_layout_there = record {
+    can_lay_out = can;
+    sizes_of = are_sizes;
+    finds = record {
+      has_each = λ k default inside _.
+          let it = get_or all k default in
+          rw
+            (finds_there (symbol_of it)
+              ∙ finds_each sizes_there [] all k default can.are_distinct inside)
+            (record { declaration = refl; index = refl; site = refl });
+      has_only =
+          λ symbol found. finds_only sizes_there [] all symbol (rw (finds_there symbol) at found);
+      are_distinct = λ i j default less low _. can.are_distinct i j default less low;
+    };
+    has_items = has_definitions [] all;
+    is_measured = record {
+      sizes_of = rw (has_definitions [] all) are_sizes;
+      slots = λ k default inside. rw (has_definitions [] all) (has_slots [] all k default inside);
+    };
+  }
+
+  -- Whatever the addresses, each item's bytes are as many as it says.
+  abbrev pub KeepSizes : Type 0
+  KeepSizes =
+      All (λ it. (offset : Symbol → ℕ) → length (initial_bytes offset it) ≡ size_of it.contents) all
+
+  abbrev pub contents_there : Section → List ℕ
+  contents_there section = flat_map (part_of layout_there section) all
+
+  pub is_contents_there :
+      KeepSizes
+      → (section : Section) → IsContentsOf layout_there section all (contents_there section)
+  is_contents_there keep section = record {
+    bytes = refl;
+    sizes = λ k default inside _. keep k default inside (address_in layout_there);
+  }
