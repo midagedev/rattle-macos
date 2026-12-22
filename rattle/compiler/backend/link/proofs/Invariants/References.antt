@@ -10,9 +10,12 @@ from Rattle.link.specs.Internal.Layout use Provides
 from Rattle.link.specs.Internal.Recent use Knows, Locates
 from Rattle.link.specs.Internal.References use IsKnownIn, IsSetOf
 from Rattle.link.specs.Link use AllTargets
+from Rattle.object.specs.Code use slides
 from RattleLemmas.Quantifiers use All
 from native.List use take
+from std.Bool use true
 from std.List use map
+from std.Path use ◌≡◌
 
 abbrev pub references-check_imports : goal.references-check_imports-given {0}
 references-check_imports = record {
@@ -37,7 +40,10 @@ abbrev pub references-impl-Declared-a-check_targets :
 references-impl-Declared-a-check_targets = record {
   loop-relocation = λ now.
       loops.Counted now.relocation-iterator-initial now.relocation-iterator λ relocation-index.
-        All (λ it. IsKnownIn now.layout.now now.self.now.owner.object.now it.target)
+        All
+          (λ it.
+            (slides it.field ≡ true)
+            × IsKnownIn now.layout.now now.self.now.owner.object.now it.target)
           (take relocation-index now.relocation-iterator-initial)
         × Knows now.layout.now now.self.now.owner.object.now now.recent.old
         × Locates now.layout.now now.recent.old;

@@ -47,15 +47,16 @@ room_in section contents = cond (same_section section (section_of contents)) (sl
 abbrev pub room_for_all : Section → List Definition → ℕ
 room_for_all section definitions = sum_by (λ it. room_in section it.contents) definitions
 
-abbrev pub in_pages : (size : ℕ) → ℕ
-in_pages size = (size / 4096 + 1) * 4096
+-- The size with its padding, in pages of `page` bytes.
+abbrev pub in_pages : (page size : ℕ) → ℕ
+in_pages page size = (size / page + 1) * page
 
 unfoldable pub padding_at : (address align : ℕ) → ℕ
 padding_at address align = (align - address % align) % align
 
-unfoldable pub moved : Widest → (slot : ℕ) → ℕ
-moved widest slot =
-    let spare = widest.align - 4096 in
+unfoldable pub moved : (page : ℕ) → Widest → (slot : ℕ) → ℕ
+moved page widest slot =
+    let spare = widest.align - page in
     cond (ltb slot widest.slot) (slot + (widest.room - spare))
       (cond (eqb slot widest.slot) 0 (slot - spare))
 
@@ -79,13 +80,13 @@ mod _ (sizes : Sizes) where
 
   abbrev pub start_of : Section → ℕ
   start_of section =
-      let pointers : ℕ = 4096 in
-      let rodata = pointers + in_pages sizes.pointers in
-      let text = rodata + in_pages sizes.rodata in
-      let variables = text + in_pages sizes.text in
-      let bss = variables + in_pages sizes.variables in
-      let tables = bss + in_pages sizes.bss in
-      let thread_locals = tables + in_pages sizes.tables in
+      let pointers : ℕ = sizes.page in
+      let rodata = pointers + in_pages sizes.page sizes.pointers in
+      let text = rodata + in_pages sizes.page sizes.rodata in
+      let variables = text + in_pages sizes.page sizes.text in
+      let bss = variables + in_pages sizes.page sizes.variables in
+      let tables = bss + in_pages sizes.page sizes.bss in
+      let thread_locals = tables + in_pages sizes.page sizes.tables in
       elim section [
         | Pointers ↦ pointers
         | Rodata ↦ rodata
@@ -100,13 +101,13 @@ mod _ (sizes : Sizes) where
   end_of section = start_of section + size_in section
 
   abbrev pub locals_end : ℕ
-  locals_end = start_of ThreadLocals + in_pages sizes.thread_locals
+  locals_end = start_of ThreadLocals + in_pages sizes.page sizes.thread_locals
 
   abbrev pub first_local : ℕ
   first_local = start_of ThreadLocals + padding_at (start_of ThreadLocals) sizes.widest.align
 
   abbrev pub slot_address : Section → (slot : ℕ) → ℕ
-  slot_address ThreadLocals slot = first_local + moved sizes.widest slot
+  slot_address ThreadLocals slot = first_local + moved sizes.page sizes.widest slot
   slot_address section slot = start_of section + slot
 
   abbrev pub site_at : Contents → (slot : ℕ) → Site
@@ -121,14 +122,15 @@ mod _ (sizes : Sizes) where
       + sizes.thread_locals
 
   abbrev pub padded_total : ℕ
-  padded_total = total + 8 * 4096
+  padded_total = total + 8 * sizes.page
 
-  abbrev pub IsEmpty : Type 0
-  IsEmpty = (total ≡ 0) × (sizes.align ≡ 4096)
+  abbrev pub IsEmpty : (page : ℕ) → Type 0
+  IsEmpty page = (total ≡ 0) × (sizes.align ≡ page) × (sizes.page ≡ page)
 
 pub record Grows (old : Sizes) (added : Contents) (new : Sizes) : Type 0 where
   pub each : (section : Section) → size_in new section ≡ size_in old section + room_in section added
   pub in_total : total new ≡ total old + footprint added
+  pub page : new.page ≡ old.page
   pub aligns : new.align ≡ max old.align (align_of added)
   pub widens :
       (old.widest.align ≤ new.widest.align)

@@ -7,7 +7,8 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.base.specs.Item use input_bounds_id, input_bytes_id, input_pointers_id
 from Rattle.base.specs.Text use Bytes
 from Rattle.limits.specs.TheConstants use MAX_IMAGE_BYTES, MAX_NAME_BYTES, MAX_OFFSET
-from Rattle.object.specs.Code use has_near
+from Rattle.object.specs.Code use has_near, slides
+from Rattle.object.specs.Stubs use all_reach
 from Rattle.object.specs.Contents use align_of, pointers_of, relocations_of, size_of
 from Rattle.object.specs.Object use Declaration, Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
@@ -22,7 +23,7 @@ from native.Bool use eqb, ltb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
-from std.Logic use ◌≢◌
+from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 
 abbrev pub definitions_of : List Object → List Definition
@@ -45,6 +46,14 @@ image_size objects = sum_by (λ it. footprint it.contents) (definitions_of objec
 -- What the largest image leaves for the items, beside the headers and padding.
 abbrev pub max_footprint : ℕ
 max_footprint = MAX_IMAGE_BYTES - 8 * 4096
+
+-- Linux's page on x86-64, or arm64 macOS's.
+abbrev pub IsPage : ℕ → Type 0
+IsPage page = (page ≡ 4096) ⊎ (page ≡ 16384)
+
+-- The same in pages of this size, which only an executable for Linux has to have as above.
+abbrev pub footprint_in_pages : (page : ℕ) → ℕ
+footprint_in_pages page = MAX_IMAGE_BYTES - 8 * page
 
 abbrev pub is_code : Contents → Bool
 is_code (Kind.Code _) = true
@@ -138,9 +147,11 @@ name_size it = cond (is_listed it) (length it.declaration.name + suffix_size (sy
 abbrev pub declared_symbols : Object → List Symbol
 declared_symbols object = map symbol_of object.definitions ++ map (λ it. it.symbol) object.imports
 
+-- The image can be loaded at any page, so its code can't hold an address.
 abbrev pub AllTargets : (P : Symbol → Type 0) → Definition → Type 0
 AllTargets P it =
-    All (λ relocation. P relocation.target) (relocations_of it.contents)
+    All (λ relocation. (slides relocation.field ≡ true) × P relocation.target)
+      (relocations_of it.contents)
     × All (λ pointer. P pointer.target) (pointers_of it.contents)
 
 abbrev pub all_relocations : List Definition → List (Relocation Symbol)
@@ -178,3 +189,6 @@ mod _ (objects : List Object) where
     -- A reference with no stub needs every distance to fit in 32 bits.
     pub reaches :
         has_near (all_relocations (definitions_of objects)) ≡ true → image_size objects ≤ MAX_OFFSET
+    -- An arm64 branch with no stub reaches less far than that.
+    pub each_reaches :
+        all_reach (image_size objects) (all_relocations (definitions_of objects)) ≡ true

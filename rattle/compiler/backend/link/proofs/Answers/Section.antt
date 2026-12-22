@@ -24,10 +24,6 @@ section-impl-Sizes-locals_align-returns known = grind (usual, sizes_fields, wide
 pub section-impl-Sizes-locals_end-returns : goal.section-impl-Sizes-locals_end-returns-goal
 section-impl-Sizes-locals_end-returns known = grind (usual, sizes_fields, widest_fields)
 
-pub section-impl-Sizes-new-invariant_of-result-2 :
-    goal.section-impl-Sizes-new-invariant_of-result-2-goal
-section-impl-Sizes-new-invariant_of-result-2 known = grind (usual, sizes_fields, widest_fields)
-
 pub section-impl-Sizes-new-returns : goal.section-impl-Sizes-new-returns-goal
 section-impl-Sizes-new-returns known = grind (usual, sizes_fields, widest_fields)
 
@@ -55,9 +51,9 @@ pub section-impl-Sizes-start-returns-clause-fits :
     goal.section-impl-Sizes-start-returns-clause-fits-goal
 section-impl-Sizes-start-returns-clause-fits known = grind (usual, sizes_fields, widest_fields)
 
-pub section-impl-Sizes-with-returns-then-total-clause-none :
-    goal.section-impl-Sizes-with-returns-then-total-clause-none-goal
-section-impl-Sizes-with-returns-then-total-clause-none known =
+pub section-impl-Sizes-with-returns-then-total-max_footprint-clause-none :
+    goal.section-impl-Sizes-with-returns-then-total-max_footprint-clause-none-goal
+section-impl-Sizes-with-returns-then-total-max_footprint-clause-none known =
     grind (usual, sizes_fields, widest_fields)
 
 pub section-impl-Sizes-with-overflow_sub-widest :
@@ -85,3 +81,35 @@ section-impl-Sizes-with-returns-clause-some known = elim known.after-if-align-al
 pub section-impl-Widest-moved-returns : goal.section-impl-Widest-moved-returns-goal
 unfolding moved
 section-impl-Widest-moved-returns known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Sizes-first_local-returns-clause-fits :
+    goal.section-impl-Sizes-first_local-returns-clause-fits-goal
+section-impl-Sizes-first_local-returns-clause-fits known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Sizes-in_pages-returns :
+    goal.section-impl-Sizes-in_pages-returns-goal
+section-impl-Sizes-in_pages-returns known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Sizes-max_footprint-returns :
+    goal.section-impl-Sizes-max_footprint-returns-goal
+section-impl-Sizes-max_footprint-returns known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Sizes-page-returns :
+    goal.section-impl-Sizes-page-returns-goal
+section-impl-Sizes-page-returns known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Sizes-paged-invariant_of-result-2 :
+    goal.section-impl-Sizes-paged-invariant_of-result-2-goal
+section-impl-Sizes-paged-invariant_of-result-2 known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Sizes-paged-returns :
+    goal.section-impl-Sizes-paged-returns-goal
+section-impl-Sizes-paged-returns known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Widest-moved-overflow_sub-spare :
+    goal.section-impl-Widest-moved-overflow_sub-spare-goal
+section-impl-Widest-moved-overflow_sub-spare known = grind (usual, sizes_fields, widest_fields)
+
+pub section-impl-Widest-moved-overflow_sub-result :
+    goal.section-impl-Widest-moved-overflow_sub-result-goal
+section-impl-Widest-moved-overflow_sub-result known = grind (usual, sizes_fields, widest_fields)

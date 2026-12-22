@@ -3,7 +3,7 @@
 
 -- No object defines the two symbols on Linux's stack or refers to one, so they may have any address.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.base.specs.Item use input_bytes_id, input_pointers_id
 from Rattle.link.specs.Link use
     AllTargets, CanLink, Defines, IsDefined, IsPlaceable, MayUse, declared_symbols, definitions_of,
@@ -12,7 +12,8 @@ from Rattle.link.specs.Loading use HasBytes, read_only
 from Rattle.link.specs.Memory use
     HasItem, HasProgram, bytes_at, initial_bytes, pointer_entries, pointer_entry, rights_of
 from Rattle.link.specs.Placement use AreTogether, FitsEachCopy, IsInRange
-from Rattle.object.specs.Code use distance, fill, is_near, overwrite, relocate, width
+from Rattle.object.specs.Code use
+    distance, fill, is_near, overwrite, relocate, set_bits, set_move, width
 from Rattle.object.specs.Contents use align_of, pointers_of, relocations_of, size_of
 from Rattle.object.specs.Lemmas.Relocate use length-little_endian
 from Rattle.object.specs.Object use Declaration, Definition, Object, symbol_of
@@ -112,6 +113,17 @@ overwrite_grows :
     (offset word : ℕ) (bytes : List ℕ) → Grows (offset + 4) bytes (overwrite offset word bytes)
 overwrite_grows offset word bytes = omega only (overwritten_size offset word bytes)
 
+set_grows : (offset keep bits : ℕ) (bytes : List ℕ)
+    → Grows (offset + 4) bytes (set_bits offset keep bits bytes)
+unfolding set_bits
+set_grows offset _ _ bytes = overwrite_grows offset _ bytes
+
+then_grows : {first second third : List ℕ} (end later : ℕ)
+    → Grows end first second
+    → Grows later second third
+    → length first ≤ length third
+then_grows _ _ one two = omega only (one, two)
+
 fill_grows : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
     → Grows (offset + width field) bytes (fill field offset place target bytes)
       ⊎ ((is_near field ≡ false) × (length bytes ≤ length (fill field offset place target bytes)))
@@ -121,6 +133,26 @@ fill_grows (Fields.AddressOrStub gap) offset place target bytes = inr (refl,
     grind_qf only (overwrite_grows (offset + 3) (distance (place + 7) target) bytes,
       overwrite_grows offset 0xE9 bytes,
       overwrite_grows (offset + 1) gap (overwrite offset 0xE9 bytes)))
+fill_grows Fields.Branch26 offset _ _ bytes = inl (set_grows offset _ _ bytes)
+fill_grows (Fields.Branch26OrStub _) offset _ _ bytes = inl (set_grows offset _ _ bytes)
+fill_grows Fields.Cond19 offset _ _ bytes = inl (set_grows offset _ _ bytes)
+fill_grows (Fields.Cond19OrStub _) offset _ _ bytes = inl (set_grows offset _ _ bytes)
+fill_grows Fields.AdrpAdd offset _ _ bytes = inr (refl,
+    then_grows (offset + 4) (offset + 4 + 4) (set_grows offset _ _ bytes)
+      (set_grows (offset + 4) _ _ _))
+fill_grows Fields.AdrpLdr offset _ _ bytes = inr (refl,
+    then_grows (offset + 4) (offset + 4 + 4) (set_grows offset _ _ bytes)
+      (set_grows (offset + 4) _ _ _))
+fill_grows Fields.MovWide offset _ target bytes = inr (refl,
+    let one = set_move offset (target % 2 ^ 16) bytes in
+    let two = set_move (offset + 4) (target / 2 ^ 16 % 2 ^ 16) one in
+    let three = set_move (offset + 8) (target / 2 ^ 32 % 2 ^ 16) two in
+    omega only (set_grows offset 0xFFE0001F (target % 2 ^ 16 * 32) bytes,
+      set_grows (offset + 4) 0xFFE0001F (target / 2 ^ 16 % 2 ^ 16 * 32) one,
+      set_grows (offset + 8) 0xFFE0001F (target / 2 ^ 32 % 2 ^ 16 * 32) two,
+      set_grows (offset + 12) 0xFFE0001F (target / 2 ^ 48 * 32) three))
+fill_grows Fields.Abs64 offset _ target bytes = inr (refl,
+    simp (length-append, length-take, length-drop, length-little_endian) omega)
 fill_grows _ offset _ _ bytes = inl (overwrite_grows offset _ bytes)
 
 mod _ (address : Symbol → ℕ) (base : ℕ) where
@@ -209,8 +241,10 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
                 can_link.has_targets has_object)
               is_in in
           (λ k d inside.
-              used_is_linked object has_object (get_or (relocations_of item.contents) k d).target
-                (uses.0 k d inside),
+              let (moves, used) = uses.0 k d inside in
+              (moves,
+                used_is_linked object has_object (get_or (relocations_of item.contents) k d).target
+                  used),
             λ k d inside.
               used_is_linked object has_object (get_or (pointers_of item.contents) k d).target
                 (uses.1 k d inside)))
@@ -260,7 +294,9 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
         let had = holds_of_one (HasItem old process program.base) program.has_items is_item in
         let starts = stays (symbol_of it) (item_is_linked is_item) in
         let bytes : initial_bytes new it ≡ initial_bytes old it =
-          λ i. same_bytes (starts i) it.contents (targets_are_linked is_item).0 i in
+          λ i.
+            same_bytes (starts i) it.contents
+              (λ k d inside. ((targets_are_linked is_item).0 k d inside).1) i in
         record {
           has_bytes =
               coe 1 0
@@ -276,6 +312,7 @@ mod _ {objects : List Object} (can_link : CanLink objects) where
               subst⁻¹ (λ start. IsInRange old start (start + size_of it.contents) it.contents)
                 starts had.is_in_range;
           reaches = had.reaches;
+          each_reaches = had.each_reaches;
         }
 
     abbrev still_together : {test : Contents → Bool}

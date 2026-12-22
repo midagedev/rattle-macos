@@ -113,7 +113,7 @@ mod _ (own : Scene) (other : FunctionId) (code : HasCode own other) where
         → Runs scene readable writable Goal 0 cpu
     from_inside {cpu} _ _ _ inside rest = rest.reaches cpu.registers (
         subst (λ at. ShowsCore own.host.chip cpu.registers at (core scene cpu)) inside.is_at
-          (shows_itself scene cpu))
+          (shows_itself scene cpu)) _ omega
 
     -- The registers are now these, and memory is the same.
     still_inside :
@@ -176,10 +176,10 @@ mod _ (own : Scene) (other : FunctionId) (code : HasCode own other) where
                     run_branch_out scene readable writable _ code.check (symbol_is_low own.linked _)
                       refl
                       (λ _ _. record {
-                        reaches = λ _ now. arrives (inl (record { is_at = now.is_at }));
+                        reaches = λ _ now _ _. arrives (inl (record { is_at = now.is_at }));
                       })
                       λ _. record {
-                        reaches = λ registers now. arrives (
+                        reaches = λ registers now _ _. arrives (
                             inr
                               (record {
                                 is_placed = record {
@@ -291,12 +291,12 @@ mod _ (own : Scene) (other : FunctionId) (code : HasCode own other) where
             λ _ _.
               run_branch scene readable writable _ code.branch (ends_low _ code.check) refl
                 (λ is_zero. record {
-                  reaches = λ registers now. arrives (λ _. 0, 1, inl omega,
+                  reaches = λ registers now _ made. arrives (λ _. 0, 1, inl (omega only made),
                       rw (sym (ap (λ n. eqb n 0) has_word) ∙ is_zero)
                         (still_inside _ _ _ registers inside now refl refl inside.rdi, omega));
                 })
                 λ is_other. record {
-                  reaches = λ registers now. arrives (λ _. 0, 0, inl omega,
+                  reaches = λ registers now _ made. arrives (λ _. 0, 0, inl (omega only made),
                       rw (sym (ap (λ n. eqb n 0) has_word) ∙ is_other)
                         (still_inside _ _ _ registers inside now refl refl inside.rdi));
                 })
@@ -327,7 +327,7 @@ mod _ (own : Scene) (other : FunctionId) (code : HasCode own other) where
                       is_low = omega only (address, is_low);
                     }))
                   λ _ _. record {
-                    reaches = λ registers now. arrives (λ _. 0, 0, inl omega,
+                    reaches = λ registers now _ made. arrives (λ _. 0, 0, inl (omega only made),
                         still_inside _ _ _ registers inside now refl refl (
                           ap (λ it. load 8 it cpu.bytes) address
                           ∙ sym (load_le-load 8 pointer cpu.bytes sane.has_bytes)
@@ -338,7 +338,7 @@ mod _ (own : Scene) (other : FunctionId) (code : HasCode own other) where
         from_inside readable writable _ inside (
           run_jump_out scene readable writable _ code.jump (symbol_is_low own.linked _) λ _ _.
             record {
-              reaches = λ registers now.
+              reaches = λ registers now _ made.
                   let there = still_inside _ _ _ registers inside now refl refl inside.rdi in
                   let before = cpu_with scene registers cpu.bytes in
                   arrives (
@@ -351,7 +351,7 @@ mod _ (own : Scene) (other : FunctionId) (code : HasCode own other) where
                           has_words = ap (λ it. [ it ]) there.rdi;
                           is_below = (omega only there.rsp, λ never. absurd (omega only never));
                         }),
-                      λ _. omega,
+                      λ _. omega only made,
                       λ results after _ returned _ _ _. arrives (λ _. 0, 0, inl omega,
                         record {
                           shows = λ _ _. refl;

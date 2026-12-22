@@ -25,11 +25,15 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has 76 files, only those that these proofs need, and is meant to shrink. The original port's optimizing
-  generator, runtime gate, launcher and Mach-O writer aren't here.
-- Our compiler has changed the linker and the runtime for macOS. Those changes don't fit
-  these proofs, so `over/` has the original's files in their place, and `absent` leaves out some of ours:
-  - in `link/src`: `lib.rt`, `layout.rt` and `reach.rt`,
+- `over/` has 105 files, and is meant to shrink. 29 of them are only older versions of link and object files (and of what
+  reads them), which wait until these proofs fit the compiler's newer ones. The original port's optimizing generator,
+  runtime gate, launcher and Mach-O writer aren't here.
+- Our compiler has changed the linker, the object format and the runtime for macOS. Those changes don't fit these
+  proofs, so `over/` has older files in their place, and `absent` leaves out some of ours:
+  - in `link`: `src/lib.rt`, `src/layout.rt`, `src/reach.rt`, `src/references.rt`, `lemmas/Owners.antt`,
+    `lemmas/References.antt` and the `References.antt` of `proofs/Answers` and `proofs/Invariants`,
+  - in `object`: `lemmas/Stubs.antt`, `specs/Lemmas.antt`, `proofs/Invariants.antt` and the `Stubs.antt` of
+    `proofs/Answers` and `proofs/Invariants`,
   - in `runtime`: the lists `specs/Lib.antt`, `specs/Lemmas.antt`, `proofs/Answers.antt` and
     `proofs/Invariants.antt`, without our macOS runtime's proofs.
 

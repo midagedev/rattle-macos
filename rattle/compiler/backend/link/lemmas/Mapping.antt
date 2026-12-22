@@ -12,7 +12,7 @@ from Rattle.link.specs.Lemmas.Alignment use is_pages
 from Rattle.link.specs.Lemmas.Parsing use
     AreInOrder, File-get-at, flag_bits, has_alignment, has_no_skew, loaded_segments, parse-headers,
     parsed
-from Rattle.link.specs.Lemmas.Sections use start_of-first
+from Rattle.link.specs.Lemmas.Sections use are_linux_pages, start_of-first, starts_a_page
 from Rattle.link.specs.Loading use
     FitsIn, HasByte, HasBytes, IsStaticPie, WhenLoaded, file_of, writable
 from Rattle.link.specs.Types.SectionSizes use Sizes
@@ -78,11 +78,11 @@ no_writable_code _ (suc zero) _ _ = refl
 no_writable_code _ (suc (suc zero)) _ _ = refl
 no_writable_code _ (suc (suc (suc k))) _ inside = absurd omega
 
-bounds_are_in_order : (sizes : Sizes) → AreInOrder (bounds_of sizes)
-bounds_are_in_order sizes = record {
-  are_pages = omega;
-  increase = omega;
-  fits = omega only sizes.fits;
+bounds_are_in_order : (sizes : Sizes) → sizes.page ≡ 4096 → AreInOrder (bounds_of sizes)
+bounds_are_in_order sizes is_page = record {
+  are_pages = (starts_a_page sizes Text, starts_a_page sizes Data);
+  increase = omega (is_page, are_linux_pages sizes is_page);
+  fits = omega only (sizes.fits, is_page, are_linux_pages sizes is_page);
   aligns = (sizes.aligns.0,
       is_pages sizes.align sizes.aligns.0 (omega only (sizes.aligns.1, sizes.widest.fits.1)));
 }
@@ -97,7 +97,7 @@ record Covers (sizes : Sizes) (section : Section) (s : Elf.Segment) : Type 0 whe
   contains :
       (s.offset ≡ s.addr)
       × (s.addr ≤ start_of sizes section)
-      × (start_of sizes section + in_pages (size_in sizes section) ≤ s.addr + s.memSize)
+      × (start_of sizes section + in_pages sizes.page (size_in sizes section) ≤ s.addr + s.memSize)
   in_file : s.addr + s.fileSize ≤ start_of sizes Bss
   has_zeros :
       (s.fileSize ≡ s.memSize) ⊎ ((s.writable ≡ true) × (s.addr + s.fileSize ≡ start_of sizes Bss))
@@ -170,12 +170,13 @@ mod _ {bytes body : List ℕ} {sizes : Sizes} {entry : ℕ} (sections : Sections
 
   parses : Elf.parse (file_of bytes) ≡ some ours
   parses =
-      parse-headers (bounds_of sizes) entry sections has_headers (bounds_are_in_order sizes)
+      parse-headers (bounds_of sizes) entry sections has_headers (bounds_are_in_order sizes can_write.is_for_linux)
         can_write.has_entry (omega only (has_body.fits, can_write.size))
 
   is_small : Elf.stop ours - Elf.start ours ≤ padded_total sizes
   unfolding Elf.stop Elf.start Segment-pageEnd Segment-pageStart
-  is_small = grind_qf only sizes.fits
+  is_small = grind_qf only (sizes.fits, can_write.is_for_linux,
+      are_linux_pages sizes can_write.is_for_linux)
 
   pub headers_fit : FitsIn (padded_total sizes) bytes
   headers_fit elf is_parsed =
@@ -242,17 +243,17 @@ mod _ {bytes body : List ℕ} {sizes : Sizes} {entry : ℕ} (sections : Sections
 
     maps_part : (section : Section) (start : ℕ) (part : List ℕ)
         → start_of sizes section ≤ start
-        → start + length part ≤ start_of sizes section + in_pages (size_in sizes section)
+        → start + length part ≤ start_of sizes section + in_pages sizes.page (size_in sizes section)
         → ((i : ℕ) → i < length part → get_or_zero body (start - 4096 + i) ≡ get_or_zero part i)
         → HasBytes process (process.program.base + start) (rights_in section) part
     maps_part section start part above below same = record {
       byte = λ i inside.
           let is_at : process.program.base + start + i
               ≡ process.program.base + (4096 + (start - 4096 + i)) =
-            omega only (above, start_of-first sizes section) in
+            omega only (above, can_write.is_for_linux, start_of-first sizes section) in
           rw (is_at, ← same i inside)
             (maps_byte section (start - 4096 + i) (omega only above) (
-              omega only (above, below, inside, start_of-first sizes section,
+              omega only (above, below, inside, start_of-first sizes section, can_write.is_for_linux,
                 (segment_for sizes section).1.contains)));
     }
 
@@ -278,13 +279,13 @@ mod _ {bytes body : List ℕ} {sizes : Sizes} {entry : ℕ} (sections : Sections
     is_at_base =
         let no_skew : Elf.skew process.program.elf process.program.file ≡ 0 =
           rw (is_ours, valid.parsed.0)
-            (has_no_skew (bounds_of sizes) entry sections has_headers (bounds_are_in_order sizes)
+            (has_no_skew (bounds_of sizes) entry sections has_headers (bounds_are_in_order sizes can_write.is_for_linux)
               can_write.has_entry (omega only (has_body.fits, can_write.size))) in
         rw (no_skew, starts_at_zero, add-zero, add-zero)
 
     is_aligned : process.program.base % sizes.align ≡ 0
     is_aligned =
-        rw (is_at_base, is_ours, has_alignment (bounds_of sizes) entry (bounds_are_in_order sizes))
+        rw (is_at_base, is_ours, has_alignment (bounds_of sizes) entry (bounds_are_in_order sizes can_write.is_for_linux))
           at (valid.aligned (rw is_ours))
 
     starts_at_entry : EntryRegs (process.program.base + entry) process.regs

@@ -14,7 +14,7 @@ from Rattle.link.specs.Loading use HasBytes
 from Rattle.link.specs.Memory use HasItem, HasProgram, initial_bytes, rights_of
 from Rattle.link.specs.Placement use IsInRange, start_of_item
 use Rattle.object.specs.Code as Machine
-from Rattle.object.specs.Code use relocate
+from Rattle.object.specs.Code use AllSlide, relocate
 from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Lemmas.Relocate use relocate-shift
 from Rattle.object.specs.Object use Definition, Object, symbol_of
@@ -614,6 +614,8 @@ mod _ (mapped : Mapped) where
       let in_text =
         rw (is_item.is_at it, is_code) at
           (mapped.program.has_text.separates is_item.index it is_item.is_index) in
+      let targets = rw is_code at (targets_are_linked mapped.can_link is_item).0 in
+      let slide : AllSlide code.relocations = λ k d inside. (targets k d inside).0 in
       let is_low : start + length code.bytes ≤ offset (Symbols.Marker LocalsEnd) =
         omega only
           (in_text, mapped.program.has_text.is_in_range, mapped.program.has_bounds.has_locals) in
@@ -621,7 +623,8 @@ mod _ (mapped : Mapped) where
       let HasText = λ (all : List (Relocation Symbol)).
         Assembled.HasText linked_of.text base (relocate address_of base all code.bytes) in
       let has_text : HasText code.relocations =
-        rw (relocate-shift mapped.program.base offset start code.relocations code.bytes) (record {
+        rw (relocate-shift mapped.program.base offset start code.relocations code.bytes slide
+            mapped.program.has_bounds.is_aligned.0) (record {
           in_user_space = omega only (is_low, relocated, mapped.program.has_bounds.in_user_space);
           byte = λ i below.
               let address = mapped.program.base + start + i in
@@ -644,7 +647,7 @@ mod _ (mapped : Mapped) where
               (rw is_code at (has_item is_item).reaches)
                 (one_is_near code.relocations k default is_index near) in
             let is_linked =
-              (rw is_code at (targets_are_linked mapped.can_link is_item).0) k default is_index in
+              (targets k default is_index).1 in
             omega only (is_small, is_low,
               near_field_is_inside offset start code.relocations code.bytes (omega only relocated) k
                 default is_index near,

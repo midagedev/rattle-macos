@@ -7,6 +7,7 @@ from Prim.Native.Nat use ◌-◌
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.object.crate.given {𝓁} as goal
 from Rattle.object.specs.Code use has_near
+from Rattle.object.specs.Stubs use all_reach
 from native.List use take
 from std.Path use ◌≡◌
 
@@ -15,4 +16,12 @@ relocation-has_near generics = record {
   loop-relocation = λ now.
       loops.Counted now.relocation-iterator-initial now.relocation-iterator
         λ relocation-index. now.found ≡ has_near (take relocation-index now.relocations.now);
+}
+
+abbrev pub relocation-all_reach : (generics : _) → goal.relocation-all_reach-given {0} generics
+relocation-all_reach generics = record {
+  loop-relocation = λ now.
+      loops.Counted now.relocation-iterator-initial now.relocation-iterator
+        λ relocation-index.
+          now.found ≡ all_reach now.size (take relocation-index now.relocations.now);
 }

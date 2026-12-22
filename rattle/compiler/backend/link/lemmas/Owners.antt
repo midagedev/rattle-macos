@@ -145,7 +145,8 @@ mod _ {layout : Layout} {declared : Declared} (declares : Declares layout declar
       record {
         can_write = record {
           is_placed = (settled k d inside).1;
-          has_targets = (λ j r within. has_address _ (relocations j r within),
+          has_targets = (λ j r within.
+                let (moves, known) = relocations j r within in (moves, has_address _ known),
               λ j p within. has_address _ (pointers j p within));
         };
         is_at = (settled k d inside).0;

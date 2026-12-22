@@ -1,0 +1,151 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Filling in an arm64 field changes only its own bytes.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Rattle.object.specs.Code use
+    access_size, close_or, fill, little_endian, long_distance, overwrite, pages, set_bits, width,
+    word_at
+from Rattle.object.specs.Lemmas.Overwrite use
+    length-little_endian, length-overwrite, overwrite-after, overwrite-append
+from Rattle.object.types use
+    Abs64, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub, MovWide
+from native.List use
+    drop, drop-append_of_le, get_or, get_or-append, length, length-append, length-drop, length-take,
+    take, take-append_of_le
+from native.Nat use add_assoc, suc-add, zero-add
+from std.List use List, [], append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+get_or-after : (front back : List ℕ) (index : ℕ)
+    → get_or (front ++ back) (length front + index) 0 ≡ get_or back index 0
+get_or-after [] back index = ap (λ at. get_or back at 0) (zero-add index)
+get_or-after (_ ∷ front) back index =
+    rw (suc-add (length front) index) (get_or-after front back index)
+
+pub word_at-append : (offset : ℕ) (bytes more : List ℕ)
+    → offset + 4 ≤ length bytes
+    → word_at offset (bytes ++ more) ≡ word_at offset bytes
+unfolding word_at
+word_at-append offset bytes more fits =
+    rw (get_or-append bytes more 0 offset omega, get_or-append bytes more 0 (offset + 1) omega,
+        get_or-append bytes more 0 (offset + 1 + 1) omega,
+        get_or-append bytes more 0 (offset + 1 + 1 + 1) omega)
+      refl
+
+pub word_at-after : (front back : List ℕ) (offset : ℕ)
+    → word_at (length front + offset) (front ++ back) ≡ word_at offset back
+unfolding word_at
+word_at-after front back offset =
+    rw (add_assoc (length front) offset 1, add_assoc (length front) (offset + 1) 1,
+        add_assoc (length front) (offset + 1 + 1) 1, get_or-after front back offset,
+        get_or-after front back (offset + 1), get_or-after front back (offset + 1 + 1),
+        get_or-after front back (offset + 1 + 1 + 1))
+      refl
+
+-- An edit that starts at an offset and changes no more than this many bytes.
+pub record IsLocal (size : ℕ) (edit : (offset : ℕ) → List ℕ → List ℕ) : Type 0 where
+  pub keeps_length : (offset : ℕ) (bytes : List ℕ)
+      → offset + size ≤ length bytes
+      → length (edit offset bytes) ≡ length bytes
+  pub append : (offset : ℕ) (bytes more : List ℕ)
+      → offset + size ≤ length bytes
+      → edit offset (bytes ++ more) ≡ edit offset bytes ++ more
+  pub after : (offset : ℕ) (front bytes : List ℕ)
+      → edit (length front + offset) (front ++ bytes) ≡ front ++ edit offset bytes
+
+pub set_is_local : (keep bits : ℕ) → IsLocal 4 (λ offset. set_bits offset keep bits)
+unfolding set_bits
+set_is_local keep bits = record {
+  keeps_length = λ offset bytes. length-overwrite offset _ bytes;
+  append = λ offset bytes more fits.
+      rw (word_at-append offset bytes more fits) (overwrite-append offset _ bytes more fits);
+  after = λ offset front bytes.
+      rw (word_at-after front bytes offset) (overwrite-after front bytes offset _);
+}
+
+-- One edit, then another this far after its start.
+then_local : (size : ℕ) {near far : ℕ} {first second : ℕ → List ℕ → List ℕ} (lead : ℕ)
+    → near ≤ size
+    → lead + far ≤ size
+    → IsLocal near first
+    → IsLocal far second
+    → IsLocal size (λ offset bytes. second (offset + lead) (first offset bytes))
+then_local size {first} {second} lead near_fits far_fits one two = record {
+  keeps_length = λ offset bytes fits.
+      let same = one.keeps_length offset bytes omega in
+      two.keeps_length (offset + lead) (first offset bytes) (omega only (same, fits, far_fits)) ∙ same;
+  append = λ offset bytes more fits.
+      let same = one.keeps_length offset bytes omega in
+      ap (second (offset + lead)) (one.append offset bytes more omega)
+      ∙ two.append (offset + lead) (first offset bytes) more (omega only (same, fits, far_fits));
+  after = λ offset front bytes.
+      rw (one.after offset front bytes, add_assoc (length front) offset lead)
+        (two.after (offset + lead) front (first offset bytes));
+}
+
+-- The offset in a load or store counts in units that the instruction gives.
+scaled_is_local : (keep : ℕ) (bits : (word : ℕ) → ℕ)
+    → IsLocal 4 (λ offset bytes. set_bits offset keep (bits (word_at offset bytes)) bytes)
+scaled_is_local keep bits = record {
+  keeps_length = λ offset bytes.
+      (set_is_local keep (bits (word_at offset bytes))).keeps_length offset bytes;
+  append = λ offset bytes more fits.
+      rw (word_at-append offset bytes more fits)
+        ((set_is_local keep (bits (word_at offset bytes))).append offset bytes more fits);
+  after = λ offset front bytes.
+      rw (word_at-after front bytes offset)
+        ((set_is_local keep (bits (word_at offset bytes))).after offset front bytes);
+}
+
+mod _ (place target : ℕ) where
+  pub branch_is_local : IsLocal 4 (λ offset. fill Branch26 offset place target)
+  branch_is_local = set_is_local _ _
+
+  pub branch_or_stub_is_local :
+      (gap : ℕ) → IsLocal 4 (λ offset. fill (Branch26OrStub gap) offset place target)
+  branch_or_stub_is_local _ = set_is_local _ _
+
+  pub condition_is_local : IsLocal 4 (λ offset. fill Cond19 offset place target)
+  condition_is_local = set_is_local _ _
+
+  pub condition_or_stub_is_local :
+      (gap : ℕ) → IsLocal 4 (λ offset. fill (Cond19OrStub gap) offset place target)
+  condition_or_stub_is_local _ = set_is_local _ _
+
+  pub adrp_add_is_local : IsLocal 8 (λ offset. fill AdrpAdd offset place target)
+  adrp_add_is_local = then_local 8 4 omega omega (set_is_local _ _) (set_is_local _ _)
+
+  pub adrp_ldr_is_local : IsLocal 8 (λ offset. fill AdrpLdr offset place target)
+  adrp_ldr_is_local =
+      then_local 8 4 omega omega (set_is_local _ _)
+        (scaled_is_local _ λ word. target % 2 ^ 12 / access_size word * 2 ^ 10)
+
+  pub move_is_local : IsLocal 16 (λ offset. fill MovWide offset place target)
+  move_is_local =
+      then_local 16 12 omega omega
+        (then_local 12 8 omega omega
+          (then_local 8 4 omega omega (set_is_local _ _) (set_is_local _ _)) (set_is_local _ _))
+        (set_is_local _ _)
+
+  pub address_is_local : IsLocal 8 (λ offset. fill Abs64 offset place target)
+  address_is_local = record {
+    keeps_length = λ offset bytes fits.
+        simp (length-append, length-take, length-drop, length-little_endian) omega;
+    append = λ offset bytes more fits.
+        rw (take-append_of_le offset bytes more omega,
+            drop-append_of_le (offset + 8) bytes more fits)
+          (simp append_assoc);
+    after = λ offset front bytes. splice-after front bytes offset (little_endian 8 target);
+  }
+    where
+      splice-after : (front back : List ℕ) (offset : ℕ) (word : List ℕ)
+          → take (length front + offset) (front ++ back) ++ word
+              ++ drop (length front + offset + 8) (front ++ back)
+            ≡ front ++ (take offset back ++ word ++ drop (offset + 8) back)
+      splice-after [] back offset word =
+          ap (λ at. take at back ++ word ++ drop (at + 8) back) (zero-add offset)
+      splice-after (x ∷ front) back offset word =
+          rw (suc-add (length front) offset, suc-add (length front + offset) 8)
+            (ap (x ∷◌) (splice-after front back offset word))

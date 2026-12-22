@@ -5,10 +5,13 @@
 
 ghost { from Rattle.encoding.specs.Format use ◌>>=◌ };
 ghost {
-  from Rattle.object.specs.Code use field_value, fill, has_near, is_close, is_near, overwrite, width
+  from Rattle.object.specs.Code use
+    access_size, close_or, field_value, fill, has_near, is_close, is_near, overwrite, pages, set_bits,
+    slides, width, word_at
 };
 ghost { from Rattle.object.specs.Formats.Relocation use format as format_of_Relocation };
 ghost { from Rattle.object.specs.Formats.RelocationField use format as format_of_Field };
+ghost { from Rattle.object.specs.Stubs use all_reach, reach };
 
 use crate::Symbol;
 use encoding::{DecodeError, DecodeErrorKind, Decoder, Encode, Encoder};
@@ -94,7 +97,9 @@ impl Field {
     }
 
     /// The size of the largest image in which it reaches every address, whatever the distance.
-    pub fn reach(self) -> u64 {
+    pub fn reach(self) -> u64
+        ensures { result ≡ reach self }
+    {
         match self {
             Field::Near | Field::Address(_) => MAX_OFFSET as u64,
             Field::Branch26 => BRANCH_REACH,
@@ -104,6 +109,14 @@ impl Field {
             }
             _ => u64::MAX,
         }
+    }
+
+    /// Whether it holds a distance, which stays the same wherever whole pages of the image are loaded.
+    /// The others hold an address, which only a linker that knows the load address can fill in.
+    pub fn slides(self) -> bool
+        ensures { result ≡ slides self }
+    {
+        !matches!(self, Field::MovWide | Field::Abs64)
     }
 
     /// Whether an arm64 instruction holds it. `WordLow` and `WordHigh` are data, and suit both.
@@ -312,6 +325,17 @@ pub fn has_near<Target: Copy>(relocations: &[Relocation<Target>]) -> bool
     found
 }
 
+/// Whether each of them reaches every address in an image of `size` bytes.
+pub fn all_reach<Target: Copy>(relocations: &[Relocation<Target>], size: u64) -> bool
+    ensures { result ≡ all_reach size relocations.now }
+{
+    let mut found = true;
+    for relocation in relocations {
+        found &= size <= relocation.field().reach();
+    }
+    found
+}
+
 #[inline(always)]
 fn fill(bytes: &mut [u8], field: Field, offset: usize, place: u64, target: u64)
     requires { offset + width field ≤ length bytes.old }
@@ -368,18 +392,25 @@ fn fill(bytes: &mut [u8], field: Field, offset: usize, place: u64, target: u64)
 }
 
 /// The distance from the 4 KiB page of `place` to that of `target`, in pages, as 21 bits.
-fn pages(place: u64, target: u64) -> u64 {
+fn pages(place: u64, target: u64) -> u64
+    ensures { result ≡ pages place target }
+{
     (target / 4096).wrapping_sub(place / 4096) % (1 << 21)
 }
 
 /// Those 21 bits where an `adrp` holds them: the low two in bits 29 and 30, the rest from bit 5.
-fn page_bits(pages: u32) -> u32 {
+fn page_bits(pages: u32) -> u32
+    ensures { result ≡ pages % 4 * 2 ^ 29 + pages / 4 % 2 ^ 19 * 32 }
+{
     pages % 4 * (1 << 29) + pages / 4 % (1 << 19) * 32
 }
 
 /// The distance to `target` if a branch at `place` reaches it within `half` either way, and
 /// otherwise `gap`, the distance to its stub.
-fn close_or(place: u64, target: u64, half: u64, gap: u32) -> u64 {
+fn close_or(place: u64, target: u64, half: u64, gap: u32) -> u64
+    requires { half < 2 ^ 63 }
+    ensures { result ≡ close_or half place target gap }
+{
     let distance = target.wrapping_sub(place);
     if distance.wrapping_add(half) < 2 * half {
         distance
@@ -390,7 +421,9 @@ fn close_or(place: u64, target: u64, half: u64, gap: u32) -> u64 {
 
 /// How many bytes a load or store with an unsigned offset moves, which is the unit of its offset:
 /// 2 to the power of its size field in bits 30 and 31, or 16 for a 128-bit vector access.
-fn access_size(word: u32) -> u64 {
+fn access_size(word: u32) -> u64
+    ensures { (result ≡ access_size word) × (0 < result) }
+{
     let size = word / (1 << 30);
     let is_vector = word / (1 << 26) % 2 == 1;
     let is_wide = word / (1 << 23) % 2 == 1;
@@ -407,6 +440,7 @@ fn access_size(word: u32) -> u64 {
 #[inline(always)]
 fn patch(bytes: &mut [u8], offset: usize, keep: u32, bits: u32)
     requires { offset + 4 ≤ length bytes.old }
+    ensures { bytes.new ≡ set_bits offset keep bits bytes.old }
 {
     let word = read(bytes, offset);
     overwrite(bytes, offset, (word & keep) | (bits & !keep));
@@ -415,6 +449,7 @@ fn patch(bytes: &mut [u8], offset: usize, keep: u32, bits: u32)
 #[inline(always)]
 fn read(bytes: &[u8], offset: usize) -> u32
     requires { offset + 4 ≤ length bytes.now }
+    ensures { result ≡ word_at offset bytes.now }
 {
     u32::from_le_bytes([bytes[offset], bytes[offset + 1], bytes[offset + 2], bytes[offset + 3]])
 }

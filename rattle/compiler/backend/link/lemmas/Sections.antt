@@ -7,11 +7,11 @@ from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
 from Rattle.limits.specs.TheConstants use MAX_IMAGE_BYTES
 from Rattle.link.specs.Internal.Elf use rights_in
 from Rattle.link.specs.Internal.Sections use
-    end_of, first_local, locals_end, moved, room_in, same_section, section_of, size_in,
+    end_of, first_local, in_pages, locals_end, moved, room_in, same_section, section_of, size_in,
     slot_address, start_of
 from Rattle.link.specs.Lemmas.Alignment use
     aligned_for_less, is_pages, padding_aligns, padding_is_less
-from Rattle.link.specs.Link use is_cache, is_code, is_thread_local, slot_size
+from Rattle.link.specs.Link use IsPage, is_cache, is_code, is_thread_local, slot_size
 from Rattle.link.specs.Memory use rights_of
 from Rattle.link.specs.Types.SectionSizes use Sizes
 from Rattle.link.specs.Types.SectionWidest use Widest
@@ -23,11 +23,46 @@ from std.Bool use true
 from std.Logic use inl, inr, ◌↔◌, ◌⊎◌
 from std.Path use refl, ◌≡◌
 
+pub in_pages-whole :
+    (page size : ℕ)
+    → IsPage page
+    → (page % 4096 ≡ 0) × (in_pages page size % 4096 ≡ 0) × (size < in_pages page size)
+in_pages-whole page size is_page = elim is_page [
+  | inl small ↦ rw small (refl, omega, omega)
+  | inr large ↦ rw large (refl, omega, omega)
+]
+
+-- An executable for Linux has the sections' ends at multiples of 4096.
+pub are_linux_pages : (sizes : Sizes)
+    → sizes.page ≡ 4096
+    → (in_pages sizes.page sizes.pointers ≡ in_pages 4096 sizes.pointers)
+      × (in_pages sizes.page sizes.rodata ≡ in_pages 4096 sizes.rodata)
+      × (in_pages sizes.page sizes.text ≡ in_pages 4096 sizes.text)
+      × (in_pages sizes.page sizes.variables ≡ in_pages 4096 sizes.variables)
+      × (in_pages sizes.page sizes.bss ≡ in_pages 4096 sizes.bss)
+      × (in_pages sizes.page sizes.tables ≡ in_pages 4096 sizes.tables)
+      × (in_pages sizes.page sizes.thread_locals ≡ in_pages 4096 sizes.thread_locals)
+are_linux_pages sizes is_page =
+    let same : (size : ℕ) → in_pages sizes.page size ≡ in_pages 4096 size =
+      λ size i. in_pages (is_page i) size in
+    (same sizes.pointers, same sizes.rodata, same sizes.text, same sizes.variables, same sizes.bss,
+      same sizes.tables, same sizes.thread_locals)
+
+pub starts_a_page : (sizes : Sizes) (section : Section) → start_of sizes section % 4096 ≡ 0
+starts_a_page sizes section =
+    let whole : (size : ℕ)
+        → (sizes.page % 4096 ≡ 0) × (in_pages sizes.page size % 4096 ≡ 0)
+          × (size < in_pages sizes.page size) =
+      λ size. in_pages-whole sizes.page size sizes.pages.0 in
+    grind_qf only (whole sizes.pointers, whole sizes.rodata, whole sizes.text,
+      whole sizes.variables, whole sizes.bss, whole sizes.tables)
+
 pub sections_are_apart : (sizes : Sizes) (a b : Section)
     → (a ≡ b) ⊎ (end_of sizes a ≤ start_of sizes b) ⊎ (end_of sizes b ≤ start_of sizes a)
 sections_are_apart sizes a b = grind_qf
 
-pub start_of-first : (sizes : Sizes) (section : Section) → 4096 ≤ start_of sizes section
+pub start_of-first :
+    (sizes : Sizes) (section : Section) → sizes.page ≤ start_of sizes section
 start_of-first sizes section = grind_qf
 
 pub end_of-last : (sizes : Sizes) (section : Section) → end_of sizes section < locals_end sizes
@@ -52,7 +87,7 @@ pub inside_or_apart : (sizes : Sizes) (chosen section : Section) (start end : �
         (same_section chosen section)
         ((start_of sizes chosen ≤ start) × (end ≤ end_of sizes chosen))
         ((end ≤ start_of sizes chosen) ⊎ (end_of sizes chosen ≤ start))
-inside_or_apart sizes chosen section start end inside = grind_qf only inside
+inside_or_apart sizes chosen section start end inside = grind_qf only (inside, sizes.pages)
 
 pub is_code-section :
     (contents : Contents) → is_code contents ≡ same_section Text (section_of contents)
@@ -76,23 +111,26 @@ pub slot_address-cases : (sizes : Sizes) (section : Section) (slot : ℕ)
 slot_address-cases _ ThreadLocals _ = inl refl
 slot_address-cases _ _ _ = inr refl
 
-pub moved-cases : (widest : Widest) (slot : ℕ)
-    → let spare = widest.align - 4096 in
-      ((slot < widest.slot) × (moved widest slot ≡ slot + (widest.room - spare)))
-      ⊎ ((slot ≡ widest.slot) × (moved widest slot ≡ 0))
-      ⊎ ((widest.slot < slot) × (moved widest slot ≡ slot - spare))
+pub moved-cases : (page : ℕ) (widest : Widest) (slot : ℕ)
+    → let spare = widest.align - page in
+      ((slot < widest.slot) × (moved page widest slot ≡ slot + (widest.room - spare)))
+      ⊎ ((slot ≡ widest.slot) × (moved page widest slot ≡ 0))
+      ⊎ ((widest.slot < slot) × (moved page widest slot ≡ slot - spare))
 unfolding moved
-moved-cases widest slot = grind_qf
+moved-cases page widest slot = grind_qf
 
 pub first_local-aligned : (sizes : Sizes) → first_local sizes % sizes.widest.align ≡ 0
 first_local-aligned sizes =
     padding_aligns (start_of sizes ThreadLocals) sizes.widest.align sizes.widest.fits.0.0
 
 pub first_local-near :
-    (sizes : Sizes) → first_local sizes + 4096 ≤ start_of sizes ThreadLocals + sizes.widest.align
-first_local-near sizes =
-    let (is_alignment, is_large, _, _, _) = sizes.widest.fits in
-    omega only (padding_is_less (start_of sizes ThreadLocals) sizes.widest.align is_alignment.0,
+    (sizes : Sizes)
+    → sizes.page ≡ 4096
+    → first_local sizes + 4096 ≤ start_of sizes ThreadLocals + sizes.widest.align
+first_local-near sizes is_page =
+    let (is_alignment, is_large, _, _) = sizes.widest.fits in
+    omega only (is_page, starts_a_page sizes ThreadLocals,
+      padding_is_less (start_of sizes ThreadLocals) sizes.widest.align is_alignment.0,
       is_pages sizes.widest.align is_alignment is_large,
       aligned_for_less (first_local sizes) 4096 sizes.widest.align (omega, refl) is_alignment
         is_large (first_local-aligned sizes))

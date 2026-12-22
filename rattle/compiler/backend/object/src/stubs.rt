@@ -63,7 +63,9 @@ fn suit_stubs(relocations: &[Relocation<Symbol>], size: u64) -> bool
 
 /// Whether arm64 stubs, which start after all of the code and the stubs before them, would be
 /// aligned to 4 bytes and within reach of their branches. `most` bounds where the last stub ends.
-fn suit_a64_stubs(relocations: &[Relocation<Symbol>], size: u64, most: u64) -> bool {
+fn suit_a64_stubs(relocations: &[Relocation<Symbol>], size: u64, most: u64) -> bool
+    ensures { result ≡ spec.suit_branches false false relocations.now size most }
+{
     let (mut x86, mut a64) = (false, false);
     for relocation in relocations {
         let field = relocation.field();

@@ -3,23 +3,25 @@
 
 -- Each byte of relocated code.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Lemmas.Detours use width-through
 from Rattle.assembler.specs.Loaded use Detours, Linked, routed
 from Rattle.o3_bytes.specs.Lines use byte_of
 from Rattle.object.specs.Code use
-    distance, fill, is_close, little_endian, overwrite, relocate, width
+    distance, fill, is_close, little_endian, overwrite, relocate, set_bits, set_move, width
 from Rattle.object.specs.Lemmas.Relocate use
     length-fill, length-little_endian, length-overwrite, patch
 from Rattle.object.types use
-    Address, AddressOrStub, relocation-Field as Field, relocation-Relocation as Relocation,
+    Abs64, Address, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub,
+    MovWide, relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
-from native.List use elements, get_elem?, get_or, length, lengths
+from native.List use drop, elements, get_elem?, get_or, length, lengths, take
+from native.Nat use div-div-eq-div-mul, mul_comm, pow-suc
 from std.Bool use cond, false, true
-from std.List use List, [], map, ◌∷◌
+from std.List use List, [], map, ◌++◌, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none-ne-some, some, some-injective
-from std.Path use refl, subst⁻¹, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst⁻¹, ◌∙◌, ◌≡◌
 
 little_endian_byte : (word k : ℕ) → k < 4 → get_or (little_endian 4 word) k 0 ≡ byte_of word k
 unfolding little_endian
@@ -28,6 +30,18 @@ little_endian_byte word (suc zero) _ = omega
 little_endian_byte word (suc (suc zero)) _ = omega
 little_endian_byte word (suc (suc (suc zero))) _ = omega
 little_endian_byte word (suc (suc (suc (suc k)))) small = absurd omega
+
+-- Any byte of a number is the first byte of some word.
+little_endian_any : (count n k : ℕ)
+    → k < count
+    → get_or (little_endian count n) k 0 ≡ byte_of (n / 256 ^ k) 0
+unfolding little_endian
+little_endian_any zero _ _ small = absurd (omega only small)
+little_endian_any (suc _) n zero _ = grind_qf only
+little_endian_any (suc count) n (suc k) small =
+    rw (pow-suc 256 k, mul_comm (256 ^ k) 256) (
+        little_endian_any count (n / 256) k (omega only small)
+        ∙ ap (λ it. byte_of it 0) (div-div-eq-div-mul n 256 (256 ^ k)))
 
 mod _ (offset word : ℕ) (bytes : List ℕ) (fits : offset + 4 ≤ length bytes) where
   unfolding overwrite
@@ -65,6 +79,44 @@ mod _ (i : ℕ) (Holds : ℕ → Type 0) where
               (holds inside)
       ]
 
+  -- What holds of every byte of every word still holds after an arm64 field is filled in.
+  set_keeps : (offset keep bits : ℕ) (bytes : List ℕ)
+      → offset + 4 ≤ length bytes
+      → ((offset ≤ i) × (i < offset + 4) → (word k : ℕ) → Holds (byte_of word k))
+      → Holds (get_or bytes i 0)
+      → Holds (get_or (set_bits offset keep bits bytes) i 0)
+  unfolding set_bits
+  set_keeps offset _ _ bytes fits holds =
+      overwrite_keeps offset _ bytes fits λ inside. holds inside _ _
+
+  length-set : (offset keep bits : ℕ) (bytes : List ℕ)
+      → offset + 4 ≤ length bytes
+      → length (set_bits offset keep bits bytes) ≡ length bytes
+  unfolding set_bits
+  length-set offset _ _ bytes = length-overwrite offset _ bytes
+
+  -- An address is two words.
+  address_keeps : (offset target : ℕ) (bytes : List ℕ)
+      → offset + 8 ≤ length bytes
+      → ((offset ≤ i) × (i < offset + 8) → (word k : ℕ) → Holds (byte_of word k))
+      → Holds (get_or bytes i 0)
+      → Holds (get_or (take offset bytes ++ little_endian 8 target ++ drop (offset + 8) bytes) i 0)
+  address_keeps offset target bytes fits holds held =
+      let eight = length-little_endian 8 target in
+      let all = take offset bytes ++ little_endian 8 target ++ drop (offset + 8) bytes in
+      let cases : ((i < offset) ⊎ (offset + 8 ≤ i)) ⊎ ((offset ≤ i) × (i < offset + 8)) =
+        grind_qf only in
+      elim cases [
+        | inl outside ↦
+            let same : get_or all i 0 ≡ get_or bytes i 0 = grind (lengths, elements) in
+            subst⁻¹ Holds same held
+        | inr inside ↦
+            let same : get_or all i 0 ≡ get_or (little_endian 8 target) (i - offset) 0 =
+              grind (lengths, elements) in
+            subst⁻¹ Holds (same ∙ little_endian_any 8 target (i - offset) (omega only inside))
+              (holds inside _ 0)
+      ]
+
   -- A byte only changes inside the field.
   pub fill_keeps : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
       → offset + width field ≤ length bytes
@@ -88,6 +140,34 @@ mod _ (i : ℕ) (Holds : ℕ → Type 0) where
                 (overwrite_keeps offset 0xE9 bytes (omega only fits)
                   (λ inside. holds (omega only inside) _ _) held)
         ]
+  fill_keeps Branch26 offset _ _ bytes fits holds = set_keeps offset _ _ bytes fits holds
+  fill_keeps (Branch26OrStub _) offset _ _ bytes fits holds = set_keeps offset _ _ bytes fits holds
+  fill_keeps Cond19 offset _ _ bytes fits holds = set_keeps offset _ _ bytes fits holds
+  fill_keeps (Cond19OrStub _) offset _ _ bytes fits holds = set_keeps offset _ _ bytes fits holds
+  fill_keeps AdrpAdd offset _ _ bytes fits holds = λ held.
+      set_keeps (offset + 4) _ _ _ (omega only (fits, length-set offset _ _ bytes (omega only fits)))
+        (λ inside. holds (omega only inside))
+        (set_keeps offset _ _ bytes (omega only fits) (λ inside. holds (omega only inside)) held)
+  fill_keeps AdrpLdr offset _ _ bytes fits holds = λ held.
+      set_keeps (offset + 4) _ _ _ (omega only (fits, length-set offset _ _ bytes (omega only fits)))
+        (λ inside. holds (omega only inside))
+        (set_keeps offset _ _ bytes (omega only fits) (λ inside. holds (omega only inside)) held)
+  fill_keeps MovWide offset _ target bytes fits holds = λ held.
+      let one = set_move offset (target % 2 ^ 16) bytes in
+      let two = set_move (offset + 4) (target / 2 ^ 16 % 2 ^ 16) one in
+      let three = set_move (offset + 8) (target / 2 ^ 32 % 2 ^ 16) two in
+      let first : length one ≡ length bytes = length-set offset _ _ bytes (omega only fits) in
+      let second : length two ≡ length bytes =
+        length-set (offset + 4) _ _ one (omega only (fits, first)) ∙ first in
+      let third : length three ≡ length bytes =
+        length-set (offset + 8) _ _ two (omega only (fits, second)) ∙ second in
+      set_keeps (offset + 12) _ _ three (omega only (fits, third)) (λ inside. holds (omega only inside))
+        (set_keeps (offset + 8) _ _ two (omega only (fits, second))
+          (λ inside. holds (omega only inside))
+          (set_keeps (offset + 4) _ _ one (omega only (fits, first))
+            (λ inside. holds (omega only inside))
+            (set_keeps offset _ _ bytes (omega only fits) (λ inside. holds (omega only inside)) held)))
+  fill_keeps Abs64 offset _ target bytes fits holds = address_keeps offset target bytes fits holds
   fill_keeps _ offset _ _ bytes fits holds =
       overwrite_keeps offset _ bytes fits λ inside. holds inside _ _
 

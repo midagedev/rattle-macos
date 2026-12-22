@@ -23,14 +23,12 @@ UNFOLD = 'unfolding one_of little_endian raw_bytes ◌>>=◌ return fail'
 
 def source():
     original = (OBJECT / 'specs/Formats/RelocationField.antt').read_text()
-    prefix = original.split('format = one_of ')[1].strip()
-    if not prefix.endswith(']') or 'Branch26' in prefix:
-        raise ValueError('review new upstream relocation format')
-    extra = ''', return Branch26, return Cond19, return AdrpAdd,
-    return AdrpLdr, return MovWide, return Abs64,
-    do return (Branch26OrStub (← format_of_u32)),
-    do return (Cond19OrStub (← format_of_u32)) ]'''
-    text = (HERE / 'Field.antt').read_text().replace('PREFIX', prefix).replace('EXTENDED', prefix[:-1] + extra)
+    extended = original.split('format = one_of ')[1].strip()
+    # What upstream's format has. The ARM64 fields come after it, so its tags stay the same.
+    prefix, arm64, _ = extended.partition(', return Branch26,')
+    if not extended.endswith(']') or not arm64 or extended.count('return') != len(NAMES):
+        raise ValueError('review new relocation format')
+    text = (HERE / 'Field.antt').read_text().replace('PREFIX', prefix + ' ]').replace('EXTENDED', extended)
     for tag, name in enumerate(NAMES):
         bits = WIDTH.get(tag)
         arg = f'(x : ℕ) → x < {1 << bits} → ' if bits else ''

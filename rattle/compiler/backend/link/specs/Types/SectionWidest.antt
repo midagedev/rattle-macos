@@ -13,7 +13,6 @@ pub record Widest : Type 0 where
   pub fits :
       IsAlignment align
       × (4096 ≤ align)
-      × (align ≤ room + 4096)
       × (slot + room ≤ max_footprint)
       × (room ≡ 0 → slot ≡ 0)
 
@@ -22,14 +21,13 @@ fallback = record {
   align = 4096;
   slot = 0;
   room = 0;
-  fits = ((omega, refl), omega, omega, omega, λ _. refl);
+  fits = ((omega, refl), omega, omega, λ _. refl);
 }
 
 abbrev pub Holds : (align slot room : Of-u64) → Type 0
 Holds align slot room =
     IsAlignment align
     × (4096 ≤ align)
-    × (align ≤ room + 4096)
     × (slot + room ≤ max_footprint)
     × (room ≡ 0 → slot ≡ 0)
 
