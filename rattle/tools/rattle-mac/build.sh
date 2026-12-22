@@ -661,14 +661,14 @@ say "phase link $(since "$t") s"
 # --- 7. the executable ---------------------------------------------------------------------------------
 t=$(now)
 rm -f "$out"
+# Foreign constructors may change the environment before main, which only this entry point passes on.
+entry=
+if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
+  clang -arch arm64 -Wall -Werror -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
+  entry=$work/entry.o
+fi
 if [ $self_link = 0 ]; then
-  # Foreign constructors may change the environment before main, which only this entry point passes on.
-  entry=()
-  if [ ${#c_objects[@]} -gt 0 ] || [ -n "$foreign_a" ]; then
-    clang -arch arm64 -Wall -Werror -O2 -c "$rt/entry.c" -o "$work/entry.o" || die "the entry point did not compile"
-    entry=("$work/entry.o" -Wl,-e,_rattle_darwin_main)
-  fi
-  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${entry[@]+"${entry[@]}"} ${c_objects[@]+"${c_objects[@]}"}
+  ccline=(${CC:-cc} -arch arm64 "$linked" "$mac/shim.o" "$mac/threads.o" ${entry:+"$entry" -Wl,-e,_rattle_darwin_main} ${c_objects[@]+"${c_objects[@]}"}
     ${foreign_a:+"$foreign_a"} ${native_libs[@]+"${native_libs[@]}"} -o "$out")
   printf '%s\n' "${ccline[@]}" > "$work/cc.cmd"
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
@@ -692,6 +692,13 @@ else
   if "$RATTLE_BIN" link --help 2>&1 | grep -q -- '--executable' ||
      "$RATTLE_BIN" --help 2>&1 | grep -q -- '--executable'; then
     nat=(); for f in "${natives[@]}"; do nat+=(--native-object "$f"); done
+    if [ -n "$entry" ]; then
+      if { "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1 | grep -q -- '--entry'; then
+        nat+=(--native-object "$entry" --entry _rattle_darwin_main)
+      else
+        echo "warning: this rattle has no \`link --entry\`, so main won't see what a C or Rust constructor does to the environment" >&2
+      fi
+    fi
     "$RATTLE_BIN" link --library-crates $LIBS --crate-name "$program" --output "$out" --unproved --target aarch64-macos \
       --executable "${nat[@]}" ${axioms[@]+"${axioms[@]}"} ${link_options[@]+"${link_options[@]}"} "${objs[@]}" \
       > "$work/self-link.log" 2>&1 || { tail -20 "$work/self-link.log" >&2; die "rattle link --executable failed"; }

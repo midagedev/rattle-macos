@@ -112,10 +112,11 @@ jobs:
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           python3 -B rattle/tests/rattle-mac/macho_link.py "$RUNNER_TEMP/macho-link"
-      - name: Link a C object whose branch has an addend with the compiler itself
+      - name: Link programs with C objects with the compiler itself
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
-          /opt/homebrew/bin/bash rattle/tests/rattle-mac/run.sh "$RUNNER_TEMP/self-link" self-link-addend
+          /opt/homebrew/bin/bash rattle/tests/rattle-mac/run.sh "$RUNNER_TEMP/self-link" self-link-addend \
+            self-link-environment-cleared self-link-environment-replaced
       - name: Compare clean, incremental and watch builds with a C callback
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"

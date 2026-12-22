@@ -115,7 +115,15 @@ __attribute__((noinline)) double g(double x) { return x * 3.14159265358979 + 2.7
 const char *const tab[] = {"alpha", "beta", "gamma"}; static const short sh[] = {1, -2, 3}; static volatile int zeros[1000];
 int main(int c, char **q) { v r = f((v){c, c, c, c}); printf("%f %f %f %s %d %s %d\\n", r[0], r[3], g(c), tab[c], sh[c], __func__, zeros[999]); }
 """},
+    # A constructor's new environment only reaches `main` through this entry point, runtime/darwin/entry.c.
+    "entry": {"a.c": """#include <stdio.h>
+#include <stdlib.h>
+__attribute__((constructor)) static void up(void) { for (int i = 0; i < 99; i++) { char n[9]; snprintf(n, 9, "V%d", i); setenv(n, "x", 1); } }
+int main(int c, char **q, char **e) { int n = 0; for (; *e; e++) n += **e == 'V'; printf("%d %d\\n", c, n >= 99); }
+""", "entry.c": (ROOT / "compiler/backend/runtime/darwin/entry.c").read_text()},
 }
+# Where these start, if not at `_main`.
+ENTRY = {"entry": "_rattle_darwin_main"}
 
 
 def check_valid(work):
@@ -128,8 +136,8 @@ def check_valid(work):
                 (folder / file).write_text(text)
                 objects.append(folder / (file + ".o"))
                 subprocess.run(["cc", "-arch", "arm64", level, "-c", folder / file, "-o", objects[-1]], check=True, stderr=subprocess.DEVNULL)
-            subprocess.run(["cc", "-arch", "arm64", *objects, "-Wl,-U,_absent", "-o", folder / "ld"], check=True, stderr=subprocess.DEVNULL)
-            linked = run([work / "driver", folder / "ours", *objects])
+            subprocess.run(["cc", "-arch", "arm64", *objects, "-Wl,-U,_absent", f"-Wl,-e,{ENTRY.get(name, '_main')}", "-o", folder / "ld"], check=True, stderr=subprocess.DEVNULL)
+            linked = run([work / "driver", *(["--entry", ENTRY[name]] if name in ENTRY else []), folder / "ours", *objects])
             if linked.returncode or linked.stderr:
                 faults.append(f"{name} {level}: refused: {linked.stderr}")
                 continue
@@ -181,6 +189,10 @@ BAD = {
     "two relocations of one field": (make(text=b"\0\0\0\x94" * 4, relocations=[(0, 0, 2, 1, BRANCH26)] * 2), "two relocations of the same bytes"),
     "adrp of an absolute symbol": (make([MAIN, (7, 3, 0, 0, 64)], relocations=[(0, 1, 2, 1, PAGE21)]), "an adrp of an absolute symbol"),
     "absolute _main": (make([(1, 3, 0, 0, 64)]), "`_main` isn't in a section"),
+    "no _main": (make([(6, 0xF, 1, 0, 0)]), "no object defines `_main`"),
+    "_main in data": (make([(1, 0xF, 2, 0, 16)], sections=[(DATA, b"__bss", 16, 8, 0, 0, 0, 0, 1)]), "`_main` isn't code"),
+    "_main within an instruction": (make([(1, 0xF, 1, 0, 2)]), "`_main` isn't code"),
+    "_main after the code": (make([(1, 0xF, 1, 0, 16)]), "`_main` isn't code"),
     "ld's own symbol": (make([MAIN, (7, 1, 0, 0, 0)], strings=b"\0_main\0section$start$__TEXT$__text\0"), "which only ld defines"),
     "aligned to 32 KiB": (make(sections=[(DATA, b"__big", 16, 0, 0, 15, 0, 0, 0)]), "`__big` aligned to more than 16 KiB"),
     "two sections that overlap": (make(sections=[(DATA, b"__data", 0, 16, None, 0, 0, 0, 0)]), "parts that overlap"),
