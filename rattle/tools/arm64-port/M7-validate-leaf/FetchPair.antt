@@ -1,0 +1,141 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌-◌, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, false
+from std.List use List
+from std.Path use ◌≡◌, ◌∙◌
+from ValidateLeaf use Store, cpu, saved, TrapAt, slideTrap
+from ValidateLeaf.Pair use pair, runPair, AcceptedPair
+from ValidateLeaf.CallerPair use AcceptedCaller, slideCaller, enter, advance, sent, throughBL,
+    CallReturns, validateCall, CallerTraps, validateCallerTrap, ChildTraps, validateChildTrap,
+    CallMemory, validateMemory
+
+from Validate.Machine use checked, mapped, address, text-size, vm, vm-size
+from Validate.Bridge use fetch, read-word
+from Validate.FetchSlide use Span, span, shifted, shiftedFetch, sameWord, sameFetch, trapHit
+from std.Option use some
+from ValidateLeaf.Bytes use save, save64, start, initial, Halt, halt
+from DarwinMemory use Valid
+
+-- A guard failure saves only FP/LR, before the failed frame is allocated.
+abbrev pub OuterHalt : ℕ → List ℕ → ℕ → ℕ → Type 0
+OuterHalt pc caller trap ins =
+    (s k f l x y b t : ℕ) (g : Bool) (raw : Store) →
+    96 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 96 →
+    s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw →
+    let entry = pair (cpu 0 s f l x b g (initial raw)) y t in
+    Halt raw (s - 16) s (save s f l raw) (advance 5 pc caller k entry).base caller pc trap ins
+
+pub outerHalt : (pc : ℕ) (caller : List ℕ) (trap ins : ℕ) →
+    CallerTraps caller pc trap ins → OuterHalt pc caller trap ins
+outerHalt pc caller trap ins failed s k f l x y b t g raw room low top short aligned fp lr valid =
+    let m = initial raw in
+    let stop = advance 5 pc caller k (pair (cpu 0 s f l x b g m) y t) in
+    let expected = cpu 20 (s - 16) (s - 16) l x (s - 96) false (saved s f l m) in
+    let hit = failed s k f l x y b t g m room low top short in
+    let view = save64 (start raw (s - 16) s valid) s f l omega omega aligned fp lr in
+    halt raw (s - 16) s (save s f l raw) stop.base expected caller pc trap ins hit view omega
+
+abbrev pub InnerHalt : ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → Type 0
+InnerHalt pc dst caller leaf trap ins =
+    (s k f l x y b t : ℕ) (g : Bool) (raw : Store) →
+    208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
+    s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw →
+    let entry = pair (cpu 0 s f l x b g (initial raw)) y t in
+    let frames = save (s - 96) (s - 16) (pc + 40) (save s f l raw) in
+    Halt raw (s - 112) s frames (runPair 5 leaf k (enter pc dst caller k entry)).base leaf dst trap ins
+
+pub innerHalt : (arg c pc dst : ℕ) (caller leaf : List ℕ) (trap ins : ℕ) →
+    AcceptedCaller arg c pc dst caller → ChildTraps arg c pc dst caller leaf trap ins →
+    InnerHalt pc dst caller leaf trap ins
+innerHalt arg c pc dst caller leaf trap ins ok failed s k f l x y b t g raw room low top short aligned fp lr valid =
+    let m = initial raw in
+    let entry = pair (cpu 0 s f l x b g m) y t in
+    let stop = runPair 5 leaf k (enter pc dst caller k entry) in
+    let u = s - 96 - 16 in
+    let cells = saved (s - 96) (s - 16) (pc + 40) (saved s f l m) in
+    let expected = cpu 20 u u (pc + 40) arg (u - 96) false cells in
+    let hit = failed s k f l x y b t g m room low top short in
+    let limit : pc + 64 ≤ 2 ^ 64 = grind (ok.2) in
+    let first = save64 (start raw (s - 112) s valid) s f l omega omega aligned fp lr in
+    let view = save64 first (s - 96) (s - 16) (pc + 40) omega omega omega omega omega in
+    let frames = save (s - 96) (s - 16) (pc + 40) (save s f l raw) in
+    halt raw (s - 112) s frames stop.base expected leaf dst trap ins hit view omega
+
+-- PCs here are the addresses after sliding. Reusing the theorem at
+-- these PCs also rebases the saved return address in the byte image.
+pub record AtSlide (arg c pc dst : ℕ) (caller : List ℕ) (sub : Bool)
+        (leaf : List ℕ) (trap ins : ℕ) : Type 0 where
+    pub entry : AcceptedCaller arg c pc dst caller
+    pub outerSite : TrapAt caller pc trap ins
+    pub innerSite : TrapAt leaf dst trap ins
+    pub link : (s k f l x y b t : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 96 ≤ s →
+        advance 9 pc caller k (pair (cpu 0 s f l x b g m) y t) ≡ sent pc dst s f l arg c t m
+    pub returns : CallReturns arg c pc dst caller sub leaf
+    pub memory : CallMemory arg c pc dst caller sub leaf
+    pub outerStack : OuterHalt pc caller trap ins
+    pub innerStack : InnerHalt pc dst caller leaf trap ins
+    pub outerFailure : CallerTraps caller pc trap ins
+    pub innerFailure : ChildTraps arg c pc dst caller leaf trap ins
+
+abbrev pub Slides : ℕ → ℕ → ℕ → ℕ → List ℕ → Bool → List ℕ → ℕ → ℕ → Type 0
+Slides arg c pc dst caller sub leaf trap ins =
+    (z : ℕ) → z % 4 ≡ 0 → pc + 64 + z ≤ 2 ^ 64 → dst + 84 + z ≤ 2 ^ 64 →
+    trap + 4 + z ≤ 2 ^ 64 →
+    AtSlide arg c (pc + z) (dst + z) caller sub leaf (trap + z) ins
+
+pub slides : (arg c pc dst : ℕ) (caller : List ℕ) (sub : Bool) (leaf : List ℕ) →
+    AcceptedCaller arg c pc dst caller → AcceptedPair 8 sub leaf → (trap ins : ℕ) →
+    TrapAt caller pc trap ins → TrapAt leaf dst trap ins →
+    Slides arg c pc dst caller sub leaf trap ins
+slides arg c pc dst caller sub leaf ok child trap ins site childSite z aligned pFit dFit tFit =
+    let p = pc + z in
+    let d = dst + z in
+    let t = trap + z in
+    let main = slideCaller arg c pc dst caller ok z omega omega in
+    let first = slideTrap caller pc trap ins z site omega in
+    let second = slideTrap leaf dst trap ins z childSite omega in
+    let a = validateCallerTrap arg c p d caller main t ins first in
+    let b = validateChildTrap arg c p d caller sub leaf main child t ins second in
+    record {
+        entry = main;
+        outerSite = first;
+        innerSite = second;
+        link = throughBL arg c p d caller main;
+        returns = validateCall arg c p d caller sub leaf main child;
+        memory = validateMemory arg c p d caller sub leaf main child;
+        outerStack = outerHalt p caller t ins a;
+        innerStack = innerHalt arg c p d caller leaf t ins main b;
+        outerFailure = a;
+        innerFailure = b
+    }
+
+pub record Rebased (arg c pc dst : ℕ) (sub : Bool) (trap z : ℕ) : Type 0 where
+    pub mainRX : Span pc 16 z
+    pub leafRX : Span dst 21 z
+    pub trapRX : shifted z (trap + z) ≡ some 0xd4200000
+    pub call : AtSlide arg c (pc + z) (dst + z) (shiftedFetch z (pc + z) 16) sub
+        (shiftedFetch z (dst + z) 21) (trap + z) (read-word (shifted z (trap + z)))
+
+abbrev pub MappedCall : ℕ → ℕ → ℕ → ℕ → Bool → ℕ → Type 0
+MappedCall arg c pc dst sub trap =
+    (z : ℕ) → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → Rebased arg c pc dst sub trap z
+
+pub mappedCall : (arg c pc dst : ℕ) (sub : Bool) (trap : ℕ) →
+    AcceptedCaller arg c pc dst (fetch pc 16) → AcceptedPair 8 sub (fetch dst 21) →
+    TrapAt (fetch pc 16) pc trap (read-word (checked trap)) →
+    TrapAt (fetch dst 21) dst trap (read-word (checked trap)) →
+    address ≤ pc → pc + 64 ≤ address + text-size → pc % 4 ≡ 0 →
+    address ≤ dst → dst + 84 ≤ address + text-size → dst % 4 ≡ 0 →
+    address ≤ trap → trap + 4 ≤ address + text-size →
+    MappedCall arg c pc dst sub trap
+mappedCall arg c pc dst sub trap ok child site childSite mainLo mainHi mainAligned childLo childHi
+        childAligned trapLo trapHi z even fits =
+    let inside : address + text-size + z ≤ 2 ^ 64 = omega (mapped.3) in
+    let moved = slides arg c pc dst (fetch pc 16) sub (fetch dst 21) ok child trap
+        (read-word (checked trap)) site childSite z even omega omega omega in
+    record {
+        mainRX = span pc 16 z mainLo mainHi mainAligned even fits;
+        leafRX = span dst 21 z childLo childHi childAligned even fits;
+        trapRX = sameWord trap z even ∙ trapHit (checked trap) site.1;
+        call = rw (sameFetch pc 16 z even, sameFetch dst 21 z even, sameWord trap z even) moved
+    }

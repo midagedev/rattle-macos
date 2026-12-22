@@ -1,0 +1,299 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use get_or
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from ValidateLeaf use Store, cpu, saved, write, same, result, dispatch, TrapAt, event, run, branch, slideBranch
+from ValidateLeaf.Caller use literal, replacePC, callerStep, loadArg
+from ValidateLeaf.Pair use PairCpu, pair, runPair, AcceptedPair, SafePair, finalPair, validatePair, validateTrapPair, flag
+
+from DarwinMemory use Valid, store, load
+from ValidateLeaf.Bytes use initial, Snapshot, start, save, save64, store64
+
+abbrev pub second : ℕ → ℕ
+second c = literal c + 1
+
+abbrev pub callerTemplate : ℕ → ℕ → ℕ → ℕ → List ℕ
+callerTemplate arg c trap call = [
+    0xa9bf7bfd, 0x910003fd, 0xd10143a6, 0xeb1b00df, 0x5400004a,
+    0x14000000 + trap, 0x910000df, literal arg, second c, 0x94000000 + call,
+    0xd3401cc6, 0xf81e83a6, 0xf85e83a6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub AcceptedCaller : ℕ → ℕ → ℕ → ℕ → List ℕ → Type 0
+AcceptedCaller arg c pc dst caller =
+    (ltb arg 256 ≡ true) × (ltb c 256 ≡ true) × (leb (pc + 64) (2 ^ 64) ≡ true) ×
+    (caller ≡ callerTemplate arg c (get_or caller 5 0 % 67108864) (get_or caller 9 0 % 67108864)) ×
+    (branch pc 36 (get_or caller 9 0) ≡ dst)
+
+abbrev pub movz1 : ℕ → Bool
+movz1 w = eqb (w / 2097152) (0xd2800000 / 2097152) && eqb (w % 32) 1
+
+abbrev pub step : ℕ → ℕ → PairCpu → ℕ → PairCpu
+step pc k t w =
+    cond (movz1 w)
+        (pair (replacePC (t.base.pc + 4) t.base) (w / 32 % 65536) t.temp)
+        (pair (callerStep pc k t.base w) t.second t.temp)
+
+abbrev pub advance : ℕ → ℕ → List ℕ → ℕ → PairCpu → PairCpu
+advance zero pc words k t = t
+advance (suc n) pc words k t =
+    advance n pc words k (step pc k t (get_or words (t.base.pc / 4) 0))
+
+abbrev pub atPC : ℕ → PairCpu → PairCpu
+atPC p t = pair (replacePC p t.base) t.second t.temp
+
+abbrev pub enter : ℕ → ℕ → List ℕ → ℕ → PairCpu → PairCpu
+enter pc dst caller k t =
+    let sent = advance 9 pc caller k t in
+    atPC (cond (eqb sent.base.pc dst) 0 1) sent
+
+abbrev pub resume : ℕ → List ℕ → ℕ → PairCpu → PairCpu
+resume pc caller k t =
+    cond (eqb t.base.pc (pc + 40))
+        (pair (run 6 caller k (replacePC 40 t.base)) t.second t.temp) (atPC 1 t)
+
+abbrev pub runCall : ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → PairCpu
+runCall pc dst caller leaf k s f l x y b t g m =
+    let start = enter pc dst caller k (pair (cpu 0 s f l x b g m) y t) in
+    cond (eqb start.base.pc 0) (resume pc caller k (runPair 20 leaf k start)) start
+
+pub sendFirst : (pc k s f l x y b t arg : ℕ) (m : Store) → arg < 256 →
+    step pc k (pair (cpu 28 s f l x b true m) y t) (literal arg) ≡
+    pair (cpu 32 s f l arg b true m) y t
+sendFirst pc k s f l x y b t arg m fit =
+    let no : movz1 (literal arg) ≡ false = grind in
+    rw (no, loadArg pc k s f l x b arg m fit) refl
+
+pub sendSecond : (pc k s f l arg y b t c : ℕ) (m : Store) → c < 256 →
+    step pc k (pair (cpu 32 s f l arg b true m) y t) (second c) ≡
+    pair (cpu 36 s f l arg b true m) c t
+sendSecond pc k s f l arg y b t c m fit =
+    let yes : movz1 (second c) ≡ true = grind in
+    let value : second c / 32 % 65536 ≡ c = omega in
+    rw (yes, value) refl
+
+pub jump : (pc dst k s f l x y b t w : ℕ) (m : Store) → pc + 64 ≤ 2 ^ 64 →
+    w / 67108864 ≡ 37 → branch pc 36 w ≡ dst →
+    step pc k (pair (cpu 36 s f l x b true m) y t) w ≡ pair (cpu dst s f (pc + 40) x b true m) y t
+jump pc dst k s f l x y b t w m room opcode target =
+    let no : movz1 w ≡ false = grind in
+    let lr : (pc + 40) % (2 ^ 64) ≡ pc + 40 = omega in
+    rw (no, opcode, target, lr) refl
+
+abbrev pub sent : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Store → PairCpu
+sent pc dst s f l arg c t m =
+    pair (cpu dst (s - 96) (s - 16) (pc + 40) arg (s - 96) true (saved s f l m)) c t
+
+pub throughBL : (arg c pc dst : ℕ) (caller : List ℕ) → AcceptedCaller arg c pc dst caller →
+    (s k f l x y b t : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 96 ≤ s →
+    advance 9 pc caller k (pair (cpu 0 s f l x b g m) y t) ≡ sent pc dst s f l arg c t m
+throughBL arg c pc dst caller ok s k f l x y b t g m low room =
+    let u = s - 16 in
+    let save = saved s f l m in
+    let start = pair (cpu 0 s f l x b g m) y t in
+    let xs = callerTemplate arg c (get_or caller 5 0 % 67108864) (get_or caller 9 0 % 67108864) in
+    let yes : ltb ((u - 80 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let sp : u - 80 ≡ s - 96 = omega in
+    let head : advance 4 pc xs k start ≡ pair (cpu 16 u u l x (s - 96) true save) y t = rw (yes, sp) refl in
+    let word = get_or caller 9 0 in
+    let eq : word ≡ 0x94000000 + word % 67108864 = ap (λ ws. get_or ws 9 0) ok.3 in
+    let opcode : (0x94000000 + word % 67108864) / 67108864 ≡ 37 = omega in
+    let target = ap (branch pc 36) eq in
+    let reached : branch pc 36 (0x94000000 + word % 67108864) ≡ dst = sym target ∙ ok.4 in
+    ap (λ ws. advance 9 pc ws k start) ok.3 ∙
+    ap (advance 5 pc xs k) head ∙
+    ap (advance 2 pc xs k) (sendFirst pc k (s - 96) u l x y (s - 96) t arg save (grind (ok.0))) ∙
+    ap (advance 1 pc xs k) (sendSecond pc k (s - 96) u l arg y (s - 96) t c save (grind (ok.1))) ∙
+    jump pc dst k (s - 96) u l arg c (s - 96) t (0x94000000 + word % 67108864)
+        save (grind (ok.2)) opcode reached
+
+pub entered : (arg c pc dst : ℕ) (caller : List ℕ) → AcceptedCaller arg c pc dst caller →
+    (s k f l x y b t : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 96 ≤ s →
+    enter pc dst caller k (pair (cpu 0 s f l x b g m) y t) ≡ sent pc 0 s f l arg c t m
+entered arg c pc dst caller ok s k f l x y b t g m low room =
+    let yes : eqb dst dst ≡ true = grind in
+    ap (λ t. atPC (cond (eqb t.base.pc dst) 0 1) t)
+       (throughBL arg c pc dst caller ok s k f l x y b t g m low room) ∙
+    (rw yes refl)
+
+abbrev pub childMap : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+childMap arg c pc sub s f l m =
+    finalPair 8 sub (s - 96) (s - 16) (pc + 40) arg c (saved s f l m)
+
+abbrev pub callerMap : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+callerMap arg c pc sub s f l m =
+    write (childMap arg c pc sub s f l m) (s - 40) (result sub arg c)
+
+abbrev pub afterCall : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → PairCpu
+afterCall arg c pc sub s f l m =
+    pair (cpu (pc + 40) (s - 96) (s - 16) (pc + 40) arg (result sub arg c) true
+        (childMap arg c pc sub s f l m)) c c
+
+pub exact : (arg : ℕ) (sub : Bool) (c : ℕ) → arg < 256 → c < 256 → SafePair 8 sub arg c →
+    (result sub arg c % 256 ≡ result sub arg c) × (flag sub arg c (result sub arg c) ≡ true)
+exact arg true c small fit safe = (omega, grind)
+exact arg false c small fit safe = (omega, grind)
+
+pub returned : (arg c pc dst : ℕ) (caller : List ℕ) (sub : Bool) →
+    AcceptedCaller arg c pc dst caller →
+    (s k f l : ℕ) (m : Store) → k + 208 ≤ s → SafePair 8 sub arg c →
+    resume pc caller k (afterCall arg c pc sub s f l m) ≡
+    pair (cpu l s f l arg (result sub arg c) true (callerMap arg c pc sub s f l m)) c c
+returned arg c pc dst caller sub ok s k f l m room safe =
+    let u = s - 16 in
+    let last = callerMap arg c pc sub s f l m in
+    let lr : last (u + 8) ≡ l = grind in
+    let fp : last u ≡ f = grind in
+    let sp : u + 16 ≡ s = omega in
+    let out : u + 488 - 512 ≡ s - 40 = omega in
+    let fall : eqb (pc + 40) (pc + 40) ≡ true = grind in
+    let result-slot = same (childMap arg c pc sub s f l m) (s - 40) (result sub arg c) in
+    ap (λ ws. resume pc ws k (afterCall arg c pc sub s f l m)) ok.3 ∙
+    (rw (fall, (exact arg sub c (grind (ok.0)) (grind (ok.1)) safe).0, out, result-slot, fp, lr, sp) refl)
+
+abbrev pub CallReturns : ℕ → ℕ → ℕ → ℕ → List ℕ → Bool → List ℕ → Type 0
+CallReturns arg c pc dst caller sub leaf =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 208 ≤ s → SafePair 8 sub arg c →
+    runCall pc dst caller leaf k s f l x y b t g m ≡
+    pair (cpu l s f l arg (result sub arg c) true (callerMap arg c pc sub s f l m)) c c
+
+pub validateCall : (arg c pc dst : ℕ) (caller : List ℕ) (sub : Bool) (leaf : List ℕ) →
+    AcceptedCaller arg c pc dst caller → AcceptedPair 8 sub leaf → CallReturns arg c pc dst caller sub leaf
+validateCall arg c pc dst caller sub leaf ok child s k f l x y b t g m low room safe =
+    let small : arg < 256 = grind (ok.0) in
+    let fit : c < 256 = grind (ok.1) in
+    let exactArg : arg % 256 ≡ arg = omega in
+    let exactC : c % 256 ≡ c = omega in
+    let body : runPair 20 leaf k (sent pc 0 s f l arg c t m) ≡ afterCall arg c pc sub s f l m =
+        validatePair 8 sub leaf child (s - 96) k (s - 16) (pc + 40) arg c (s - 96) t true
+            (saved s f l m) omega omega omega omega safe ∙
+        (rw (exactArg, exactC, (exact arg sub c small fit safe).1) refl) in
+    ap (λ v. cond (eqb v.base.pc 0) (resume pc caller k (runPair 20 leaf k v)) v)
+        (entered arg c pc dst caller ok s k f l x y b t g m low omega) ∙
+    ap (resume pc caller k) body ∙
+    returned arg c pc dst caller sub ok s k f l m room safe
+
+pub callFrame : (arg c pc dst : ℕ) (caller : List ℕ) (sub : Bool) (leaf : List ℕ) →
+    AcceptedCaller arg c pc dst caller → AcceptedPair 8 sub leaf →
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 208 ≤ s → SafePair 8 sub arg c →
+    (i : ℕ) → s ≤ i → (runCall pc dst caller leaf k s f l x y b t g m).base.mem i ≡ m i
+callFrame arg c pc dst caller sub leaf ok child s k f l x y b t g m low room safe i callerCell =
+    ap (λ t. t.base.mem i) (validateCall arg c pc dst caller sub leaf ok child s k f l x y b t g m low room safe) ∙
+    grind
+
+abbrev pub CallerTraps : List ℕ → ℕ → ℕ → ℕ → Type 0
+CallerTraps caller pc target ins =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    96 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 96 →
+    let stop = advance 5 pc caller k (pair (cpu 0 s f l x b g m) y t) in
+    let guarded = cpu 20 (s - 16) (s - 16) l x (s - 96) false (saved s f l m) in
+    dispatch caller pc target ins stop.base ≡ event true target guarded
+
+pub validateCallerTrap : (arg c pc dst : ℕ) (caller : List ℕ) → AcceptedCaller arg c pc dst caller →
+    (target ins : ℕ) → TrapAt caller pc target ins → CallerTraps caller pc target ins
+validateCallerTrap arg c pc dst caller ok target ins site s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let save = saved s f l m in
+    let start = pair (cpu 0 s f l x b g m) y t in
+    let field = get_or caller 5 0 % 67108864 in
+    let xs = callerTemplate arg c field (get_or caller 9 0 % 67108864) in
+    let no : ltb ((u - 80 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ false = grind in
+    let sp : u - 80 ≡ s - 96 = omega in
+    let head : advance 4 pc xs k start ≡ pair (cpu 16 u u l x (s - 96) false save) y t = rw (no, sp) refl in
+    let guarded = cpu 20 u u l x (s - 96) false save in
+    let failed : advance 5 pc caller k start ≡ pair guarded y t =
+        ap (λ ws. advance 5 pc ws k start) ok.3 ∙ ap (advance 1 pc xs k) head in
+    let opcode : (0x14000000 + field) / 67108864 ≡ 5 = omega in
+    let real : get_or caller 5 0 / 67108864 ≡ 5 = ap (λ ws. get_or ws 5 0 / 67108864) ok.3 ∙ opcode in
+    let samePC : eqb target target ≡ true = grind in
+    let hit : dispatch caller pc target ins guarded ≡ event true target guarded =
+        rw (real, site.0, samePC, site.1) refl in
+    ap (λ v. dispatch caller pc target ins v.base) failed ∙ hit
+
+abbrev pub ChildTraps : ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → Type 0
+ChildTraps arg c pc dst caller leaf target ins =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
+    let start = enter pc dst caller k (pair (cpu 0 s f l x b g m) y t) in
+    let u = s - 96 - 16 in
+    let save = saved (s - 96) (s - 16) (pc + 40) (saved s f l m) in
+    let guarded = cpu 20 u u (pc + 40) arg (u - 96) false save in
+    dispatch leaf dst target ins (runPair 5 leaf k start).base ≡ event true target guarded
+
+pub validateChildTrap : (arg c pc dst : ℕ) (caller : List ℕ) (sub : Bool) (leaf : List ℕ) →
+    AcceptedCaller arg c pc dst caller → AcceptedPair 8 sub leaf →
+    (target ins : ℕ) → TrapAt leaf dst target ins → ChildTraps arg c pc dst caller leaf target ins
+validateChildTrap arg c pc dst caller sub leaf ok child target ins site s k f l x y b t g m room low top short =
+    ap (λ v. dispatch leaf dst target ins (runPair 5 leaf k v).base)
+       (entered arg c pc dst caller ok s k f l x y b t g m low top) ∙
+    (validateTrapPair 8 sub leaf child dst target ins site (s - 96) k (s - 16) (pc + 40) arg c
+        (s - 96) t true (saved s f l m) omega omega omega omega).1
+
+pub slideCaller : (arg c pc dst : ℕ) (caller : List ℕ) → AcceptedCaller arg c pc dst caller →
+    (z : ℕ) → pc + z + 64 ≤ 2 ^ 64 → dst + z < 2 ^ 64 →
+    AcceptedCaller arg c (pc + z) (dst + z) caller
+slideCaller arg c pc dst caller ok z room space =
+    let safe : branch pc 36 (get_or caller 9 0) + z < 2 ^ 64 = omega (ok.4) in
+    (ok.0, ok.1, grind, ok.3, slideBranch pc 36 (get_or caller 9 0) z safe ∙ ap (λ p. p + z) ok.4)
+
+-- Eight-byte little-endian saves and spills on the returning path.
+abbrev pub both : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+both a b pc s f l raw =
+    let frames = save (s - 96) (s - 16) (pc + 40) (save s f l raw) in
+    store 8 (store 8 frames (s - 136) a) (s - 144) b
+
+abbrev pub inner : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+inner a b pc sub s f l raw = store 8 (both a b pc s f l raw) (s - 152) (result sub a b)
+
+abbrev pub outer : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+outer a b pc sub s f l raw = store 8 (inner a b pc sub s f l raw) (s - 40) (result sub a b)
+
+abbrev pub CallMemory : ℕ → ℕ → ℕ → ℕ → List ℕ → Bool → List ℕ → Type 0
+CallMemory a b pc dst caller sub leaf =
+    (s k f l x y r t : ℕ) (g : Bool) (raw : Store) →
+    s < 2 ^ 63 → k + 208 ≤ s → SafePair 8 sub a b →
+    s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw →
+    let child = inner a b pc sub s f l raw in
+    let returned = outer a b pc sub s f l raw in
+    let out = runCall pc dst caller leaf k s f l x y r t g (initial raw) in
+    Snapshot raw (s - 152) s returned out.base.mem ×
+    (load 8 (both a b pc s f l raw) (s - 136) ≡ a) ×
+    (load 8 (both a b pc s f l raw) (s - 144) ≡ b) ×
+    (load 8 child (s - 152) ≡ result sub a b) ×
+    (load 8 child (s - 112) ≡ s - 16) × (load 8 child (s - 104) ≡ pc + 40) ×
+    (load 8 returned (s - 40) ≡ out.base.acc) ×
+    (load 8 returned (s - 16) ≡ f) × (load 8 returned (s - 8) ≡ l) ×
+    ((s - 16) % 16 ≡ 0) × ((s - 96) % 16 ≡ 0) ×
+    ((s - 112) % 16 ≡ 0) × ((s - 208) % 16 ≡ 0) × (out.base.sp % 16 ≡ 0)
+
+pub validateMemory : (a b pc dst : ℕ) (caller : List ℕ) (sub : Bool) (leaf : List ℕ) →
+    AcceptedCaller a b pc dst caller → AcceptedPair 8 sub leaf → CallMemory a b pc dst caller sub leaf
+validateMemory a b pc dst caller sub leaf ok child s k f l x y r t g raw low room safe aligned fp lr valid =
+    let small : a < 256 = grind (ok.0) in
+    let fit : b < 256 = grind (ok.1) in
+    let space : pc + 64 ≤ 2 ^ 64 = grind (ok.2) in
+    let value = result sub a b in
+    let size : value < 2 ^ 64 = omega ((exact a sub b small fit safe).0) in
+    let parent = save64 (start raw (s - 152) s valid) s f l omega omega aligned fp lr in
+    let frames = save64 parent (s - 96) (s - 16) (pc + 40) omega omega omega omega omega in
+    let left = store64 frames (s - 136) a omega omega omega omega in
+    let right = store64 left (s - 144) b omega omega omega omega in
+    let returned = store64 right (s - 152) value omega omega omega size in
+    let last = store64 returned (s - 40) value omega omega omega size in
+    let atA : s - 96 - 40 ≡ s - 136 = omega in
+    let atB : s - 96 - 48 ≡ s - 144 = omega in
+    let atR : s - 96 - 56 ≡ s - 152 = omega in
+    let normA : a % 256 ≡ a = omega in
+    let normB : b % 256 ≡ b = omega in
+    let memory : Snapshot raw (s - 152) s (outer a b pc sub s f l raw)
+            (callerMap a b pc sub s f l (initial raw)) = rw (atA, atB, atR, normA, normB) last in
+    rw (validateCall a b pc dst caller sub leaf ok child s k f l x y r t g (initial raw) low room safe)
+        (memory, right.reads (s - 136) omega ∙ grind, right.reads (s - 144) omega ∙ grind,
+         returned.reads (s - 152) omega ∙ grind, returned.reads (s - 112) omega ∙ grind,
+         returned.reads (s - 104) omega ∙ grind, last.reads (s - 40) omega ∙ grind,
+         last.reads (s - 16) omega ∙ grind, last.reads (s - 8) omega ∙ grind,
+         omega, omega, omega, omega, aligned)
