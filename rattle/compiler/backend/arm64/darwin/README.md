@@ -33,8 +33,9 @@ libSystem. It stands where upstream has the model of Linux.
 
 ## The start code
 
-68 words of arm64. It fills in the pointers of constants, writes the settings, puts SP in X12 and the address of `_exit` in X13, gives `main` a stack, and
-calls it. Then it puts SP back and goes to `_exit`, with what `main` returned in X0.
+68 words of arm64. It fills in the pointers of constants, writes the settings, puts SP in X12 and the address of
+`_exit` in X13, gives `main` a stack, and calls it. Then it puts SP back and goes to `_exit`, with what `main`
+returned in X0.
 
 - The linker lists the pointers between `PointersStart` and `PointersEnd`, and leaves the constants that hold them
   among the variables. The first 25 words are upstream's loop over that list. `begins` says that memory is then as
