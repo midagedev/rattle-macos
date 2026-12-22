@@ -71,8 +71,12 @@ if [ -z "$server" ]; then
   finish || exit
   exit $status
 fi
-"$real" "${{words[@]}}" | while read -r answer; do finish; echo "$answer"; done
-exit "${{PIPESTATUS[0]}}"
+# A script may end this one with a signal, which has to reach the compiler too.
+exec {{answers}}< <(exec "$real" "${{words[@]}}")
+compiler=$!
+trap 'kill "$compiler" 2> /dev/null; exit 143' TERM HUP INT
+while read -r answer <&"$answers"; do finish; echo "$answer"; done
+wait "$compiler"
 """
 
 # Lines that state a fact about ELF. The original still runs. A second row, `darwin`, runs the script without them.
