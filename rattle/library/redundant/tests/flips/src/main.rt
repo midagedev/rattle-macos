@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Flips one bit in one run, in its input or its result, and checks what `redundant` says.
+//!
+//! A static counts the runs, so this also shows that each run takes place at -O3.
+
+use redundant::{ResultMismatch, agree, majority, three, three_reporting, two};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+static RUNS: AtomicU32 = AtomicU32::new(0);
+
+/// The number of this run, from 1.
+fn count() -> u32 {
+    RUNS.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+/// How many runs there were since the last call of this.
+fn runs() -> u32 {
+    RUNS.swap(0, Ordering::Relaxed)
+}
+
+/// Every bit of the input matters to the result.
+fn mix(words: [u64; 4]) -> u64 {
+    let mut state = 0u64;
+    for word in words {
+        state = (state ^ word).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        state ^= state >> 32;
+    }
+    state
+}
+
+const INPUT: [u64; 4] = [3, 1, 4, 1];
+
+/// Computes `mix`, but the runs in `wrong` find bit `bit` of their input flipped.
+fn input_flip(wrong: u32, bit: u32) -> impl FnOnce() -> u64 + Copy + 'static {
+    let words = INPUT;
+    move || {
+        let mut words = words;
+        if wrong >> count() & 1 == 1 {
+            words[(bit / 64) as usize] ^= 1 << (bit % 64);
+        }
+        mix(words)
+    }
+}
+
+/// The same for the result. Two wrong runs get different results.
+fn result_flip(wrong: u32, bit: u32) -> impl FnOnce() -> u64 + Copy + 'static {
+    let words = INPUT;
+    move || {
+        let run = count();
+        let result = mix(words);
+        if wrong >> run & 1 == 1 { result ^ 1 << ((bit + run) % 64) } else { result }
+    }
+}
+
+fn main() -> u8 {
+    let right = mix(INPUT);
+
+    // Nothing is wrong.
+    assert!(two(move || mix(INPUT)) == Ok(right));
+    assert!(two(input_flip(0, 0)) == Ok(right));
+    assert!(runs() == 2);
+    assert!(three_reporting(result_flip(0, 0)) == Ok((right, None)));
+    assert!(runs() == 3);
+
+    // One run is wrong, at each bit.
+    for bit in 0..256 {
+        for run in 1..3 {
+            assert!(two(input_flip(1 << run, bit)) == Err(ResultMismatch));
+            assert!(runs() == 2);
+        }
+        for run in 1..4 {
+            assert!(three(input_flip(1 << run, bit)) == Ok(right));
+            assert!(runs() == 3);
+            assert!(three_reporting(input_flip(1 << run, bit)) == Ok((right, Some(run as u8))));
+            assert!(runs() == 3);
+        }
+    }
+    for bit in 0..64 {
+        for run in 1..3 {
+            assert!(two(result_flip(1 << run, bit)) == Err(ResultMismatch));
+            runs();
+        }
+        for run in 1..4 {
+            assert!(three_reporting(result_flip(1 << run, bit)) == Ok((right, Some(run as u8))));
+            runs();
+        }
+        // Two are wrong in different ways, and then all three.
+        for wrong in [0b0110, 0b1010, 0b1100, 0b1110] {
+            assert!(three(result_flip(wrong, bit)) == Err(ResultMismatch));
+            runs();
+        }
+    }
+
+    // What it can't see: two runs are wrong in the same way.
+    assert!(three_reporting(input_flip(0b0110, 5)).is_ok_and(|it| it.0 != right && it.1 == Some(3)));
+    runs();
+    assert!(two(input_flip(0b0110, 5)).is_ok_and(|it| it != right));
+
+    // The comparisons, which other code can use for runs of its own.
+    assert!(agree(7, 7) == Ok(7) && agree(7, 6) == Err(ResultMismatch));
+    assert!(majority(1, 1, 1) == Ok((1, None)) && majority(1, 2, 3) == Err(ResultMismatch));
+    assert!(majority(2, 1, 1) == Ok((1, Some(1))) && majority(1, 2, 1) == Ok((1, Some(2))));
+    42
+}

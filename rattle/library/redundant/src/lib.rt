@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs a computation two or three times and compares the results, to notice a flipped bit.
+//!
+//! The README says what this doesn't notice.
+
+#![total]
+
+use core::hint::black_box;
+
+/// The copies of a call gave different results, and no two of three were equal if there were three.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct ResultMismatch;
+
+/// Runs `f` twice, and gives the result if both runs agree.
+///
+/// Each run gets its own copy of what `f` captured, so capture by value, with `move`.
+#[inline]
+pub fn two<T: Eq + Drop, F: FnOnce() -> T + Copy + 'static>(f: F) -> Result<T, ResultMismatch>
+    requires { F-FnOnce.pre f tt }
+    ensures given { (value : T) → result ≡ Ok value → F-FnOnce.post f tt value }
+    ensures differed {
+        result ≡ Err (record {})
+        → (a : T) × (b : T) × F-FnOnce.post f tt a × F-FnOnce.post f tt b × (T-PartialEq.eq a b ≡ false)
+    }
+{
+    // Both copies are made before the first run, each in a place of its own.
+    let (one, two) = (black_box(f), black_box(f));
+    let first = run(one);
+    let second = run(two);
+    agree(first, second)
+}
+
+/// Runs `f` three times, and gives the result that at least two runs agree on.
+///
+/// It takes a wrong run without a word. `three_reporting` tells of it.
+#[inline]
+pub fn three<T: Eq + Drop, F: FnOnce() -> T + Copy + 'static>(f: F) -> Result<T, ResultMismatch>
+    requires { F-FnOnce.pre f tt }
+    ensures given { (value : T) → result ≡ Ok value → F-FnOnce.post f tt value }
+    ensures differed {
+        result ≡ Err (record {})
+        → (a : T) × (b : T) × F-FnOnce.post f tt a × F-FnOnce.post f tt b × (T-PartialEq.eq a b ≡ false)
+    }
+{
+    match three_reporting(f) {
+        Ok((value, _)) => Ok(value),
+        Err(error) => Err(error),
+    }
+}
+
+/// As `three`, with the number of the run that was outvoted, from 1 to 3, if there was one.
+#[inline]
+pub fn three_reporting<T: Eq + Drop, F: FnOnce() -> T + Copy + 'static>(
+    f: F,
+) -> Result<(T, Option<u8>), ResultMismatch>
+    requires { F-FnOnce.pre f tt }
+    ensures given { (value : T) (copy : Option ℕ) → result ≡ Ok (value, copy) → F-FnOnce.post f tt value }
+    ensures differed {
+        result ≡ Err (record {})
+        → (a : T) × (b : T) × F-FnOnce.post f tt a × F-FnOnce.post f tt b × (T-PartialEq.eq a b ≡ false)
+    }
+{
+    // All copies are made before the first run. So a later flip in a copy reaches only its own run.
+    let (one, two, three) = (black_box(f), black_box(f), black_box(f));
+    let first = run(one);
+    let second = run(two);
+    let third = run(three);
+    majority(first, second, third)
+}
+
+/// The first result, if the second is equal to it.
+#[inline]
+pub fn agree<T: Eq + Drop>(first: T, second: T) -> Result<T, ResultMismatch>
+    ensures { result ≡ cond (T-PartialEq.eq first second) (Ok first) (Err (record {})) }
+{
+    if first == second { Ok(first) } else { Err(ResultMismatch) }
+}
+
+/// A result that at least two of three agree on, and the number of the one that differs, from 1 to 3.
+#[inline]
+pub fn majority<T: Eq + Drop>(first: T, second: T, third: T) -> Result<(T, Option<u8>), ResultMismatch>
+    ensures given {
+        (value : T) (wrong : Option ℕ) → result ≡ Ok (value, wrong)
+        → (value ≡ first) ⊎ (value ≡ second)
+    }
+    ensures first_wrong {
+        T-PartialEq.eq second third ≡ true → T-PartialEq.eq first second ≡ false
+        → result ≡ Ok (second, Some 1)
+    }
+    ensures second_wrong {
+        T-PartialEq.eq first third ≡ true → T-PartialEq.eq first second ≡ false
+        → result ≡ Ok (first, Some 2)
+    }
+    ensures third_wrong {
+        T-PartialEq.eq first second ≡ true → T-PartialEq.eq first third ≡ false
+        → result ≡ Ok (first, Some 3)
+    }
+    ensures none_wrong {
+        T-PartialEq.eq first second ≡ true → T-PartialEq.eq first third ≡ true
+        → result ≡ Ok (first, None)
+    }
+    ensures all_differ {
+        T-PartialEq.eq first second ≡ false → T-PartialEq.eq first third ≡ false
+        → T-PartialEq.eq second third ≡ false → result ≡ Err (record {})
+    }
+{
+    if first == second {
+        let wrong = if first == third { None } else { Some(3) };
+        Ok((first, wrong))
+    } else if first == third {
+        Ok((first, Some(2)))
+    } else if second == third {
+        Ok((second, Some(1)))
+    } else {
+        Err(ResultMismatch)
+    }
+}
+
+/// Runs `f`. An optimizer has to keep each call of this, and can't take one's result for another's: it is
+/// never inlined, and a `black_box` counts as an effect. That holds even if `f` captured nothing.
+#[inline(never)]
+fn run<T: Drop, F: FnOnce() -> T>(f: F) -> T
+    requires { F-FnOnce.pre f tt }
+    ensures { F-FnOnce.post f tt result }
+{
+    black_box(black_box(f)())
+}

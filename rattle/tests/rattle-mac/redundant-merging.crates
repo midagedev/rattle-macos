@@ -1,0 +1,2 @@
+redundant ../../library/redundant/src/lib.rt core
+merging ../../library/redundant/tests/merging/src/main.rt core redundant
