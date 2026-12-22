@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.base.specs.Text use Bytes
+from RattleLemmas.Widths use w8, w32, w64
+from RattleLemmas.Digits use to_le_bytes
+from RattleLemmas.Proofs.Digits use from_le_bytes-to_le_bytes
+from MirStep.Format use Format, return, fail, ◌>>=◌
+from MirStep.Primitives use one_of, little_endian, raw_bytes
+from native.List use get_or-eq_default, length
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use some, none
+from std.Path use ◌≡◌, refl
+
+pub data Field : Type 0 where
+  Near FarLow FarHigh WordLow WordHigh : Field
+  Address NearOrStub AddressOrStub : ℕ → Field
+  Branch26 Cond19 AdrpAdd AdrpLdr MovWide Abs64 : Field
+  Branch26OrStub Cond19OrStub : ℕ → Field
+
+abbrev format_of_u8 : Format ℕ
+format_of_u8 = little_endian w8
+
+abbrev format_of_u32 : Format ℕ
+format_of_u32 = little_endian w32
+
+-- Keep the existing table as the prefix, with the same payload formats.
+abbrev pub legacy : Format Field
+legacy = one_of PREFIX
+
+abbrev pub variants : List (Format Field)
+variants = EXTENDED
+
+abbrev pub format : Format Field
+format = one_of variants
+
+pub byte-next : (tag : ℕ) (rest : Bytes) →
+    (little_endian w8).read (tag ∷ rest) ≡ some (tag, rest)
+unfolding little_endian raw_bytes ◌>>=◌ return
+byte-next tag rest = grind
+
+pub gap-next : (x : ℕ) → x < 4294967296 → (rest : Bytes) →
+    (little_endian w32).read (to_le_bytes w32 x ++ rest) ≡ some (x, rest)
+unfolding little_endian raw_bytes ◌>>=◌ return
+gap-next x fits rest = grind (from_le_bytes-to_le_bytes w32 x fits)
+
+pub register-next : (x : ℕ) → x < 256 → (rest : Bytes) →
+    (little_endian w8).read (to_le_bytes w8 x ++ rest) ≡ some (x, rest)
+unfolding little_endian raw_bytes ◌>>=◌ return
+register-next x fits rest = grind (from_le_bytes-to_le_bytes w8 x fits)
+
+pub old-rejects-branch : (rest : Bytes) → legacy.read (8 ∷ rest) ≡ none
+unfolding one_of ◌>>=◌ return fail
+old-rejects-branch rest = rw (byte-next 8 rest)
+
+pub rejects-empty : format.read [] ≡ none
+unfolding one_of little_endian raw_bytes ◌>>=◌ return fail
+rejects-empty = refl
+
+pub unknown : (tag : ℕ) → 16 ≤ tag → (rest : Bytes) → format.read (tag ∷ rest) ≡ none
+unfolding one_of ◌>>=◌ fail
+unknown tag high rest = rw (byte-next tag rest, get_or-eq_default variants fail {n = tag} high)
+
+pub short-gap : (rest : Bytes) → length rest < 4 → (little_endian w32).read rest ≡ none
+unfolding little_endian raw_bytes ◌>>=◌ return
+short-gap rest short = grind

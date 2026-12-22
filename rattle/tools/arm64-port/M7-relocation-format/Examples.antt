@@ -1,0 +1,58 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Constructor names mirror the object crate. The four decoder bodies
+-- are inserted from its checked-in object format specifications.
+pub data RuntimeTarget : Type 0 where
+  Start Overflow MapPages UnmapPages Spawn Wait Wake Copy Settings : RuntimeTarget
+  SystemCall Table : ℕ → RuntimeTarget
+  IgnoreAction Panic Fill Compare RemapPages Remainder : RuntimeTarget
+
+pub data MarkerTarget : Type 0 where
+  LoadAddress PointersStart PointersEnd LocalsStart LocalsEnd FirstLocal LocalsAlign : MarkerTarget
+
+pub data Symbol : Type 0 where
+  Function Static ThreadLocal Recipe Thunk Descriptors Shortcut : ℕ → Symbol
+  Runtime : RuntimeTarget → Symbol
+  Marker : MarkerTarget → Symbol
+
+pub record Relocation : Type 0 where
+  pub offset : ℕ
+  pub field : Field
+  pub target : Symbol
+
+abbrev format_of_ItemId : Format ℕ
+format_of_ItemId = little_endian w64
+
+abbrev format_of_Field : Format Field
+format_of_Field = format
+
+abbrev format_of_Runtime : Format RuntimeTarget
+format_of_Runtime = SYMBOL_RUNTIME
+
+abbrev format_of_Marker : Format MarkerTarget
+format_of_Marker = SYMBOL_MARKER
+
+abbrev format_of_Symbol : Format Symbol
+format_of_Symbol = SYMBOL_FORMAT
+
+abbrev pub relocation : Format Relocation
+relocation = RELOCATION_FORMAT
+
+abbrev pub first : Bytes
+first = [ 20, 0, 0, 0, 8, 3, 1 ]
+
+abbrev pub second : Bytes
+second = [ 32, 0, 0, 0, 8, 0, 33, 251, 152, 204, 113, 47, 166, 104 ]
+
+pub reads-overflow : relocation.read (first ++ second) ≡
+    some (record { offset = 20; field = Branch26; target = Runtime Overflow }, second)
+unfolding one_of little_endian raw_bytes ◌>>=◌ return fail
+reads-overflow = refl
+
+pub reads-function : relocation.read second ≡
+    some (record { offset = 32; field = Branch26; target = Function 0x68a62f71cc98fb21 }, [])
+unfolding one_of little_endian raw_bytes ◌>>=◌ return fail
+reads-function = refl
+
+pub incomplete : relocation.read [ 20, 0, 0, 0, 8, 3 ] ≡ none
+unfolding one_of little_endian raw_bytes ◌>>=◌ return fail
+incomplete = refl
