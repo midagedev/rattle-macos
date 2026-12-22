@@ -34,31 +34,33 @@ try: layers.together([("a", ["b"], None), ("b", [], None)], 1)
 except AssertionError: pass
 else: raise SystemExit("a step before what it waits for was taken")
 
-libraries = [("std", "s"), ("RattleLists", "l"), ("Arm64", "m"), ("X86", "x")]
+libraries = [("std", "s"), ("RattleLists", "l"), ("X86", "x"), ("RattleX86Words", "w"), ("Arm64", "m")]
 sizes = layers.split(libraries, 1)
-assert sizes == {"base": 1, "front": 2, "whole": 4}
+assert sizes == {"base": 1, "front": 2, "backend": 4, "whole": 5}
 assert layers.words("o", "front", libraries, sizes) == ["--logic-hashes", "o/hashes-front", "--logic", "std=s", "--logic", "RattleLists=l"]
 with tempfile.TemporaryDirectory() as at:
-    def layer(text, crate="mine"):
+    def layer(text, crate="mine", reads_model=False):
         open(at + "/BUILD.bazel", "w").write(text)
-        return layers.layer_of(crate, ["core"], at + "/BUILD.bazel")
+        return layers.layer_of(crate, ["core"], at + "/BUILD.bazel", reads_model)
     assert layer('x(\n    logic = "//compiler:front_logic",\n)') == "front"
-    for other in ('x(\n    logic = "//compiler:backend_logic",\n)', "x()", 'x(\n    logic = "//compiler:new",\n)'): assert layer(other) == "whole"
-    assert layer("x()", "core") == "base" and layers.layer_of("mine", [], at + "/none") == "whole"
+    named = 'x(\n    logic = "//compiler:%s",\n)'
+    assert layer(named % "backend_logic") == layer("x()") == "backend" and layer(named % "new") == "whole"
+    for text in ("x()", named % "front_logic", named % "backend_logic"): assert layer(text, reads_model=True) == "whole"
+    assert layer("x()", "core") == "base" and layers.layer_of("mine", [], at + "/none", False) == "whole"
     # Each layer starts from nothing, or with copies from the one below, and what is there already stays.
     lines, steps = [f"{name} hash\n" for name, _ in libraries], []
     def step(layer, words, end):
         steps.append((layer, len(words) // 2 - 1, os.path.exists(f"{at}/{end}")))
         os.makedirs(f"{at}/{end}", exist_ok=True); open(f"{at}/{end}/{layer}", "w").write(layer)
     layers.check(at, libraries, sizes, lines, step, copies=False)
-    assert steps == [("base", 1, False), ("front", 2, False), ("whole", 4, False)]
+    assert steps == [("base", 1, False), ("front", 2, False), ("backend", 4, False), ("whole", 5, False)]
     for layer in layers.LAYERS: shutil.rmtree(layers.folder(at, layer))
     steps.clear()
     layers.check(at, libraries, sizes, lines, step, copies=True)
-    assert steps == [("base", 1, False), ("front", 2, True), ("whole", 4, True)]
+    assert steps == [("base", 1, False), ("front", 2, True), ("backend", 4, True), ("whole", 5, True)]
     assert open(at + "/hashes-front").read() == "".join(lines[:2])
     was = {layer: sorted(os.listdir(layers.folder(at, layer))) for layer in layers.LAYERS}
-    assert was == {"base": ["base"], "front": ["base", "front"], "whole": ["base", "front", "whole"]}
+    assert was == {"base": ["base"], "front": ["base", "front"], "backend": ["backend", "base", "front"], "whole": ["backend", "base", "front", "whole"]}
     layers.check(at, libraries, sizes, lines, lambda *_: None, copies=True)
     assert was == {layer: sorted(os.listdir(layers.folder(at, layer))) for layer in layers.LAYERS}
 with tempfile.TemporaryDirectory() as at:

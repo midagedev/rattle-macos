@@ -82,7 +82,7 @@ LOGIC = [("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
          ("RattleTableCache", B + "abi/tables/cache"), ("RattleLists", "compiler/base/lists"),
-         ("RattleLemmas", "compiler/lemmas"), ("Arm64", A + "model")]
+         ("RattleLemmas", "compiler/lemmas")]
 X86_LOGIC = [("RattleX86" + n.capitalize(), f"{B}refinement/model/{n}")
           for n in "words arithmetic floats decoding execution instructions process".split()]
 
@@ -107,7 +107,7 @@ def lay_out(tree):
     absent = set(open(HERE + "/over/absent").read().split())
     over = set(files(HERE + "/over")) - {"absent", "README.md"}
     links |= {f"rattle/{name}": f"{REPO}/rattle/{name}" for name in ("antt", "bazel", "library", "logic")}
-    folders = layers.outermost(f for f in [c[0] for c in CRATES.values()] + [f for _, f in LOGIC + X86_LOGIC] if f.startswith("compiler/"))
+    folders = layers.outermost(f for f in [c[0] for c in CRATES.values()] + [f for _, f in LOGIC + X86_LOGIC] + [A + "model"] if f.startswith("compiler/"))
     ours = {f"{folder}/{f}" for folder in folders for f in files(f"{REPO}/rattle/{folder}")}
     assert absent <= ours, absent - ours
     links |= {f"rattle/{f}": f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}" for f in (ours | over) - absent}
@@ -208,7 +208,8 @@ def libraries():
             if label.startswith("antt:"): folder = "antt/" + known[label[5:]]
             found.append((library, folder))
     model = [("X86", "../x86-model/x86/antt/X86"), ("X86User", "../x86-model/x86-user/antt/X86User")]
-    all = [(n, f + "/src") for n, f in found + LOGIC] + model + [(n, f + "/src") for n, f in X86_LOGIC]
+    # Ours is last, so that an edit to it changes only the last layer.
+    all = [(n, f + "/src") for n, f in found + LOGIC] + model + [(n, f + "/src") for n, f in X86_LOGIC + [(layers.MODEL, A + "model")]]
     return all, layers.split(all, len(found))
 
 
@@ -277,7 +278,8 @@ class Proof:
         return words
 
     def words(self, crate):
-        layer = layers.layer_of(crate, LIBRARY, f"{self.src}/{CRATES[crate][0]}/BUILD.bazel")
+        about_arm64 = any(CRATES[c][0].startswith(A) for c in below(crate) + [crate])
+        layer = layers.layer_of(crate, LIBRARY, f"{self.src}/{CRATES[crate][0]}/BUILD.bazel", about_arm64)
         logic = ["--checked-logic", layers.folder(self.out, layer), *layers.words(self.out, layer, *libraries())]
         return ["--threads", THREADS, *logic, *self.interfaces(crate),
                 *(w for d in below(crate) for w in ("--contracts", f"{self.out}/{d}.contracts"))]
