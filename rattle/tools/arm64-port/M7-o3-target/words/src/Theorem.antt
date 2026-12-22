@@ -1,30 +1,31 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- The two functions, down to their words. `IsEmitted` is the interface's, with ARM64's host in place of x86's: wherever a
 -- program has these bytes, and whatever calls them, they do what the checked Low does.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌
 use A64Words.Difference
 use A64Words.SumDown
 from A64Words.Code use Laid
 from A64Words.Ends use Told, done, told
 from A64Words.Host use A64, scene_of
 from A64Words.Leaf use Leaf
-from A64Words.Linked use EmittedByLink, emitted_by_link, x30
+from A64Words.Linked use emitted_by_link
 from A64Words.Loaded use code_from, fetches, is_near, later
 from A64Words.Stacked use emitted
 from Rattle.a64_target.specs.Meaning use a64
-from Rattle.assembler.specs.Arm64 use AreSmall, Fetches
+from Rattle.assembler.specs.Arm64 use Fetches
 from Rattle.assembler.specs.Encoding use encode, in_memory
 from Rattle.assembler.specs.Instructions use Rax, Rdi, Ret, Rsi
 from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Text
+from Rattle.o3_interface.specs.At.Emitted by_link use Emitted as EmittedByLink
 from Rattle.o3_interface.specs.Emitted use Emitted
-from Rattle.o3_interface.specs.Frame use CpuOf, Scene, frame_at
+from Rattle.o3_interface.specs.Frame use CpuOf, frame_at
 from Rattle.o3_interface.specs.Names use Names, barrier, in_register
+from Rattle.o3_interface.specs.Return use Return, linked as by_link, pushed
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
 from Rattle.wide_low.specs.Graph use Graph
 from Rattle.wide_low.specs.Meaning use meaning
 from Rattle.wide_run.specs.Places use Places, gpr
 from Rattle.wide_run.specs.Run use Floats
-from native.List use get_or, length
 from std.Bool use false
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use none
@@ -51,7 +52,7 @@ mod _ (names : Names) (floats : Floats) (places : ℕ → Places) (graph : Graph
       (linked : Linked) (it : A64 linked) (entry constants : ℕ)
       → IsLoaded linked entry (code_from words)
       → let scene = scene_of it names floats entry constants graph in
-        (start : CpuOf scene) → (base : ℕ) × EmittedByLink (frame_at scene start base) (meaning places graph) x30
+        (start : CpuOf scene) → (base : ℕ) × EmittedByLink (frame_at scene start base) (meaning places graph)
 
 returns : (text : Text) {pc : ℕ} → HasText text pc (in_memory stack_return) → HasText text pc (encode Ret)
 unfolding encode
@@ -77,9 +78,9 @@ gives = told Rax refl done
 
 mod _ (floats : Floats) where
   mod _ (linked : Linked) (it : A64 linked) (constants : ℕ) where
-    abbrev leaf : (graph : Graph a64) (home rank : ℕ → ℕ) (IsExit : (pc : ℕ) → Type 0)
-        → Laid it.setting.image home rank IsExit graph → Leaf
-    leaf graph home rank IsExit laid = record {
+    abbrev leaf : (returns : Return) (graph : Graph a64) (home rank : ℕ → ℕ) (IsExit : (pc : ℕ) → Type 0)
+        → Laid it.setting.image home rank IsExit graph → Leaf returns
+    leaf returns graph home rank IsExit laid = record {
       linked = linked; host = it; names = names; floats = floats; places = places; graph = graph;
       constants = constants; home = home; rank = rank; IsExit = IsExit; laid = laid;
     }
@@ -92,7 +93,7 @@ mod _ (floats : Floats) where
             (λ k pc less is. fetches it entry words loaded
               (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))) k pc (omega less) is)
             (returns linked.text (later linked.text words entry 5 (entry + 20) loaded.has_text omega omega)) in
-      (_, emitted (leaf linked it constants Difference.low _ _ _ laid) takes gives (λ _ e. e) start)
+      (_, emitted (leaf linked it constants pushed Difference.low _ _ _ laid) takes gives (λ _ e. e) start)
 
   pub difference_is_emitted_by_link : IsEmittedByLink names floats places Difference.low (Difference.body ++ link_return)
   difference_is_emitted_by_link linked it entry constants loaded start =
@@ -102,7 +103,7 @@ mod _ (floats : Floats) where
             (omega, (omega, (omega, (omega, (omega, (omega, tt)))))) k pc less is in
       let laid = Difference.laid it.setting.image (λ pc. Fetches it.setting.image pc 0xD65F03C0) link_return entry (omega near)
             (λ k pc less is. word k pc (omega less) is) (word 5 (entry + 20) omega refl) in
-      (_, emitted_by_link (leaf linked it constants Difference.low _ _ _ laid) takes gives (λ _ e. e) start)
+      (_, emitted_by_link (leaf linked it constants by_link Difference.low _ _ _ laid) takes gives (λ _ e. e) start)
 
   pub sum_down_is_emitted : IsEmitted names floats places SumDown.low (SumDown.body ++ stack_return)
   sum_down_is_emitted linked it entry constants loaded start =
@@ -112,7 +113,7 @@ mod _ (floats : Floats) where
             (λ k pc less is. fetches it entry words loaded
               (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))))) k pc (omega less) is)
             (returns linked.text (later linked.text words entry 7 (entry + 28) loaded.has_text omega omega)) in
-      (_, emitted (leaf linked it constants SumDown.low _ _ _ laid) takes gives (λ _ e. e) start)
+      (_, emitted (leaf linked it constants pushed SumDown.low _ _ _ laid) takes gives (λ _ e. e) start)
 
   pub sum_down_is_emitted_by_link : IsEmittedByLink names floats places SumDown.low (SumDown.body ++ link_return)
   sum_down_is_emitted_by_link linked it entry constants loaded start =
@@ -122,4 +123,4 @@ mod _ (floats : Floats) where
             (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt)))))))) k pc less is in
       let laid = SumDown.laid it.setting.image (λ pc. Fetches it.setting.image pc 0xD65F03C0) link_return entry (omega near)
             (λ k pc less is. word k pc (omega less) is) (word 7 (entry + 28) omega refl) in
-      (_, emitted_by_link (leaf linked it constants SumDown.low _ _ _ laid) takes gives (λ _ e. e) start)
+      (_, emitted_by_link (leaf linked it constants by_link SumDown.low _ _ _ laid) takes gives (λ _ e. e) start)

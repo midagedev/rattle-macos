@@ -39,13 +39,17 @@ MUTATIONS = [
     ("src/Theorem.antt", "link_return = [ 0xD65F03C0 ]", "link_return = [ 0xD65F03A0 ]",
      "difference_is_emitted_by_link"),  # RET X29
     ("src/Theorem.antt", "results = [ gpr 0 ]", "results = [ gpr 2 ]", "gives"),
-    ("src/Linked.antt", "cpu.registers.x 30 % 2 ^ 64\n", "cpu.registers.x 29 % 2 ^ 64\n", "leaves"),
+    ("src/Linked.antt", "cpu.registers.x 30 % 2 ^ 64) cpu.bytes", "cpu.registers.x 29 % 2 ^ 64) cpu.bytes", "leaves"),
+    ("assembler/src/specs/Arm64.antt", "link = λ r. r.x 30", "link = λ r. r.x 29", "leaves"),
+    ("o3_interface/src/specs/Return.antt", "size = 8;", "size = 0;", "called"),
+    ("o3_interface/src/specs/Return.antt", "size = 0;", "size = 8;", "top_is"),
     ("a64_target/src/specs/Meaning.antt", "c = leb b a;", "c = leb a b;", "same_flags"),
     ("a64_target/src/specs/Meaning.antt", "saved = [ 3, 5,", "saved = [ 5,", "saved_back"),
     ("a64_target/src/specs/Meaning.antt", SAVED, "saved = [];", "saved_back"),
     ("src/Program.antt", "Runtime.Fill) = at_fill", "Runtime.Fill) = at_compare", "host"),
     ("src/Witness.antt", "stack_address + 4112", "stack_address + 4096", "is_at_entry"),
     ("src/Witness.antt", "stack_bytes - 8", "stack_bytes - 16", "is_at_entry"),
+    ("src/Witness.antt", "stack_bytes - 16", "stack_bytes - 24", "is_at_entry_by_link"),
     ("src/Steps.antt", "[ 7, above ]", "[ 8, above ]", "difference_up"),
 ]
 
@@ -54,7 +58,7 @@ MUTATIONS = [
 # The last one is contradictory, so that a search that finds nothing for another reason is seen.
 ALARM = """from Prim.Native.Nat use ℕ
 from A64Words.Host use A64, scene_of
-from A64Words.Leaf use Leaf
+from A64Words.Leaf pushed use Leaf
 from A64Words.Loaded use code_from
 from A64Words.Theorem use names
 from Rattle.a64_target.specs.Meaning use a64
@@ -65,6 +69,7 @@ from Rattle.assembler.specs.Loaded use IsLoaded, Linked
 from Rattle.assembler.specs.Theorem use follows
 from Rattle.o3_interface.specs.Boundary use IsAtEntry
 from Rattle.o3_interface.specs.Frame use CpuOf, IsSane, frame_at
+from Rattle.o3_interface.specs.Return use pushed
 from Rattle.wide_low.specs.Graph use Graph
 from Rattle.wide_run.specs.Run use Floats
 from Rattle.x64_refinement.specs.Internal.Memory.Routines use CompareRoutine, CopyRoutine, FillRoutine, RemainderRoutine
@@ -151,7 +156,9 @@ def alarm(root):
     refused = {name for name, why in reasons.items() if why in ("NoProofFound", "TacticRefused")}
     wanted = {name for name in names if name.startswith("from_")}
     counts = re.search(r"(\d+) declaration\(s\) admitted, (\d+) rejected, 0 with holes", text)
-    if refused != wanted or not counts or int(counts[1]) != len(names) - len(wanted):
+    # A `use` line that applies a module counts as a declaration, so the control is asked for by name.
+    controls = set(names) - wanted
+    if refused != wanted or controls & set(reasons) or not counts or int(counts[2]) != len(wanted):
         raise SystemExit(f"a premise is contradictory, or the alarm is broken: {sorted(wanted ^ refused)}\n{text[:4000]}")
     given_up = sorted(name for name, why in reasons.items() if why == "TacticRefused")
     print(f"alarm: no contradiction found in {len(wanted)} premises (search given up: {', '.join(given_up)}), "
@@ -161,24 +168,38 @@ def alarm(root):
 def mutate(root):
     for number, (file, old, new, says) in enumerate(MUTATIONS):
         path = root / file
-        real = path.resolve()
-        text = real.read_text()
+        real = path.readlink() if path.is_symlink() else None
+        text = path.read_text()
         if old not in text:
             raise SystemExit(f"change {number}: {file} has no {old!r}")
         path.unlink()
         path.write_text(text.replace(old, new, 1))
         # The theorem last, and before it the modules that it needs: the first refusal counts.
-        for module in ("Numbers", "Operations", "Opened", "Linked", "Difference", "SumDown", "Theorem",
+        for module in ("Same", "Numbers", "Operations", "Opened", "Linked", "Difference", "SumDown", "Theorem",
                        "Program", "Witness", "Steps"):
             code, out = check(root, module)
             refusals = [r for r in re.findall(r"^\S*?\.antt:\d+:\d+: (?!note)(?!warning).*", out, re.M)]
             if code:
                 break
         path.unlink()
-        path.symlink_to(real)
+        if real:
+            path.symlink_to(real)
+        else:
+            path.write_text(text)
         if not code or not refusals or f"`{says}`" not in refusals[0]:
             raise SystemExit(f"change {number} to {file} was not refused in `{says}`: {out[:3000]}")
         print(f"changed {file}, {new!r}: `{says}` of {module} refused", flush=True)
+
+
+def control(root):
+    """A comment changes nothing, so a refusal isn't only of a file that was touched."""
+    for file in dict.fromkeys(row[0] for row in MUTATIONS):
+        path = root / file
+        text = path.read_text()
+        path.unlink()
+        path.write_text(text + "-- A comment.\n")
+    accept(root)
+    print("control: with a comment in each of these files all is accepted", flush=True)
 
 
 def squeeze(text):
@@ -212,6 +233,7 @@ def main(options, work):
     alarm(root)
     if options.mutations:
         mutate(root)
+        control(root)
 
 
 if __name__ == "__main__":

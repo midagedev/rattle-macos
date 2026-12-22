@@ -42,6 +42,9 @@ from layout import (INT_BITS, NO_NICHE, NoLayout, arrangement, round_up, scalar_
                     tags_differ, MAX_TYPE_SIZE)
 
 
+BLACK_BOX = "core::hint::black_box"   # it is inlined, so its callers count as the functions that have one
+
+
 class Unsupported(Exception):
     pass
 
@@ -579,6 +582,7 @@ class Fn:
         self.targets = []
         self.terminated = False
         self.proved = mod.args.proved
+        self.keeps_calls = False   # it calls black_box, so LLVM may not inline it
         self.lanes = {}   # while a vector operation runs lane by lane: local -> (lane type, lane pointer)
 
     def tmp(self):
@@ -701,6 +705,9 @@ class Fn:
         link = "" if (self.m.args.export_all or self.name in self.m.exported) else "internal "
         # C may call it, and then expects a narrow result to be extended.
         text = ["define %s%s @%s(%s) #0 {" % (link, " ".join(x for x in (extension(result), rt) if x), self.name, ", ".join(incoming)), "entry:"]
+        if self.keeps_calls:
+            # LLVM could inline two calls, and then do once the work that doesn't use the hidden value.
+            text[0] = text[0].replace(") #0 {", ") #0 noinline {")
         text += self.entry_lines
         text.append("  br label %body")
         text.append("body:")
@@ -1263,6 +1270,8 @@ class Fn:
             operands = operands[1:]
         else:
             callee, _ = self.resolve(fref)
+            if fref[0] == "Function" and self.p.names.get(fref[1]) == BLACK_BOX:
+                self.keeps_calls = True
         rc = self.local_types[dest]
         args = []
         rt = llty(rc)
@@ -1594,6 +1603,14 @@ class Fn:
                     self.set_local(dest, dc, v)
             else:
                 self.operand_to_mem(operands[0], self.slot(dest), c)
+            # LLVM can't know what this empty assembly does to memory, or to the value there. So it keeps
+            # the work that gives the value and assumes nothing of the result.
+            if self.p.names.get(self.fid) != BLACK_BOX:
+                self.keeps_calls = True
+            if llty(c) == "void" or not self.p.layout(c)["size"]:
+                self.emit_line('call void asm sideeffect "", "~{memory}"()')
+            else:
+                self.emit_line('call void asm sideeffect "", "r,~{memory}"(ptr %s)' % self.slot(dest))
             return
         if k == "Transmute":
             a = self.ctype(intr[1])

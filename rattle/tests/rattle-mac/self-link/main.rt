@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Exits with 42 if the linker keeps the addend of a branch in the C object, and with 1 if it drops it.
+
+#![targets("aarch64-macos")]
+
+unsafe extern "C" {
+    fn call_f() -> i32;
+}
+
+fn main() -> u8 {
+    unsafe { call_f() as u8 }
+}

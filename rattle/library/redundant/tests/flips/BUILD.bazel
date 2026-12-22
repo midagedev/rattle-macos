@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+
+load("//tests:defs.bzl", "program_test")
+
+# It has no contract of its own: its closures flip bits by counting runs in a static, which no proof follows.
+program_test(
+    name = "flips",
+    proved = False,
+    status = 42,
+    deps = [
+        "//library/redundant",
+        "//library/std",
+    ],
+)

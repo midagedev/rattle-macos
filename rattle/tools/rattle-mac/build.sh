@@ -704,6 +704,7 @@ else
     chmod +x "$out"   # the driver writes the file with the default mode
     how="P5.1 writer ($(basename "$MACHO_EXEC"))"
   fi
+  grep '^warning: ' "$work/self-link.log" >&2 || true
   [ -z "$foreign_a" ] || say "self-link: ${#natives[@]} native objects; native libs not linked: ${native_libs[*]-}" \
     "(the writer binds every import to libSystem)"
 fi
