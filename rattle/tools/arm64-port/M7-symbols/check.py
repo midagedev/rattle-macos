@@ -59,7 +59,7 @@ def mutants(binary, name, pc, index):
     end = strings + key + len(name.encode())
     for label, at, fmt, patch in [
             ("missing", pos, "I", 0), ("duplicate-command", pos+24, "I", 2),
-            ("overlap", pos+12, "I", n+4096), ("strsize", pos+20, "I", size+1),
+            ("overlap", pos+12, "I", n+4096), ("strsize", pos+20, "I", len(binary)-strings+1),
             ("strx", offset, "I", size), ("type", offset+4, "B", 1),
             ("section", offset+5, "B", 2), ("value", offset+8, "Q", pc+4),
             ("terminator", end, "B", 65), ("spelling", end-1, "B", 0),
