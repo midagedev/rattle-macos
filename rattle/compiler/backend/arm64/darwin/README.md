@@ -10,6 +10,24 @@ libSystem. It stands where upstream has the model of Linux.
 | `specs/System.antt` | `IsDarwin`: when a service is due, and what a call changes | yes |
 | `lemmas/System.antt` | `is_darwin`: a kernel that is as `IsDarwin` says | proved |
 | `lemmas/Example.antt` | Small code beside a libSystem, where every premise of `IsDarwin` holds | proved |
+| `specs/Writing.antt` | `IsWritten plan body file`: the bytes of an executable, for a plan of its parts | no |
+| `lemmas/Parsing.antt` | `parses`: `parse` finds the plan in those bytes | proved |
+| `lemmas/Linked.antt` | `linked_image`: what the linker laid out is an `Image` once such a file is loaded | proved |
+| `lemmas/Complete.antt` | Any plain program has such a file, a process that loads it, and an image | proved |
+| `lemmas/Witness.antt` | `a_whole_program`: one program, from its file to its functions, with no premise left | proved |
+
+"No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
+
+## What the theorems leave open
+
+- `Writing.antt` describes the bytes. No Rattle code writes them yet; `tests/run.py` does so in Python.
+- The start code of `Witness.antt` is a single `brk`. The memory at the start of `main` is one that `Started`
+  allows, not one that start code is proved to leave.
+- A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
+  16 KiB. `Complete.antt` also wants no thread locals.
+- The signature's bytes are free in `IsWritten`, so nothing is proved about them.
+- `arm64_loading`'s `linked_implements` takes `HasProgram`, which is about a process of x86's Linux. On macOS
+  `linked_image` stands in its place, and `image_implements` does the rest.
 
 ## What is assumed
 
@@ -55,19 +73,29 @@ those nine.
 
 ## Checking
 
-The proofs use the `Arm64` model, `arm64_theory` and `arm64_loading` of roscopeco/rattle at da0d20e22, which are
+The proofs use `Arm64`, `arm64_theory`, `arm64_loading` and `arm64_witness` of roscopeco/rattle at da0d20e22, which are
 not in this repository. Put this folder beside them in `rattle/compiler/backend/arm64/`, add
 
 ```python
-C['arm64_darwin']=['compiler/backend/arm64/darwin/src/lib.rt',*C['arm64_loading'][1:-3],'arm64_loading','base','mir','std']
+C['arm64_darwin']=['compiler/backend/arm64/darwin/src/lib.rt',*C['arm64_loading'][1:-3],'arm64_loading','arm64_witness','base','mir','std']
 ```
 
-to its `prove.py`, and run the steps `iface`, `contracts` and `theorem` for `arm64_darwin`.
+to its `prove.py`, and run the steps `iface`, `contracts` and `theorem` for `arm64_darwin`. `Slots.antt` and
+`Witness.antt` also need these changes in `arm64_witness`, which prove nothing new:
+
+- `unfoldable` on `copy_lines`, `fill_lines`, `compare_lines` and `remainder_lines` in `Routines.antt`
+- `pub` on `is_own_slot` in `Layout.antt`
+- `pub` on `declarations`, `sample_program`, `source`, `needs_of`, `choices`, `holds`, `fits` and `region` in
+  `Program.antt`
 
 `tests/wrong.py` makes wrong changes, each of which has to be refused at its own step, and lets `grind` look for a
-contradiction in the premises. `tests/compare.py` compares `parse` with `otool` and `dyld_info`.
+contradiction in the premises. `tests/wrong_program.py` does the first for `Slots.antt` and `Witness.antt`.
+`tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
+says, and runs them.
 
 ## Origins
 
 `MachO.antt`, `Dyld.antt` and `System.antt` are based on `refinement/darwin` of eugenebokhan/rattle at ddc716f99.
-The structure of `IsDarwin` and `is_darwin` is that of upstream's `IsLinux`. Each file says so.
+The structure of `IsDarwin` and `is_darwin` is that of upstream's `IsLinux`.
+`Image.antt`, `Writing.antt` and the signature in `run.py` follow roscopeco/rattle at da0d20e22, and the program of
+`Witness.antt` is that of its `arm64_witness`. Each file says so.

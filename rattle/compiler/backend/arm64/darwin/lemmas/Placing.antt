@@ -5,7 +5,7 @@
 --
 -- The linker's own table has shards and hashes. This one has a single shard, with the items in order.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
 from Rattle.link.specs.Internal.Contents use IsContentsOf, part_of
 from Rattle.link.specs.Internal.Layout use IsLayoutOf, address_in, find
 from Rattle.link.specs.Internal.Measure use AreSizesOf, definitions_in, slot_after

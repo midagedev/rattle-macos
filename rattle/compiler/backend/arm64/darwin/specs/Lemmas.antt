@@ -1,7 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 pub mod Placing
+pub mod Sample
+pub mod Slots
 pub mod System
+pub mod Witness
 pub mod Written
 pub mod Bytes
 pub mod Commands
