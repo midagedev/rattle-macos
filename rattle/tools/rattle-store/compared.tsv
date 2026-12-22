@@ -1,0 +1,3 @@
+# What a stored result was compared with, byte for byte. Newest last. All with the compiler 05f614ad5bede6a1.
+# date	steps	files	result	how
+2026-12-22	17	32	same	interface, codegen-interface, contracts and theorem of os, std_lemmas, limits, assembler and arm64_theory, run afresh with all of the crate folder closed but src/ and the files that --antt names

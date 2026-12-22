@@ -7,7 +7,7 @@
 It takes the compiler's own arguments. See README.md for what a result's key covers, and when not to use it."""
 import fcntl, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
-VERSION = "2"
+VERSION = "3"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
 FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
 NAMED = {"--antt", "--logic"}
@@ -86,6 +86,18 @@ class Hashes:
 
     def beside(self, path): return beside(path)
 
+    def strays(self, path):
+        """Whether a source may read a file outside its folder. It is remembered by the source's hash."""
+        own = self.file(path)
+        sum = "strays " + own
+        row = self.new.get(sum) or self.db.execute("select stamp, hash from files where path = ?", (sum,)).fetchone()
+        if not row:
+            with open(path, "rb") as f: text = f.read()
+            if hashlib.sha256(text).hexdigest() != own: raise Unknown(f"{path} is changing")
+            text = text.decode(errors="replace")
+            row = self.new[sum] = ("", "yes" if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text) else "no")
+        return row[1] == "yes"
+
     def any(self, path):
         found = self.folder(path) if os.path.isdir(path) else self.file(path)
         self.write()
@@ -137,7 +149,7 @@ def key_of(real, words, hashes, started=None):
     inputs, outputs, root = read(words)
     lines = [f"rattle-store {VERSION}", f"compiler {hashes.file(real)}", f"step {words[0]}"]
     lines += [f"env {k}={v}" for k, v in sorted(os.environ.items())
-              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB")]
+              if k.startswith(("RATTLE_", "ANTT_")) and k not in ("RATTLE_REAL", "RATTLE_STORE", "RATTLE_STORE_GB", "RATTLE_STORE_COMPARE")]
     lines += [f"output {flag} {os.path.basename(to)}" for flag, to in sorted(outputs.items())]
     lines.append(started or started_from(words, outputs, hashes))
     for flag, name, path in inputs:
@@ -148,14 +160,13 @@ def key_of(real, words, hashes, started=None):
         if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in hashes.beside(path)]
     if root:
         source = os.path.dirname(root)
-        crate = os.path.dirname(source)
         if os.path.isabs(root) or os.path.basename(source) != "src": raise Unknown(f"the root {root}")
         for at, _, names in os.walk(source, followlinks=True):
             for n in names:
                 if n.endswith((".rt", ".rs")):
-                    text = open(os.path.join(at, n), encoding="utf-8", errors="replace").read()
-                    if re.search(r'(include\w*!\s*\(|#\s*!?\[\s*path\s*=)[^;\]]*\.\./', text): raise Unknown(f"{n} may read outside its crate")
-        lines.append(f"root {root} {hashes.folder(crate)}")
+                    if hashes.strays(os.path.join(at, n)): raise Unknown(f"{n} may read outside its crate")
+        # Upstream's build gives a step no more of a crate than src/ and the files that --antt names.
+        lines.append(f"root {root} {hashes.any(source)}")
     return hashlib.sha256("\n".join(lines).encode()).hexdigest(), lines, outputs
 
 
@@ -217,6 +228,20 @@ def keep(store, entry, outputs, said, lines, seconds, hashes):
     finally: shutil.rmtree(work, ignore_errors=True)
 
 
+def compare(real, words, entry, outputs, hashes):
+    """Runs a step although it is in the store, over nothing, and says how the two results differ."""
+    kept = json.load(open(entry + "/entry.json"))
+    for to in outputs.values():
+        for n in beside(to): remove(os.path.dirname(os.path.abspath(to)) + "/" + n)
+        remove(to); remove(to + ".cache")
+    code, out, err = through(real, words, capture=True)
+    sys.stdout.buffer.write(out); sys.stderr.buffer.write(err); sys.stdout.flush(); sys.stderr.flush()
+    if code: return code, "DIFFERS: refused now"
+    now = {name: hashes.any(path) for name, path in results(outputs).items()}
+    wrong = sorted(n for n in now.keys() | kept["files"].keys() if now.get(n) != kept["files"].get(n))
+    return 0, "DIFFERS: " + " ".join(wrong) if wrong else f"same, {len(now)} outputs"
+
+
 def size_of(folder): return sum(os.path.getsize(os.path.join(at, n)) for at, _, ns in os.walk(folder) for n in ns)
 
 
@@ -263,6 +288,10 @@ def main():
     except (Unknown, OSError, sqlite3.Error) as e:
         note("no-key", more=str(e)); leave(through(real, words)[0])
     entry = f"{store}/entries/{key[:2]}/{key}"
+    started = next(l for l in lines if l.startswith("started from "))
+    if os.environ.get("RATTLE_STORE_COMPARE") and started == "started from nothing" and os.path.exists(entry + "/entry.json"):
+        code, found = compare(real, words, entry, outputs, hashes)
+        note("compared", key, found); leave(code)
     try: kept = take(entry, outputs, hashes)
     except (Unknown, OSError, subprocess.CalledProcessError, sqlite3.Error) as e:
         # Another run may have dropped the entry meanwhile. Nothing half placed may stay, as a step could trust it.
@@ -273,7 +302,7 @@ def main():
     if kept:
         sys.stdout.write(kept["said"][0]); sys.stderr.write(kept["said"][1])
         note("hit", key, f"saved {kept['seconds']:.0f}"); return
-    warm, started = is_warm(outputs), next(l for l in lines if l.startswith("started from "))
+    warm = is_warm(outputs)
     ran = time.time()
     code, out, err = through(real, words, capture=True)
     seconds = time.time() - ran

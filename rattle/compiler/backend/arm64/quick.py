@@ -7,7 +7,7 @@ RATTLE_STORE, which is OUT/store unless set. It works out the key of every step 
 step that isn't run costs no copies. It shares its store with rattle-store.
 
 It leaves out the wrong variants and the comparison with this Mac, and it trusts the store. So it ends with 10 where
-all that it asked for is accepted, and never with 0. A refusal gives 1."""
+all that it asked for is accepted, and never with 0. A refusal gives 1, and a fault of the store 2."""
 import importlib.util, os, shutil, subprocess, sys, threading, time
 sys.dont_write_bytecode = True
 if len(sys.argv) < 2 or sys.argv[1].startswith("-"): sys.exit("usage: quick.py OUT [CRATE or THEOREM...]")
@@ -139,3 +139,5 @@ def main():
 if __name__ == "__main__":
     try: main()
     except prove.Surprise as e: sys.exit(f"FAILED: {e}")
+    except (store.Unknown, OSError, store.sqlite3.Error, subprocess.CalledProcessError) as e:
+        print(f"NO ANSWER: {type(e).__name__}: {e}. Run this again, or check.sh", file=sys.stderr); sys.exit(2)

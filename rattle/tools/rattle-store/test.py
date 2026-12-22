@@ -15,6 +15,7 @@ print("said", a[0]); print("warned", file=sys.stderr)
 if os.environ.get("REFUSE"): sys.exit(3)
 if a[0] == "logic": os.makedirs(out, exist_ok=True); open(out + "/made", "a").write("made"); sys.exit(0)
 open(out, "w").write(repr([w for w in a if not w.startswith("/")]))
+if os.environ.get("OTHER"): open(out, "a").write("other")
 open(out + ".below", "w").write("below")
 os.makedirs(out + ".cache", exist_ok=True); open(out + ".cache/m", "w").write("cache")
 '''
@@ -75,7 +76,7 @@ def main():
     # Each of these has to run the compiler, and with the old contents back it must not.
     for what, file, text in [
         ("the root", "lib/a/src/lib.rt", "mod m; \n"), ("a module of the crate", "lib/a/src/m.rt", "fn g() {}\n"),
-        ("another file in the crate's folder", "lib/a/data.txt", "new\n"), ("a specification", "lib/a/specs/Lib.antt", "pub mod other\n"),
+        ("another file beside the sources", "lib/a/src/data.txt", "new\n"), ("a specification", "lib/a/specs/Lib.antt", "pub mod other\n"),
         ("a file of the logic", "logic/X/src/A.antt", "c\n"), ("a new file of the logic", "logic/X/src/C.antt", "c\n"),
         ("the checked logic", "out/logic/A.oantt", "p\n"), ("the list of hashes", "out/hashes", "g\n"),
         ("an interface", "out/core.interface", "j\n"), ("contracts below", "out/core.contracts", "d\n"),
@@ -126,6 +127,15 @@ def main():
         expect(f"a step over an old cache of the prover isn't stored ({i})", runs(two, name="e")[0], 1)
     shutil.rmtree(two + "/out/a.contracts.cache")
     expect("  so it runs without one too", runs(two, name="e")[0], 1); expect("  and that is stored", runs(two, name="e")[0], 0)
+
+    # A step that is run although it's in the store.
+    def compared(**more):
+        n = runs(two, {"RATTLE_STORE_COMPARE": "1", **more})[0]
+        return n, open(store + "/log.tsv").read().split("\n")[-2].split("\t")[1::5]
+    expect("a comparison runs it, and finds the same", compared(), (1, ["compared", "same, 2 outputs"]))
+    expect("  and tells of a refusal", compared(REFUSE="1"), (1, ["compared", "DIFFERS: refused now"]))
+    expect("  and of another output", compared(OTHER="1"), (1, ["compared", "DIFFERS: --output"]))
+    expect("  and the store keeps what it had", (runs(two)[0], open(two + "/out/a.contracts").read()), (0, made))
 
     # Damage in the store.
     entry = [e for e in glob.glob(store + "/entries/*/*") if '"--trial' not in open(e + "/entry.json").read()]
