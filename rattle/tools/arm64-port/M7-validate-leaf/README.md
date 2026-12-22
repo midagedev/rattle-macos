@@ -15,8 +15,8 @@ python3 -B check.py "$work/leaf" --proved /path/to/trace/p
 
 Given an independently supplied MIR literal `c` and the list of 17 linked
 instruction words at a symbol, `Accepted c words` requires an unsigned byte
-literal and equality to the complete template. Two fields vary. ADDS X6,
-X6, #c carries the literal. An unconditional B at index 5 may have any
+literal and equality to the complete template. Two fields vary. ADDS or
+SUBS X6, X6, #c carries the literal. An unconditional B at index 5 may have any
 26-bit displacement. The stack guard skips this branch on the proved path.
 All other fields, including spill offsets, RET register and list length,
 are fixed.
@@ -28,9 +28,9 @@ offset until RET installs the absolute LR. X0 may have arbitrary high bits.
 For entry SP `s`, X27 stack floor `k` and argument `x`, the premises are
 
 - `s < 2^63` and `k + 112 ≤ s`
-- `(x % 256) + c < 256` for strict addition
+- `(x % 256) + c < 256` for strict addition or `c ≤ x % 256` for subtraction
 
-The result has X6 equal to that sum, X0 unchanged, GE true and SP, FP and
+The result has X6 equal to the sum or difference, X0 unchanged, GE true and SP, FP and
 LR restored. Its memory is exactly the four word-cell updates in `final`.
 The `frame` corollary proves all caller cells at or above entry SP unchanged.
 This is a strict arithmetic result. No wrapping or stack-shortage behavior
@@ -54,12 +54,19 @@ from a fixture table independently of word extraction. The caller must
 bind the literal to the actual MIR operation, the symbol to that function
 and the list to the loaded instructions.
 
+The common interface is `validateOp sub c words proof`, which proves
+`ReturnsOp sub c words` from `AcceptedOp sub c words`. A false Boolean
+selects addition and true selects subtraction. The original addition
+interface remains available. The subtraction aliases are `AcceptedSub`,
+`ReturnsSub` and `validateSub`. Use `subtract=True` with `certificate`.
+The shared `frameOp` theorem preserves caller memory for both operations.
+
 ## Evidence and assumptions
 
-The fixture executed successfully for constants 1, 7, 130 and 255.
-All four linked leaves and the retained `mylib::next.thunk` from M7-path
+The fixture executed both operations for constants 1, 7, 130 and 255.
+All eight linked leaves and the retained `mylib::next.thunk` from M7-path
 passed. The latter still needs the same independent source and symbol
-binding. Sixteen negative tests changed opcode, flags, immediate, shift,
+binding. Thirty-two negative tests changed opcode, flags, immediate, shift,
 registers, guard, branch class, frame, restore, return, extent or MIR data.
 
 The model assumes ordinary aligned 64-bit stack cells, a writable private

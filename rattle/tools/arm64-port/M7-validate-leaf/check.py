@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Prove translation of real u8 strict additions. See README for build commands."""
+"""Prove translation of real strict u8 additions and subtractions. See README for build commands."""
 import argparse
 import json
 import os
@@ -16,7 +16,7 @@ IMPORTS = """
 from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
 from std.Path use refl
-from ValidateLeaf use Accepted, Returns, validate
+from ValidateLeaf use Accepted, Returns, validate, AcceptedSub, ReturnsSub, validateSub
 """
 
 
@@ -33,12 +33,13 @@ def check(directory, source, rejected=()):
     print(run.stdout.splitlines()[-1].split(";")[0])
 
 
-def negatives(words):
+def negatives(words, subtract=False):
     bad = {}
 
     def reject(label, c, ws):
-        name = "bad-" + label
-        bad[name] = f"pub {name} : Accepted {c} {literal(ws)}\n{name} = (refl, refl)\n"
+        name = ("bad-sub-" if subtract else "bad-") + label
+        predicate = "AcceptedSub" if subtract else "Accepted"
+        bad[name] = f"pub {name} : {predicate} {c} {literal(ws)}\n{name} = (refl, refl)\n"
 
     for label, index, mask in [
             ("opcode", 11, 1 << 30), ("flags", 11, 1 << 29),
@@ -67,12 +68,15 @@ def main():
     args = parser.parse_args()
     subprocess.run([args.executable.resolve()], check=True)
     values = {"one": 1, "seven": 7, "large": 130, "edge": 255}
+    sub = {"down": 1, "less": 7, "minus": 130, "bottom": 255}
+    values.update(sub)
     leaves = {name: linked_words(args.executable, f"mylib::{name}") for name in values}
     if args.proved:
         leaves["proved"] = linked_words(args.proved, "mylib::next.thunk")
         values["proved"] = 1
-    good = [certificate(name, words, values[name]) for name, words in leaves.items()]
+    good = [certificate(name, words, values[name], subtract=name in sub) for name, words in leaves.items()]
     bad = negatives(leaves["seven"])
+    bad.update(negatives(leaves["less"], subtract=True))
     project = json.loads((HERE/"antt-project.json").read_text())
     project["name"] = "LeafCertificates"
     for key, path in project["mounts"].items():

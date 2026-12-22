@@ -30,9 +30,10 @@ def literal(words: list[int]) -> str:
     return "[ " + ", ".join(f"0x{w:08x}" for w in words) + " ]"
 
 
-def certificate(name: str, words: list[int], constant: int) -> str:
+def certificate(name: str, words: list[int], constant: int, *, subtract: bool = False) -> str:
     """Insert after importing Accepted, Returns, validate, List, ℕ and refl.
 
+    For subtraction import AcceptedSub, ReturnsSub and validateSub.
     This emits a proof obligation, not an acceptance verdict. Only successful
     AnTT checking of all declarations certifies a leaf.
     """
@@ -40,14 +41,15 @@ def certificate(name: str, words: list[int], constant: int) -> str:
         raise ValueError("expected a simple AnTT identifier")
     if type(constant) is not int or not 0 <= constant < 1 << 64:
         raise ValueError("expected an unsigned MIR literal")
+    suffix = "Sub" if subtract else ""
     args = f"{constant} {name}-words"
     return f"""
 abbrev pub {name}-words : List ℕ
 {name}-words = {literal(words)}
 
-pub {name}-accepted : Accepted {args}
+pub {name}-accepted : Accepted{suffix} {args}
 {name}-accepted = (refl, refl)
 
-pub {name} : Returns {args}
-{name} = validate {args} {name}-accepted
+pub {name} : Returns{suffix} {args}
+{name} = validate{suffix} {args} {name}-accepted
 """

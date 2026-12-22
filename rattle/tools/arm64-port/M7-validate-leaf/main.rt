@@ -2,5 +2,7 @@
 fn main() -> u8 {
     if mylib::one(41) != 42 || mylib::seven(30) != 37 { return 1; }
     if mylib::large(125) != 255 || mylib::edge(0) != 255 { return 2; }
+    if mylib::down(42) != 41 || mylib::less(37) != 30 { return 3; }
+    if mylib::minus(255) != 125 || mylib::bottom(255) != 0 { return 4; }
     0
 }

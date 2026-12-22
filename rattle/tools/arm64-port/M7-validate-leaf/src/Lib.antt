@@ -3,22 +3,37 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌
 from native.Bool use eqb, ltb
 from native.List use get_or
 from std.List use List, [], ◌∷◌
-from std.Bool use Bool, cond, true, ◌&&◌
+from std.Bool use Bool, cond, true, false, ◌&&◌
 from std.Path use refl, ap, ◌≡◌, ◌∙◌
 
 abbrev pub add : ℕ → ℕ
 add c = 0xb10000c6 + 1024 * c
 
+abbrev pub subtract : ℕ → ℕ
+subtract c = 0xf10000c6 + 1024 * c
+
+abbrev pub literalOp : Bool → ℕ → ℕ
+literalOp sub c = cond sub (subtract c) (add c)
+
 -- The only relocation is the branch to the out-of-line stack trap.
-abbrev pub template : ℕ → ℕ → List ℕ
-template c trap = [
+abbrev pub templateOp : Bool → ℕ → ℕ → List ℕ
+templateOp sub c trap = [
     0xa9bf7bfd, 0x910003fd, 0xd10183a6, 0xeb1b00df,
     0x5400004a, 0x14000000 + trap, 0x910000df, 0xaa0003e6,
-    0xd3401cc6, 0xf81e83a6, 0xf85e83a6, add c,
+    0xd3401cc6, 0xf81e83a6, 0xf85e83a6, literalOp sub c,
     0xf81e03a6, 0xf85e03a6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
 
+abbrev pub template : ℕ → ℕ → List ℕ
+template = templateOp false
+
+abbrev pub AcceptedOp : Bool → ℕ → List ℕ → Type 0
+AcceptedOp sub c words = (ltb c 256 ≡ true) × (words ≡ templateOp sub c (get_or words 5 0 % 67108864))
+
+abbrev pub AcceptedSub : ℕ → List ℕ → Type 0
+AcceptedSub = AcceptedOp true
+
 abbrev pub Accepted : ℕ → List ℕ → Type 0
-Accepted c words = (ltb c 256 ≡ true) × (words ≡ template c (get_or words 5 0 % 67108864))
+Accepted = AcceptedOp false
 
 abbrev pub Store : Type 0
 Store = ℕ → ℕ
@@ -42,8 +57,21 @@ write m a v b = cond (eqb a b) v (m b)
 abbrev pub saved : ℕ → ℕ → ℕ → Store → Store
 saved s f l m = write (write m (s - 16) f) (s - 8) l
 
+abbrev pub result : Bool → ℕ → ℕ → ℕ
+result sub v c = cond sub (v - c) (v + c)
+
+abbrev pub Safe : Bool → ℕ → ℕ → Type 0
+Safe false x c = x % 256 + c < 256
+Safe true x c = c ≤ x % 256
+
+abbrev pub finalOp : Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+finalOp sub s f l x c m = write (write (saved s f l m) (s - 40) (x % 256)) (s - 48) (result sub (x % 256) c)
+
 abbrev pub final : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
-final s f l x c m = write (write (saved s f l m) (s - 40) (x % 256)) (s - 48) (x % 256 + c)
+final = finalOp false
+
+abbrev pub subs : ℕ → Bool
+subs w = eqb (w / 4194304) (0xf1000000 / 4194304) && eqb (w % 1024) 198
 
 abbrev pub adds : ℕ → Bool
 adds w = eqb (w / 4194304) (0xb1000000 / 4194304) && eqb (w % 1024) 198
@@ -57,8 +85,8 @@ decoded c small = (grind, omega)
 -- PC is relative to entry until RET returns the absolute LR.
 -- The guard compares nonnegative signed addresses. For ADDS with a
 -- nonnegative operand, GE is true if the sum is nonnegative or V is set.
-abbrev pub step : ℕ → Cpu → ℕ → Cpu
-step k t w =
+abbrev pub ordinary : ℕ → Cpu → ℕ → Cpu
+ordinary k t w =
     let n = t.pc + 4 in
     let s = t.sp in let f = t.fp in let l = t.lr in
     let a = t.arg in let b = t.acc in let g = t.ge in let m = t.mem in
@@ -85,65 +113,113 @@ step k t w =
     (cond (eqb w 0xa8c17bfd) (cpu n (s + 16) (m s) (m (s + 8)) a b g m)
     (cond (eqb w 0xd65f03c0) (go l) (go 1))))))))))))))))
 
+-- SUBS with a nonnegative immediate. Signed GE holds exactly when the
+-- left operand is nonnegative and at least the immediate.
+abbrev pub step : ℕ → Cpu → ℕ → Cpu
+step k t w =
+    let diff = (t.acc + 2 ^ 64 - immediate w) % (2 ^ 64) in
+    let ge = ltb t.acc (2 ^ 63) && ltb diff (2 ^ 63) in
+    cond (subs w) (cpu (t.pc + 4) t.sp t.fp t.lr t.arg diff ge t.mem) (ordinary k t w)
+
 abbrev pub run : ℕ → List ℕ → ℕ → Cpu → Cpu
 run zero words k t = t
 run (suc n) words k t = run n words k (step k t (get_or words (t.pc / 4) 0))
 
-abbrev pub Returns : ℕ → List ℕ → Type 0
-Returns c words = (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
-    s < 2 ^ 63 → k + 112 ≤ s → x % 256 + c < 256 →
+abbrev pub ReturnsOp : Bool → ℕ → List ℕ → Type 0
+ReturnsOp sub c words = (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → Safe sub x c →
     run 16 words k (cpu 0 s f l x b g m) ≡
-    cpu l s f l x (x % 256 + c) true (final s f l x c m)
+    cpu l s f l x (result sub (x % 256) c) true (finalOp sub s f l x c m)
+
+abbrev pub Returns : ℕ → List ℕ → Type 0
+Returns = ReturnsOp false
+
+abbrev pub ReturnsSub : ℕ → List ℕ → Type 0
+ReturnsSub = ReturnsOp true
 
 pub arithmetic : (c k s f l x v : ℕ) → (m : Store) → v + c < 256 →
     step k (cpu 44 s f l x v true m) (add c) ≡ cpu 48 s f l x (v + c) true m
 arithmetic c k s f l x v m safe =
     let left : ltb v (2 ^ 63) ≡ true = grind in
+    let yes : subs (add c) ≡ false = grind in
     let fields = decoded c omega in
     let exact : (v + c) % (2 ^ 64) ≡ v + c = omega in
-    rw (fields.0, fields.1, left, exact) refl
+    rw (yes, fields.0, fields.1, left, exact) refl
+
+pub arithmeticOp : (sub : Bool) (c k s f l x : ℕ) → (m : Store) → Safe sub x c →
+    let v = x % 256 in
+    step k (cpu 44 s f l x v true m) (literalOp sub c) ≡ cpu 48 s f l x (result sub v c) true m
+arithmeticOp false c k s f l x m safe = arithmetic c k s f l x (x % 256) m safe
+arithmeticOp true c k s f l x m safe =
+    let v = x % 256 in
+    let yes : subs (subtract c) ≡ true = grind in
+    let field : immediate (subtract c) ≡ c = omega in
+    let exact : (v + 2 ^ 64 - c) % (2 ^ 64) ≡ v - c = omega in
+    let left : ltb v (2 ^ 63) ≡ true = grind in
+    let positive : ltb (v - c) (2 ^ 63) ≡ true = grind in
+    rw (yes, field, exact, left, positive) refl
 
 pub same : (m : Store) (a v : ℕ) → write m a v a ≡ v
 same m a v = grind
 
-pub trace : (c trap : ℕ) → Returns c (template c trap)
-trace c trap s k f l x b g m low room safe =
+pub traceOp : (sub : Bool) (c trap : ℕ) → ReturnsOp sub c (templateOp sub c trap)
+traceOp sub c trap s k f l x b g m low room safe =
     let u = s - 16 in
     let v = x % 256 in
     let yes : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
     let first = write (saved s f l m) (s - 40) v in
     let start = cpu 16 u u l x (u - 96) true (saved s f l m) in
     let before = cpu 44 (u - 96) u l x v true first in
-    let after = cpu 48 (u - 96) u l x (v + c) true first in
-    let xs = template c trap in
+    let after = cpu 48 (u - 96) u l x (result sub v c) true first in
+    let xs = templateOp sub c trap in
     let arg : u + 488 - 512 ≡ s - 40 = omega in
     let out : u + 480 - 512 ≡ s - 48 = omega in
-    let fp : final s f l x c m u ≡ f = grind in
-    let lr : final s f l x c m (u + 8) ≡ l = grind in
+    let fp : finalOp sub s f l x c m u ≡ f = grind in
+    let lr : finalOp sub s f l x c m (u + 8) ≡ l = grind in
     let sp : u + 16 ≡ s = omega in
     let head : run 4 xs k (cpu 0 s f l x b g m) ≡ start = rw yes refl in
     let spill : run 6 xs k start ≡ before =
         rw (arg, same (saved s f l m) (s - 40) v) refl in
-    let tail : run 5 xs k after ≡ cpu l s f l x (v + c) true (final s f l x c m) =
-        rw (out, same first (s - 48) (v + c), fp, lr, sp) refl in
+    let tail : run 5 xs k after ≡ cpu l s f l x (result sub v c) true (finalOp sub s f l x c m) =
+        rw (out, same first (s - 48) (result sub v c), fp, lr, sp) refl in
     ap (run 12 xs k) head ∙ ap (run 6 xs k) spill ∙
-    ap (run 5 xs k) (arithmetic c k (u - 96) u l x v first safe) ∙ tail
+    ap (run 5 xs k) (arithmeticOp sub c k (u - 96) u l x first safe) ∙ tail
+
+pub trace : (c trap : ℕ) → Returns c (template c trap)
+trace = traceOp false
+
+pub validateOp : (sub : Bool) (c : ℕ) (words : List ℕ) → AcceptedOp sub c words → ReturnsOp sub c words
+validateOp sub c words ok s k f l x b g m low room safe =
+    ap (λ ws. run 16 ws k (cpu 0 s f l x b g m)) ok.1 ∙
+    traceOp sub c (get_or words 5 0 % 67108864) s k f l x b g m low room safe
 
 pub validate : (c : ℕ) (words : List ℕ) → Accepted c words → Returns c words
-validate c words ok s k f l x b g m low room safe =
-    ap (λ ws. run 16 ws k (cpu 0 s f l x b g m)) ok.1 ∙
-    trace c (get_or words 5 0 % 67108864) s k f l x b g m low room safe
+validate = validateOp false
+
+pub validateSub : (c : ℕ) (words : List ℕ) → AcceptedSub c words → ReturnsSub c words
+validateSub = validateOp true
 
 -- The only observable word-cell writes are the four frame slots.
+pub untouchedOp : (sub : Bool) (s f l x c i : ℕ) → (m : Store) → 112 ≤ s →
+    (i < s - 48 → finalOp sub s f l x c m i ≡ m i) ×
+    (s ≤ i → finalOp sub s f l x c m i ≡ m i)
+untouchedOp sub s f l x c i m room = (λ h. grind, λ h. grind)
+
+pub frameOp : (sub : Bool) (c : ℕ) (words : List ℕ) → AcceptedOp sub c words →
+    (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → Safe sub x c →
+    (i : ℕ) → s ≤ i → (run 16 words k (cpu 0 s f l x b g m)).mem i ≡ m i
+frameOp sub c words ok s k f l x b g m low room safe i caller =
+    ap (λ t. t.mem i) (validateOp sub c words ok s k f l x b g m low room safe) ∙
+    (untouchedOp sub s f l x c i m omega).1 caller
+
 pub untouched : (s f l x c i : ℕ) → (m : Store) → 112 ≤ s →
     (i < s - 48 → final s f l x c m i ≡ m i) ×
     (s ≤ i → final s f l x c m i ≡ m i)
-untouched s f l x c i m room = (λ h. grind, λ h. grind)
+untouched = untouchedOp false
 
 pub frame : (c : ℕ) (words : List ℕ) → Accepted c words →
     (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
     s < 2 ^ 63 → k + 112 ≤ s → x % 256 + c < 256 →
     (i : ℕ) → s ≤ i → (run 16 words k (cpu 0 s f l x b g m)).mem i ≡ m i
-frame c words ok s k f l x b g m low room safe i caller =
-    ap (λ t. t.mem i) (validate c words ok s k f l x b g m low room safe) ∙
-    (untouched s f l x c i m omega).1 caller
+frame = frameOp false
