@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from parse_all import HERE, positions, render
+from parse_all import HERE, declarations, positions, render
 sys.path.insert(0, str(HERE.parent / 'M7-execution'))
 from coverage_pages import pages_source
 sys.path.pop(0)
@@ -27,11 +27,16 @@ def check(work, verdict):
     expected = {f'complete-{p}' for p in positions(data)}
     if {name for name in names if name.startswith('complete-')} != expected:
         raise ValueError('native proof has a different set of function offsets')
-    required = {'all-parsed', 'meaning', 'trailing', 'truncated', 'hidden-statement',
+    declared = {f'declared-{p}' for p in declarations(data)}
+    if {name for name in names if name.startswith('declared-')} != declared:
+        raise ValueError('native proof has a different set of declaration offsets')
+    required = {'all-declarations', 'decl-frame', 'decl-truncated', 'decl-tag',
+                'all-parsed', 'meaning', 'trailing', 'truncated', 'hidden-statement',
                 'default-tag', 'extended-zero'}
     if required - names:
         raise ValueError(f'missing native evidence: {sorted(required - names)}')
-    print(f'Found {len(expected)} sealed function witnesses, five parser controls and all-parsed')
+    print(f'Found {len(expected)} function and {len(declared)} declaration witnesses, '
+          'eight parser controls and both aggregate proofs')
 
 
 def main():

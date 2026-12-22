@@ -2,10 +2,11 @@
 from Prim.Native.Nat use ℕ
 from std.Path use ◌≡◌, refl, ap
 from std.List use List, [], ◌∷◌, ◌++◌
-from std.Bool use true
+from std.Bool use Bool, true, false
+from native.Bool use ltb
 from native.List use take, drop
-from Rattle.mir.specs.Internal.Grammar use GRAMMARS
-from Rattle.mir.specs.Internal.Parser use Bytes, Reads, IsWhole, repeat, PARSERS
+from Rattle.mir.specs.Internal.Grammar use GRAMMARS, DECL_GRAMMARS
+from Rattle.mir.specs.Internal.Parser use Bytes, Reads, IsWhole, repeat, PARSERS, first_byte, i64 as signed
 from Rattle.mir.specs.Types.Items.ItemFunction use Function as MirFunction
 from Rattle.mir.specs.VDirectory use body, Groups, complete
 from Rattle.mir.specs.VLib use groups, verified-index

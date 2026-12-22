@@ -1,6 +1,6 @@
 # Complete native MIR frames
 
-[Parsed.antt](Parsed.antt) checks the function streams in the native
+[Parsed.antt](Parsed.antt) checks both record streams in the native
 validator's `VLib.groups`. It uses the upstream
 [function grammar](../../../compiler/mir/specs/Internal/Grammar.antt)
 and [parser](../../../compiler/mir/specs/Internal/Parser.antt) with
@@ -10,8 +10,7 @@ After staging `Probe`, `VLib` and `VDirectory` in the MIR contracts check,
 add `modules["VParsed"] = parse_all.render(data)`, where `data` is the
 same verdict used for the directory. The Python reader proposes function
 offsets for the proof terms. AnTT derives the required sequence again
-from every function stream in the checked directory. Declarations have
-a different grammar.
+from each function and declaration stream in the checked directory.
 
 * `Whole` requires both an empty remainder and the same MIR value with
   any suffix appended. In the second parse that suffix must remain intact.
@@ -23,6 +22,11 @@ a different grammar.
 * `all-parsed` combines the checked directory with these witnesses at all
   function positions. The selected machine-code proofs still have to
   establish the expected syntax and execution behavior.
+* [Declarations.antt](Declarations.antt) uses the upstream declaration
+  parser. `all-declarations` requires a recognized outer tag, no remainder
+  and the same declaration value under every suffix. This covers the
+  outer frame only. Unlike the function proofs it has no independent
+  list checks.
 
 ## Scope
 
@@ -37,7 +41,9 @@ the 58-byte `Probe.caller`. The trailing control leaves an extra byte.
 Truncation produces an empty remainder but consumes the first byte of a
 suffix. Reducing the statement count hides three bytes from the outer
 framing test. A defaulted integer-type tag and a redundant encoding of
-zero both parse as the original input.
+zero both parse as the original input. The declaration controls check
+a complete and truncated thread-local record. They also show that
+the unguarded parser treats tag 4 as tag 0.
 
 ## Inspecting a retained run
 
@@ -52,4 +58,5 @@ The script compares the staged verdict pages and generated proof source
 with this input, and checks the names of sealed declarations in the
 compiled module. It relies on the original contracts check and the
 integrity of the retained files. The Apple Silicon entry fixture yielded
-297 function witnesses covering 66,976 payload bytes and five controls.
+297 function witnesses covering 66,976 payload bytes, 50 declaration
+witnesses and eight controls.

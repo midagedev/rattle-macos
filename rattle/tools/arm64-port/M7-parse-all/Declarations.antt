@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The upstream one_of parser otherwise sends unknown tags to Type.
+abbrev pub valid-tag : Bytes → Bool
+valid-tag xs = ltb (first_byte xs).0 4
+
+abbrev pub Declared : Bytes → Type 0
+Declared xs = (valid-tag xs ≡ true) × ((declaration.run xs).1 ≡ []) ×
+    ((rest : Bytes) → Reads declaration (declaration.run xs).0 (xs ++ rest) rest)
+
+abbrev pub declarations : Groups → List ℕ
+declarations [] = []
+declarations ((fs, ds) ∷ rest) = ds.2 ++ declarations rest
+
+abbrev pub AllDeclarations : List ℕ → Type 0
+AllDeclarations [] = Unit {0}
+AllDeclarations (p ∷ ps) = Declared (body p) × AllDeclarations ps
+
+-- ThreadLocal with no terms and a Unit type. A missing type consumes the suffix.
+pub decl-frame : Declared [ 2, 0, 0 ]
+UNFOLD
+decl-frame = (refl, refl, λ rest. refl)
+
+pub decl-truncated : ((declaration.run [ 2, 0 ]).1 ≡ []) ×
+    ((declaration.run [ 2, 0, 1 ]).1 ≡ [])
+UNFOLD
+decl-truncated = (refl, refl)
+
+-- An unknown tag would otherwise decode exactly as tag zero.
+pub decl-tag : (valid-tag [ 4 ] ≡ false) ×
+    ((rest : Bytes) → declaration.run (4 ∷ rest) ≡ declaration.run (0 ∷ rest))
+UNFOLD
+decl-tag = (refl, λ rest. refl)
