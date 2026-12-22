@@ -76,3 +76,57 @@ pub signed-order : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
     × (test Gt x y ≡ ltb (rank y) (rank x)) × (test Le x y ≡ leb (rank x) (rank y))
 unfolding xor
 signed-order x y a b = (signed-ge x y a b, grind, grind, grind)
+
+-- The same for CMP of W registers, whose flags come from 32 bits.
+abbrev pub short-diff : ℕ → ℕ → ℕ
+short-diff x y = (2 ^ 32 + x - y) % 2 ^ 32
+
+abbrev pub short-sign : ℕ → Bool
+short-sign x = leb (2 ^ 31) x
+
+abbrev pub short-overflow : ℕ → ℕ → Bool
+short-overflow x y = xor (short-sign x) (short-sign y) && xor (short-sign x) (short-sign (short-diff x y))
+
+abbrev pub short-test : Condition → ℕ → ℕ → Bool
+short-test cc x y = holds (condition_code cc) (short-sign (short-diff x y)) (eqb (short-diff x y) 0)
+    (leb (2 ^ 32) (2 ^ 32 + x - y)) (short-overflow x y)
+
+abbrev pub short-rank : ℕ → ℕ
+short-rank x = (x + 2 ^ 31) % 2 ^ 32
+
+pub short-equality : (x y : ℕ) → x < 2 ^ 32 → y < 2 ^ 32 →
+    (short-test Eq x y ≡ eqb x y) × (short-test Ne x y ≡ not (eqb x y))
+short-equality x y a b = (grind, grind)
+
+pub short-unsigned-order : (x y : ℕ) → x < 2 ^ 32 → y < 2 ^ 32 →
+    (short-test Hs x y ≡ leb y x) × (short-test Lo x y ≡ ltb x y)
+    × (short-test Hi x y ≡ ltb y x) × (short-test Ls x y ≡ leb x y)
+short-unsigned-order x y a b = (grind, grind, grind, grind)
+
+pub short-signed-order : (x y : ℕ) → x < 2 ^ 32 → y < 2 ^ 32 →
+    (short-test Ge x y ≡ leb (short-rank y) (short-rank x)) × (short-test Lt x y ≡ ltb (short-rank x) (short-rank y))
+    × (short-test Gt x y ≡ ltb (short-rank y) (short-rank x)) × (short-test Le x y ≡ leb (short-rank x) (short-rank y))
+unfolding xor
+short-signed-order x y a b = (grind, grind, grind, grind)
+
+-- CMN x, #n adds. For n from 1 to 4095 its flags N, Z, C and V are those
+-- of CMP with the operand 2^64 - n, and 2^32 - n for a W register.
+abbrev pub added-overflow : ℕ → ℕ → Bool
+added-overflow x n = not (xor (sign x) (sign n)) && xor (sign x) (sign ((x + n) % 2 ^ 64))
+
+pub negative-operand : (x n : ℕ) → x < 2 ^ 64 → 0 < n → n < 4096 →
+    ((x + n) % 2 ^ 64 ≡ diff x (2 ^ 64 - n))
+    × (leb (2 ^ 64) (x + n) ≡ leb (2 ^ 64) (2 ^ 64 + x - (2 ^ 64 - n)))
+    × (added-overflow x n ≡ overflow x (2 ^ 64 - n))
+unfolding xor
+negative-operand x n a b c = (omega, grind, grind)
+
+abbrev pub short-added-overflow : ℕ → ℕ → Bool
+short-added-overflow x n = not (xor (short-sign x) (short-sign n)) && xor (short-sign x) (short-sign ((x + n) % 2 ^ 32))
+
+pub short-negative-operand : (x n : ℕ) → x < 2 ^ 32 → 0 < n → n < 4096 →
+    ((x + n) % 2 ^ 32 ≡ short-diff x (2 ^ 32 - n))
+    × (leb (2 ^ 32) (x + n) ≡ leb (2 ^ 32) (2 ^ 32 + x - (2 ^ 32 - n)))
+    × (short-added-overflow x n ≡ short-overflow x (2 ^ 32 - n))
+unfolding xor
+short-negative-operand x n a b c = (omega, grind, grind)

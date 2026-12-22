@@ -22,7 +22,7 @@ sys.path[:0] = [str(here), *(str(here.parent/name) for name in ("M6-reuse", "M7-
 from mir import functions
 from boundary import item_id
 from measure import section
-from heads import Stop, guess, source
+from heads import ALL, BITS, ROOM, Stop, guess, number, source
 
 spec = importlib.util.spec_from_file_location("tidy", here.parent/"M6-tidy/check.py")
 tidy = importlib.util.module_from_spec(spec)
@@ -38,22 +38,25 @@ PARTED = {"Div": "false", "Rem": "true"}
 CASTS = {"Cast": "cast", "TruncatingCast": "chop"}
 SYNTAX = {"BitAnd": "bit_and", "BitOr": "bit_or", "BitXor": "bit_xor", **{x: f"BinaryOp.{x.lower()}" for x in ORDERS},
           **{x: f"(BinaryOp.{x.lower()} strict)" for x in ("Add", "Sub", "Mul", "Shl", "Shr", "Div", "Rem")}}
-SORTS = {"U8": "byte", "U16": "half", "U32": "long", "U64": "quad"}
-# The bits of a sort, and of the register that holds it.
-BITS = {"flag": 1, "byte": 8, "half": 16, "long": 32, "quad": 64}
-ROOM = {**BITS, "flag": 8}
+SORTS = {"U8": "byte", "U16": "half", "U32": "long", "U64": "quad", **{f"I{n}": f"i{n}" for n in (8, 16, 32, 64)}}
+SCALARS = {**{x: f"(natural false {x})" for x in ("flag", "byte", "half", "long", "quad")},
+           "size": "(natural true quad)", "isize": "(signed true w64)",
+           **{f"i{n}": f"(signed false w{n})" for n in (8, 16, 32, 64)}}
 HEAD = """-- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ
 from native.List use get_or
 from std.Bool use true, false
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl
-from RattleLanguage.Syntax use Ty, u8, u16, u32, u64, i32, Function, Statement, skip, assign, return, unary, binary,
-    operand, truncating_cast, copy, strict, bit_and, bit_or, bit_xor, BinaryOp, UnaryOp, Rvalue, Operand, ◌⨾◌
-from A64Straight.Term use Op, and, or, xor, add, sub, mul, eq, ne, lt, le, input, low, lit, node
-from A64Straight.Sorts use Sort, flag, byte, half, long, quad, cover
-from A64Straight.Mir use Step, move, compute, compare, shift, shift-by, divide, invert, cast, chop, local, constant, lifted,
-    unset, holds
+from RattleLanguage.Syntax use Ty, u8, u16, u32, u64, i8, i16, i32, i64, Function, Statement, skip, assign, return,
+    unary, binary, operand, truncating_cast, copy, strict, bit_and, bit_or, bit_xor, BinaryOp, UnaryOp, Rvalue,
+    Operand, ◌⨾◌
+from A64Straight.Term use Op, and, or, xor, add, sub, mul, eq, ne, lt, le, input, lit, node
+from A64Straight.Sorts use flag, byte, half, long, quad
+from A64Straight.Signed use w8, w16, w32, w64
+from A64Straight.Scalars use Scalar, natural, signed, mask
+from A64Straight.Mir use Step, move, compute, compare, shift, divide, invert, negate, cast, chop, local, constant,
+    lifted, unset, holds
 from A64Straight.Source use Code, done, step, branch, block, loop, exit, ret, eval, gave
 from A64Straight.Control use Action
 from A64Straight.Actions use actions, found
@@ -69,7 +72,7 @@ class Unsupported(ValueError):
 def ty(t):
     if t[1] == "Int" and t[2][1] in SORTS:
         return f"(Ty.int {t[2][1].lower()})"
-    names = {"NonNull": "Ty.non_null", "Usize": "Ty.usize", "Unit": "Ty.unit",
+    names = {"NonNull": "Ty.non_null", "Usize": "Ty.usize", "Isize": "Ty.isize", "Unit": "Ty.unit",
              "RawPointer": "Ty.raw_pointer", "Bool": "Ty.bool"}
     if t[1] not in names:
         raise Unsupported(f"type {t[1]}")
@@ -81,8 +84,8 @@ def listed(items):
 
 
 def sort(t):
-    if t[1] == "Bool":
-        return "flag"
+    if t[1] in ("Bool", "Usize", "Isize"):
+        return {"Bool": "flag", "Usize": "size", "Isize": "isize"}[t[1]]
     if t[1] == "Int" and t[2][1] in SORTS:
         return SORTS[t[2][1]]
     raise Unsupported(f"type {t[-1][1] if t[1] == 'Int' else t[1]}")
@@ -92,8 +95,9 @@ def argument(node):
     if node[:2] == ("Operand", "Copy"):
         return f"(local {node[2][1]})", f"(copy {node[2][1]})"
     if node[:2] == ("Operand", "Constant") and node[3][0] == "u64":
-        sort(node[2])
-        return f"(constant {node[3][1]})", f"(Operand.constant {ty(node[2])} {node[3][1]})"
+        own, n = sort(node[2]), node[3][1]
+        register = number(own, n) & ALL if own != "flag" else n
+        return f"(constant {register})", f"(Operand.constant {ty(node[2])} {node[3][1]})"
     raise Unsupported(f"operand {node[1]}")
 
 
@@ -130,8 +134,8 @@ def translate(fn):
             return "step", "Move", (sort(types[d]),), d, (argument(value[2]),)
         if value[1] in CASTS:
             return "step", value[1], (sort(value[2]), sort(value[3])), d, (argument(value[4]),)
-        if value[1] == "Unary" and value[2][1] == "Not":
-            return "step", "Not", (sort(value[3]),), d, (argument(value[4]),)
+        if value[1] == "Unary" and value[2][1] in ("Not", "Neg"):
+            return "step", value[2][1], (sort(value[3]),), d, (argument(value[4]),)
         if value[1] != "Binary":
             raise Unsupported(f"value {value[1]}")
         name = value[2][1]
@@ -139,12 +143,6 @@ def translate(fn):
             raise Unsupported(f"operator {name}")
         if len(value[2]) == 3 and value[2][2] != ("Mode", "Strict"):
             raise Unsupported("arithmetic mode")
-        if name in MOVED and value[5][1] == "Constant":
-            if value[5][3][0] != "u64" or value[5][2][1:] != ("Int", ("IntTy", "I32")):
-                raise Unsupported("shift amount")
-            n = value[5][3][1]
-            by = f"(constant {n})", f"(Operand.constant (Ty.int i32) {n})"
-            return "step", name, (sort(value[3]),), d, (argument(value[4]), by)
         own = sort(value[3]), *((typed(value[5]),) if name in MOVED else ())
         return "step", name, own, d, (argument(value[4]), argument(value[5]))
 
@@ -201,7 +199,7 @@ def alive(code, kinds):
         return code, live
 
     def listing(live):
-        return listed([f"holds {kinds[j]}" if j in live else "unset" for j in range(max(live, default=-1) + 1)])
+        return listed([f"holds {SCALARS[kinds[j]]}" if j in live else "unset" for j in range(max(live, default=-1) + 1)])
 
     return before(code, set(), [])[0], heads
 
@@ -233,23 +231,22 @@ def replaced(code, path, new):
 def modelled(name, own, d, a):
     """One step as the model writes it."""
     left, right = a[0][0], a[-1][0]
-    s = " ".join(own)
+    s = " ".join(SCALARS[x] for x in own)
     if name == "Move":
         return f"move {s} {d} {left}"
     if name in OPS:
         return f"compute {s} {OPS[name]} {d} {left} {right}"
     if name in ORDERS:
         return f"compare {s} {' '.join(ORDERS[name])} {d} {left} {right}"
-    if name in MOVED and len(own) == 1:
-        return f"shift-by {s} {MOVED[name]} {d} {left} {right.split()[1][:-1]}"
     if name in MOVED:
         return f"shift {s} {MOVED[name]} {d} {left} {right}"
     if name in PARTED:
         return f"divide {s} {PARTED[name]} {d} {left} {right}"
-    return f"{'invert' if name == 'Not' else CASTS[name]} {s} {d} {left}"
+    return f"{ {'Not': 'invert', 'Neg': 'negate', **CASTS}[name] } {s} {d} {left}"
 
 
-TYPES = {"flag": "Ty.bool", "byte": "(Ty.int u8)", "half": "(Ty.int u16)", "long": "(Ty.int u32)", "quad": "(Ty.int u64)"}
+TYPES = {"flag": "Ty.bool", "size": "Ty.usize", "isize": "Ty.isize",
+         **{to: f"(Ty.int {at.lower()})" for at, to in SORTS.items()}}
 
 
 def written(name, own, a):
@@ -257,8 +254,8 @@ def written(name, own, a):
     first = TYPES[own[0]]
     if name == "Move":
         return f"operand {a[0][1]}"
-    if name == "Not":
-        return f"unary UnaryOp.not {first} {a[0][1]}"
+    if name in ("Not", "Neg"):
+        return f"unary UnaryOp.{name.lower()} {first} {a[0][1]}"
     if name in CASTS:
         return f"{'Rvalue.cast' if name == 'Cast' else 'truncating_cast'} {first} {TYPES[own[1]]} {a[0][1]}"
     return f"binary {SYNTAX[name]} {first} {a[0][1]} {a[1][1]}"
@@ -341,11 +338,11 @@ def certificate(label, f, start, trap, trap_word, words, lift=(False,) * 3):
     push, fp, sub, compare, branch, jump, install, *body = words
     slots = sub // 1024 % 4096 // 8
     flag = "(lifted {} {} {})".format(*(str(x).lower() for x in lift))
-    takes, back = listed(f["takes"]), f["back"]
+    takes, back = listed([SCALARS[s] for s in f["takes"]]), SCALARS[f["back"]]
     model, syntax, typing, linked = render(f["code"])
     stops, heads = f["cuts"]
     seated = [f"record {{ seats = {listed(list(map(str, seats)))}; holds = "
-              + listed([f"record {{ local = {j}; term = cover {term} (input {i}) }}"
+              + listed([f"record {{ local = {j}; term = mask {SCALARS[term]} (input {i}) }}"
                         for j, term, i in holds]) + " }" for seats, holds in heads]
     found = sample(f)
     example = "" if found is None else f"""
@@ -408,20 +405,26 @@ def antt(work, source, fresh=False):
     return done.returncode, done.stdout + done.stderr
 
 
+def quot(a, b):
+    """Rattle rounds toward zero."""
+    return abs(a) // abs(b) * (1 if (a < 0) == (b < 0) else -1)
+
+
 def fixture(work, dev):
     source = (here/"leaves.rt").read_text()
     heads = [(*head, "leaf") for head in
              re.findall(r"^fn (\w+)\(([^)]*)\) -> u(\d+) \{ (.*) \}$", source, re.M)]
-    for kind, file in (("branch", "branches.rt"), ("loop", "loops.rt"), ("type", "types.rt")):
+    for kind, file in (("branch", "branches.rt"), ("loop", "loops.rt"), ("type", "types.rt"), ("type", "signed.rt")):
         more = (here/file).read_text()
         heads += [(name, params, width, expr, kind) for expr, name, params, width in
-                  re.findall(r"^// (.*)\nfn (\w+)\(([^)]*)\) -> (?:u(\d+)|bool)", more, re.M)]
+                  re.findall(r"^// (.*)\nfn (\w+)\(([^)]*)\) -> (\w+)", more, re.M)]
         source += more
     rng = random.Random(7)
     calls = []
     for i, (name, params, width, expr, kind) in enumerate(heads):
-        names, width = re.findall(r"(\w+):", params), int(width or 1)
-        done = 0
+        names, back = re.findall(r"(\w+):", params), width
+        width = int(re.sub(r"\D", "", width) or 64)
+        done = tries = 0
         while done < 24:
             values = [rng.getrandbits(rng.choice([4, 13, max(width // 2 - 2, 1), width])) for _ in names]
             if kind == "loop":
@@ -429,18 +432,29 @@ def fixture(work, dev):
             if kind == "branch" and done % 4 == 0:
                 values[1] = values[0]
             if kind == "type":
-                small = done % 3 or "while" in more.split(f"fn {name}(")[1].split("\nfn ")[0]
-                values = [rng.getrandbits(1) if t == "bool" else rng.getrandbits(rng.choice([1, 3, 7]) if small else int(t[1:]))
-                          for t in re.findall(r": (\w+)", params)]
+                small = done % 3 or "while" in source.split(f"fn {name}(")[1].split("\nfn ")[0]
+                values = []
+                for t in re.findall(r": (\w+)", params):
+                    bits = 1 if t == "bool" else int(re.sub(r"\D", "", t) or 64)
+                    v = rng.getrandbits(min(rng.choice([1, 3, 7]), bits) if small else bits)
+                    if t[0] == "i":
+                        v = v - (1 << bits - 1) if not small else -v if rng.random() < .5 and bits else v
+                        v = max(-1 << bits - 1, min(v, (1 << bits - 1) - 1))
+                    values.append(v)
             env = dict(zip(names, values))
-            result = eval(expr, {"functools": functools, "itertools": itertools, "math": math, **env})
+            result = eval(expr, {"functools": functools, "itertools": itertools, "math": math, "quot": quot, **env})
             if kind == "type":
-                done += result is None
+                if back != "bool" and result is not None:
+                    bits = int(re.sub(r"\D", "", back) or 64)
+                    if not (-1 << bits - 1 <= result < 1 << bits - 1 if back[0] == "i" else 0 <= result < 1 << bits):
+                        result = None
+                tries += 1
                 if result is None:
+                    done += tries > 200
                     continue
                 typed = [str(v) if t != "bool" else str(bool(v)).lower() for v, t in
                          zip(values, re.findall(r": (\w+)", params))]
-                result = str(bool(result)).lower() if width == 1 else result
+                result = str(bool(result)).lower() if back == "bool" else result
                 calls.append(f"    if {name}({', '.join(typed)}) != {result} {{ return {i+1}; }}")
                 done += 1
                 continue
@@ -469,7 +483,7 @@ def fixture(work, dev):
 
 
 SWAP = {"BitAnd": "BitOr", "BitOr": "BitAnd", "BitXor": "BitAnd", "Add": "Sub", "Sub": "Add", "Mul": "Add",
-        "Shl": "Shr", "Shr": "Shl", "Div": "Rem", "Rem": "Div", "Not": "Move",
+        "Shl": "Shr", "Shr": "Shl", "Div": "Rem", "Rem": "Div", "Not": "Move", "Neg": "Not",
         "Eq": "Ne", "Ne": "Eq", "Lt": "Le", "Le": "Lt", "Gt": "Ge", "Ge": "Gt"}
 
 
@@ -490,7 +504,7 @@ def mutations(rng, f, words):
         elif s[0] == "branch" and s[2] != s[3]:
             new = (s[0], s[1], s[3], s[2])
         elif s[0] == "exit":
-            new = ("exit", 1 - s[1])
+            new = ("exit", s[1] - 1 if s[1] else 1)
         else:
             continue
         yield "mir", {**f, "code": replaced(f["code"], path, new)}, words
@@ -548,7 +562,7 @@ def main():
             cuts = f["readings"][:1 if f["readings"][0] == f["readings"][1] else 2]
             # A certificate for one of these readings is enough. Arithmetic on
             # X registers only differs for narrow sorts.
-            narrow = (False,) if set(f["kinds"]) <= {"quad", None} else (False, True)
+            narrow = (False,) if {BITS[s] for s in f["kinds"] if s} <= {64} else (False, True)
             for casts, orders, sums, f["cuts"] in itertools.product(narrow, narrow, narrow, cuts):
                 status, output = antt(own, HEAD + certificate("it", f, start, trap, trap_word, words, (sums, orders, casts)))
                 if status == 0:

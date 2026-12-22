@@ -4,7 +4,7 @@
 from Prim.Native.Nat use ℕ, zero, suc
 from A64Straight.Control use Tree, leaf, fork, again
 from A64Straight.Mir use meant, target, term-of, Lift
-from A64Straight.Sorts use Sort, cover
+from A64Straight.Scalars use Scalar, mask
 from A64Straight.Source use Code, done, step, branch, block, loop, exit, ret
 from A64Straight.Term use Term, put, subst
 
@@ -16,7 +16,7 @@ abbrev pub under : (Env → Tree) → (ℕ → Env → Tree) → ℕ → Env →
 under next exits zero = next
 under next exits (suc d) = exits d
 
-abbrev pub plan : Lift → (back : Sort) → Code → Env → (Env → Tree) → (ℕ → Env → Tree) → Tree
+abbrev pub plan : Lift → (back : Scalar) → Code → Env → (Env → Tree) → (ℕ → Env → Tree) → Tree
 plan lift back done env next exits = next env
 plan lift back (step s rest) env next exits =
     plan lift back rest (put env (target s) (subst env (meant lift s))) next exits
@@ -28,4 +28,4 @@ plan lift back (block after inside rest) env next exits =
     plan lift back inside env later (under later exits)
 plan lift back (loop label head inside) env next exits = again label env
 plan lift back (exit d) env next exits = exits d env
-plan lift back (ret a) env next exits = leaf (λ _. cover back (subst env (term-of a)))
+plan lift back (ret a) env next exits = leaf (λ _. mask back (subst env (term-of a)))

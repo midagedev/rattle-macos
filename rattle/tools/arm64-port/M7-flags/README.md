@@ -1,4 +1,4 @@
-# M7.1 · 64-bit integer comparisons and stack guard
+# M7.1 · Integer comparisons and stack guard
 
 Run `ANTT=/absolute/path/to/antt python3 -B check.py` with the
 [bootstrap mounts](../M7-branches/). The checker also challenges the
@@ -22,6 +22,11 @@ that GE agrees with this order even when subtraction overflows.
 `signed-overflow` proves V exactly when the mathematical difference
 lies outside [−2^63, 2^63). `full-flags` relates N to signed less-than
 corrected for V, Z to equality and C to unsigned no-borrow.
+
+`short-equality`, `short-unsigned-order` and `short-signed-order` prove
+the same for CMP of two W registers, whose flags come from 32 bits.
+`negative-operand` and `short-negative-operand` prove that CMN x, #n, for
+n from 1 to 4095, sets the four flags as CMP with 2^64 − n or 2^32 − n does.
 
 For two addresses below 2^63, `flags` derives the negative, zero,
 no-borrow and signed-overflow flags of 64-bit CMP. The subtraction wraps

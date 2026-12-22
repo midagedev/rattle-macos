@@ -2,7 +2,7 @@
 -- Structured integer MIR with comparisons, conditionals, blocks, loops and
 -- returns. `eval` runs it on numbers with a bound on the iterations of each
 -- loop, and `runs` relates that to run_body.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌^◌, ◌<◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
 from native.Bool use eqb
 from native.List use get_elem?, get_or
 from std.Bool use Bool, cond, true, false, not, ◌&&◌
@@ -21,10 +21,11 @@ from RattleTrees.Node use ◌⊕◌
 from RattleTrees.Tree use Tree, pure, iterate, step as silent, ◌>>=◌
 from RattleTrees.Proofs.Tree use pure-bind, step-bind, iterate_unfold, again as onwards
 from A64Straight.Agree use both
-from A64Straight.Mir use Arg, Cell, Cells, Kind, Kinds, Lift, Step, move, compute, compare, shift, shift-by,
-    divide, invert, cast, chop, allowed, holds, is-kind, knows, meant, operand-of, read-cell, sort-after,
+from A64Straight.Mir use Arg, Cell, Cells, Kind, Kinds, Lift, Step, move, compute, compare, shift, divide,
+    invert, negate, cast, chop, allowed, holds, is-kind, knows, meant, operand-of, read-cell, sort-after,
     statement, step-runs, succeeds, target, term-of, unset
-from A64Straight.Sorts use Sort, flag, bits, same-sort, same-sound, type-of, value-of
+from A64Straight.Sorts use flag
+from A64Straight.Scalars use Scalar, natural, Within, Wide, same-scalar, scalar-sound, type-in, value-in
 from A64Straight.Term use Regs, literals, value, put
 
 pub data State : Type 0 where
@@ -32,7 +33,7 @@ pub data State : Type 0 where
   on : Kinds → State
 
 abbrev pub meet : Kind → Kind → Kind
-meet (holds s) (holds t) = cond (same-sort s t) (holds s) unset
+meet (holds s) (holds t) = cond (same-scalar s t) (holds s) unset
 meet _ _ = unset
 
 -- A block lists what the locals hold after it, and a loop what they hold
@@ -47,7 +48,7 @@ pub data Code : Type 0 where
   ret : Arg → Code
 
 -- `back` is the sort of the result.
-abbrev pub body : Sort → Code → Body
+abbrev pub body : Scalar → Code → Body
 body back done = skip
 body back (step s rest) = statement s ⨾ body back rest
 body back (branch c one two rest) =
@@ -139,12 +140,12 @@ abbrev pub deeper : List Kind → Targets → Targets
 deeper ks targets zero = ks
 deeper ks targets (suc d) = targets d
 
-abbrev pub scan : Sort → Targets → Code → Kinds → State
+abbrev pub scan : Scalar → Targets → Code → Kinds → State
 scan back targets done kinds = on kinds
 scan back targets (step s rest) kinds =
     cond (allowed kinds s) (scan back targets rest (put kinds (target s) (holds (sort-after s)))) bad
 scan back targets (branch c one two rest) kinds =
-    cond (is-kind flag (kinds c))
+    cond (is-kind (natural false flag) (kinds c))
         (proceed (join (scan back targets one kinds) (scan back targets two kinds)) (scan back targets rest)) bad
 scan back targets (block after inside rest) kinds =
     cond (lands (scan back (deeper after targets) inside kinds) after) (scan back targets rest (of after)) bad
@@ -155,7 +156,7 @@ scan back targets (ret a) kinds = cond (knows kinds back a) ended bad
 
 abbrev pub Typed : List Ty → Code → Type 0
 Typed ts done = Unit {0}
-Typed ts (step s rest) = (get_elem? ts (target s) ≡ some (type-of (sort-after s))) × Typed ts rest
+Typed ts (step s rest) = (get_elem? ts (target s) ≡ some (type-in (sort-after s))) × Typed ts rest
 Typed ts (branch c one two rest) = Typed ts one × Typed ts two × Typed ts rest
 Typed ts (block after inside rest) = Typed ts inside × Typed ts rest
 Typed ts (loop label head inside) = Typed ts inside
@@ -177,12 +178,12 @@ pub cell-meet : (k l : Kind) (found : Option Value) (n : ℕ) →
     × (Cell l found n → Cell (meet k l) found n)
 cell-meet unset l found n = (λ _. tt, λ _. tt)
 cell-meet (holds s) unset found n = (λ _. tt, λ _. tt)
-cell-meet (holds s) (holds t) found n = go (same-sort s t) refl
+cell-meet (holds s) (holds t) found n = go (same-scalar s t) refl
   where
-    go : (b : Bool) → same-sort s t ≡ b →
+    go : (b : Bool) → same-scalar s t ≡ b →
         (Cell (holds s) found n → Cell (cond b (holds s) unset) found n)
         × (Cell (holds t) found n → Cell (cond b (holds s) unset) found n)
-    go true h = (λ c. c, subst (λ q. Cell (holds q) found n) (sym (same-sound s t h)))
+    go true h = (λ c. c, subst (λ q. Cell (holds q) found n) (sym (scalar-sound s t h)))
     go false h = (λ _. tt, λ _. tt)
 
 pub covers-sound : (ks : List Kind) (k : Kinds) (vals : Regs) (locals : Locals) →
@@ -196,7 +197,7 @@ covers-sound ks k vals locals h cells j =
     weaken unset y found n h c = tt
     weaken (holds s) unset found n h c = absurd grind
     weaken (holds s) (holds t) found n h c =
-        subst (λ q. Cell (holds q) found n) (sym (same-sound s t h)) c
+        subst (λ q. Cell (holds q) found n) (sym (scalar-sound s t h)) c
     go : (xs : List Kind) (i m : ℕ) → covers xs k i ≡ true →
         Cell (k (i + m)) (locals j) (vals j) → Cell (get_or xs m unset) (locals j) (vals j)
     go [] i m h c = tt
@@ -241,7 +242,7 @@ ends-bind t a f b x y =
 pub ends-silent : {A : Type 0} (t : Tree (World ⊕ Call) A) (a : A) → Ends t a → Ends (silent t) a
 ends-silent t a x = (suc x.0, ap silent x.1)
 
-abbrev pub Result : Sort → Targets → State → Outcome → Flows → Type 0
+abbrev pub Result : Scalar → Targets → State → Outcome → Flows → Type 0
 Result back targets bad out tree = Unit {0}
 Result back targets ended (fell v) tree = ⊥
 Result back targets (on k) (fell v) tree =
@@ -250,12 +251,12 @@ Result back targets ended (left d v) tree =
     (locals : Locals) × Ends tree (exiting d locals) × Cells (of (targets d)) v locals
 Result back targets (on k) (left d v) tree =
     (locals : Locals) × Ends tree (exiting d locals) × Cells (of (targets d)) v locals
-Result back targets ended (gave r) tree = Ends tree (returning (value-of back r)) × (r < 2 ^ bits back)
-Result back targets (on k) (gave r) tree = Ends tree (returning (value-of back r)) × (r < 2 ^ bits back)
+Result back targets ended (gave r) tree = Ends tree (returning (value-in back r)) × Within back r
+Result back targets (on k) (gave r) tree = Ends tree (returning (value-in back r)) × Within back r
 Result back targets ended spent tree = Unit {0}
 Result back targets (on k) spent tree = Unit {0}
 
-pub result-left : (back : Sort) (targets : Targets) (s t : State) (out : Outcome) (tree : Flows) →
+pub result-left : (back : Scalar) (targets : Targets) (s t : State) (out : Outcome) (tree : Flows) →
     Result back targets s out tree → Result back targets (join s t) out tree
 result-left back targets bad t out tree r = tt
 result-left back targets ended bad out tree r = tt
@@ -272,7 +273,7 @@ result-left back targets (on k) (on l) (left d v) tree r = r
 result-left back targets (on k) (on l) (gave n) tree r = r
 result-left back targets (on k) (on l) spent tree r = r
 
-pub result-right : (back : Sort) (targets : Targets) (s t : State) (out : Outcome) (tree : Flows) →
+pub result-right : (back : Scalar) (targets : Targets) (s t : State) (out : Outcome) (tree : Flows) →
     Result back targets t out tree → Result back targets (join s t) out tree
 result-right back targets bad t out tree r = tt
 result-right back targets ended t out tree r = r
@@ -287,28 +288,28 @@ result-right back targets (on k) (on l) (left d v) tree r = r
 result-right back targets (on k) (on l) (gave n) tree r = r
 result-right back targets (on k) (on l) spent tree r = r
 
-pub truth-cell : (k : Kind) (found : Option Value) (n : ℕ) → is-kind flag k ≡ true →
+pub truth-cell : (k : Kind) (found : Option Value) (n : ℕ) → is-kind (natural false flag) k ≡ true →
     Cell k found n → found ≡ some (bool (not (eqb n 0)))
 truth-cell unset found n h cell = absurd grind
 truth-cell (holds s) found n h cell =
-    (subst (λ q. Cell (holds q) found n) (sym (same-sound flag s h)) cell).0
+    (subst (λ q. Cell (holds q) found n) (sym (scalar-sound (natural false flag) s h)) cell).0
 
-pub kept : (b : Bool) (s : State) (out : Outcome) (tree : Flows) (back : Sort) (targets : Targets) →
+pub kept : (b : Bool) (s : State) (out : Outcome) (tree : Flows) (back : Scalar) (targets : Targets) →
     (b ≡ true → Result back targets s out tree) → Result back targets (cond b s bad) out tree
 kept true s out tree back targets f = f refl
 kept false s out tree back targets f = tt
 
-pub replaced : (back : Sort) (targets : Targets) (s : State) (out : Outcome) (t u : Flows) → t ≡ u →
+pub replaced : (back : Scalar) (targets : Targets) (s : State) (out : Outcome) (t u : Flows) → t ≡ u →
     Result back targets s out u → Result back targets s out t
 replaced back targets s out t u e r = subst (λ v. Result back targets s out v) (sym e) r
 
-pub nothing : (back : Sort) (targets : Targets) (s : State) (tree : Flows) → Result back targets s spent tree
+pub nothing : (back : Scalar) (targets : Targets) (s : State) (tree : Flows) → Result back targets s spent tree
 nothing back targets bad tree = tt
 nothing back targets ended tree = tt
 nothing back targets (on k) tree = tt
 
 -- A guard that fails leaves nothing to prove.
-pub guarded : (b : Bool) (back : Sort) (targets : Targets) (s : State) (out : Outcome) (tree : Flows) →
+pub guarded : (b : Bool) (back : Scalar) (targets : Targets) (s : State) (out : Outcome) (tree : Flows) →
     (b ≡ true → Result back targets s out tree) → Result back targets s (cond b out spent) tree
 guarded true back targets s out tree f = f refl
 guarded false back targets s out tree f = nothing back targets s tree
@@ -320,7 +321,7 @@ after-pure c ts rest tree locals h =
     ap (λ t. t >>= and_then (run_body c ts rest)) h ∙
     pure-bind (normally locals) (and_then (run_body c ts rest))
 
-pub result-after : {A : Type 0} (back : Sort) (targets : Targets) (s : State) (out : Outcome)
+pub result-after : {A : Type 0} (back : Scalar) (targets : Targets) (s : State) (out : Outcome)
     (t : Tree (World ⊕ Call) A) (a : A) (f : A → Flows) →
     Ends t a → Result back targets s out (f a) → Result back targets s out (t >>= f)
 result-after back targets bad out t a f e r = tt
@@ -333,19 +334,19 @@ result-after back targets (on k) (left d v) t a f e r = (r.0, ends-bind t a f _ 
 result-after back targets (on k) (gave n) t a f e r = (ends-bind t a f _ e r.0, r.1)
 result-after back targets (on k) spent t a f e r = tt
 
-pub leaves : (back : Sort) (targets : Targets) (s : State) (d : ℕ) (v : Regs) (tree : Flows) →
+pub leaves : (back : Scalar) (targets : Targets) (s : State) (d : ℕ) (v : Regs) (tree : Flows) →
     Result back targets ended (left d v) tree → Result back targets s (left d v) tree
 leaves back targets bad d v tree r = tt
 leaves back targets ended d v tree r = r
 leaves back targets (on k) d v tree r = r
 
-pub gives : (back : Sort) (targets : Targets) (s : State) (n : ℕ) (tree : Flows) →
+pub gives : (back : Scalar) (targets : Targets) (s : State) (n : ℕ) (tree : Flows) →
     Result back targets ended (gave n) tree → Result back targets s (gave n) tree
 gives back targets bad n tree r = tt
 gives back targets ended n tree r = r
 gives back targets (on k) n tree r = r
 
-pub joined-rest : (back : Sort) (targets : Targets) (c : Context) (ts : List Ty) (rest : Body) (s : State)
+pub joined-rest : (back : Scalar) (targets : Targets) (c : Context) (ts : List Ty) (rest : Body) (s : State)
     (next : Kinds → State) (out : Outcome) (f : Regs → Outcome) (tree : Flows) →
     Result back targets s out tree →
     ((k : Kinds) (vals : Regs) (locals : Locals) → Cells k vals locals →
@@ -356,7 +357,7 @@ joined-rest back targets c ts rest ended next (fell v) f tree r more = absurd r
 joined-rest back targets c ts rest ended next (left d v) f tree r more =
     (r.0, ends-bind tree (exiting d r.0) (and_then (run_body c ts rest)) _ r.1 (0, refl), r.2)
 joined-rest back targets c ts rest ended next (gave n) f tree r more =
-    (ends-bind tree (returning (value-of back n)) (and_then (run_body c ts rest)) _ r.0 (0, refl), r.1)
+    (ends-bind tree (returning (value-in back n)) (and_then (run_body c ts rest)) _ r.0 (0, refl), r.1)
 joined-rest back targets c ts rest ended next spent f tree r more = tt
 joined-rest back targets c ts rest (on k) next (fell v) f tree r more =
     result-after back targets (next k) (f v) tree (normally r.0) (and_then (run_body c ts rest)) r.1
@@ -366,20 +367,20 @@ joined-rest back targets c ts rest (on k) next (left d v) f tree r more =
         (r.0, ends-bind tree (exiting d r.0) (and_then (run_body c ts rest)) _ r.1 (0, refl), r.2)
 joined-rest back targets c ts rest (on k) next (gave n) f tree r more =
     gives back targets (next k) n _
-        (ends-bind tree (returning (value-of back n)) (and_then (run_body c ts rest)) _ r.0 (0, refl), r.1)
+        (ends-bind tree (returning (value-in back n)) (and_then (run_body c ts rest)) _ r.0 (0, refl), r.1)
 joined-rest back targets c ts rest (on k) next spent f tree r more = nothing back targets (next k) _
 
-pub ended-rest : (back : Sort) (targets : Targets) (c : Context) (ts : List Ty) (rest : Body)
+pub ended-rest : (back : Scalar) (targets : Targets) (c : Context) (ts : List Ty) (rest : Body)
     (out : Outcome) (tree : Flows) → Result back targets ended out tree →
     Result back targets ended out (tree >>= and_then (run_body c ts rest))
 ended-rest back targets c ts rest (fell v) tree r = absurd r
 ended-rest back targets c ts rest (left d v) tree r =
     (r.0, ends-bind tree (exiting d r.0) (and_then (run_body c ts rest)) _ r.1 (0, refl), r.2)
 ended-rest back targets c ts rest (gave n) tree r =
-    (ends-bind tree (returning (value-of back n)) (and_then (run_body c ts rest)) _ r.0 (0, refl), r.1)
+    (ends-bind tree (returning (value-in back n)) (and_then (run_body c ts rest)) _ r.0 (0, refl), r.1)
 ended-rest back targets c ts rest spent tree r = tt
 
-pub blocked : (back : Sort) (targets : Targets) (after : List Kind) (s : State) (out : Outcome) (tree : Flows) →
+pub blocked : (back : Scalar) (targets : Targets) (after : List Kind) (s : State) (out : Outcome) (tree : Flows) →
     lands s after ≡ true → Result back (deeper after targets) s out tree →
     Result back targets (on (of after)) (unblock out) (tree >>= λ flow. pure (after_block flow))
 blocked back targets after bad out tree h r = absurd grind
@@ -389,7 +390,7 @@ blocked back targets after ended (left zero v) tree h r =
 blocked back targets after ended (left (suc d) v) tree h r =
     (r.0, ends-bind tree (exiting (suc d) r.0) (λ flow. pure (after_block flow)) _ r.1 (0, refl), r.2)
 blocked back targets after ended (gave n) tree h r =
-    (ends-bind tree (returning (value-of back n)) (λ flow. pure (after_block flow)) _ r.0 (0, refl), r.1)
+    (ends-bind tree (returning (value-in back n)) (λ flow. pure (after_block flow)) _ r.0 (0, refl), r.1)
 blocked back targets after ended spent tree h r = tt
 blocked back targets after (on k) (fell v) tree h r =
     (r.0, ends-bind tree (normally r.0) (λ flow. pure (after_block flow)) _ r.1 (0, refl),
@@ -399,14 +400,14 @@ blocked back targets after (on k) (left zero v) tree h r =
 blocked back targets after (on k) (left (suc d) v) tree h r =
     (r.0, ends-bind tree (exiting (suc d) r.0) (λ flow. pure (after_block flow)) _ r.1 (0, refl), r.2)
 blocked back targets after (on k) (gave n) tree h r =
-    (ends-bind tree (returning (value-of back n)) (λ flow. pure (after_block flow)) _ r.0 (0, refl), r.1)
+    (ends-bind tree (returning (value-in back n)) (λ flow. pure (after_block flow)) _ r.0 (0, refl), r.1)
 blocked back targets after (on k) spent tree h r = tt
 
 abbrev pub iteration : (Locals → Flows) → Locals → Tree (World ⊕ Call) (Locals ⊎ Flow)
 iteration inside current = inside current >>= λ flow. pure (after_iteration flow)
 
 -- One iteration that ended with `flow`, and what comes after it.
-pub iterated : (back : Sort) (targets : Targets) (out : Outcome) (inside : Locals → Flows)
+pub iterated : (back : Scalar) (targets : Targets) (out : Outcome) (inside : Locals → Flows)
     (locals : Locals) (flow : Flow) → Ends (inside locals) flow →
     Result back targets ended out (onwards (iteration inside) (after_iteration flow)) →
     Result back targets ended out (iterate (iteration inside) locals)
@@ -416,14 +417,14 @@ iterated back targets out inside locals flow e r =
             (onwards (iteration inside))
             (ends-bind (inside locals) flow (λ f. pure (after_iteration f)) _ e (0, refl)) r)
 
-pub silently : (back : Sort) (targets : Targets) (out : Outcome) (tree : Flows) →
+pub silently : (back : Scalar) (targets : Targets) (out : Outcome) (tree : Flows) →
     Result back targets ended out tree → Result back targets ended out (silent tree)
 silently back targets (fell v) tree r = absurd r
 silently back targets (left d v) tree r = (r.0, ends-silent tree _ r.1, r.2)
 silently back targets (gave n) tree r = (ends-silent tree _ r.0, r.1)
 silently back targets spent tree r = tt
 
-pub looped : (back : Sort) (targets : Targets) (head : List Kind) (s : State) (f : Regs → Outcome)
+pub looped : (back : Scalar) (targets : Targets) (head : List Kind) (s : State) (f : Regs → Outcome)
     (inside : Locals → Flows) → lands s head ≡ true →
     ((v : Regs) (l : Locals) → Cells (of head) v l → Result back (deeper head targets) s (f v) (inside l)) →
     (k : ℕ) (v : Regs) (l : Locals) → Cells (of head) v l →
@@ -444,7 +445,7 @@ looped back targets head s f inside h body-ok (suc k) v l cells =
     go ended (left (suc d) w) g r more =
         iterated back targets (left d w) inside l (exiting (suc d) r.0) r.1 (r.0, (0, refl), r.2)
     go ended (gave n) g r more =
-        iterated back targets (gave n) inside l (returning (value-of back n)) r.0 ((0, refl), r.1)
+        iterated back targets (gave n) inside l (returning (value-in back n)) r.0 ((0, refl), r.1)
     go ended spent g r more = tt
     go (on q) (fell w) g r more =
         iterated back targets (spin k f w) inside l (normally r.0) r.1
@@ -455,7 +456,7 @@ looped back targets head s f inside h body-ok (suc k) v l cells =
     go (on q) (left (suc d) w) g r more =
         iterated back targets (left d w) inside l (exiting (suc d) r.0) r.1 (r.0, (0, refl), r.2)
     go (on q) (gave n) g r more =
-        iterated back targets (gave n) inside l (returning (value-of back n)) r.0 ((0, refl), r.1)
+        iterated back targets (gave n) inside l (returning (value-in back n)) r.0 ((0, refl), r.1)
     go (on q) spent g r more = tt
 
 -- These assignments never wait for a late method.
@@ -465,31 +466,31 @@ first-step c ts (move x d a) rest locals = refl
 first-step c ts (compute x op d a b) rest locals = refl
 first-step c ts (compare x op w d a b) rest locals = refl
 first-step c ts (shift x t r d a b) rest locals = refl
-first-step c ts (shift-by x r d a n) rest locals = refl
 first-step c ts (divide x r d a b) rest locals = refl
 first-step c ts (invert x d a) rest locals = refl
+first-step c ts (negate x d a) rest locals = refl
 first-step c ts (cast x t d a) rest locals = refl
 first-step c ts (chop x t d a) rest locals = refl
 
-pub runs : (lift : Lift) (back : Sort) (fuel : ℕ) (c : Context) (ts : List Ty) (targets : Targets) (code : Code)
-    (kinds : Kinds) (vals : Regs) (locals : Locals) → Cells kinds vals locals → Typed ts code →
+pub runs : (lift : Lift) (back : Scalar) (fuel : ℕ) (c : Context) (ts : List Ty) (targets : Targets) (code : Code)
+    (kinds : Kinds) (vals : Regs) (locals : Locals) → Wide c → Cells kinds vals locals → Typed ts code →
     Result back targets (scan back targets code kinds) (eval lift fuel code vals)
         (run_body c ts (body back code) locals)
-runs lift back fuel c ts targets done kinds vals locals cells ty = (locals, (0, refl), cells)
-runs lift back fuel c ts targets (step s rest) kinds vals locals cells ty =
+runs lift back fuel c ts targets done kinds vals locals wide cells ty = (locals, (0, refl), cells)
+runs lift back fuel c ts targets (step s rest) kinds vals locals wide cells ty =
     kept (allowed kinds s) _ _ _ back targets λ ok.
     guarded (proper lift s vals) back targets _ _ _ λ fine.
     let v = value vals (meant lift s) in
-    let x = value-of (sort-after s) v in
+    let x = value-in (sort-after s) v in
     let after = update locals (target s) x in
-    let first = step-runs lift c ts s kinds vals locals cells ok (both (succeeds s vals) _ fine).0 ty.0 in
+    let first = step-runs lift c ts s kinds vals locals wide cells ok (both (succeeds s vals) _ fine).0 ty.0 in
     replaced back targets _ _ _ _
         (first-step c ts s (body back rest) locals ∙ after-pure c ts (body back rest) _ after first.0)
         (runs lift back fuel c ts targets rest (put kinds (target s) (holds (sort-after s)))
-            (put vals (target s) v) after
+            (put vals (target s) v) after wide
             (cell-put kinds vals locals (target s) (holds (sort-after s)) v x cells (refl, first.1)) ty.1)
-runs lift back fuel c ts targets (branch t one two rest) kinds vals locals cells ty =
-    kept (is-kind flag (kinds t)) _ _ _ back targets λ ok.
+runs lift back fuel c ts targets (branch t one two rest) kinds vals locals wide cells ty =
+    kept (is-kind (natural false flag) (kinds t)) _ _ _ back targets λ ok.
     let found = truth-cell (kinds t) (locals t) (vals t) ok (cells t) in
     let s = scan back targets one kinds in
     let u = scan back targets two kinds in
@@ -500,11 +501,11 @@ runs lift back fuel c ts targets (branch t one two rest) kinds vals locals cells
             cond h (run_body c ts (body back one) locals) (run_body c ts (body back two) locals))
             ∙ picked (eqb (vals t) 0)) in
     let part : Result back targets (join s u) out tree =
-        side (eqb (vals t) 0) (runs lift back fuel c ts targets one kinds vals locals cells ty.0)
-            (runs lift back fuel c ts targets two kinds vals locals cells ty.1) in
+        side (eqb (vals t) 0) (runs lift back fuel c ts targets one kinds vals locals wide cells ty.0)
+            (runs lift back fuel c ts targets two kinds vals locals wide cells ty.1) in
     joined-rest back targets c ts (body back rest) (join s u) (scan back targets rest) out
         (eval lift fuel rest) _ (replaced back targets (join s u) out _ tree first part)
-        (λ k v l cs. runs lift back fuel c ts targets rest k v l cs ty.2)
+        (λ k v l cs. runs lift back fuel c ts targets rest k v l wide cs ty.2)
   where
     picked : (b : Bool) →
         cond (not b) (run_body c ts (body back one) locals) (run_body c ts (body back two) locals)
@@ -521,30 +522,30 @@ runs lift back fuel c ts targets (branch t one two rest) kinds vals locals cells
             (cond b (run_body c ts (body back two) locals) (run_body c ts (body back one) locals))
     side true f g = result-right back targets (scan back targets one kinds) (scan back targets two kinds) _ _ g
     side false f g = result-left back targets (scan back targets one kinds) (scan back targets two kinds) _ _ f
-runs lift back fuel c ts targets (block after inside rest) kinds vals locals cells ty =
+runs lift back fuel c ts targets (block after inside rest) kinds vals locals wide cells ty =
     let s = scan back (deeper after targets) inside kinds in
     kept (lands s after) _ _ _ back targets λ ok.
-    let within-block = runs lift back fuel c ts (deeper after targets) inside kinds vals locals cells ty.0 in
+    let within-block = runs lift back fuel c ts (deeper after targets) inside kinds vals locals wide cells ty.0 in
     joined-rest back targets c ts (body back rest) (on (of after)) (scan back targets rest)
         (unblock (eval lift fuel inside vals)) (eval lift fuel rest) _
         (blocked back targets after s (eval lift fuel inside vals) _ ok within-block)
-        (λ k v l cs. runs lift back fuel c ts targets rest k v l cs ty.1)
-runs lift back fuel c ts targets (loop label head inside) kinds vals locals cells ty =
+        (λ k v l cs. runs lift back fuel c ts targets rest k v l wide cs ty.1)
+runs lift back fuel c ts targets (loop label head inside) kinds vals locals wide cells ty =
     let s = scan back (deeper head targets) inside (of head) in
     kept (covers head kinds 0 && lands s head) _ _ _ back targets λ ok.
     let parts = both _ _ ok in
     ended-rest back targets c ts skip _ _
         (looped back targets head s (eval lift fuel inside) (run_body c ts (body back inside)) parts.1
-            (λ v l cs. runs lift back fuel c ts (deeper head targets) inside (of head) v l cs ty)
+            (λ v l cs. runs lift back fuel c ts (deeper head targets) inside (of head) v l wide cs ty)
             fuel vals locals (covers-sound head kinds vals locals parts.0 cells))
-runs lift back fuel c ts targets (exit d) kinds vals locals cells ty =
+runs lift back fuel c ts targets (exit d) kinds vals locals wide cells ty =
     kept (covers (targets d) kinds 0) _ _ _ back targets λ ok.
     (locals, (0, pure-bind (exiting d locals) (and_then (run_body c ts skip))),
      covers-sound (targets d) kinds vals locals ok cells)
-runs lift back fuel c ts targets (ret a) kinds vals locals cells ty =
+runs lift back fuel c ts targets (ret a) kinds vals locals wide cells ty =
     kept (knows kinds back a) _ _ _ back targets λ ok.
-    let here = read-cell c kinds vals locals back a cells ok in
-    let x = value-of back (value vals (term-of a)) in
+    let here = read-cell c kinds vals locals back a wide cells ok in
+    let x = value-in back (value vals (term-of a)) in
     let first : run_statement c ts (return (operand-of back a)) locals ≡ pure (returning x) = rw here.0 refl in
     ((0, ap (λ t. t >>= and_then (run_body c ts skip)) first ∙
         pure-bind (returning x) (and_then (run_body c ts skip))), here.1)

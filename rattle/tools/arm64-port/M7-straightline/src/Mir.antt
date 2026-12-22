@@ -6,17 +6,19 @@ from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌
 from native.Bool use eqb, leb, ltb
 from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, bit_xor-two-pow-sub-one,
     bit_not_of_lt, two-pow-pos
-from native.Nat use div-mul-le_self, mod-eq_of_lt, mod-lt, div-le_self, mod-eq-sub-div-mul, mod-le
+from native.Nat use div-mul-le_self, mod-eq_of_lt, mod-lt, mod-mul-mod, div-le_self, mod-eq-sub-div-mul,
+    mod-le
 from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
 from std.Option use Option, some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst
-from RattleIntegers.Integer use pos, ◌-ℤ◌
-from RattleLanguage.Syntax use Ty, BinaryOp, UnaryOp, Rvalue, Operand, Statement, i32, bit_and, bit_or,
-    bit_xor, strict, copy, unary, binary, operand, assign, truncating_cast
+from RattleIntegers.Integer use pos, neg_ℤ, ◌-ℤ◌, ◌/ℤ◌
+from RattleLanguage.Syntax use Ty, BinaryOp, UnaryOp, Rvalue, Operand, Statement, strict, IntTy, copy,
+    unary, binary, operand, assign, truncating_cast
 from RattleLanguage.Value use Value, int
 from RattleLanguage.Types use scalar
-from RattleLanguage.Operators use binary_value, binary_mode, wrap, unary_value, cast_value, truncated_value
-from RattleDenotation.Context use Context, concrete
+from RattleLanguage.Operators use binary_value, binary_mode, unary_mode, wrap, unary_value, cast_value,
+    truncated_value
+from RattleDenotation.Context use Context, concrete, has_type
 from RattleDenotation.Denotation use run_statement, normally, finish_with
 from RattleDenotation.Expressions use Locals, read, update
 from RattleTrees.Tree use pure
@@ -26,63 +28,65 @@ from native.List use get_elem?
 from A64Absorb use val
 from A64Straight.Agree use both
 from A64Straight.Sorts use Sort, flag, byte, half, long, quad, bits, int-of, room, cover, cover-value,
-    is-quad, is-word, same-sort, same-sound, type-of, typed, value-of, bits-room, in-room
-from A64Straight.Term use Op, and, or, xor, add, sub, mul, bic, orn, shl, shr, div, eq, ne, lt, le, input,
-    lit, node, Term, Regs, Assign, size, alu, value
+    is-quad, is-word, type-of, value-of, in-room
+from A64Straight.Scalars use Scalar, natural, signed, type-in, value-in, Within, seen, mask, mask-value,
+    within-quad, seen-within, in-seen, is-flag, same-scalar, scalar-sound, Wide, typed-in
+from A64Straight.Signed use Width, w8, w16, w32, w64, wide-bits, half-of, signed-of, number, whole, inside,
+    inside-quad, is-64, joined, joined-value, combines, combined, operator, integral, in-range, remainder,
+    remainder-value, quotient-value, negate-value, invert-signed, shift-right, shift-left, compared,
+    comparing, orders, order-register, narrow-asr, register-bits, wrap-extended, register-whole, keeps-type,
+    of-32
+from A64Straight.Term use Op, and, or, xor, add, sub, mul, bic, orn, shl, shr, div, asr, sdiv, ext, slt,
+    sle, eq, ne, lt, le, input, lit, node, Term, Regs, Assign, size, alu, value, extended
 
 pub data Arg : Type 0 where
   local constant : ℕ → Arg
 
 pub data Step : Type 0 where
-  move : Sort → (target : ℕ) → Arg → Step
-  compute : Sort → Op → (target : ℕ) → (left right : Arg) → Step
+  move : Scalar → (target : ℕ) → Arg → Step
+  compute : Scalar → Op → (target : ℕ) → (left right : Arg) → Step
   -- The flag swaps the operands, so that lt and le also give gt and ge.
-  compare : Sort → Op → (swapped : Bool) → (target : ℕ) → (left right : Arg) → Step
-  shift : (value amount : Sort) → (right : Bool) → (target : ℕ) → (left right : Arg) → Step
-  -- Rattle types a literal amount as i32.
-  shift-by : Sort → (right : Bool) → (target : ℕ) → Arg → (amount : ℕ) → Step
-  divide : Sort → (remainder : Bool) → (target : ℕ) → (left right : Arg) → Step
-  invert : Sort → (target : ℕ) → Arg → Step
+  compare : Scalar → Op → (swapped : Bool) → (target : ℕ) → (left right : Arg) → Step
+  shift : (value amount : Scalar) → (right : Bool) → (target : ℕ) → (left right : Arg) → Step
+  divide : Scalar → (remainder : Bool) → (target : ℕ) → (left right : Arg) → Step
+  invert negate : Scalar → (target : ℕ) → Arg → Step
   -- A cast is strict, and `chop` keeps the low bits.
-  cast chop : (from to : Sort) → (target : ℕ) → Arg → Step
+  cast chop : (from to : Scalar) → (target : ℕ) → Arg → Step
 
 abbrev pub target : Step → ℕ
 target (move s d a) = d
 target (compute s op d a b) = d
 target (compare s op w d a b) = d
 target (shift s t r d a b) = d
-target (shift-by s r d a n) = d
 target (divide s r d a b) = d
 target (invert s d a) = d
+target (negate s d a) = d
 target (cast s t d a) = d
 target (chop s t d a) = d
 
-abbrev pub sort-after : Step → Sort
+abbrev pub sort-after : Step → Scalar
 sort-after (move s d a) = s
 sort-after (compute s op d a b) = s
-sort-after (compare s op w d a b) = flag
+sort-after (compare s op w d a b) = natural false flag
 sort-after (shift s t r d a b) = s
-sort-after (shift-by s r d a n) = s
 sort-after (divide s r d a b) = s
 sort-after (invert s d a) = s
+sort-after (negate s d a) = s
 sort-after (cast s t d a) = t
 sort-after (chop s t d a) = t
 
-abbrev pub operand-of : Sort → Arg → Operand
+-- A constant is given as its register, and MIR has its low bits.
+abbrev pub pattern : Scalar → ℕ → ℕ
+pattern (natural w s) n = n
+pattern (signed w z) n = n % 2 ^ wide-bits z
+
+abbrev pub operand-of : Scalar → Arg → Operand
 operand-of s (local j) = copy j
-operand-of s (constant n) = Operand.constant (type-of s) n
+operand-of s (constant n) = Operand.constant (type-in s) (pattern s n)
 
 abbrev pub term-of : Arg → Term
 term-of (local j) = input j
 term-of (constant n) = lit n
-
-abbrev pub operator : Op → BinaryOp
-operator and = bit_and
-operator or = bit_or
-operator add = BinaryOp.add strict
-operator sub = BinaryOp.sub strict
-operator mul = BinaryOp.mul strict
-operator _ = bit_xor
 
 abbrev pub ordering : Op → Bool → BinaryOp
 ordering eq _ = BinaryOp.eq
@@ -100,15 +104,14 @@ dividing false = BinaryOp.div strict
 
 abbrev pub rvalue : Step → Rvalue
 rvalue (move s d a) = operand (operand-of s a)
-rvalue (compute s op d a b) = binary (operator op) (type-of s) (operand-of s a) (operand-of s b)
-rvalue (compare s op w d a b) = binary (ordering op w) (type-of s) (operand-of s a) (operand-of s b)
-rvalue (shift s t r d a b) = binary (shifting r) (type-of s) (operand-of s a) (operand-of t b)
-rvalue (shift-by s r d a n) =
-    binary (shifting r) (type-of s) (operand-of s a) (Operand.constant (Ty.int i32) n)
-rvalue (divide s r d a b) = binary (dividing r) (type-of s) (operand-of s a) (operand-of s b)
-rvalue (invert s d a) = unary UnaryOp.not (type-of s) (operand-of s a)
-rvalue (cast s t d a) = Rvalue.cast (type-of s) (type-of t) (operand-of s a)
-rvalue (chop s t d a) = truncating_cast (type-of s) (type-of t) (operand-of s a)
+rvalue (compute s op d a b) = binary (operator op) (type-in s) (operand-of s a) (operand-of s b)
+rvalue (compare s op w d a b) = binary (ordering op w) (type-in s) (operand-of s a) (operand-of s b)
+rvalue (shift s t r d a b) = binary (shifting r) (type-in s) (operand-of s a) (operand-of t b)
+rvalue (divide s r d a b) = binary (dividing r) (type-in s) (operand-of s a) (operand-of s b)
+rvalue (invert s d a) = unary UnaryOp.not (type-in s) (operand-of s a)
+rvalue (negate s d a) = unary UnaryOp.neg (type-in s) (operand-of s a)
+rvalue (cast s t d a) = Rvalue.cast (type-in s) (type-in t) (operand-of s a)
+rvalue (chop s t d a) = truncating_cast (type-in s) (type-in t) (operand-of s a)
 
 abbrev pub statement : Step → Statement
 statement s = assign (target s) (rvalue s)
@@ -168,64 +171,107 @@ abbrev pub quotient : Bool → Bool → Term → Term → Term
 quotient l false a b = node l div a b
 quotient l true a b = node l sub a (node l mul (node l div a b) b)
 
+-- The signed comparison.
+abbrev pub turned : Op → Op
+turned lt = slt
+turned le = sle
+turned op = op
+
+abbrev pub signed-lane : Lift → Width → Op → Bool
+signed-lane lift z add = lift.sums || is-64 z
+signed-lane lift z sub = lift.sums || is-64 z
+signed-lane lift z mul = lift.sums || is-64 z
+signed-lane lift z _ = lift.orders || is-64 z
+
 abbrev pub meant : Lift → Step → Term
 meant lift (move s d a) = term-of a
-meant lift (compute s op d a b) = node (lane lift s op) op (term-of a) (term-of b)
-meant lift (compare s op w d a b) =
+meant lift (compute (natural w s) op d a b) = node (lane lift s op) op (term-of a) (term-of b)
+meant lift (compute (signed w z) op d a b) = joined (signed-lane lift z op) op (term-of a) (term-of b)
+meant lift (compare (natural v s) op w d a b) =
     node (orders-lane lift s) op (ordered w (term-of a) (term-of b)) (ordered w (term-of b) (term-of a))
-meant lift (shift s t true d a b) = node (sums-lane lift s) shr (term-of a) (term-of b)
-meant lift (shift s t false d a b) = cover s (node (sums-lane lift s) shl (term-of a) (term-of b))
-meant lift (shift-by s true d a n) = node (sums-lane lift s) shr (term-of a) (lit n)
-meant lift (shift-by s false d a n) = cover s (node (sums-lane lift s) shl (term-of a) (lit n))
-meant lift (divide s r d a b) = quotient (sums-lane lift s) r (term-of a) (term-of b)
-meant lift (invert s d a) = node (orders-lane lift s) xor (term-of a) (lit (2 ^ bits s - 1))
-meant lift (cast s t d a) = cond lift.casts (term-of a) (cover t (term-of a))
-meant lift (chop s t d a) = cover t (term-of a)
+meant lift (compare (signed v z) op w d a b) = node (lift.orders || is-64 z) (turned op)
+    (ordered w (term-of a) (term-of b)) (ordered w (term-of b) (term-of a))
+meant lift (shift (natural w s) t true d a b) = node (sums-lane lift s) shr (term-of a) (term-of b)
+meant lift (shift (natural w s) t false d a b) = cover s (node (sums-lane lift s) shl (term-of a) (term-of b))
+meant lift (shift (signed w z) t true d a b) = joined (lift.sums || is-64 z) asr (term-of a) (term-of b)
+meant lift (shift (signed w z) t false d a b) =
+    mask (signed w z) (node (lift.sums || is-64 z) shl (term-of a) (term-of b))
+meant lift (divide (natural w s) r d a b) = quotient (sums-lane lift s) r (term-of a) (term-of b)
+meant lift (divide (signed w z) false d a b) = node true sdiv (term-of a) (term-of b)
+meant lift (divide (signed w z) true d a b) = remainder (term-of a) (term-of b)
+meant lift (invert (natural w s) d a) = node (orders-lane lift s) xor (term-of a) (lit (2 ^ bits s - 1))
+meant lift (invert (signed w z) d a) = joined (lift.orders || is-64 z) xor (term-of a) (lit (2 ^ 64 - 1))
+meant lift (negate (natural w s) d a) = term-of a
+meant lift (negate (signed w z) d a) = joined (lift.sums || is-64 z) sub (lit 0) (term-of a)
+meant lift (cast s t d a) = cond lift.casts (term-of a) (mask t (term-of a))
+meant lift (chop s t d a) = mask t (term-of a)
 
 abbrev pub meaning : Lift → Step → Assign
 meaning lift s = record { target = target s; term = meant lift s }
 
 -- When the step has a result.
+abbrev pub castable : Scalar → Scalar → ℕ → Bool
+castable (natural v s) (natural w t) x = ltb x (2 ^ bits t)
+castable (natural v s) (signed w z) x = ltb x (half-of z)
+castable (signed v y) (natural w t) x = ltb x (2 ^ bits t) && ltb x (2 ^ 63)
+castable (signed v y) (signed w z) x = inside (half-of z) x
+
 abbrev pub succeeds : Step → Regs → Bool
 succeeds (move s d a) vals = true
-succeeds (compute s op d a b) vals = fits (bits s) op (value vals (term-of a)) (value vals (term-of b))
+succeeds (compute (natural w s) op d a b) vals =
+    fits (bits s) op (value vals (term-of a)) (value vals (term-of b))
+succeeds (compute (signed w z) op d a b) vals =
+    in-range z (integral op (value vals (term-of a)) (value vals (term-of b)))
 succeeds (compare s op w d a b) vals = true
-succeeds (shift s t r d a b) vals = ltb (value vals (term-of b)) (bits s)
-succeeds (shift-by s r d a n) vals = true
-succeeds (divide s r d a b) vals = not (eqb (value vals (term-of b)) 0)
+succeeds (shift (natural w s) t r d a b) vals = ltb (value vals (term-of b)) (bits s)
+succeeds (shift (signed w z) t r d a b) vals = ltb (value vals (term-of b)) (wide-bits z)
+succeeds (divide (natural w s) r d a b) vals = not (eqb (value vals (term-of b)) 0)
+succeeds (divide (signed w z) r d a b) vals = not (eqb (value vals (term-of b)) 0)
+    && in-range z (whole (value vals (term-of a)) /ℤ whole (value vals (term-of b)))
 succeeds (invert s d a) vals = true
-succeeds (cast s t d a) vals = ltb (value vals (term-of a)) (2 ^ bits t)
+succeeds (negate (natural w s) d a) vals = false
+succeeds (negate (signed w z) d a) vals = in-range z (neg_ℤ (whole (value vals (term-of a))))
+succeeds (cast s t d a) vals = castable s t (value vals (term-of a))
 succeeds (chop s t d a) vals = true
 
 pub data Kind : Type 0 where
   unset : Kind
-  holds : Sort → Kind
+  holds : Scalar → Kind
 
 abbrev pub Kinds : Type 0
 Kinds = ℕ → Kind
 
-abbrev pub is-kind : Sort → Kind → Bool
+abbrev pub is-kind : Scalar → Kind → Bool
 is-kind s unset = false
-is-kind s (holds t) = same-sort s t
+is-kind s (holds t) = same-scalar s t
 
-abbrev pub knows : Kinds → Sort → Arg → Bool
+abbrev pub is-within : Scalar → ℕ → Bool
+is-within (natural w s) n = ltb n (2 ^ bits s)
+is-within (signed w z) n = inside (half-of z) n
+
+abbrev pub knows : Kinds → Scalar → Arg → Bool
 knows kinds s (local j) = is-kind s (kinds j)
-knows kinds s (constant n) = ltb n (2 ^ bits s)
+knows kinds s (constant n) = is-within s n
+
+abbrev pub supports : Scalar → Op → Bool
+supports (natural w s) op = supported s op
+supports (signed w z) op = combines op
 
 abbrev pub allowed : Kinds → Step → Bool
 allowed kinds (move s d a) = knows kinds s a
-allowed kinds (compute s op d a b) = supported s op && (knows kinds s a && knows kinds s b)
+allowed kinds (compute s op d a b) = supports s op && (knows kinds s a && knows kinds s b)
 allowed kinds (compare s op w d a b) = compares op && (knows kinds s a && knows kinds s b)
-allowed kinds (shift s t r d a b) = (is-word s && is-word t) && (knows kinds s a && knows kinds t b)
-allowed kinds (shift-by s r d a n) = (is-word s && ltb n (bits s)) && knows kinds s a
-allowed kinds (divide s r d a b) = is-word s && (knows kinds s a && knows kinds s b)
+allowed kinds (shift s t r d a b) =
+    (not (is-flag s) && not (is-flag t)) && (knows kinds s a && knows kinds t b)
+allowed kinds (divide s r d a b) = not (is-flag s) && (knows kinds s a && knows kinds s b)
 allowed kinds (invert s d a) = knows kinds s a
-allowed kinds (cast s t d a) = is-word t && knows kinds s a
-allowed kinds (chop s t d a) = is-word t && knows kinds s a
+allowed kinds (negate s d a) = knows kinds s a
+allowed kinds (cast s t d a) = not (is-flag t) && knows kinds s a
+allowed kinds (chop s t d a) = not (is-flag t) && knows kinds s a
 
 abbrev pub Cell : Kind → Option Value → ℕ → Type 0
 Cell unset found n = Unit {0}
-Cell (holds s) found n = (found ≡ some (value-of s n)) × (n < 2 ^ bits s)
+Cell (holds s) found n = (found ≡ some (value-in s n)) × Within s n
 
 abbrev pub Cells : Kinds → Regs → Locals → Type 0
 Cells kinds vals locals = (j : ℕ) → Cell (kinds j) (locals j) (vals j)
@@ -240,19 +286,47 @@ constant-read half c locals n h = grind
 constant-read long c locals n h = grind
 constant-read quad c locals n h = grind
 
-pub read-cell : (c : Context) (kinds : Kinds) (vals : Regs) (locals : Locals) (s : Sort) (a : Arg) →
-    Cells kinds vals locals → knows kinds s a ≡ true →
-    (read c locals (operand-of s a) ≡ some (value-of s (value vals (term-of a))))
-    × (value vals (term-of a) < 2 ^ bits s)
-read-cell c kinds vals locals s (constant n) cells h =
-    let small : n < 2 ^ bits s = grind in (constant-read s c locals n small, small)
-read-cell c kinds vals locals s (local j) cells h = go (kinds j) h (cells j)
+pub constant-in : (s : Scalar) (c : Context) (locals : Locals) (n : ℕ) → Wide c → is-within s n ≡ true →
+    (read c locals (Operand.constant (type-in s) (pattern s n)) ≡ some (value-in s n)) × Within s n
+constant-in (natural w s) c locals n wide h =
+    let small : n < 2 ^ bits s = grind in (go w s small, small)
+  where
+    go : (v : Bool) (t : Sort) → n < 2 ^ bits t →
+        read c locals (Operand.constant (type-in (natural v t)) n) ≡ some (value-of t n)
+    go false t k = constant-read t c locals n k
+    go true flag k = constant-read flag c locals n k
+    go true byte k = constant-read byte c locals n k
+    go true half k = constant-read half c locals n k
+    go true long k = constant-read long c locals n k
+    go true quad k = rw wide (constant-read quad c locals n k)
+constant-in (signed w z) c locals n wide h = (go w z (low-bits z) h, h)
+  where
+    low-bits : (k : Width) → ltb (n % 2 ^ wide-bits k) (2 ^ wide-bits k) ≡ true
+    low-bits w8 = grind
+    low-bits w16 = grind
+    low-bits w32 = grind
+    low-bits w64 = grind
+    go : (v : Bool) (k : Width) → ltb (n % 2 ^ wide-bits k) (2 ^ wide-bits k) ≡ true →
+        inside (half-of k) n ≡ true →
+        read c locals (Operand.constant (type-in (signed v k)) (n % 2 ^ wide-bits k)) ≡ some (number k n)
+    go v w8 l q = rw (l, register-bits w8 n q, typed-in (signed false w8) c n wide q) refl
+    go v w16 l q = rw (l, register-bits w16 n q, typed-in (signed false w16) c n wide q) refl
+    go v w32 l q = rw (l, register-bits w32 n q, typed-in (signed false w32) c n wide q) refl
+    go false w64 l q = rw (l, register-bits w64 n q, typed-in (signed false w64) c n wide q) refl
+    go true w64 l q = rw (wide, l, register-bits w64 n q, typed-in (signed false w64) c n wide q) refl
+
+pub read-cell : (c : Context) (kinds : Kinds) (vals : Regs) (locals : Locals) (s : Scalar) (a : Arg) →
+    Wide c → Cells kinds vals locals → knows kinds s a ≡ true →
+    (read c locals (operand-of s a) ≡ some (value-in s (value vals (term-of a))))
+    × Within s (value vals (term-of a))
+read-cell c kinds vals locals s (constant n) wide cells h = constant-in s c locals n wide h
+read-cell c kinds vals locals s (local j) wide cells h = go (kinds j) h (cells j)
   where
     go : (k : Kind) → is-kind s k ≡ true → Cell k (locals j) (vals j) →
-        (locals j ≡ some (value-of s (vals j))) × (vals j < 2 ^ bits s)
+        (locals j ≡ some (value-in s (vals j))) × Within s (vals j)
     go unset h x = absurd grind
     go (holds t) h x =
-        subst (λ q. (locals j ≡ some (value-of q (vals j))) × (vals j < 2 ^ bits q)) (sym (same-sound s t h)) x
+        subst (λ q. (locals j ≡ some (value-in q (vals j))) × Within q (vals j)) (sym (scalar-sound s t h)) x
 
 -- Either kind of register holds a value of the sort.
 pub held : (l : Bool) (s : Sort) (x : ℕ) → x < 2 ^ bits s → x % 2 ^ size (l || is-quad s) ≡ x
@@ -288,6 +362,11 @@ plain-bound s orn x y p q h = bit_xor-lt-two-pow (bits s) x y p q
 plain-bound s shl x y p q h = bit_xor-lt-two-pow (bits s) x y p q
 plain-bound s shr x y p q h = bit_xor-lt-two-pow (bits s) x y p q
 plain-bound s div x y p q h = bit_xor-lt-two-pow (bits s) x y p q
+plain-bound s asr x y p q h = bit_xor-lt-two-pow (bits s) x y p q
+plain-bound s sdiv x y p q h = bit_xor-lt-two-pow (bits s) x y p q
+plain-bound s ext x y p q h = bit_xor-lt-two-pow (bits s) x y p q
+plain-bound s slt x y p q h = bit_xor-lt-two-pow (bits s) x y p q
+plain-bound s sle x y p q h = bit_xor-lt-two-pow (bits s) x y p q
 plain-bound s eq x y p q h = bit_xor-lt-two-pow (bits s) x y p q
 plain-bound s ne x y p q h = bit_xor-lt-two-pow (bits s) x y p q
 plain-bound s lt x y p q h = bit_xor-lt-two-pow (bits s) x y p q
@@ -329,6 +408,11 @@ computed l s orn x y o p q h = absurd grind
 computed l s shl x y o p q h = absurd grind
 computed l s shr x y o p q h = absurd grind
 computed l s div x y o p q h = absurd grind
+computed l s asr x y o p q h = absurd grind
+computed l s sdiv x y o p q h = absurd grind
+computed l s ext x y o p q h = absurd grind
+computed l s slt x y o p q h = absurd grind
+computed l s sle x y o p q h = absurd grind
 computed l s eq x y o p q h = absurd grind
 computed l s ne x y o p q h = absurd grind
 computed l s lt x y o p q h = absurd grind
@@ -371,6 +455,11 @@ operate flag mul x y o p q h = absurd grind
 operate flag shl x y o p q h = absurd grind
 operate flag shr x y o p q h = absurd grind
 operate flag div x y o p q h = absurd grind
+operate flag asr x y o p q h = absurd grind
+operate flag sdiv x y o p q h = absurd grind
+operate flag ext x y o p q h = absurd grind
+operate flag slt x y o p q h = absurd grind
+operate flag sle x y o p q h = absurd grind
 operate flag eq x y o p q h = absurd grind
 operate flag ne x y o p q h = absurd grind
 operate flag lt x y o p q h = absurd grind
@@ -386,6 +475,11 @@ operate byte orn x y o p q h = absurd grind
 operate byte shl x y o p q h = absurd grind
 operate byte shr x y o p q h = absurd grind
 operate byte div x y o p q h = absurd grind
+operate byte asr x y o p q h = absurd grind
+operate byte sdiv x y o p q h = absurd grind
+operate byte ext x y o p q h = absurd grind
+operate byte slt x y o p q h = absurd grind
+operate byte sle x y o p q h = absurd grind
 operate byte eq x y o p q h = absurd grind
 operate byte ne x y o p q h = absurd grind
 operate byte lt x y o p q h = absurd grind
@@ -401,6 +495,11 @@ operate half orn x y o p q h = absurd grind
 operate half shl x y o p q h = absurd grind
 operate half shr x y o p q h = absurd grind
 operate half div x y o p q h = absurd grind
+operate half asr x y o p q h = absurd grind
+operate half sdiv x y o p q h = absurd grind
+operate half ext x y o p q h = absurd grind
+operate half slt x y o p q h = absurd grind
+operate half sle x y o p q h = absurd grind
 operate half eq x y o p q h = absurd grind
 operate half ne x y o p q h = absurd grind
 operate half lt x y o p q h = absurd grind
@@ -416,6 +515,11 @@ operate long orn x y o p q h = absurd grind
 operate long shl x y o p q h = absurd grind
 operate long shr x y o p q h = absurd grind
 operate long div x y o p q h = absurd grind
+operate long asr x y o p q h = absurd grind
+operate long sdiv x y o p q h = absurd grind
+operate long ext x y o p q h = absurd grind
+operate long slt x y o p q h = absurd grind
+operate long sle x y o p q h = absurd grind
 operate long eq x y o p q h = absurd grind
 operate long ne x y o p q h = absurd grind
 operate long lt x y o p q h = absurd grind
@@ -431,6 +535,11 @@ operate quad orn x y o p q h = absurd grind
 operate quad shl x y o p q h = absurd grind
 operate quad shr x y o p q h = absurd grind
 operate quad div x y o p q h = absurd grind
+operate quad asr x y o p q h = absurd grind
+operate quad sdiv x y o p q h = absurd grind
+operate quad ext x y o p q h = absurd grind
+operate quad slt x y o p q h = absurd grind
+operate quad sle x y o p q h = absurd grind
 operate quad eq x y o p q h = absurd grind
 operate quad ne x y o p q h = absurd grind
 operate quad lt x y o p q h = absurd grind
@@ -448,6 +557,11 @@ strict-op mul = refl
 strict-op shl = refl
 strict-op shr = refl
 strict-op div = refl
+strict-op asr = refl
+strict-op sdiv = refl
+strict-op ext = refl
+strict-op slt = refl
+strict-op sle = refl
 strict-op eq = refl
 strict-op ne = refl
 strict-op lt = refl
@@ -471,6 +585,11 @@ is-order mul swapped h = absurd grind
 is-order shl swapped h = absurd grind
 is-order shr swapped h = absurd grind
 is-order div swapped h = absurd grind
+is-order asr swapped h = absurd grind
+is-order sdiv swapped h = absurd grind
+is-order ext swapped h = absurd grind
+is-order slt swapped h = absurd grind
+is-order sle swapped h = absurd grind
 
 pub order-value : (s : Sort) (op : Op) (swapped : Bool) (x y : ℕ) → compares op ≡ true →
     x < 2 ^ bits s → y < 2 ^ bits s → (w : ℕ) →
@@ -576,6 +695,11 @@ order-value s mul swapped x y o p q w = absurd grind
 order-value s shl swapped x y o p q w = absurd grind
 order-value s shr swapped x y o p q w = absurd grind
 order-value s div swapped x y o p q w = absurd grind
+order-value s asr swapped x y o p q w = absurd grind
+order-value s sdiv swapped x y o p q w = absurd grind
+order-value s ext swapped x y o p q w = absurd grind
+order-value s slt swapped x y o p q w = absurd grind
+order-value s sle swapped x y o p q w = absurd grind
 
 pub order-bound : (w : ℕ) (op : Op) (x y : ℕ) → compares op ≡ true → alu w op x y < 2 ^ 1
 order-bound w eq x y h = grind
@@ -593,6 +717,11 @@ order-bound w mul x y h = absurd grind
 order-bound w shl x y h = absurd grind
 order-bound w shr x y h = absurd grind
 order-bound w div x y h = absurd grind
+order-bound w asr x y h = absurd grind
+order-bound w sdiv x y h = absurd grind
+order-bound w ext x y h = absurd grind
+order-bound w slt x y h = absurd grind
+order-bound w sle x y h = absurd grind
 
 pub ordered-value : (l : Bool) (s : Sort) (op : Op) (swapped : Bool) (vals : Regs) (a b : Term) →
     value vals a < 2 ^ bits s → value vals b < 2 ^ bits s →
@@ -621,55 +750,31 @@ pub moved-bound : (r : Bool) (s : Sort) (x y : ℕ) → x < 2 ^ bits s → moved
 moved-bound true s x y p = omega (div-le_self x (2 ^ y))
 moved-bound false s x y p = mod-lt (x * 2 ^ y) (two-pow-pos (bits s))
 
-pub shift-value : (r : Bool) (s t : Sort) (x y : ℕ) → is-word s ≡ true → is-word t ≡ true →
+pub shift-value : (r : Bool) (s : Sort) (t : IntTy) (x y : ℕ) → is-word s ≡ true →
     x < 2 ^ bits s → y < bits s →
-    binary_value (shifting r) (value-of s x) (value-of t y) ≡ some (value-of s (moved r s x y))
-shift-value true flag t x y o i p q = absurd grind
-shift-value true byte flag x y o i p q = absurd grind
-shift-value true byte byte x y o i p q = let near : ltb y 8 ≡ true = grind in rw near refl
-shift-value true byte half x y o i p q = let near : ltb y 8 ≡ true = grind in rw near refl
-shift-value true byte long x y o i p q = let near : ltb y 8 ≡ true = grind in rw near refl
-shift-value true byte quad x y o i p q = let near : ltb y 8 ≡ true = grind in rw near refl
-shift-value true half flag x y o i p q = absurd grind
-shift-value true half byte x y o i p q = let near : ltb y 16 ≡ true = grind in rw near refl
-shift-value true half half x y o i p q = let near : ltb y 16 ≡ true = grind in rw near refl
-shift-value true half long x y o i p q = let near : ltb y 16 ≡ true = grind in rw near refl
-shift-value true half quad x y o i p q = let near : ltb y 16 ≡ true = grind in rw near refl
-shift-value true long flag x y o i p q = absurd grind
-shift-value true long byte x y o i p q = let near : ltb y 32 ≡ true = grind in rw near refl
-shift-value true long half x y o i p q = let near : ltb y 32 ≡ true = grind in rw near refl
-shift-value true long long x y o i p q = let near : ltb y 32 ≡ true = grind in rw near refl
-shift-value true long quad x y o i p q = let near : ltb y 32 ≡ true = grind in rw near refl
-shift-value true quad flag x y o i p q = absurd grind
-shift-value true quad byte x y o i p q = let near : ltb y 64 ≡ true = grind in rw near refl
-shift-value true quad half x y o i p q = let near : ltb y 64 ≡ true = grind in rw near refl
-shift-value true quad long x y o i p q = let near : ltb y 64 ≡ true = grind in rw near refl
-shift-value true quad quad x y o i p q = let near : ltb y 64 ≡ true = grind in rw near refl
-shift-value false flag t x y o i p q = absurd grind
-shift-value false byte flag x y o i p q = absurd grind
-shift-value false byte byte x y o i p q = let near : ltb y 8 ≡ true = grind in rw near (wrapped byte (x * 2 ^ y))
-shift-value false byte half x y o i p q = let near : ltb y 8 ≡ true = grind in rw near (wrapped byte (x * 2 ^ y))
-shift-value false byte long x y o i p q = let near : ltb y 8 ≡ true = grind in rw near (wrapped byte (x * 2 ^ y))
-shift-value false byte quad x y o i p q = let near : ltb y 8 ≡ true = grind in rw near (wrapped byte (x * 2 ^ y))
-shift-value false half flag x y o i p q = absurd grind
-shift-value false half byte x y o i p q = let near : ltb y 16 ≡ true = grind in rw near (wrapped half (x * 2 ^ y))
-shift-value false half half x y o i p q = let near : ltb y 16 ≡ true = grind in rw near (wrapped half (x * 2 ^ y))
-shift-value false half long x y o i p q = let near : ltb y 16 ≡ true = grind in rw near (wrapped half (x * 2 ^ y))
-shift-value false half quad x y o i p q = let near : ltb y 16 ≡ true = grind in rw near (wrapped half (x * 2 ^ y))
-shift-value false long flag x y o i p q = absurd grind
-shift-value false long byte x y o i p q = let near : ltb y 32 ≡ true = grind in rw near (wrapped long (x * 2 ^ y))
-shift-value false long half x y o i p q = let near : ltb y 32 ≡ true = grind in rw near (wrapped long (x * 2 ^ y))
-shift-value false long long x y o i p q = let near : ltb y 32 ≡ true = grind in rw near (wrapped long (x * 2 ^ y))
-shift-value false long quad x y o i p q = let near : ltb y 32 ≡ true = grind in rw near (wrapped long (x * 2 ^ y))
-shift-value false quad flag x y o i p q = absurd grind
-shift-value false quad byte x y o i p q = let near : ltb y 64 ≡ true = grind in rw near (wrapped quad (x * 2 ^ y))
-shift-value false quad half x y o i p q = let near : ltb y 64 ≡ true = grind in rw near (wrapped quad (x * 2 ^ y))
-shift-value false quad long x y o i p q = let near : ltb y 64 ≡ true = grind in rw near (wrapped quad (x * 2 ^ y))
-shift-value false quad quad x y o i p q = let near : ltb y 64 ≡ true = grind in rw near (wrapped quad (x * 2 ^ y))
+    binary_value (shifting r) (value-of s x) (int t (pos y)) ≡ some (value-of s (moved r s x y))
+shift-value r flag t x y o p q = absurd grind
+shift-value true byte t x y o p q = let near : ltb y 8 ≡ true = grind in rw near refl
+shift-value true half t x y o p q = let near : ltb y 16 ≡ true = grind in rw near refl
+shift-value true long t x y o p q = let near : ltb y 32 ≡ true = grind in rw near refl
+shift-value true quad t x y o p q = let near : ltb y 64 ≡ true = grind in rw near refl
+shift-value false byte t x y o p q = let near : ltb y 8 ≡ true = grind in rw near (wrapped byte (x * 2 ^ y))
+shift-value false half t x y o p q = let near : ltb y 16 ≡ true = grind in rw near (wrapped half (x * 2 ^ y))
+shift-value false long t x y o p q = let near : ltb y 32 ≡ true = grind in rw near (wrapped long (x * 2 ^ y))
+shift-value false quad t x y o p q = let near : ltb y 64 ≡ true = grind in rw near (wrapped quad (x * 2 ^ y))
 
-pub literal-amount : (c : Context) (locals : Locals) (n : ℕ) → n < 64 →
-    read c locals (Operand.constant (Ty.int i32) n) ≡ some (int i32 (pos n))
-literal-amount c locals n h = grind
+abbrev pub int-in : Scalar → IntTy
+int-in (natural w s) = int-of s
+int-in (signed w z) = signed-of z
+
+-- A small amount isn't negative.
+pub amount-value : (t : Scalar) (y : ℕ) → is-flag t ≡ false → y < 64 → value-in t y ≡ int (int-in t) (pos y)
+amount-value (natural w flag) y h l = absurd grind
+amount-value (natural w byte) y h l = refl
+amount-value (natural w half) y h l = refl
+amount-value (natural w long) y h l = refl
+amount-value (natural w quad) y h l = refl
+amount-value (signed w z) y h l = let low : ltb y (2 ^ 63) ≡ true = grind in rw low refl
 
 pub short-amount : (s : Sort) (n : ℕ) → n < bits s → n < 64
 short-amount flag n h = omega
@@ -678,17 +783,11 @@ short-amount half n h = omega
 short-amount long n h = omega
 short-amount quad n h = omega
 
-pub literal-shift : (r : Bool) (s : Sort) (x y : ℕ) → is-word s ≡ true → x < 2 ^ bits s → y < bits s →
-    binary_value (shifting r) (value-of s x) (int i32 (pos y)) ≡ some (value-of s (moved r s x y))
-literal-shift r flag x y o p q = absurd grind
-literal-shift true byte x y o p q = let near : ltb y 8 ≡ true = grind in rw near refl
-literal-shift true half x y o p q = let near : ltb y 16 ≡ true = grind in rw near refl
-literal-shift true long x y o p q = let near : ltb y 32 ≡ true = grind in rw near refl
-literal-shift true quad x y o p q = let near : ltb y 64 ≡ true = grind in rw near refl
-literal-shift false byte x y o p q = let near : ltb y 8 ≡ true = grind in rw near (wrapped byte (x * 2 ^ y))
-literal-shift false half x y o p q = let near : ltb y 16 ≡ true = grind in rw near (wrapped half (x * 2 ^ y))
-literal-shift false long x y o p q = let near : ltb y 32 ≡ true = grind in rw near (wrapped long (x * 2 ^ y))
-literal-shift false quad x y o p q = let near : ltb y 64 ≡ true = grind in rw near (wrapped quad (x * 2 ^ y))
+pub short-width : (z : Width) (n : ℕ) → n < wide-bits z → n < 64
+short-width w8 n h = omega
+short-width w16 n h = omega
+short-width w32 n h = omega
+short-width w64 n h = h
 
 pub shift-mode : (r : Bool) → binary_mode (shifting r) ≡ strict
 shift-mode true = refl
@@ -725,13 +824,13 @@ pub lane-quad : (l : Bool) (v : ℕ) → v % 2 ^ size l < 2 ^ 64
 lane-quad true v = omega
 lane-quad false v = omega
 
-pub shifted : (lift : Lift) (r : Bool) (s t : Sort) (d : ℕ) (a b : Arg) (vals : Regs) → is-word s ≡ true →
+pub shifted : (lift : Lift) (r w : Bool) (s : Sort) (t : Scalar) (d : ℕ) (a b : Arg) (vals : Regs) → is-word s ≡ true →
     value vals (term-of a) < 2 ^ bits s → value vals (term-of b) < bits s →
-    value vals (meant lift (shift s t r d a b)) ≡ moved r s (value vals (term-of a)) (value vals (term-of b))
-shifted lift true s t d a b vals o p q =
+    value vals (meant lift (shift (natural w s) t r d a b)) ≡ moved r s (value vals (term-of a)) (value vals (term-of b))
+shifted lift true w s t d a b vals o p q =
     let l = lift.sums in
     rw (held l s (value vals (term-of a)) p, amount l s (value vals (term-of b)) q) refl
-shifted lift false s t d a b vals o p q =
+shifted lift false w s t d a b vals o p q =
     let l = lift.sums in
     let x = value vals (term-of a) in
     let y = value vals (term-of b) in
@@ -891,42 +990,235 @@ word-room half h = refl
 word-room long h = refl
 word-room quad h = refl
 
-pub concrete-sort : (c : Context) (s : Sort) → concrete c (type-of s) ≡ some (scalar (type-of s))
-concrete-sort c flag = refl
-concrete-sort c byte = refl
-concrete-sort c half = refl
-concrete-sort c long = refl
-concrete-sort c quad = refl
+abbrev pub plain-type : Scalar → Ty
+plain-type (natural w s) = type-of s
+plain-type (signed w z) = Ty.int (signed-of z)
+
+pub concrete-scalar : (c : Context) (s : Scalar) → Wide c →
+    concrete c (type-in s) ≡ some (scalar (plain-type s))
+concrete-scalar c (natural false flag) wide = refl
+concrete-scalar c (natural false byte) wide = refl
+concrete-scalar c (natural false half) wide = refl
+concrete-scalar c (natural false long) wide = refl
+concrete-scalar c (natural false quad) wide = refl
+concrete-scalar c (natural true flag) wide = refl
+concrete-scalar c (natural true byte) wide = refl
+concrete-scalar c (natural true half) wide = refl
+concrete-scalar c (natural true long) wide = refl
+concrete-scalar c (natural true quad) wide = rw wide refl
+concrete-scalar c (signed w w8) wide = refl
+concrete-scalar c (signed w w16) wide = refl
+concrete-scalar c (signed w w32) wide = refl
+concrete-scalar c (signed false w64) wide = refl
+concrete-scalar c (signed true w64) wide = rw wide refl
+
+pub cast-scalar : (s t : Scalar) (x : ℕ) → is-flag t ≡ false → Within s x → castable s t x ≡ true →
+    (cast_value (plain-type t) (value-in s x) ≡ some (value-in t x)) × Within t x
+cast-scalar (natural v s) (natural w flag) x o p q = absurd grind
+cast-scalar (natural v s) (natural w byte) x o p q = let small : x < 2 ^ bits byte = grind in (cast-result s byte x refl p small, small)
+cast-scalar (natural v s) (natural w half) x o p q = let small : x < 2 ^ bits half = grind in (cast-result s half x refl p small, small)
+cast-scalar (natural v s) (natural w long) x o p q = let small : x < 2 ^ bits long = grind in (cast-result s long x refl p small, small)
+cast-scalar (natural v s) (natural w quad) x o p q = let small : x < 2 ^ bits quad = grind in (cast-result s quad x refl p small, small)
+cast-scalar (natural v flag) (signed w z) zero o p q = (go z, ones-in z)
+  where
+    go : (k : Width) → cast_value (Ty.int (signed-of k)) (value-of flag 0) ≡ some (number k 0)
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+    ones-in : (k : Width) → inside (half-of k) 0 ≡ true
+    ones-in w8 = refl
+    ones-in w16 = refl
+    ones-in w32 = refl
+    ones-in w64 = refl
+cast-scalar (natural v flag) (signed w z) (suc zero) o p q = (go z, ones-in z)
+  where
+    go : (k : Width) → cast_value (Ty.int (signed-of k)) (value-of flag 1) ≡ some (number k 1)
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+    ones-in : (k : Width) → inside (half-of k) 1 ≡ true
+    ones-in w8 = refl
+    ones-in w16 = refl
+    ones-in w32 = refl
+    ones-in w64 = refl
+cast-scalar (natural v flag) (signed w z) (suc (suc x)) o p q = absurd omega
+cast-scalar (natural v byte) (signed w z) x o p q = go z q
+  where
+    go : (k : Width) → ltb x (half-of k) ≡ true →
+        (cast_value (Ty.int (signed-of k)) (value-of byte x) ≡ some (number k x)) × (inside (half-of k) x ≡ true)
+    go w8 h = (grind, grind)
+    go w16 h = (grind, grind)
+    go w32 h = (grind, grind)
+    go w64 h = (grind, grind)
+cast-scalar (natural v half) (signed w z) x o p q = go z q
+  where
+    go : (k : Width) → ltb x (half-of k) ≡ true →
+        (cast_value (Ty.int (signed-of k)) (value-of half x) ≡ some (number k x)) × (inside (half-of k) x ≡ true)
+    go w8 h = (grind, grind)
+    go w16 h = (grind, grind)
+    go w32 h = (grind, grind)
+    go w64 h = (grind, grind)
+cast-scalar (natural v long) (signed w z) x o p q = go z q
+  where
+    go : (k : Width) → ltb x (half-of k) ≡ true →
+        (cast_value (Ty.int (signed-of k)) (value-of long x) ≡ some (number k x)) × (inside (half-of k) x ≡ true)
+    go w8 h = (grind, grind)
+    go w16 h = (grind, grind)
+    go w32 h = (grind, grind)
+    go w64 h = (grind, grind)
+cast-scalar (natural v quad) (signed w z) x o p q = go z q
+  where
+    go : (k : Width) → ltb x (half-of k) ≡ true →
+        (cast_value (Ty.int (signed-of k)) (value-of quad x) ≡ some (number k x)) × (inside (half-of k) x ≡ true)
+    go w8 h = (grind, grind)
+    go w16 h = (grind, grind)
+    go w32 h = (grind, grind)
+    go w64 h = (grind, grind)
+cast-scalar (signed v y) (natural w flag) x o p q = absurd grind
+cast-scalar (signed v y) (natural w byte) x o p q =
+    let low : ltb x (2 ^ 63) ≡ true = (both (ltb x (2 ^ bits byte)) (ltb x (2 ^ 63)) q).1 in
+    let small : x < 2 ^ bits byte = grind in
+    (rw low grind, small)
+cast-scalar (signed v y) (natural w half) x o p q =
+    let low : ltb x (2 ^ 63) ≡ true = (both (ltb x (2 ^ bits half)) (ltb x (2 ^ 63)) q).1 in
+    let small : x < 2 ^ bits half = grind in
+    (rw low grind, small)
+cast-scalar (signed v y) (natural w long) x o p q =
+    let low : ltb x (2 ^ 63) ≡ true = (both (ltb x (2 ^ bits long)) (ltb x (2 ^ 63)) q).1 in
+    let small : x < 2 ^ bits long = grind in
+    (rw low grind, small)
+cast-scalar (signed v y) (natural w quad) x o p q =
+    let low : ltb x (2 ^ 63) ≡ true = (both (ltb x (2 ^ bits quad)) (ltb x (2 ^ 63)) q).1 in
+    let small : x < 2 ^ bits quad = grind in
+    (rw low grind, small)
+cast-scalar (signed v y) (signed w z) x o p q = (keeps-type z x q, q)
+
+pub chop-scalar : (s t : Scalar) (x : ℕ) → is-flag t ≡ false → Within s x →
+    truncated_value (plain-type t) (value-in s x) ≡ some (value-in t (seen t x))
+chop-scalar (natural v s) (natural w flag) x o p = absurd grind
+chop-scalar (natural v s) (natural w byte) x o p = chop-result s byte x refl p
+chop-scalar (natural v s) (natural w half) x o p = chop-result s half x refl p
+chop-scalar (natural v s) (natural w long) x o p = chop-result s long x refl p
+chop-scalar (natural v s) (natural w quad) x o p = chop-result s quad x refl p
+chop-scalar (natural v flag) (signed w z) zero o p = go z
+  where
+    go : (k : Width) → truncated_value (Ty.int (signed-of k)) (value-of flag 0) ≡ some (number k (extended 64 0 (wide-bits k)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+chop-scalar (natural v flag) (signed w z) (suc zero) o p = go z
+  where
+    go : (k : Width) → truncated_value (Ty.int (signed-of k)) (value-of flag 1) ≡ some (number k (extended 64 1 (wide-bits k)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+chop-scalar (natural v flag) (signed w z) (suc (suc x)) o p = absurd omega
+chop-scalar (natural v byte) (signed w z) x o p =
+    ap (λ m. some (int (signed-of z) m))
+        (wrap-extended z (pos x) x (sym (mod-eq_of_lt (within-quad (natural v byte) x p)))).0
+chop-scalar (natural v half) (signed w z) x o p =
+    ap (λ m. some (int (signed-of z) m))
+        (wrap-extended z (pos x) x (sym (mod-eq_of_lt (within-quad (natural v half) x p)))).0
+chop-scalar (natural v long) (signed w z) x o p =
+    ap (λ m. some (int (signed-of z) m))
+        (wrap-extended z (pos x) x (sym (mod-eq_of_lt (within-quad (natural v long) x p)))).0
+chop-scalar (natural v quad) (signed w z) x o p =
+    ap (λ m. some (int (signed-of z) m))
+        (wrap-extended z (pos x) x (sym (mod-eq_of_lt (within-quad (natural v quad) x p)))).0
+chop-scalar (signed v y) (natural w flag) x o p = absurd grind
+chop-scalar (signed v y) (natural w byte) x o p = let small = inside-quad y x p in grind
+chop-scalar (signed v y) (natural w half) x o p = let small = inside-quad y x p in grind
+chop-scalar (signed v y) (natural w long) x o p = let small = inside-quad y x p in grind
+chop-scalar (signed v y) (natural w quad) x o p = let small = inside-quad y x p in grind
+chop-scalar (signed v y) (signed w z) x o p =
+    ap (λ m. some (int (signed-of z) m)) (wrap-extended z (whole x) x (sym (register-whole x (inside-quad y x p)))).0
+
+pub turned-order : (op : Op) (swapped : Bool) → compares op ≡ true →
+    (comparing (turned op) swapped ≡ ordering op swapped) × (orders (turned op) ≡ true)
+turned-order eq w h = (refl, refl)
+turned-order ne w h = (refl, refl)
+turned-order lt w h = (refl, refl)
+turned-order le w h = (refl, refl)
+turned-order and w h = absurd grind
+turned-order or w h = absurd grind
+turned-order xor w h = absurd grind
+turned-order bic w h = absurd grind
+turned-order orn w h = absurd grind
+turned-order add w h = absurd grind
+turned-order sub w h = absurd grind
+turned-order mul w h = absurd grind
+turned-order shl w h = absurd grind
+turned-order shr w h = absurd grind
+turned-order div w h = absurd grind
+turned-order asr w h = absurd grind
+turned-order sdiv w h = absurd grind
+turned-order ext w h = absurd grind
+turned-order slt w h = absurd grind
+turned-order sle w h = absurd grind
+
+pub under-32 : (z : Width) {y : ℕ} → is-64 z ≡ false → y < wide-bits z → y < 32
+under-32 w8 e h = omega
+under-32 w16 e h = omega
+under-32 w32 e h = h
+under-32 w64 e h = absurd grind
+
+pub low-extended : (z : Width) → is-64 z ≡ false → (v : ℕ) →
+    extended 64 (v % 2 ^ 32) (wide-bits z) ≡ extended 64 (v % 2 ^ 64) (wide-bits z)
+low-extended w8 e v = let same : v % 2 ^ 32 % 2 ^ 8 ≡ v % 2 ^ 64 % 2 ^ 8 = omega in rw same refl
+low-extended w16 e v = let same : v % 2 ^ 32 % 2 ^ 16 ≡ v % 2 ^ 64 % 2 ^ 16 = omega in rw same refl
+low-extended w32 e v = let same : v % 2 ^ 32 % 2 ^ 32 ≡ v % 2 ^ 64 % 2 ^ 32 = omega in rw same refl
+low-extended w64 e v = absurd grind
 
 abbrev pub Runs : Lift → Context → List Ty → Step → Regs → Locals → Type 0
 Runs lift c ts s vals locals =
     let v = value vals (meant lift s) in
-    (run_statement c ts (statement s) locals ≡ pure (normally (update locals (target s) (value-of (sort-after s) v))))
-    × (v < 2 ^ bits (sort-after s))
+    (run_statement c ts (statement s) locals ≡ pure (normally (update locals (target s) (value-in (sort-after s) v))))
+    × Within (sort-after s) v
+
+-- An operator on values that nothing is known about, so that it can't
+-- compute before the rewriting.
+pub unary-assigns : (c : Context) (ts : List Ty) (locals : Locals) (d : ℕ) (op : UnaryOp) (ty after : Ty)
+    (source : Operand) (x v : Value) → read c locals source ≡ some x → has_type c x ty ≡ true →
+    unary_value op x ≡ some v → unary_mode op ≡ strict → get_elem? ts d ≡ some after → has_type c v after ≡ true →
+    run_statement c ts (assign d (unary op ty source)) locals ≡ pure (normally (update locals d v))
+unary-assigns c ts locals d op ty after source x v ha tx e mode there tv =
+    rw (ha, tx, e, mode) (pure-bind v (finish_with c ts locals d) ∙ rw (there, tv) refl)
+
+pub binary-assigns : (c : Context) (ts : List Ty) (locals : Locals) (d : ℕ) (op : BinaryOp) (ty after : Ty)
+    (left right : Operand) (x y v : Value) → read c locals left ≡ some x → read c locals right ≡ some y →
+    has_type c x ty ≡ true → binary_value op x y ≡ some v → binary_mode op ≡ strict →
+    get_elem? ts d ≡ some after → has_type c v after ≡ true →
+    run_statement c ts (assign d (binary op ty left right)) locals ≡ pure (normally (update locals d v))
+binary-assigns c ts locals d op ty after left right x y v ha hb tx e mode there tv =
+    rw (ha, hb, tx, e, mode) (pure-bind v (finish_with c ts locals d) ∙ rw (there, tv) refl)
 
 -- Rattle's semantics assigns the value of the term.
 pub step-runs : (lift : Lift) (c : Context) (ts : List Ty) (s : Step) (kinds : Kinds) (vals : Regs)
-    (locals : Locals) → Cells kinds vals locals → allowed kinds s ≡ true → succeeds s vals ≡ true →
-    get_elem? ts (target s) ≡ some (type-of (sort-after s)) → Runs lift c ts s vals locals
-step-runs lift c ts (move s d a) kinds vals locals cells ok fine ty =
-    let here = read-cell c kinds vals locals s a cells ok in
-    let x = value-of s (value vals (term-of a)) in
-    (rw here.0 (pure-bind x (finish_with c ts locals d) ∙ rw (ty, typed s c (value vals (term-of a)) here.1) refl),
-     here.1)
-step-runs lift c ts (compute s op d a b) kinds vals locals cells ok fine ty =
-    let one = both (supported s op) (knows kinds s a && knows kinds s b) ok in
-    let two = both (knows kinds s a) (knows kinds s b) one.1 in
-    let ha = read-cell c kinds vals locals s a cells two.0 in
-    let hb = read-cell c kinds vals locals s b cells two.1 in
+    (locals : Locals) → Wide c → Cells kinds vals locals → allowed kinds s ≡ true → succeeds s vals ≡ true →
+    get_elem? ts (target s) ≡ some (type-in (sort-after s)) → Runs lift c ts s vals locals
+step-runs lift c ts (move s d a) kinds vals locals wide cells ok fine ty =
+    let here = read-cell c kinds vals locals s a wide cells ok in
+    let x = value-in s (value vals (term-of a)) in
+    (rw here.0 (pure-bind x (finish_with c ts locals d)
+        ∙ rw (ty, typed-in s c (value vals (term-of a)) wide here.1) refl), here.1)
+step-runs lift c ts (compute (natural w s) op d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (supported s op) (knows kinds (natural w s) a && knows kinds (natural w s) b) ok in
+    let two = both (knows kinds (natural w s) a) (knows kinds (natural w s) b) one.1 in
+    let ha = read-cell c kinds vals locals (natural w s) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals (natural w s) b wide cells two.1 in
     let x = value vals (term-of a) in
     let y = value vals (term-of b) in
-    let v = value vals (meant lift (compute s op d a b)) in
+    let v = value vals (meant lift (compute (natural w s) op d a b)) in
     let same : v ≡ plain op x y = lanes op one.0 (λ l. computed l s op x y one.0 ha.1 hb.1 fine) in
     let bound : v < 2 ^ bits s = subst (λ n. n < 2 ^ bits s) (sym same) (plain-bound s op x y ha.1 hb.1 fine) in
     let result : binary_value (operator op) (value-of s x) (value-of s y) ≡ some (value-of s v) =
         operate s op x y one.0 ha.1 hb.1 fine ∙ ap (λ n. some (value-of s n)) (sym same) in
-    (rw (ha.0, hb.0, typed s c x ha.1, result, strict-op op)
-        (pure-bind (value-of s v) (finish_with c ts locals d) ∙ rw (ty, typed s c v bound) refl), bound)
+    (rw (ha.0, hb.0, typed-in (natural w s) c x wide ha.1, result, strict-op op)
+        (pure-bind (value-in (natural w s) v) (finish_with c ts locals d) ∙ rw (ty, typed-in (natural w s) c v wide bound) refl), bound)
   where
     Made : Op → Bool → Type 0
     Made o l =
@@ -946,18 +1238,65 @@ step-runs lift c ts (compute s op d a b) kinds vals locals cells ok fine ty =
     lanes shl h f = absurd grind
     lanes shr h f = absurd grind
     lanes div h f = absurd grind
+    lanes asr h f = absurd grind
+    lanes sdiv h f = absurd grind
+    lanes ext h f = absurd grind
+    lanes slt h f = absurd grind
+    lanes sle h f = absurd grind
     lanes eq h f = absurd grind
     lanes ne h f = absurd grind
     lanes lt h f = absurd grind
     lanes le h f = absurd grind
-step-runs lift c ts (compare s op w d a b) kinds vals locals cells ok fine ty =
-    let one = both (compares op) (knows kinds s a && knows kinds s b) ok in
-    let two = both (knows kinds s a) (knows kinds s b) one.1 in
-    let ha = read-cell c kinds vals locals s a cells two.0 in
-    let hb = read-cell c kinds vals locals s b cells two.1 in
+step-runs lift c ts (compute (signed w z) op d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (combines op) (knows kinds (signed w z) a && knows kinds (signed w z) b) ok in
+    let two = both (knows kinds (signed w z) a) (knows kinds (signed w z) b) one.1 in
+    let ha = read-cell c kinds vals locals (signed w z) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals (signed w z) b wide cells two.1 in
     let x = value vals (term-of a) in
     let y = value vals (term-of b) in
-    let v = value vals (meant lift (compare s op w d a b)) in
+    let v = value vals (meant lift (compute (signed w z) op d a b)) in
+    let made = combined z op x y one.0 ha.1 hb.1 (ranged op one.0 fine) in
+    let same : v ≡ alu 64 op x y = lanes op one.0 (λ l. joined-value l z op (term-of a) (term-of b) vals one.0
+        (inside-quad z x ha.1) (inside-quad z y hb.1) made.1) in
+    let bound : inside (half-of z) v ≡ true = ap (inside (half-of z)) same ∙ made.1 in
+    let result : binary_value (operator op) (number z x) (number z y) ≡ some (number z v) = made.0 ∙ ap (λ n. some (number z n)) (sym same) in
+    (rw (ha.0, hb.0, typed-in (signed w z) c x wide ha.1, result, strict-op op)
+        (pure-bind (value-in (signed w z) v) (finish_with c ts locals d) ∙ rw (ty, typed-in (signed w z) c v wide bound) refl), bound)
+  where
+    ranged : (o : Op) → combines o ≡ true → in-range z (integral o (value vals (term-of a)) (value vals (term-of b))) ≡ true →
+        in-range z (integral o (value vals (term-of a)) (value vals (term-of b))) ≡ true
+    ranged o h f = f
+    Good : Op → Bool → Type 0
+    Good o l = value vals (joined l o (term-of a) (term-of b)) ≡ alu 64 o (value vals (term-of a)) (value vals (term-of b))
+    lanes : (o : Op) → combines o ≡ true → ((l : Bool) → Good o (l || is-64 z)) → Good o (signed-lane lift z o)
+    lanes and h f = f lift.orders
+    lanes or h f = f lift.orders
+    lanes xor h f = f lift.orders
+    lanes add h f = f lift.sums
+    lanes sub h f = f lift.sums
+    lanes mul h f = f lift.sums
+    lanes bic h f = absurd grind
+    lanes orn h f = absurd grind
+    lanes shl h f = absurd grind
+    lanes shr h f = absurd grind
+    lanes div h f = absurd grind
+    lanes eq h f = absurd grind
+    lanes ne h f = absurd grind
+    lanes lt h f = absurd grind
+    lanes le h f = absurd grind
+    lanes asr h f = absurd grind
+    lanes sdiv h f = absurd grind
+    lanes ext h f = absurd grind
+    lanes slt h f = absurd grind
+    lanes sle h f = absurd grind
+step-runs lift c ts (compare (natural q s) op w d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (compares op) (knows kinds (natural q s) a && knows kinds (natural q s) b) ok in
+    let two = both (knows kinds (natural q s) a) (knows kinds (natural q s) b) one.1 in
+    let ha = read-cell c kinds vals locals (natural q s) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals (natural q s) b wide cells two.1 in
+    let x = value vals (term-of a) in
+    let y = value vals (term-of b) in
+    let v = value vals (meant lift (compare (natural q s) op w d a b)) in
     let n = size (orders-lane lift s) in
     let same : v ≡ alu n op (cond w y x) (cond w x y) =
         ordered-value lift.orders s op w vals (term-of a) (term-of b) ha.1 hb.1 in
@@ -965,97 +1304,275 @@ step-runs lift c ts (compare s op w d a b) kinds vals locals cells ok fine ty =
         subst (λ m. m < 2 ^ 1) (sym same) (order-bound n op (cond w y x) (cond w x y) one.0) in
     let result : binary_value (ordering op w) (value-of s x) (value-of s y) ≡ some (value-of flag v) =
         order-value s op w x y one.0 ha.1 hb.1 n ∙ ap (λ m. some (value-of flag m)) (sym same) in
-    (rw (ha.0, hb.0, typed s c x ha.1, result, is-order op w one.0)
-        (pure-bind (value-of flag v) (finish_with c ts locals d) ∙ rw ty refl), bound)
-step-runs lift c ts (shift s t r d a b) kinds vals locals cells ok fine ty =
-    let one = both (is-word s && is-word t) (knows kinds s a && knows kinds t b) ok in
-    let words = both (is-word s) (is-word t) one.0 in
-    let two = both (knows kinds s a) (knows kinds t b) one.1 in
-    let ha = read-cell c kinds vals locals s a cells two.0 in
-    let hb = read-cell c kinds vals locals t b cells two.1 in
+    (rw (ha.0, hb.0, typed-in (natural q s) c x wide ha.1, result, is-order op w one.0)
+        (pure-bind (value-in (natural false flag) v) (finish_with c ts locals d) ∙ rw ty refl), bound)
+step-runs lift c ts (compare (signed q z) op w d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (compares op) (knows kinds (signed q z) a && knows kinds (signed q z) b) ok in
+    let two = both (knows kinds (signed q z) a) (knows kinds (signed q z) b) one.1 in
+    let ha = read-cell c kinds vals locals (signed q z) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals (signed q z) b wide cells two.1 in
+    let x = value vals (term-of a) in
+    let y = value vals (term-of b) in
+    let v = value vals (meant lift (compare (signed q z) op w d a b)) in
+    let turn = turned-order op w one.0 in
+    let made = compared z (turned op) w x y turn.1 ha.1 hb.1 in
+    let same : v ≡ alu 64 (turned op) (cond w y x) (cond w x y) = swap w ha.1 hb.1 turn.1 in
+    let bound : v < 2 ^ 1 = subst (λ m. m < 2 ^ 1) (sym same) made.1 in
+    let result : binary_value (ordering op w) (number z x) (number z y) ≡ some (value-of flag v) =
+        ap (λ o. binary_value o (number z x) (number z y)) (sym turn.0) ∙ made.0
+            ∙ ap (λ m. some (value-of flag m)) (sym same) in
+    (rw (ha.0, hb.0, typed-in (signed q z) c x wide ha.1, result, is-order op w one.0)
+        (pure-bind (value-in (natural false flag) v) (finish_with c ts locals d) ∙ rw ty refl), bound)
+  where
+    swap : (k : Bool) → inside (half-of z) (value vals (term-of a)) ≡ true →
+        inside (half-of z) (value vals (term-of b)) ≡ true → orders (turned op) ≡ true →
+        value vals (node (lift.orders || is-64 z) (turned op) (ordered k (term-of a) (term-of b))
+            (ordered k (term-of b) (term-of a)))
+        ≡ alu 64 (turned op) (cond k (value vals (term-of b)) (value vals (term-of a)))
+            (cond k (value vals (term-of a)) (value vals (term-of b)))
+    swap true p q o = order-register lift.orders z (turned op) (term-of b) (term-of a) vals o q p
+    swap false p q o = order-register lift.orders z (turned op) (term-of a) (term-of b) vals o p q
+step-runs lift c ts (shift (natural w s) t r d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (not (is-flag (natural w s)) && not (is-flag t)) (knows kinds (natural w s) a && knows kinds t b) ok in
+    let words = both (not (is-flag (natural w s))) (not (is-flag t)) one.0 in
+    let amount-flag : is-flag t ≡ false = grind in
+    let two = both (knows kinds (natural w s) a) (knows kinds t b) one.1 in
+    let ha = read-cell c kinds vals locals (natural w s) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals t b wide cells two.1 in
     let x = value vals (term-of a) in
     let y = value vals (term-of b) in
     let near : y < bits s = grind in
-    let v = value vals (meant lift (shift s t r d a b)) in
-    let same : v ≡ moved r s x y = shifted lift r s t d a b vals words.0 ha.1 near in
+    let word : is-word s ≡ true = number-sort s words.0 in
+    let v = value vals (meant lift (shift (natural w s) t r d a b)) in
+    let same : v ≡ moved r s x y = shifted lift r w s t d a b vals word ha.1 near in
     let bound : v < 2 ^ bits s = subst (λ n. n < 2 ^ bits s) (sym same) (moved-bound r s x y ha.1) in
-    let result : binary_value (shifting r) (value-of s x) (value-of t y) ≡ some (value-of s v) =
-        shift-value r s t x y words.0 words.1 ha.1 near ∙ ap (λ n. some (value-of s n)) (sym same) in
-    (rw (ha.0, hb.0, typed s c x ha.1, result, shift-mode r)
-        (pure-bind (value-of s v) (finish_with c ts locals d) ∙ rw (ty, typed s c v bound) refl), bound)
-step-runs lift c ts (shift-by s r d a n) kinds vals locals cells ok fine ty =
-    let one = both (is-word s && ltb n (bits s)) (knows kinds s a) ok in
-    let word = (both (is-word s) (ltb n (bits s)) one.0).0 in
-    let ha = read-cell c kinds vals locals s a cells one.1 in
-    let x = value vals (term-of a) in
-    let near : n < bits s = grind in
-    let v = value vals (meant lift (shift-by s r d a n)) in
-    let same : v ≡ moved r s x n =
-        same-meant r ∙ shifted lift r s quad d a (constant n) vals word ha.1 near in
-    let bound : v < 2 ^ bits s = subst (λ m. m < 2 ^ bits s) (sym same) (moved-bound r s x n ha.1) in
-    let result : binary_value (shifting r) (value-of s x) (int i32 (pos n)) ≡ some (value-of s v) =
-        literal-shift r s x n word ha.1 near ∙ ap (λ m. some (value-of s m)) (sym same) in
-    (rw (ha.0, literal-amount c locals n (short-amount s n near), typed s c x ha.1, result, shift-mode r)
-        (pure-bind (value-of s v) (finish_with c ts locals d) ∙ rw (ty, typed s c v bound) refl), bound)
+    let small = amount-value t y amount-flag (short-amount s y near) in
+    let result : binary_value (shifting r) (value-of s x) (value-in t y) ≡ some (value-of s v) =
+        ap (binary_value (shifting r) (value-of s x)) small
+            ∙ shift-value r s (int-in t) x y word ha.1 near ∙ ap (λ n. some (value-of s n)) (sym same) in
+    (rw (ha.0, hb.0, typed-in (natural w s) c x wide ha.1, result, shift-mode r)
+        (pure-bind (value-in (natural w s) v) (finish_with c ts locals d) ∙ rw (ty, typed-in (natural w s) c v wide bound) refl), bound)
   where
-    same-meant : (q : Bool) → value vals (meant lift (shift-by s q d a n))
-        ≡ value vals (meant lift (shift s quad q d a (constant n)))
-    same-meant true = refl
-    same-meant false = refl
-step-runs lift c ts (divide s r d a b) kinds vals locals cells ok fine ty =
-    let one = both (is-word s) (knows kinds s a && knows kinds s b) ok in
-    let two = both (knows kinds s a) (knows kinds s b) one.1 in
-    let ha = read-cell c kinds vals locals s a cells two.0 in
-    let hb = read-cell c kinds vals locals s b cells two.1 in
+    number-sort : (k : Sort) → not (is-flag (natural w k)) ≡ true → is-word k ≡ true
+    number-sort flag h = absurd grind
+    number-sort byte h = refl
+    number-sort half h = refl
+    number-sort long h = refl
+    number-sort quad h = refl
+step-runs lift c ts (shift (signed w z) t true d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (not (is-flag (signed w z)) && not (is-flag t)) (knows kinds (signed w z) a && knows kinds t b) ok in
+    let words = both (not (is-flag (signed w z))) (not (is-flag t)) one.0 in
+    let amount-flag : is-flag t ≡ false = grind in
+    let two = both (knows kinds (signed w z) a) (knows kinds t b) one.1 in
+    let ha = read-cell c kinds vals locals (signed w z) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals t b wide cells two.1 in
     let x = value vals (term-of a) in
     let y = value vals (term-of b) in
+    let near : y < wide-bits z = grind in
+    let small = amount-value t y amount-flag (short-width z y near) in
+    let v = value vals (meant lift (shift (signed w z) t true d a b)) in
+    let made = shift-right z (int-in t) x y ha.1 near in
+    let same : v ≡ alu 64 asr x y = lanes (lift.sums || is-64 z) refl ha.1 near in
+    let bound : inside (half-of z) v ≡ true = ap (inside (half-of z)) same ∙ made.1 in
+    let result : binary_value (BinaryOp.shr strict) (number z x) (value-in t y) ≡ some (number z v) =
+        ap (binary_value (BinaryOp.shr strict) (number z x)) small ∙ made.0
+            ∙ ap (λ n. some (number z n)) (sym same) in
+    (binary-assigns c ts locals d (BinaryOp.shr strict) (type-in (signed w z)) (type-in (signed w z))
+        (operand-of (signed w z) a) (operand-of t b) (number z x) (value-in t y) (number z v) ha.0 hb.0
+        (typed-in (signed w z) c x wide ha.1) result refl ty (typed-in (signed w z) c v wide bound), bound)
+  where
+    lanes : (l : Bool) → (lift.sums || is-64 z) ≡ l → inside (half-of z) (value vals (term-of a)) ≡ true →
+        value vals (term-of b) < wide-bits z →
+        let x = value vals (term-of a) in
+        let y = value vals (term-of b) in
+        value vals (joined l asr (term-of a) (term-of b)) ≡ alu 64 asr x y
+    lanes true e p q =
+        let x = value vals (term-of a) in
+        let y = value vals (term-of b) in
+        let short = short-width z y q in
+        let once : y % 2 ^ 64 ≡ y = omega in
+        let twice : y % 64 ≡ y = omega in
+        rw (mod-eq_of_lt (inside-quad z x p), once) refl
+    lanes false e p q =
+        let x = value vals (term-of a) in
+        let y = value vals (term-of b) in
+        let little : is-64 z ≡ false = grind in
+        let short : y < 32 = under-32 z little q in
+        let once : y % 2 ^ 32 ≡ y = omega in
+        rw once (narrow-asr x y (of-32 z x little p) short)
+step-runs lift c ts (shift (signed w z) t false d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (not (is-flag (signed w z)) && not (is-flag t)) (knows kinds (signed w z) a && knows kinds t b) ok in
+    let words = both (not (is-flag (signed w z))) (not (is-flag t)) one.0 in
+    let amount-flag : is-flag t ≡ false = grind in
+    let two = both (knows kinds (signed w z) a) (knows kinds t b) one.1 in
+    let ha = read-cell c kinds vals locals (signed w z) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals t b wide cells two.1 in
+    let x = value vals (term-of a) in
+    let y = value vals (term-of b) in
+    let near : y < wide-bits z = grind in
+    let small = amount-value t y amount-flag (short-width z y near) in
+    let v = value vals (meant lift (shift (signed w z) t false d a b)) in
+    let made = shift-left z (int-in t) x y ha.1 near in
+    let same : v ≡ extended 64 (x * 2 ^ y % 2 ^ 64) (wide-bits z) = lanes (lift.sums || is-64 z) refl ha.1 near in
+    let bound : inside (half-of z) v ≡ true = ap (inside (half-of z)) same ∙ made.1 in
+    let result : binary_value (BinaryOp.shl strict) (number z x) (value-in t y) ≡ some (number z v) =
+        ap (binary_value (BinaryOp.shl strict) (number z x)) small ∙ made.0
+            ∙ ap (λ n. some (number z n)) (sym same) in
+    (binary-assigns c ts locals d (BinaryOp.shl strict) (type-in (signed w z)) (type-in (signed w z))
+        (operand-of (signed w z) a) (operand-of t b) (number z x) (value-in t y) (number z v) ha.0 hb.0
+        (typed-in (signed w z) c x wide ha.1) result refl ty (typed-in (signed w z) c v wide bound), bound)
+  where
+    lanes : (l : Bool) → (lift.sums || is-64 z) ≡ l → inside (half-of z) (value vals (term-of a)) ≡ true →
+        value vals (term-of b) < wide-bits z →
+        let x = value vals (term-of a) in
+        let y = value vals (term-of b) in
+        value vals (mask (signed w z) (node l shl (term-of a) (term-of b)))
+            ≡ extended 64 (x * 2 ^ y % 2 ^ 64) (wide-bits z)
+    lanes true e p q =
+        let x = value vals (term-of a) in
+        let y = value vals (term-of b) in
+        let short = short-width z y q in
+        let once : y % 2 ^ 64 ≡ y = omega in
+        let twice : y % 64 ≡ y = omega in
+        let inner : value vals (node true shl (term-of a) (term-of b)) ≡ x * 2 ^ y % 2 ^ 64 =
+            rw (mod-eq_of_lt (inside-quad z x p), once, twice) refl in
+        mask-value (signed w z) vals (node true shl (term-of a) (term-of b))
+            (subst (λ v. v < 2 ^ 64) (sym inner) omega) ∙ ap (λ v. extended 64 v (wide-bits z)) inner
+    lanes false e p q =
+        let x = value vals (term-of a) in
+        let y = value vals (term-of b) in
+        let little : is-64 z ≡ false = grind in
+        let short : y < 32 = under-32 z little q in
+        let once : y % 2 ^ 32 ≡ y = omega in
+        let twice : y % 32 ≡ y = omega in
+        let inner : value vals (node false shl (term-of a) (term-of b)) ≡ x * 2 ^ y % 2 ^ 32 =
+            rw (once, twice, mod-mul-mod x (2 ^ y) (2 ^ 32)) refl in
+        mask-value (signed w z) vals (node false shl (term-of a) (term-of b))
+            (subst (λ v. v < 2 ^ 64) (sym inner) omega) ∙ ap (λ v. extended 64 v (wide-bits z)) inner
+            ∙ low-extended z little (x * 2 ^ y)
+step-runs lift c ts (divide (natural w s) r d a b) kinds vals locals wide cells ok fine ty =
+    let one = both (not (is-flag (natural w s))) (knows kinds (natural w s) a && knows kinds (natural w s) b) ok in
+    let two = both (knows kinds (natural w s) a) (knows kinds (natural w s) b) one.1 in
+    let ha = read-cell c kinds vals locals (natural w s) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals (natural w s) b wide cells two.1 in
+    let x = value vals (term-of a) in
+    let y = value vals (term-of b) in
+    let word : is-word s ≡ true = number-sort s one.0 in
     let some-y : eqb y 0 ≡ false = grind in
-    let v = value vals (meant lift (divide s r d a b)) in
+    let v = value vals (meant lift (divide (natural w s) r d a b)) in
     let same : v ≡ parted r x y = divided lift.sums r s (term-of a) (term-of b) vals ha.1 hb.1 some-y in
     let bound : v < 2 ^ bits s = subst (λ n. n < 2 ^ bits s) (sym same) (parted-bound r x y (2 ^ bits s) ha.1) in
     let result : binary_value (dividing r) (value-of s x) (value-of s y) ≡ some (value-of s v) =
-        divide-value r s x y one.0 ha.1 hb.1 some-y ∙ ap (λ n. some (value-of s n)) (sym same) in
-    (rw (ha.0, hb.0, typed s c x ha.1, result, divide-mode r)
-        (pure-bind (value-of s v) (finish_with c ts locals d) ∙ rw (ty, typed s c v bound) refl), bound)
-step-runs lift c ts (invert s d a) kinds vals locals cells ok fine ty =
-    let ha = read-cell c kinds vals locals s a cells ok in
+        divide-value r s x y word ha.1 hb.1 some-y ∙ ap (λ n. some (value-of s n)) (sym same) in
+    (rw (ha.0, hb.0, typed-in (natural w s) c x wide ha.1, result, divide-mode r)
+        (pure-bind (value-in (natural w s) v) (finish_with c ts locals d) ∙ rw (ty, typed-in (natural w s) c v wide bound) refl), bound)
+  where
+    number-sort : (k : Sort) → not (is-flag (natural w k)) ≡ true → is-word k ≡ true
+    number-sort flag h = absurd grind
+    number-sort byte h = refl
+    number-sort half h = refl
+    number-sort long h = refl
+    number-sort quad h = refl
+step-runs lift c ts (divide (signed w z) false d a b) kinds vals locals wide cells ok fine ty =
+    let one = both true (knows kinds (signed w z) a && knows kinds (signed w z) b) ok in
+    let two = both (knows kinds (signed w z) a) (knows kinds (signed w z) b) one.1 in
+    let ha = read-cell c kinds vals locals (signed w z) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals (signed w z) b wide cells two.1 in
     let x = value vals (term-of a) in
-    let v = value vals (meant lift (invert s d a)) in
+    let y = value vals (term-of b) in
+    let split = both (not (eqb y 0)) (in-range z (whole x /ℤ whole y)) fine in
+    let some-y : eqb y 0 ≡ false = grind in
+    let v = value vals (meant lift (divide (signed w z) false d a b)) in
+    let made = quotient-value z x y ha.1 hb.1 some-y split.1 in
+    let same : v ≡ alu 64 sdiv x y = rw (mod-eq_of_lt (inside-quad z x ha.1), mod-eq_of_lt (inside-quad z y hb.1)) refl in
+    let bound : inside (half-of z) v ≡ true = ap (inside (half-of z)) same ∙ made.1 in
+    let result : binary_value (BinaryOp.div strict) (number z x) (number z y) ≡ some (number z v) = made.0 ∙ ap (λ n. some (number z n)) (sym same) in
+    (binary-assigns c ts locals d (BinaryOp.div strict) (type-in (signed w z)) (type-in (signed w z))
+        (operand-of (signed w z) a) (operand-of (signed w z) b) (number z x) (number z y) (number z v) ha.0 hb.0
+        (typed-in (signed w z) c x wide ha.1) result refl ty (typed-in (signed w z) c v wide bound), bound)
+step-runs lift c ts (divide (signed w z) true d a b) kinds vals locals wide cells ok fine ty =
+    let one = both true (knows kinds (signed w z) a && knows kinds (signed w z) b) ok in
+    let two = both (knows kinds (signed w z) a) (knows kinds (signed w z) b) one.1 in
+    let ha = read-cell c kinds vals locals (signed w z) a wide cells two.0 in
+    let hb = read-cell c kinds vals locals (signed w z) b wide cells two.1 in
+    let x = value vals (term-of a) in
+    let y = value vals (term-of b) in
+    let split = both (not (eqb y 0)) (in-range z (whole x /ℤ whole y)) fine in
+    let some-y : eqb y 0 ≡ false = grind in
+    let v = value vals (meant lift (divide (signed w z) true d a b)) in
+    let made = remainder-value z (term-of a) (term-of b) vals ha.1 hb.1 some-y split.1 in
+    let bound = made.1 in
+    let result = made.0 in
+    (binary-assigns c ts locals d (BinaryOp.rem strict) (type-in (signed w z)) (type-in (signed w z))
+        (operand-of (signed w z) a) (operand-of (signed w z) b) (number z x) (number z y) (number z v) ha.0 hb.0
+        (typed-in (signed w z) c x wide ha.1) result refl ty (typed-in (signed w z) c v wide bound), bound)
+step-runs lift c ts (invert (natural w s) d a) kinds vals locals wide cells ok fine ty =
+    let ha = read-cell c kinds vals locals (natural w s) a wide cells ok in
+    let x = value vals (term-of a) in
+    let v = value vals (meant lift (invert (natural w s) d a)) in
     let same : v ≡ 2 ^ bits s - 1 - x = inverted lift.orders s (term-of a) vals ha.1 in
     let most = ones s in
     let bound : v < 2 ^ bits s = subst (λ n. n < 2 ^ bits s) (sym same) omega in
     let result : unary_value UnaryOp.not (value-of s x) ≡ some (value-of s v) =
         invert-value s x ha.1 ∙ ap (λ n. some (value-of s n)) (sym same) in
-    (rw (ha.0, typed s c x ha.1, result)
-        (pure-bind (value-of s v) (finish_with c ts locals d) ∙ rw (ty, typed s c v bound) refl), bound)
-step-runs lift c ts (cast s t d a) kinds vals locals cells ok fine ty =
-    let one = both (is-word t) (knows kinds s a) ok in
-    let ha = read-cell c kinds vals locals s a cells one.1 in
+    (rw (ha.0, typed-in (natural w s) c x wide ha.1, result)
+        (pure-bind (value-in (natural w s) v) (finish_with c ts locals d) ∙ rw (ty, typed-in (natural w s) c v wide bound) refl), bound)
+step-runs lift c ts (invert (signed w z) d a) kinds vals locals wide cells ok fine ty =
+    let ha = read-cell c kinds vals locals (signed w z) a wide cells ok in
+    let x = value vals (term-of a) in
+    let v = value vals (meant lift (invert (signed w z) d a)) in
+    let made = invert-signed z x ha.1 in
+    let same : v ≡ nat-xor x (2 ^ 64 - 1) = joined-value lift.orders z xor (term-of a) (lit (2 ^ 64 - 1)) vals refl
+        (inside-quad z x ha.1) omega made.1 in
+    let bound : inside (half-of z) v ≡ true = ap (inside (half-of z)) same ∙ made.1 in
+    let result : unary_value UnaryOp.not (number z x) ≡ some (number z v) = made.0 ∙ ap (λ n. some (number z n)) (sym same) in
+    (unary-assigns c ts locals d UnaryOp.not (type-in (signed w z)) (type-in (signed w z)) (operand-of (signed w z) a)
+        (number z x) (number z v) ha.0 (typed-in (signed w z) c x wide ha.1) result refl ty
+        (typed-in (signed w z) c v wide bound), bound)
+step-runs lift c ts (negate (natural w s) d a) kinds vals locals wide cells ok fine ty =
+    absurd grind
+step-runs lift c ts (negate (signed w z) d a) kinds vals locals wide cells ok fine ty =
+    let ha = read-cell c kinds vals locals (signed w z) a wide cells ok in
+    let x = value vals (term-of a) in
+    let v = value vals (meant lift (negate (signed w z) d a)) in
+    let made = negate-value z x ha.1 fine in
+    let same : v ≡ alu 64 sub 0 x = joined-value lift.sums z sub (lit 0) (term-of a) vals refl
+        omega (inside-quad z x ha.1) made.1 in
+    let bound : inside (half-of z) v ≡ true = ap (inside (half-of z)) same ∙ made.1 in
+    let result : unary_value UnaryOp.neg (number z x) ≡ some (number z v) = made.0 ∙ ap (λ n. some (number z n)) (sym same) in
+    (unary-assigns c ts locals d UnaryOp.neg (type-in (signed w z)) (type-in (signed w z)) (operand-of (signed w z) a)
+        (number z x) (number z v) ha.0 (typed-in (signed w z) c x wide ha.1) result refl ty
+        (typed-in (signed w z) c v wide bound), bound)
+step-runs lift c ts (cast s t d a) kinds vals locals wide cells ok fine ty =
+    let one = both (not (is-flag t)) (knows kinds s a) ok in
+    let number-t : is-flag t ≡ false = grind in
+    let ha = read-cell c kinds vals locals s a wide cells one.1 in
     let x = value vals (term-of a) in
     let v = value vals (meant lift (cast s t d a)) in
-    let small : x < 2 ^ bits t = grind in
-    let covered : value vals (cover t (term-of a)) ≡ x =
-        cover-value t vals (term-of a) (quad-bound s x ha.1) ∙ mod-eq_of_lt (bits-room t x small) in
+    let made = cast-scalar s t x number-t ha.1 fine in
+    let covered : value vals (mask t (term-of a)) ≡ x =
+        mask-value t vals (term-of a) (within-quad s x ha.1) ∙ seen-within t x made.1 in
     let same : v ≡ x = either-way lift.casts covered in
-    let bound : v < 2 ^ bits t = subst (λ n. n < 2 ^ bits t) (sym same) small in
-    let result : cast_value (type-of t) (value-of s x) ≡ some (value-of t v) =
-        cast-result s t x one.0 ha.1 small ∙ ap (λ n. some (value-of t n)) (sym same) in
-    (rw (ha.0, typed s c x ha.1, concrete-sort c t, result)
-        (pure-bind (value-of t v) (finish_with c ts locals d) ∙ rw (ty, typed t c v bound) refl), bound)
+    let bound : Within t v = subst (Within t) (sym same) made.1 in
+    let result : cast_value (plain-type t) (value-in s x) ≡ some (value-in t v) =
+        made.0 ∙ ap (λ n. some (value-in t n)) (sym same) in
+    (rw (ha.0, typed-in s c x wide ha.1, concrete-scalar c t wide, result)
+        (pure-bind (value-in t v) (finish_with c ts locals d) ∙ rw (ty, typed-in t c v wide bound) refl), bound)
   where
-    either-way : (z : Bool) → value vals (cover t (term-of a)) ≡ value vals (term-of a) →
-        value vals (cond z (term-of a) (cover t (term-of a))) ≡ value vals (term-of a)
+    either-way : (z : Bool) → value vals (mask t (term-of a)) ≡ value vals (term-of a) →
+        value vals (cond z (term-of a) (mask t (term-of a))) ≡ value vals (term-of a)
     either-way true h = refl
     either-way false h = h
-step-runs lift c ts (chop s t d a) kinds vals locals cells ok fine ty =
-    let one = both (is-word t) (knows kinds s a) ok in
-    let ha = read-cell c kinds vals locals s a cells one.1 in
+step-runs lift c ts (chop s t d a) kinds vals locals wide cells ok fine ty =
+    let one = both (not (is-flag t)) (knows kinds s a) ok in
+    let number-t : is-flag t ≡ false = grind in
+    let ha = read-cell c kinds vals locals s a wide cells one.1 in
     let x = value vals (term-of a) in
-    let v = value vals (cover t (term-of a)) in
-    let same : v ≡ x % 2 ^ room t = cover-value t vals (term-of a) (quad-bound s x ha.1) in
-    let width : room t ≡ bits t = word-room t one.0 in
-    let bound : v < 2 ^ bits t = subst (λ w. v < 2 ^ w) width (subst (λ n. n < 2 ^ room t) (sym same) (in-room t x)) in
-    let result : truncated_value (type-of t) (value-of s x) ≡ some (value-of t v) =
-        chop-result s t x one.0 ha.1 ∙ ap (λ n. some (value-of t n)) (sym same) in
-    (rw (ha.0, typed s c x ha.1, concrete-sort c t, result)
-        (pure-bind (value-of t v) (finish_with c ts locals d) ∙ rw (ty, typed t c v bound) refl), bound)
+    let v = value vals (mask t (term-of a)) in
+    let quad-x = within-quad s x ha.1 in
+    let same : v ≡ seen t x = mask-value t vals (term-of a) quad-x in
+    let bound : Within t v = subst (Within t) (sym same) (in-seen t x number-t quad-x) in
+    let result : truncated_value (plain-type t) (value-in s x) ≡ some (value-in t v) =
+        chop-scalar s t x number-t ha.1 ∙ ap (λ n. some (value-in t n)) (sym same) in
+    (rw (ha.0, typed-in s c x wide ha.1, concrete-scalar c t wide, result)
+        (pure-bind (value-in t v) (finish_with c ts locals d) ∙ rw (ty, typed-in t c v wide bound) refl), bound)

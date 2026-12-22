@@ -8,7 +8,6 @@
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, ltb
 from native.List use get_elem?, get_or, length
-from native.Nat use mod-eq_of_lt
 from std.Bool use Bool, cond, true, false, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Option use Option, none, some
@@ -18,7 +17,7 @@ from A64Straight.Control use Action, act, jump, branch as test, leave, halt, Tre
     at, execute, explore, grow, one, segment, stop-at, unless
 from A64Straight.Match use settled, settled-sound, tests, tests-sound
 from A64Straight.Mir use meant, target, succeeds, term-of, Lift
-from A64Straight.Sorts use Sort, cover, cover-value, room, room-quad
+from A64Straight.Scalars use Scalar, Within, mask, mask-value, seen, seen-within, within-quad
 from A64Straight.Plan use Env, plan, under
 from A64Straight.Slots use Small, owned, put-small, scratch, tame, tame-at
 from A64Straight.Source use Code, done, step, branch, block, loop, exit, ret, eval, spin, turn, thereafter,
@@ -59,20 +58,20 @@ carries n seats e f (x ∷ rest) =
 abbrev pub Heads : Type 0
 Heads = ℕ → Head
 
-abbrev pub matches : Sort → Heads → ℕ → Tree → Tree → Bool
-matches back heads n (leaf e) (leaf f) = settled n (cover back (e 6)) (f 6)
+abbrev pub matches : Scalar → Heads → ℕ → Tree → Tree → Bool
+matches back heads n (leaf e) (leaf f) = settled n (mask back (e 6)) (f 6)
 matches back heads n (fork t a b) (fork u c d) =
     tests n t u && (matches back heads n a c && matches back heads n b d)
 matches back heads n (again h e) (again g f) =
     eqb h g && carries n (heads h).seats e f (heads h).holds
 matches back heads n _ _ = false
 
-abbrev pub Returns : Sort → List Action → ℕ → Regs → ℕ → Type 0
+abbrev pub Returns : Scalar → List Action → ℕ → Regs → ℕ → Type 0
 Returns back code pc regs r =
-    (fuel : ℕ) × (final : Regs) × (execute fuel code pc regs ≡ some final) × (final 6 % 2 ^ room back ≡ r)
+    (fuel : ℕ) × (final : Regs) × (execute fuel code pc regs ≡ some final) × (seen back (final 6) ≡ r)
 
-abbrev pub Lands : Sort → List Action → List ℕ → ℕ → Tree → Regs → Type 0
-Lands back code stops r (leaf e) regs = value regs (cover back (e 6)) ≡ r
+abbrev pub Lands : Scalar → List Action → List ℕ → ℕ → Tree → Regs → Type 0
+Lands back code stops r (leaf e) regs = value regs (mask back (e 6)) ≡ r
 Lands back code stops r (fork t a b) regs =
     cond (eqb (value regs t) 0) (Lands back code stops r b regs) (Lands back code stops r a regs)
 Lands back code stops r (again h e) regs = Small (at regs e) → Returns back code (seat stops h) (at regs e) r
@@ -99,7 +98,7 @@ run-small n (s ∷ rest) regs h ok =
     run-small n rest (put regs s.target (value regs s.term)) parts.1
         (put-small regs s.target (value regs s.term) ok (bounded regs ok s.term head.1))
 
-pub grown : (back : Sort) (n : ℕ) (code : List Action) (stops : List ℕ) (r : ℕ) (next : ℕ → Env → Tree) (regs : Regs) →
+pub grown : (back : Scalar) (n : ℕ) (code : List Action) (stops : List ℕ) (r : ℕ) (next : ℕ → Env → Tree) (regs : Regs) →
     tame n code ≡ true →
     ((pc : ℕ) (env : Env) → Small (at regs env) → Lands back code stops r (next pc env) regs →
         Returns back code pc (at regs env) r) →
@@ -139,11 +138,11 @@ grown back n code stops r next regs mildly more pc env ok h = go (get_elem? code
                 (Lands back code stops r (cond nonzero (next (pc + 1) env) (next t env)) regs)
                 (Lands back code stops r (cond nonzero (next t env) (next (pc + 1) env)) regs))
                 (value-subst regs env u) l)
-    go (some leave) found l = (1, at regs env, rw found refl, sym (cover-value back regs (env 6) (ok 6)) ∙ l)
+    go (some leave) found l = (1, at regs env, rw found refl, sym (mask-value back regs (env 6) (ok 6)) ∙ l)
     go (some halt) found l = absurd l
     go none found l = absurd l
 
-pub explored : (back : Sort) (n fuel : ℕ) (code : List Action) (stops : List ℕ) (r : ℕ) (regs : Regs) →
+pub explored : (back : Scalar) (n fuel : ℕ) (code : List Action) (stops : List ℕ) (r : ℕ) (regs : Regs) →
     tame n code ≡ true → (pc : ℕ) (env : Env) → Small (at regs env) →
     Lands back code stops r (explore fuel stops code pc env) regs → Returns back code pc (at regs env) r
 explored back n zero code stops r regs mildly pc env ok h = absurd h
@@ -245,7 +244,7 @@ renew-locals n seats e f regs holds h ok fine = fun_ext λ j. go holds fine j
         split true e held more = held ∙ ap (λ q. value regs (f q)) grind
         split false e held more = more
 
-mod _ (lift : Lift) (back : Sort) (heads : Heads) (slots fuel : ℕ) (stops : List ℕ) (code : List Action) where
+mod _ (lift : Lift) (back : Scalar) (heads : Heads) (slots fuel : ℕ) (stops : List ℕ) (code : List Action) where
   -- The segment from every head matches the MIR from there.
   abbrev pub Linked : Code → (Env → Tree) → (ℕ → Env → Tree) → Type 0
   Linked done next exits = Unit {0}
@@ -266,7 +265,7 @@ mod _ (lift : Lift) (back : Sort) (heads : Heads) (slots fuel : ℕ) (stops : Li
   Linked (exit d) next exits = Unit {0}
   Linked (ret a) next exits = Unit {0}
 
-  mod _ (r : ℕ) (fits : r < 2 ^ room back) where
+  mod _ (r : ℕ) (fits : Within back r) where
     -- Machine code that matches the tree returns r.
     abbrev pub Good : ℕ → Tree → Regs → Type 0
     Good n spec regs = (tree : Tree) → matches back heads n tree spec ≡ true → Lands back code stops r tree regs
@@ -316,11 +315,11 @@ mod _ (lift : Lift) (back : Sort) (heads : Heads) (slots fuel : ℕ) (stops : Li
         go false g p q = g c p
 
     pub good-leaf : (n : ℕ) (t : Term) (regs : Regs) → Small regs → value regs t ≡ r →
-        Good n (leaf (λ _. cover back t)) regs
+        Good n (leaf (λ _. mask back t)) regs
     good-leaf n t regs ok e (leaf f) h =
-        let small : value regs t < 2 ^ 64 = transport (λ v. v < 2 ^ 64) (sym e) (room-quad back r fits) in
-        settled-sound n (cover back (f 6)) (cover back t) h regs ok ∙ cover-value back regs t small
-            ∙ ap (λ v. v % 2 ^ room back) e ∙ mod-eq_of_lt fits
+        let small : value regs t < 2 ^ 64 = transport (λ v. v < 2 ^ 64) (sym e) (within-quad back r fits) in
+        settled-sound n (mask back (f 6)) (mask back t) h regs ok ∙ mask-value back regs t small
+            ∙ ap (seen back) e ∙ seen-within back r fits
     good-leaf n t regs ok e (fork u a b) h = absurd grind
     good-leaf n t regs ok e (again k f) h = absurd grind
     good-leaf n t regs ok e stuck h = absurd grind

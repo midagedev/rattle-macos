@@ -20,13 +20,19 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(cmd, cwd=root, check=True)
     for old, new, theorem in [
         ("ge x y = test Ge", "ge x y = test Lt", "compare"),
-        ("test Ne x y", "test Eq x y", "equality"),
-        ("test Hi x y", "test Hs x y", "unsigned-order"),
-        ("test Gt x y", "test Hi x y", "signed-order"),
+        ("(test Ne x y", "(test Eq x y", "equality"),
+        ("(test Hi x y", "(test Hs x y", "unsigned-order"),
+        ("(test Gt x y", "(test Hi x y", "signed-order"),
         ("limit + 112", "limit + 111", "guard"),
         ("x - y)) (overflow x y)", "x - y)) false", "signed-ge"),
         ("ltb (rank x + 2 ^ 63)", "leb (rank x + 2 ^ 63)", "signed-overflow"),
-        ("sign x = leb (2 ^ 63)", "sign x = leb (2 ^ 62)", "flags"),
+        ("abbrev pub sign : ℕ → Bool\nsign x = leb (2 ^ 63)", "abbrev pub sign : ℕ → Bool\nsign x = leb (2 ^ 62)", "flags"),
+        ("short-test Hi x y", "short-test Hs x y", "short-unsigned-order"),
+        ("short-test Gt x y", "short-test Hi x y", "short-signed-order"),
+        ("short-sign x = leb (2 ^ 31)", "short-sign x = leb (2 ^ 30)", "short-signed-order"),
+        ("≡ diff x (2 ^ 64 - n)", "≡ diff x (2 ^ 64 - n - 1)", "negative-operand"),
+        ("≡ overflow x (2 ^ 64 - n)", "≡ overflow x n", "negative-operand"),
+        ("≡ short-overflow x (2 ^ 32 - n)", "≡ short-overflow x n", "short-negative-operand"),
     ]:
         if source.count(old) != 1:
             raise ValueError(old)

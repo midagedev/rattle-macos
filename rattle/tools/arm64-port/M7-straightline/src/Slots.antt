@@ -49,9 +49,9 @@ abbrev pub operate : ℕ → ℕ → List Action → ℕ → Machine → Option 
 operate n zero code pc m = none
 operate n (suc fuel) code pc m = advance n (get_elem? code pc) (operate n fuel code) pc m
 
--- Code writes X0 to X17, the two comparison registers and n slots.
+-- Code writes X0 to X17, the four comparison registers and n slots.
 abbrev pub owned : ℕ → ℕ → Bool
-owned n t = (ltb t 18 || (ltb 31 t && ltb t 34)) || (ltb 63 t && ltb t (64 + n))
+owned n t = (ltb t 18 || (ltb 31 t && ltb t 36)) || (ltb 63 t && ltb t (64 + n))
 
 abbrev pub scratch : ℕ → List Assign → Bool
 scratch n [] = true
