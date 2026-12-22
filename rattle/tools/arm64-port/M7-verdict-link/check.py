@@ -5,11 +5,13 @@ import argparse
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
+import sys
 import tempfile
 
-from verdict_link import (HERE, HEADER, declarations, group_keys, load, match_verdict,
-                          printed, quotation, read_program, require, selected)
+from verdict_link import (HERE, HEADER, PAIR_HEADER, declarations, group_keys, load, match_verdict,
+                          printed, quotation, read_program, require, selected, render, literal, parse)
 
 
 def source(out):
@@ -20,17 +22,37 @@ def source(out):
     target = int.from_bytes(top[offset:offset+8], 'little')
     require(target == leaf and key != target, 'unexpected call target')
     arg = int.from_bytes(top[offset+17:offset+25], 'little')
-    const = int.from_bytes(body[-11:-3], 'little')
-    require(arg < 256 and const < 256, 'expected u8 inputs')
-    return HEADER + """from A64TwoCalls use caller as twice
+    if len(top) == 69:
+        second = int.from_bytes(top[58:66], 'little')
+        require(second < 256, 'expected second byte')
+        caller = f'pair {leaf} {arg} {second}'
+        if len(body) == 49:
+            fn = f'arithmetic u8 {str(bool(body[38])).lower()}'
+        elif len(body) == 48:
+            tag = {10: 0, 11: 2, 12: 1}[body[38]]
+            fn = f'logical u8 {tag}'
+        else:
+            require(len(body) == 72 and body[39] in (23, 25), 'invalid selection')
+            fn = f'choose u8 {str(body[39] == 25).lower()}'
+    else:
+        const = int.from_bytes(body[-11:-3], 'little')
+        require(const < 256, 'expected constant byte')
+        caller = f"{'twice' if twice else 'caller'} {leaf} {arg}"
+        fn = f'fn {str(bool(body[36])).lower()} {const}'
+    require(arg < 256, 'expected argument byte')
+    return HEADER + PAIR_HEADER + """from A64TwoCalls use caller as twice
 from A64Dispatch.Call use caller
+from A64Dispatch.CallPair use caller as pair
 from A64Dispatch.Leaves use fn
+from A64Dispatch.Binary use fn as arithmetic
+from A64Dispatch.Logical use fn as logical
+from A64Dispatch.Select use fn as choose
 from std.Bool use true, false
 """ + declarations(out) + f"""
-pub entry-match : quoted-entry ≡ {'twice' if twice else 'caller'} {leaf} {arg}
+pub entry-match : quoted-entry ≡ {caller}
 entry-match = refl
 
-pub leaf-match : quoted-leaf ≡ fn {'true' if body[36] else 'false'} {const}
+pub leaf-match : quoted-leaf ≡ {fn}
 leaf-match = refl
 """
 
@@ -87,17 +109,56 @@ def controls(verdict, checker):
     raise AssertionError('accepted wrong function binding')
 
 
+def logical_siblings(verdict, checker):
+    """Check AND/OR in the XOR fixture even though its entry calls only XOR."""
+    data = verdict.read_bytes()
+    _, _, items = read_program(data)
+    _, groups = group_keys(data, load(verdict.parent))
+    mod = 'Quoted-logical'
+    text = printed(verdict.with_name(verdict.name + '.cache'), mod, checker)
+    proofs = ''
+    for name, opcode, tag in [('and8', 10, 0), ('or8', 11, 2)]:
+        key, = [k for k, row in items.items() if row[1] == ('logical::' + name).encode()]
+        require(items[key][2][38] == opcode, 'unexpected logical opcode')
+        term = quotation(text, mod, groups[mod], int.from_bytes(key, 'little'))
+        proofs += f"""
+abbrev pub quoted-{name} : Function
+quoted-{name} = {literal(parse(term))}
+
+pub match-{name} : quoted-{name} ≡ logical u8 {tag}
+match-{name} = refl
+"""
+    return proofs
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument('verdict', type=Path)
     cli.add_argument('--mutations', action='store_true')
+    cli.add_argument('--logical-siblings', action='store_true',
+                     help='also check retained logical::and8 and logical::or8 terms')
+    cli.add_argument('--stage', type=Path, metavar='EXE',
+                     help='exercise the native render API with a real portable report')
     args = cli.parse_args()
     checker = os.environ.get('ANTT', 'antt')
+    if args.stage:
+        validate = HERE.parent / 'M7-validate'
+        sys.path.insert(0, str(validate))
+        api = runpy.run_path(str(validate / 'check.py'))
+        with tempfile.TemporaryDirectory() as tmp:
+            parts = api['inputs'](args.stage, [], args.verdict.parent, True)
+            api['stage'](Path(tmp), *parts)
+            report = dict(functions=parts[-2], entry=parts[-1])
+            require('pub quoted-outcome :' in render(args.verdict, report, checker),
+                    'missing certificate')
     out = selected(args.verdict, checker)
     if args.mutations:
         controls(args.verdict, checker)
+    text = source(out)
+    if args.logical_siblings:
+        text += logical_siblings(args.verdict, checker)
     with tempfile.TemporaryDirectory() as work:
-        check(Path(work), source(out), checker, args.mutations)
+        check(Path(work), text, checker, args.mutations)
 
 
 if __name__ == '__main__':

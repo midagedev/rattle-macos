@@ -1,11 +1,19 @@
 # Upstream verdict and selected functions
 
-For a retained direct call or two calls to the same strict u8 add/subtract
-function, run the focused checks from this directory.
+Check a retained direct call on u8 inputs, or two calls to the same strict
+add/subtract-by-constant function. Binary calls support strict addition and
+subtraction, AND, XOR, OR, minimum and maximum.
 
 ```sh
 ANTT=/path/to/antt python3 -B check.py /path/to/entry.build/prove/entry.mir --mutations
 ```
+
+Add `--stage /path/to/entry` to stage the portable translation certificate
+and render the native module from the real report. This exercises the source
+generator. Use the full native validator to type-check that module.
+With the logical XOR fixture, `--logical-siblings` separately checks the
+retained AND and OR function literals against their denotation templates.
+Only XOR is invoked by that entry.
 
 Keep the adjacent `entry.mir.cache`, `objects.tsv` and referenced proof units.
 The focused test compares literal upstream function terms with the denotation
@@ -16,7 +24,7 @@ The full native validator additionally checks the entire selected MIR bodies.
 
 ## Native join
 
-`supports(report)` selects the arithmetic call family. `render(verdict, report,
+`supports(report)` selects the supported call families. `render(verdict, report,
 checker, units=...)` returns an AnTT module to stage after VTyped. Unexpected
 artifacts or unsupported quotation syntax fail closed.
 
