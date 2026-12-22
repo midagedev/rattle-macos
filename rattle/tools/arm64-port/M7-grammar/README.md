@@ -139,8 +139,9 @@ word used, including the final padded block and the stored checksum. It
 checks packed reads against individual bytes from the 256-byte blocks.
 AnTT computes the batch count and final length. Python only splits the
 proof into reductions of at most 16,384 words each. Aligned verdict words
-are compared with `read_le` on the corresponding 1024-byte page suffix,
-truncated at the payload end. The nested one-byte hint and both stored
+are compared with `read_le` on the corresponding 1024-byte page suffix.
+The reference reader advances eight bytes at a time, reloads at page
+boundaries and truncates the final partial word at the payload end. The nested one-byte hint and both stored
 verdict checksums use individual page bytes. This bridge checks the
 supplied inputs. It relies on faithful serialization of the source blocks
 and pages and does not prove a generic flattening theorem for arbitrary

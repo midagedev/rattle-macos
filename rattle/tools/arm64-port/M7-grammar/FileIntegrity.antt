@@ -81,20 +81,20 @@ read-ok read byte offset size =
     audit (λ i n. read (offset + i) n) (λ i. byte (offset + i)) size 0 (4 * suc (size / 32)) &&
     eqb (read (offset + size) 8) (by-byte byte (offset + size))
 
--- Each full word starts at an 8-byte aligned offset. Compute the
--- reference directly from the page suffix, independent of slice.
-abbrev pub page-words : Read → (ℕ → List ℕ) → ℕ → ℕ → Bool
-page-words _ _ _ zero = true
-page-words read pages size (suc n) =
-    let pos = 8 * n in
-    let bytes = drop (pos % 1024) (pages (pos / 1024)) in
-    eqb (padded read size pos) (read_le w64 (take (size - pos) bytes) 0) &&
-    page-words read pages size n
+-- Advance a reference cursor by eight bytes per word. Refresh on each
+-- 1024-byte boundary. Only the final partial word needs truncation.
+abbrev pub page-checks : Read → (ℕ → List ℕ) → ℕ → ℕ → ℕ → List ℕ → Bool
+page-checks _ _ _ zero _ _ = true
+page-checks read pages size (suc n) pos rest =
+    let bytes = cond (eqb (pos % 1024) 0) (pages (pos / 1024)) rest in
+    let reference = cond (leb (pos + 8) size) bytes (take (size - pos) bytes) in
+    eqb (padded read size pos) (read_le w64 reference 0) &&
+    page-checks read pages size n (pos + 8) (drop 8 bytes)
 
 abbrev pub pages-ok : Read → (ℕ → List ℕ) → ℕ → ℕ → Bool
 pages-ok read pages size hint =
     let byte = λ (i : ℕ). get_or (pages (i / 1024)) (i % 1024) 0 in
-    page-words read pages size (4 * suc (size / 32)) &&
+    page-checks read pages size (4 * suc (size / 32)) 0 [] &&
     eqb (read size 8) (by-byte byte size) && read-ok read byte hint 1
 
 abbrev pub raw-ok : Blocks → ℕ → Bool
