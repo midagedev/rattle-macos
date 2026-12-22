@@ -58,11 +58,20 @@ def mutations(src, layers, wanted):
     yield 'filter omission', scan, body.replace(line, f'wanted x = {guard} ({line[11:]})'), 'lookup-covers'
 
 
+def stage_directory(project, src):
+    shutil.copyfile(project / 'antt-project.json', src.parent / 'antt-project.json')
+    # A retained project may predate extended labels. Reuse the shared page
+    # operations but exercise the directory implementation under test.
+    generated = (project / 'src/Directory.antt').read_text()
+    operations = generated[generated.index('abbrev pub same :'):generated.index('abbrev pub byte :')]
+    template = (PORT / 'M7-validate/Directory.antt').read_text()
+    (src / 'Directory.antt').write_text(template.replace('PAGE_OPERATIONS', operations))
+
+
 def check(project, verdict, src, negative):
     data = verdict.read_bytes()
     groups, indexed = directory(data)
-    shutil.copyfile(project / 'antt-project.json', src.parent / 'antt-project.json')
-    shutil.copyfile(project / 'src/Directory.antt', src / 'Directory.antt')
+    stage_directory(project, src)
     (src / 'Pages.antt').write_text(pages_source(data))
     names = replay.stage(src, verdict.parent, data, groups)
     modules = ''.join(f'pub mod {name}\n' for name in ['Pages', 'Directory', *names])

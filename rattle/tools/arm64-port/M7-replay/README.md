@@ -39,8 +39,9 @@ proved-replay = backed-ok verified-index
 * `verified-index` establishes the complete verdict directory and distinct
   IDs. `lookup-covers` requires the proposed filter to accept every such ID.
 * The [packed scan](../M7-grammar/Source.antt) checks block sizes, canonical
-  counts, short labels and record sizes, and consumes both streams to their
-  exact endpoints. The proof recomputes the boundaries and filter hits.
+  counts and record sizes, and consumes both streams to their exact
+  endpoints. [RecordSize](RecordSize.antt) accepts a one-byte label length
+  below 255. Larger lengths use a 255 marker and a little-endian u32. The proof recomputes the boundaries and filter hits.
 * [ReplayScan](ReplayScan.antt) compares each retained record with its full
   byte span in the verdict pages, including the ID, label, length and body.
   It preserves the layer, stream kind and order. Spans can cross pages.
@@ -55,8 +56,8 @@ indexed IDs. The remaining proof metadata, logic stamp and interface
 contents are left to the upstream proof driver. This relation alone
 cannot authenticate an input or verify all emitted machine code.
 The validator separately checks the verdict checksums. The current
-domain inherits the short-label and empty-hints restrictions of the
-directory and excludes assembly or foreign tables in lower layers.
+domain inherits the empty-hints restriction of the directory and excludes
+assembly or foreign tables in lower layers.
 
 ## Tests
 
@@ -66,6 +67,7 @@ The optional mutations expect the M7-validate entry fixture.
 
 ```sh
 python3 -B test_retained.py
+ANTT=/path/to/antt python3 -B check_labels.py /path/to/project
 ANTT=/path/to/antt python3 -B check_replay.py /path/to/project \
   /path/to/entry.build/prove/entry.mir --mutations
 ```
@@ -74,3 +76,13 @@ Three builds checked 340, 347 and 373 indexed rows across 15, 15 and
 17 layers respectively. The negative tests change the staged input after
 the parser has run. They cover the body, identity, label, count encoding,
 a duplicate ID hidden in a filtered dependency and an omitted lookup key.
+
+The label test uses synthetic records and the real directory, checksum
+and replay modules. It checks 254-, 255-, 256- and 3119-byte names, a
+255 marker at the end of a page, a 4097-byte unaligned body and a
+2048-byte declaration body. The function-map proof checks that an
+arbitrary decoder receives all 4097 bytes on lookup by ID. Both directory
+and packed readers reject a
+redundant five-byte encoding of 254. Replay also rejects a changed
+length and a changed final payload byte after recomputing the outer
+checksum. The payloads in this test are opaque bytes.

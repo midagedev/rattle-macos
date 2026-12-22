@@ -1,0 +1,10 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Packed proof units and the directory use the same canonical name count.
+-- The packed scan requires a strictly positive record size.
+abbrev pub record-size : Blocks → ℕ → ℕ
+record-size b pos =
+    let tag = field b (pos + 8) 1 in
+    let wide = eqb tag 255 in
+    let n = cond wide (field b (pos + 9) 4) tag in
+    let offset = cond wide 13 9 + n in
+    cond (cond wide (leb 255 n) true) (offset + 4 + field b (pos + offset) 4) 0

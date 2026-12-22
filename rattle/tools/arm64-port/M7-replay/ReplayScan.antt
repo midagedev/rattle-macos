@@ -1,21 +1,14 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Validate.Directory use Groups, Stream, slice, payload, uint
-from std.List use ◌++◌
+from Validate.Directory use Groups, Stream, span, payload, uint
 
 PACKED_SOURCE
-
--- A slice can cross one page boundary. Build arbitrary record spans
--- in chunks of at most one page, preserving the ID and both lengths.
-abbrev pub span : ℕ → ℕ → ℕ → List ℕ
-span zero pos n = slice pos n
-span (suc k) pos n = slice pos 1024 ++ span k (pos + 1024) (n - 1024)
 
 abbrev pub rows : List ℕ → List (List ℕ)
 rows [] = []
 rows (at ∷ rest) =
     let head = payload at in
     let n = head + uint (head - 4) - at in
-    span (n / 1024) at n ∷ rows rest
+    span at n ∷ rows rest
 
 -- This is an exact packed codegen::Unit, without a per-crate MIR envelope.
 abbrev pub Layer : Type 0

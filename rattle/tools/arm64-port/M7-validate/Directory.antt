@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- A directory is a proposed index. Each count and length is read from
 -- the original verdict, including items the certificate does not use.
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌
 from native.List use drop, take, get_or, length
 from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, true, false, cond, ◌&&◌
@@ -22,7 +22,7 @@ uint pos = read_le w32 (slice pos 4) 0
 -- Use the proposed number only if its wire representation is canonical.
 abbrev pub count : ℕ → ℕ → Bool
 count pos n = cond (ltb n 255) (eqb (byte pos) n)
-    (eqb (byte pos) 255 && eqb (uint (pos + 1)) n)
+    (eqb (byte pos) 255 && leb (pos + 5) file-size && eqb (uint (pos + 1)) n)
 
 abbrev pub past : ℕ → ℕ
 past pos = pos + cond (eqb (byte pos) 255) 5 1
@@ -30,15 +30,28 @@ past pos = pos + cond (eqb (byte pos) 255) 5 1
 abbrev pub label : ℕ → ℕ
 label pos = past (pos + 8)
 
-abbrev pub payload : ℕ → ℕ
-payload pos = label pos + byte (pos + 8) + 4
+abbrev pub label-size : ℕ → ℕ
+label-size at =
+    let tag = byte (at + 8) in
+    cond (eqb tag 255) (uint (at + 9)) tag
 
--- The current domain admits short labels. The payload itself can be long.
+-- The primitive slice reaches one adjacent page. Advance at most one
+-- page per recursive step, even when the first byte is unaligned.
+abbrev pub chunks : ℕ → ℕ → ℕ → List ℕ
+chunks zero pos n = slice pos n
+chunks (suc k) pos n = slice pos 1024 ++ chunks k (pos + 1024) (n - 1024)
+
+abbrev pub span : ℕ → ℕ → List ℕ
+span pos n = cond (leb n (file-size - pos)) (chunks (n / 1024) pos n) []
+
+abbrev pub payload : ℕ → ℕ
+payload pos = label pos + label-size pos + 4
+
 abbrev pub records : ℕ → ℕ → List ℕ → Bool
 records pos end [] = eqb pos end
 records pos end (at ∷ rest) =
     let head = payload at in
-    eqb pos at && ltb (byte (at + 8)) 255 && leb head end &&
+    eqb pos at && count (at + 8) (label-size at) && leb head end &&
     records (head + uint (head - 4)) end rest
 
 abbrev pub Stream : Type 0
@@ -83,9 +96,9 @@ join (part ∷ rest) = part ++ [ 58, 58 ] ++ join rest
 abbrev pub named : ℕ → List (List ℕ) → Bool
 named at path =
     let name = join path in
-    eqb (byte (at + 8)) (length name) &&
-    same (slice (label at) (length name)) name &&
+    count (at + 8) (length name) &&
+    same (span (label at) (length name)) name &&
     eqb (read_le w64 (slice at 8) 0) (item_id path)
 
 abbrev pub body : ℕ → List ℕ
-body at = slice (payload at) (uint (payload at - 4))
+body at = span (payload at) (uint (payload at - 4))

@@ -17,6 +17,11 @@ def stage(src, proof_dir, verdict, groups, *, units=None):
     _, _, items = read_program(verdict)
     keys = {int.from_bytes(key, 'little') for key in items}
     packed = source(keys).split('abbrev pub unit-ok :')[0]
+    # The fixed M7-grammar example accepts only one-byte labels.
+    start = packed.index('abbrev pub short-size :')
+    end = packed.index('-- The byte count', start)
+    packed = packed[:start] + (HERE / 'RecordSize.antt').read_text() + '\n' + packed[end:]
+    packed = packed.replace('short-size b pos', 'record-size b pos')
     scan = (HERE / 'ReplayScan.antt').read_text().replace('PACKED_SOURCE', packed.rstrip())
     (src / 'ReplayScan.antt').write_text(scan)
 
