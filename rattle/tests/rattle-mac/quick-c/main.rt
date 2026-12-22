@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 unsafe extern "C" {
     safe fn combine(x: u64, y: u64) -> u64;
+    /// C gives back the whole byte, and only its lowest bit is Rattle's.
+    safe fn byte(x: u64) -> bool;
+}
+
+fn is_masked(x: u64) -> bool {
+    let bit = byte(x);
+    let word = if bit { 1 } else { 0 };
+    bit as u64 == x % 2 && word == x % 2 && (!bit) as u64 == 1 - x % 2
 }
 
 fn main() -> u8 {
     if combine(0x100000000, 7) != 0x10000002A { return 1; }
+    if !(is_masked(0) && is_masked(1) && is_masked(2) && is_masked(3)) { return 2; }
     println!("C call passed");
     0
 }

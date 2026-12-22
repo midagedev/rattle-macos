@@ -934,6 +934,10 @@ mod apple {
                     }
                     // Rattle's word takes all of its bytes at once.
                     _ if !is_c && piece.offset % 8 != 0 => {}
+                    _ if value.is_bool => {
+                        self.emit(Load(carrier, Bits8, place));
+                        self.emit(Alu(And, carrier, Imm(1)));
+                    }
                     _ if value.is_scalar && value.size < 8 => {
                         self.emit(Load(carrier, width(value.size), place));
                         if value.is_signed {
