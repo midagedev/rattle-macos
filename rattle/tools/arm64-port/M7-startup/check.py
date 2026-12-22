@@ -120,11 +120,15 @@ def main():
             file = src/'Preserve.antt'
             original = file.read_text()
             try:
-                file.write_text(original.replace('route = [ 0, 1,', 'route = [ 0, 2,'))
-                result = subprocess.run(full, cwd=root, text=True, capture_output=True)
-                if result.returncode != 1 or 'in `edges-checked`' not in result.stdout + result.stderr:
-                    raise ValueError('invalid route', (result.stdout + result.stderr)[:800])
-                print('Rejected skipped caller instruction')
+                for old, new, proof, message in (
+                    ('route = [ 0, 1,', 'route = [ 0, 2,', 'edges-checked', 'skipped caller instruction'),
+                    ('frameBytes = fill 12', 'frameBytes = fill 11', 'frameSaved', 'missing C slot'),
+                ):
+                    file.write_text(original.replace(old, new))
+                    result = subprocess.run(full, cwd=root, text=True, capture_output=True)
+                    if result.returncode != 1 or f'in `{proof}`' not in result.stdout + result.stderr:
+                        raise ValueError(message, (result.stdout + result.stderr)[:800])
+                    print('Rejected', message, flush=True)
             finally:
                 file.write_text(original)
 

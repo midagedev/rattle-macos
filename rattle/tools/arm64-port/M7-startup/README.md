@@ -5,7 +5,7 @@ with a retained proof-driver build at `entry.build/prove`. The checker
 verifies the signature, requires the executable to equal the proof driver's
 copy and stages the same complete image used by [M7-validate](../M7-validate).
 The AnTT module is also available as `render(binary, top, symbols)`.
-The ten negative tests alter temporary image pages and a proposed instruction path.
+The eleven negative tests alter temporary image pages, a proposed instruction path and the frame size.
 
 [Startup.antt](Startup.antt) locates the unique LC_MAIN in the load
 command chain, checks its size and stack size, and translates its offset
@@ -75,3 +75,12 @@ post-call bytes. It consumes the caller's byte snapshot, a separated
 C frame and the initial saved words. Separation permits the frame to
 lie either below or above the caller's write interval. Negative tests
 include writes to X22 from either body and skipping an instruction.
+
+
+`frameBytes` starts from an arbitrary byte store and overlays the twelve
+64-bit slot values produced by the actual prologue. `frameSaved` recovers
+all aligned words from that image for 64-bit input registers.
+`frameValid` proves byte validity and `untouched` protects all bytes outside
+the C save area. Together with the caller snapshot and frame separation,
+the byte proof removes the assumption that the Rattle code preserves
+the slots. It still assumes the foreign helper respects its C caller.

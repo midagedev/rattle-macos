@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌^◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, ltb
 from native.List use get_or, length
 from ValidateLeaf use branch
@@ -10,11 +10,11 @@ from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, some, none
 from std.Path use ◌≡◌, ◌∙◌, ap₂, refl, sym, subst, ap
 from RattleLemmas.Tests use if◌then◌else◌
-from Validate.Startup use Bank, put, State, Sent, Exited, begin, entry, exit-state, run
+from Validate.Startup use Bank, put, State, Sent, Exited, begin, entry, exit-state, run, delivered, normal, Fits, head
 from Validate.FetchSlide use shiftedFetch, sameFetch
 from Validate.Bridge use fetch
 from ValidateLeaf.Bytes use Snapshot
-from DarwinMemory use load
+from DarwinMemory use load, store, store_valid, Valid, roundtrip, load_before, before, after
 
 -- GPR destinations, including the SP writeback of the two frame pairs.
 -- Unknown words fail closed. A store here must be STUR without writeback.
@@ -254,3 +254,69 @@ pub keeps22 : (z : ℕ) (initial : Bank) (values : ℕ → Bank) → z % 4 ≡ 0
     live z initial values 22 ≡ initial 22
 keeps22 z initial values even =
     preserved z initial (live z initial values) even (trace z initial values even)
+
+-- Materialize the saved C frame in the same byte store as the Rattle frames.
+abbrev pub Bound : Bank → Type 0
+Bound r = (i : ℕ) → r i < 2 ^ 64
+
+abbrev pub fill : ℕ → ℕ → Bank → Bank → Bank
+fill zero base frame raw = raw
+fill (suc n) base frame raw =
+    store 8 (fill n base frame raw) (base + 8 * n) (frame (8 * n))
+
+abbrev pub frameBytes : ℕ → Bank → Bank → Bank
+frameBytes = fill 12
+
+pub fillValid : (n base : ℕ) (frame raw : Bank) → Valid raw → Valid (fill n base frame raw)
+fillValid zero base frame raw ok = ok
+fillValid (suc n) base frame raw ok =
+    store_valid 8 (fill n base frame raw) (base + 8 * n) (frame (8 * n))
+        (fillValid n base frame raw ok)
+
+pub frameValid : (base : ℕ) (frame raw : Bank) → Valid raw → Valid (frameBytes base frame raw)
+frameValid = fillValid 12
+
+pub untouched : (n base : ℕ) (frame raw : Bank) (i : ℕ) →
+    (i < base) ⊎ (base + 8 * n ≤ i) → fill n base frame raw i ≡ raw i
+untouched zero base frame raw i h = refl
+untouched (suc n) base frame raw i (inl low) =
+    before 8 (fill n base frame raw) (base + 8 * n) (frame (8 * n)) i omega ∙
+    untouched n base frame raw i (inl low)
+untouched (suc n) base frame raw i (inr high) =
+    after 8 (fill n base frame raw) (base + 8 * n) (frame (8 * n)) i omega ∙
+    untouched n base frame raw i (inr omega)
+
+pub stored : (n base : ℕ) (frame raw : Bank) → Bound frame → (off : ℕ) →
+    off % 8 ≡ 0 → off + 8 ≤ 8 * n → load 8 (fill n base frame raw) (base + off) ≡ frame off
+stored zero base frame raw small off aligned inside = omega
+stored (suc n) base frame raw small off aligned inside =
+    let prev = fill n base frame raw in
+    let last : off ≡ 8 * n → load 8 (fill (suc n) base frame raw) (base + off) ≡ frame off =
+        λ eq. rw eq (roundtrip 8 prev (base + 8 * n) (frame (8 * n)) (small (8 * n))) in
+    let earlier : off + 8 ≤ 8 * n → load 8 (fill (suc n) base frame raw) (base + off) ≡ frame off =
+        λ lower. load_before 8 8 prev (base + 8 * n) (frame (8 * n)) (base + off) omega ∙
+            stored n base frame raw small off aligned lower in
+    grind (last, earlier)
+
+pub putBound : (r : Bank) (d x : ℕ) → Bound r → x < 2 ^ 64 → Bound (put r d x)
+putBound r d x old good i = grind (old i)
+
+pub headBound : (z : ℕ) (r : Bank) → z % 4 ≡ 0 → Bound r → Bound (head z r).slots
+headBound z r even b =
+    let place = λ (slots : Bank) (off reg : ℕ) (ok : Bound slots).
+        putBound slots off (r reg) ok (b reg) in
+    let a = place (λ _. 0) 0 29 (λ i. omega) in
+    subst (λ ws. Bound (run ws (begin z r)).slots) (sym (sameFetch (entry + 0) 21 z even))
+        (place _ 88 28 (place _ 80 27 (place _ 72 26 (place _ 64 25
+           (place _ 56 24 (place _ 48 23 (place _ 40 22 (place _ 32 21
+             (place _ 24 20 (place _ 16 19 (place _ 8 30 a)))))))))))
+
+pub frameSaved : (z : ℕ) (r c : Bank) (top limit : ℕ) →
+    Fits z → eqb top 0 ≡ false → (raw : Bank) → Bound r →
+    let s = delivered z r c top limit in
+    Saved (r 31 - 96) s.slots (frameBytes (r 31 - 96) s.slots raw)
+frameSaved z r c top limit fits nz raw bound =
+    let s = delivered z r c top limit in
+    let agreed = (normal z r c top limit fits nz).entered.7 in
+    let small = subst Bound (sym agreed) (headBound z r (omega (fits.0)) bound) in
+    stored 12 (r 31 - 96) s.slots raw small
