@@ -108,12 +108,34 @@ def check_validation(report, image, verdict):
             or [c["name"] for c in report["crates"]] != ["mylib"]
             or report["crates"][0]["positions"] != [report["functions"][0]["pos"]]):
         raise ValueError("missing entry or library coverage")
+    entry = report["entry"]
+    if not all(entry.get(field) is True for field in ("quoted_verdict", "object_layout", "object_recipes")):
+        raise ValueError("missing verdict or loaded object proof")
+    replay = report.get("verdict_replay", {})
+    modules = report.get("verdict_modules", {})
+    roles = {"entry-table", "entry-function", "entry-contract", "leaf-table", "leaf-function",
+             "leaf-contract", "guarantee", "claim", "ensures"}
+    if (replay.get("mir_sha256") != report["verdict_sha256"]
+            or replay.get("compiler_sha256") != report["native_compiler_sha256"]
+            or "Program.oantt" not in modules or replay.get("program_sha256") != modules["Program.oantt"]
+            or replay.get("module_count") != sum("/" not in k for k in modules)
+            or set(replay.get("selected_tags", {})) != roles):
+        raise ValueError("incomplete or mismatched verdict replay")
     expected = {"VTyped", "VCrates", "VReplay", "VParsed", "VObjectCall", "VObjectIndex",
-                "VObjectChecks", "VPreserve", "VStartup", "VStartupMemory"}
-    if report["entry"]["darwin_stack_suffix"]:
-        expected.add("VStartupHelper")
+                "VObjectChecks", "VPreserve", "VStartup", "VStartupMemory", "VVerdictLink",
+                "VUniqueOne", "VUniqueResults", "VObjectLayout", "VObjectRecipes"}
+    for flag, names in (
+            ("darwin_stack_suffix", {"VStartupHelper"}),
+            ("darwin_stack_prefix", {"VStartupPrefix"}),
+            ("darwin_stack_policy", {"VStartupPolicy", "VStartupCopy", "VStartupSettings",
+                                     "VStartupLive", "VStartupSaves"}),
+            ("startup_stubs", {"VStartupBindings", "VStartupStubs", "VStartupRegisters",
+                               "VBoundWorld", "VFinal"})):
+        if entry.get(flag):
+            expected.update(names)
     if not expected.issubset(report["proof_artifacts"]):
         raise ValueError("missing native proof artifacts")
+    return replay["module_count"], len(expected)
 
 
 def check(work, typed=False):
@@ -128,7 +150,9 @@ def check(work, typed=False):
         raise ValueError("missing verdict MIR or changed driver executable")
     if typed:
         report, = (work/"p.build").glob("validation.*/proof/report.json")
-        check_validation(json.loads(report.read_text()), exe.read_bytes(), (proof/"p.mir").read_bytes())
+        count, required = check_validation(json.loads(report.read_text()), exe.read_bytes(),
+                                           (proof/"p.mir").read_bytes())
+        print(f"Replayed {count} verdict modules and checked {required} required proof artifacts")
         subprocess.run([sys.executable, "-B", here.parent/"M7-validate/check_relink.py",
                         "--compiler", compiler, exe], check=True)
     objects = replay(work)

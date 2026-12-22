@@ -218,6 +218,22 @@ entry-outcomes decode = execute decode groups {paths} {args} entry-evidence entr
 """ + exit_proof(top, child)
     helper = runpy.run_path(str(HERE.parent / "M7-startup-helper/launch.py"))
     top["darwin_stack_suffix"] = helper["supports"](binary, symbols)
+    top["darwin_stack_prefix"] = False
+    top["darwin_stack_policy"] = False
     if top["darwin_stack_suffix"]:
         lib = helper["stage"](src, lib, top)
+        for part in ("prefix", "policy"):
+            segment = runpy.run_path(str(HERE.parent / f"M7-startup-{part}/{part}.py"))
+            if not segment["supports"](binary, symbols):
+                break
+            lib = segment["stage"](src, lib)
+            top["darwin_stack_" + part] = True
+        if top["darwin_stack_policy"]:
+            for part in ("copy", "settings"):
+                segment = runpy.run_path(str(HERE.parent / f"M7-startup-copy/input_{part}.py"))
+                lib = segment["stage"](src, lib)
+            live = runpy.run_path(str(HERE.parent / "M7-startup-live/live.py"))
+            lib = live["stage"](src, lib, top)
+            saves = runpy.run_path(str(HERE.parent / "M7-startup-saves/saves.py"))
+            lib = saves["stage"](src, lib, top)
     return lib

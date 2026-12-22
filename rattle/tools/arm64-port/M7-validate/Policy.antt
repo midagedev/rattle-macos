@@ -1,0 +1,30 @@
+
+-- SPDX-License-Identifier: Apache-2.0
+-- Services are observations of foreign calls. The helper computes the
+-- requested stack size and the two registers consumed by the wrapper.
+pub checked-policy : (z : ℕ) (r other slots : Bank) (values : ℕ → Bank)
+    (args env : Inputs) (inputs : ℕ) (s : Services) (x base rc : ℕ)
+    (g : Bool) (raw : Store) →
+    HelperFrame z r slots → InputOK r args env →
+    inputs + required args env ≤ 2 ^ 64 → s.ram < 2 ^ 63 → request s ≡ some x →
+    (SizeOK x → HelperEnv z r x base raw) → rc % (2 ^ 32) ≡ 0 →
+    let pair = helper-result x base rc in
+    let out = closing (frame z r) other slots pair.0 pair.1 in
+    FullCode z × Copies r args env inputs × Returns z r out (helper-top x base) (helper-limit base) ×
+    Checked z (status z r out.regs values (out.regs 0) (out.regs 1) g raw)
+checked-policy z r other slots values args env inputs s x base rc g raw
+        saved ok fits small picked mapped status-ok =
+    let ready = mapped (accepted s x small picked).0 in
+    let policy = policy-return z r other slots args env inputs s x base rc
+        ready.placed.0 saved ok fits small picked ready.region status-ok in
+    let pair = helper-result x base rc in
+    let out = closing (frame z r) other slots pair.0 pair.1 in
+    let run = checked-launch z r out.regs values (helper-top x base) (helper-limit base) g raw
+        (helper-launch z r x base raw ready) in
+    let set-top = subst
+        (λ t. Checked z (status z r out.regs values t (helper-limit base) g raw))
+        (sym policy.5.3) run in
+    let set-limit = subst
+        (λ k. Checked z (status z r out.regs values (out.regs 0) k g raw))
+        (sym policy.5.4) set-top in
+    (policy.0, policy.1, policy.5, set-limit)

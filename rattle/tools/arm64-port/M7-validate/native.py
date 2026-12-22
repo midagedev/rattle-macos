@@ -84,7 +84,7 @@ def families(report):
     return tuple(name for name in ("Logical", "Compare", "Select", "CallPair") if name.lower() in selected)
 
 
-def certificate(work, report, root, args, data, proof, units):
+def certificate(work, report, root, args, data, proof, units, exe, checker):
     extra = families(report)
     runner = report.get("entry", {}).get("runner")
     if runner in ("CallerSelect", "CallerLogical"):
@@ -108,13 +108,57 @@ def certificate(work, report, root, args, data, proof, units):
         modules["VBundle"] = (resolve / "NativeBundle.antt").read_text()
         top = report["entry"]
         child = next(s for s in report["functions"] if s["name"] == top["callee"])
+        unique = runpy.run_path(str(PORT / "M7-unique-return/unique.py"))["modules"]
+        modules.update(unique(imports, twice=top.get("twice", False), pair="second" in top))
         render = runpy.run_path(str(PORT / "M7-rto-call/check.py"))["render_checked"]
-        for name, text in render(proof, top, child).items():
+        objects = render(proof, top, child)
+        layout = runpy.run_path(str(PORT / "M7-rto-layout/check.py"))
+        image = exe.read_bytes()
+        top["object_layout"] = layout["supports"](image, proof, top, child)
+        top["object_recipes"] = top["object_layout"] and layout["supports_recipes"](image)
+        top["startup_stubs"] = False
+        if top["object_layout"]:
+            objects.update(layout["render"](proof, top, child))
+            if top["object_recipes"]:
+                objects.update(layout["render_recipes"]())
+                stubs = runpy.run_path(str(PORT / "M7-startup-stubs/check.py"))
+                if top["darwin_stack_policy"] and stubs["supports"](image):
+                    objects.update(stubs["render"](image))
+                    objects.update(stubs["render_registers"]())
+                    bound = runpy.run_path(str(PORT / "M7-bound-world/check.py"))
+                    objects.update(bound["render"]())
+                    top["startup_stubs"] = True
+        for name, text in objects.items():
             modules["V" + name] = imports(text)
+    else:
+        # The application can call many library functions even when its
+        # own MIR is outside the direct-entry execution proof.
+        layout = runpy.run_path(str(PORT / "M7-rto-many/check.py"))
+        image = exe.read_bytes()
+        reason, names, count = layout["inspect_profile"](proof, data, image, groups)
+        report["object_prefix"] = {"functions": names, "files": count, "limitation": reason}
+        if reason is None:
+            if not names or not {s["name"] for s in report["functions"]}.issubset(names):
+                raise ValueError("loaded text prefix omits a selected function")
+            modules["VLeafSlide"] = imports((PORT / "M7-validate-leaf/src/Slide.antt").read_text())
+            modules["VFetchSlide"] = imports((PORT / "M7-validate-leaf/FetchSlide.antt").read_text())
+            for name, text in layout["render"](proof, data, image, groups).items():
+                modules["V" + name] = imports(text)
+            modules["VManySelected"] = imports(layout["render_selected"](names, report["functions"]))
     modules["VParsed"] = parse_all.render(data)
     report["framed_functions"] = sum(1 for _ in parse_all.positions(data))
     report["framed_declarations"] = sum(1 for _ in parse_all.declarations(data))
     modules["VTyped"] = typed(report)
+    verdict = proof / (exe.name + ".mir")
+    report["verdict_modules"] = artifacts.verdict_modules(verdict, report.get("entry"), units)
+    if "entry" in report:
+        link = runpy.run_path(str(PORT / "M7-verdict-link/verdict_link.py"))
+        if not link["supports"](report):
+            raise ValueError("entry has no retained quotation proof")
+        modules["VVerdictLink"] = link["render"](verdict, report, checker, units=units)
+        top["quoted_verdict"] = True
+        if top["startup_stubs"]:
+            modules["VFinal"] = (HERE / "Final.antt").read_text().replace("RETURN_BYTE", str(top["result"]))
     if report.get("crates"):
         modules["VCrates"] = crates.render(report)
     lib = work/"Lib.antt"
@@ -219,6 +263,10 @@ def entry(top, items):
         state_args = "s k f l x b"
         machine = f"runTwice {pc} {dst} (fetch {pc} 19) (fetch {dst} 17) k s f l x b g m"
         acc = "out.acc"
+        params = f'{arg} {str(child["minus"]).lower()} {child["literal"]}'
+        leaf = f'fn {str(child["minus"]).lower()} {child["literal"]}'
+        unique = f"""unique-twice p a id {params} {top["intermediate"]} out.acc main-at leaf-at
+            calls.2 calls.3 calls.4 calls.5 calls.6"""
     elif "second" in top:
         values = f"{arg} {top['second']}"
         parse = f"parse-main-pair {ident} {values} omega omega omega"
@@ -228,6 +276,9 @@ def entry(top, items):
         machine = f"runCallPair {pc} {dst} (fetch {pc} 16) (fetch {dst} {words}) k s f l x y r t g m"
         call = "OneCallPair"
         acc = "out.base.acc"
+        leaf = "operation " + top["operation"]
+        unique = f"""unique-pair p a id {values} ({leaf}) (int u8 (pos out.base.acc))
+            main-at (open-child p id {values}{op} leaf-at) (calls (context p) (context p))"""
     else:
         values = str(arg)
         parse = f"parse-main {ident} {arg} omega omega"
@@ -236,7 +287,13 @@ def entry(top, items):
         machine = f"runCall {pc} {dst} (fetch {pc} 15) (fetch {dst} 17) k s f l x b g m"
         call = "OneCall"
         acc = "out.acc"
+        leaf = f'fn {str(child["minus"]).lower()} {child["literal"]}'
+        unique = f"""unique-one p a id {arg} {str(child["minus"]).lower()} {child["literal"]}
+            (int u8 (pos out.acc)) main-at leaf-at (calls (context p) (context p))"""
     initial = "256 " + "0 " * (len(state_args.split()) - 1) + "false (λ _. 0) omega omega"
+    lookups = f"""(p : Program) →
+    p.functions (identifier 4) ≡ some ({fn}) →
+    p.functions {ident} ≡ some ({leaf}) →"""
     domain = f"""({state_args} : ℕ) → (g : Bool) → (m : Store) →
     s < 2 ^ 63 → k + {top["stack_bytes"]} ≤ s →
     let out = {machine} in"""
@@ -285,6 +342,38 @@ concrete-start = (proved-replay,
     subst (λ v. Endings selected-program (identifier 4) (returned (int u8 (pos v))))
         (entry-value {initial}) (checked-start {initial}))
 
+-- Only these two lookups are needed. Other functions, statics and the
+-- external call table do not participate in this return path.
+pub unique-run : {lookups}
+    {domain}
+    Unique p (identifier 4) (int u8 (pos {acc}))
+unique-run p main-at leaf-at {state_args} g m low room =
+    let a = identifier 4 in
+    let id = identifier {dest} in
+    let out = {machine} in
+    let calls = entry-agreement.1.8 {state_args} g m low room in
+    {unique}
+
+-- All successful runs return this byte with an empty trace. The theorem
+-- permits both nontermination and failure to reserve a stack frame.
+pub known-result : {lookups}
+    Unique p (identifier 4) (int u8 (pos {answer}))
+known-result p main-at leaf-at =
+    subst (λ v. Unique p (identifier 4) (int u8 (pos v)))
+        (entry-value {initial}) (unique-run p main-at leaf-at {initial})
+
+pub only-result : Unique selected-program (identifier 4) (int u8 (pos {answer}))
+only-result =
+    let p = bundle decoded program groups in
+    let a = identifier 4 in
+    let id = identifier {dest} in
+    let main-at = lookup-at decoded program groups a {pos} ({fn})
+        verified-index entry-evidence.1 entry-agreement.1.0 parsed-entry.1 in
+    let leaf-at = lookup-at decoded program groups id {dest} ({leaf})
+        verified-index entry-evidence.0.1 refl parsed-{i}.1 in
+    subst (λ q. Unique q a (int u8 (pos {answer}))) (sym (same decoded))
+        (known-result p main-at leaf-at)
+
 -- W0 holds the observable status after the wrapper consumes X6.
 pub signed-exit : (z : ℕ) (r c : Bank) (after : ℕ → Bank) (top limit : ℕ) (g : Bool) (m : Store) →
     Fits z → starts-equal top 0 ≡ false → Frames z r c top limit m → top < 2 ^ 63 →
@@ -321,31 +410,57 @@ from Rattle.mir.specs.VParsed use Every, positions, AllDeclarations, declaration
 from Prim.Native.Nat use ◌-◌
 from native.Bool use eqb as starts-equal
 from Rattle.mir.specs.VLoad use program, loaded
-from Rattle.mir.specs.VResolve use Endings
+from Rattle.mir.specs.VResolve use Endings, context
+from Rattle.mir.specs.VLookup use bundle, resolved as lookup-at
+from Rattle.mir.specs.VUniqueResults use Unique
 from RattleDenotation.Program use Program
 from RattleMachine.Machine use returned
-from std.Path use subst, sym
+from std.Path use subst, sym, refl
+from std.Option use some
 """
         if report["entry"]["darwin_stack_suffix"]:
             text += """from Rattle.mir.specs.VLib use HelperEnv, helper-launch
 from Rattle.mir.specs.VStartupHelper use result as helper-result, returned as helper-returned,
     top as helper-top, limit as helper-limit, Code as HelperCode, code as helper-code
 """
+        if report["entry"].get("darwin_stack_policy"):
+            text += """from Rattle.mir.specs.VStartupHelper use SizeOK
+from Rattle.mir.specs.VStartupPrefix use Inputs, InputOK, required, frame, closing, HelperFrame, Returns
+from Rattle.mir.specs.VStartupPolicy use FullCode, Copies, Services, accepted, request, policy-return
+"""
+            live = runpy.run_path(str(PORT / "M7-startup-live/live.py"))
+            text += live["TYPED_IMPORTS"]
+            saves = runpy.run_path(str(PORT / "M7-startup-saves/saves.py"))
+            text += saves["TYPED_IMPORTS"]
+        if report["entry"].get("object_layout"):
+            text += """from Rattle.mir.specs.VObjectLayout use Loaded, load as load-text
+"""
+        if report["entry"].get("object_recipes"):
+            text += """from Rattle.mir.specs.VObjectLayout use leaf-pc, caller-pc
+from Rattle.mir.specs.VObjectRecipes use write-sites, sites, memory as recipe-memory, Rebased, rebase-loaded, after-binding
+from Rattle.mir.specs.VStartupData use start as recipe-start
+from Rattle.mir.specs.VDarwinMemory use Bytes as BytesAtLoad, load as read-at
+"""
         if report["entry"].get("twice"):
             text += """from Rattle.mir.specs.VProgramTwice use Outcomes
+from Rattle.mir.specs.VUniqueTwice use twice as unique-twice
 from Rattle.mir.specs.VTwice use Consecutive
 from Rattle.mir.specs.VTwo use runCall as runTwice
 from Rattle.mir.specs.VTwoCalls use caller as main-twice
 from Rattle.mir.specs.Probe use parse-main-twice
 """
         elif "CallPair" in families(report):
-            text += f"""from Rattle.mir.specs.VProgramPair use Outcomes
+            text += f"""from Rattle.mir.specs.VProgramPair use Outcomes, open-child
+from Rattle.mir.specs.VUniquePair use pair as unique-pair
+from Rattle.mir.specs.VPaired use operation
 from Rattle.mir.specs.Probe use parse-main-pair
 from Rattle.mir.specs.CallPair use OneCall as OneCallPair, caller as main-pair
 from Rattle.mir.specs.VLeaf{report["entry"]["runner"]} use runCall as runCallPair
 """
         else:
-            text += "from Rattle.mir.specs.VProgram use Outcomes\n"
+            text += """from Rattle.mir.specs.VProgram use Outcomes
+from Rattle.mir.specs.VUniqueOne use one as unique-one
+"""
     if "Logical" in families(report):
         text += """from Rattle.mir.specs.Logical use fn as logical-fn
 from Rattle.mir.specs.Probe use logical-ops
@@ -371,6 +486,13 @@ from Rattle.mir.specs.VLeafSelect use runSelect, fuel as select-fuel
         text += (HERE / "Joined.antt").read_text().replace("RETURN_BYTE", str(report["entry"]["result"]))
         if report["entry"]["darwin_stack_suffix"]:
             text += (HERE / "Helper.antt").read_text()
+        for flag, name in (("darwin_stack_policy", "Policy"), ("object_layout", "Loaded"),
+                           ("object_recipes", "Rebased")):
+            if report["entry"].get(flag):
+                text += (HERE / f"{name}.antt").read_text()
+        if report["entry"].get("darwin_stack_policy"):
+            text += live["typed"]()
+            text += saves["typed"]()
     return text
 
 
@@ -433,8 +555,8 @@ def main():
     # must not splice a later replay module into an earlier directory proof.
     pending = []
     source = denotation.grammar.COMPILER / "mir/specs/Lib.antt"
-    names = certificate(a.work, report, source, pending, data, proof, units)
     checker = os.environ.get("ANTT", str(PORT.parents[1] / "build/cargo-mac/release/antt"))
+    names = certificate(a.work, report, source, pending, data, proof, units, exe, checker)
     strict = canonical.verify(base, data, a.work, checker)
     if (strict["verdict_sha256"] != report["verdict_sha256"]
             or strict["functions"] != report["framed_functions"]
@@ -442,6 +564,15 @@ def main():
         raise ValueError("strict shape checks and native parser coverage differ")
     report["wire_checks"] = strict
     print(f"Checked recursive MIR shapes in {strict['records']} records", flush=True)
+    # Regenerate Program and every quotation with a private empty verdict
+    # cache. Reusing the logic and crate proofs does not reuse Program.
+    verdict = proof / (exe.name + ".mir")
+    verifier = runpy.run_path(str(PORT / "M7-verdict-replay/replay_verdict.py"))
+    verify = verifier["verify" if a.validate_entry else "verify_inventory"]
+    fresh = verify(verdict, a.compiler, a.logic, checker, a.work, units=units)
+    artifacts.match_replay(fresh, report, compiler_sha)
+    report["verdict_replay"] = fresh
+    print(f"Reproduced the verdict and {fresh['module_count']} generated proof modules", flush=True)
 
     def stage(_, work, root, args):
         if work != a.work or root != source:
@@ -463,6 +594,10 @@ def main():
             raise ValueError(f"{key} changed during checking")
     if inventory(replay.load(proof)) != report["retained_units"]:
         raise ValueError("retained proof units changed during native checking")
+    if artifacts.verdict_modules(verdict, report.get("entry"), units) != report["verdict_modules"]:
+        raise ValueError("retained verdict modules changed during checking")
+    if artifacts.theorems(units) != report["verdict_replay"]["theorems"]:
+        raise ValueError("crate proofs changed during checking")
     if relink.snapshot(proof) != report["relink"]["inputs"]:
         raise ValueError("link inputs changed during native checking")
     if hashlib.sha256(a.compiler.read_bytes()).hexdigest() != compiler_sha:
@@ -472,7 +607,8 @@ def main():
         1 + int(a.validate_entry) + int(bool(scope)) if a.mutation else 0)
     if a.validate_entry:
         report["program_outcomes"] = ("RattleContracts.program_of, modeled static placement, "
-                                      "MayEnd return and stack exhaustion, and the LC_MAIN wrapper status byte")
+                                      "MayEnd return and stack exhaustion, unique silent return "
+                                      "and the LC_MAIN wrapper status byte")
         report["entry_relocations"] = "Branch26 from retained objects to the direct call and both stack guards"
     report["native_decoder"] = "Rattle.mir.specs.Internal.Grammar.function + Items.function_of"
     (a.work/"report.json").write_text(json.dumps(report, indent=2) + "\n")

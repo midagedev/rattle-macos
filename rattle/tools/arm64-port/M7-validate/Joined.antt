@@ -12,6 +12,7 @@ pub record Checked (z byte : ℕ) : Type 0 where
     pub data-layout : DataLayout z
     pub result : byte ≡ RETURN_BYTE
     pub outcomes : Endings selected-program (identifier 4) (returned (int u8 (pos byte)))
+    pub unique-result : Unique selected-program (identifier 4) (int u8 (pos byte))
 
 pub checked-launch : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (top limit : ℕ)
         (g : Bool) (raw : Store) → Launch z r top limit raw →
@@ -29,7 +30,8 @@ checked-launch z r c values top limit g raw env =
         declarations = all-declarations.1;
         data-layout = path.1;
         result = path.2;
-        outcomes = path.3
+        outcomes = path.3;
+        unique-result = rw path.2 only-result
     }
 
 -- Instantiate every premise once. The theorem above permits arbitrary

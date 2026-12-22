@@ -62,6 +62,24 @@ def fixture(work):
     return names
 
 
+def check_typed(data, names):
+    if {c["name"]: len(c["positions"]) for c in data["crates"]} != COUNTS:
+        raise ValueError("incomplete crate coverage")
+    full = names + ["matrix::main"]
+    prefix = data["object_prefix"]
+    if prefix["files"] != len(COUNTS) + 1 or sorted(prefix["functions"]) != sorted(full):
+        raise ValueError("object rows differ from the selected libraries and main")
+    replay = data["verdict_replay"]
+    contracts = sorted(f"Rattle-{crate}-contracts.{name}-contract"
+                       for crate, name in (item.split("::") for item in full))
+    if (replay["mode"] != "inventory" or replay["contract_bodies"] != contracts
+            or replay["quoted_functions"] != data["framed_functions"]):
+        raise ValueError("replayed verdict does not cover the matrix")
+    required = {"VManyModel", "VManyLayout", "VManySelected", "VFetchSlide", "VCrates", "VTyped"}
+    if not required <= data["proof_artifacts"].keys():
+        raise ValueError("missing linked object or typed MIR evidence")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--work", required=True, type=Path, help="new directory for the build and proofs")
@@ -84,8 +102,8 @@ def main():
             or data["executable_sha256"] != hashlib.sha256(out.read_bytes()).hexdigest()
             or ("native_decoder" in data) != args.typed):
         raise ValueError("published program and requested checks differ")
-    if args.typed and {c["name"]: len(c["positions"]) for c in data["crates"]} != COUNTS:
-        raise ValueError("incomplete crate coverage")
+    if args.typed:
+        check_typed(data, names)
     subprocess.run(["codesign", "--verify", out], check=True)
     subprocess.run([out], timeout=10, check=True)
     print(f"Checked all {len(names)} functions from {len(COUNTS)} libraries in one signed executable")

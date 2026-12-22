@@ -16,16 +16,36 @@ class ReportTest(unittest.TestCase):
         report = dict(executable_sha256=image, verdict_sha256=verdict, relink=dict(sha256=image),
                       framed_functions=2, framed_declarations=1,
                       wire_checks=dict(verdict_sha256=verdict, records=3, functions=2, declarations=1),
-                      entry=dict(name="app::main", result=42, darwin_stack_suffix=False),
+                      entry=dict(name="app::main", result=42, darwin_stack_suffix=False,
+                                 quoted_verdict=True, object_layout=True, object_recipes=True),
+                      native_compiler_sha256=image,
+                      verdict_modules={"Program.oantt": image, "Quoted-app.oantt": image},
+                      verdict_replay=dict(mir_sha256=verdict, compiler_sha256=image,
+                                          program_sha256=image, module_count=2,
+                                          selected_tags=dict.fromkeys([
+                                              "entry-table", "entry-function", "entry-contract",
+                                              "leaf-table", "leaf-function", "leaf-contract",
+                                              "guarantee", "claim", "ensures"], image)),
                       functions=[dict(name="mylib::next", pos=7)],
                       crates=[dict(name="mylib", positions=[7])],
                       proof_artifacts=dict.fromkeys(["VTyped", "VCrates", "VReplay", "VParsed",
                                                      "VObjectCall", "VObjectIndex", "VObjectChecks", "VPreserve",
-                                                     "VStartup", "VStartupMemory"], image))
+                                                     "VStartup", "VStartupMemory", "VVerdictLink",
+                                                     "VUniqueOne", "VUniqueResults", "VObjectLayout",
+                                                     "VObjectRecipes"], image))
         check_validation(report, b"p", b"mir")
         for key, value in (("executable_sha256", verdict), ("verdict_sha256", image),
                            ("framed_functions", 1), ("framed_declarations", 2),
                            ("functions", []), ("crates", []), ("proof_artifacts", {}),
+                           ("verdict_modules", {}), ("verdict_replay", {}),
+                           ("verdict_replay", dict(report["verdict_replay"], module_count=1)),
+                           ("verdict_replay", dict(report["verdict_replay"], selected_tags={})),
+                           ("verdict_replay", dict(report["verdict_replay"], program_sha256=verdict)),
+                           ("verdict_replay", dict(report["verdict_replay"], mir_sha256=image)),
+                           ("entry", dict(report["entry"], quoted_verdict=False)),
+                           ("entry", dict(report["entry"], object_recipes=False)),
+                           ("entry", dict(report["entry"], darwin_stack_policy=True)),
+                           ("entry", dict(report["entry"], startup_stubs=True)),
                            ("entry", dict(report["entry"], result=41)),
                            ("entry", dict(report["entry"], darwin_stack_suffix=True))):
             with self.subTest(key=key), self.assertRaises(ValueError):

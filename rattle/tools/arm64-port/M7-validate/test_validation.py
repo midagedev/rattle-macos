@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise validation scope selection and compiled-proof checks without a native build."""
+import hashlib
+import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 
@@ -39,9 +42,9 @@ class Validation(unittest.TestCase):
         proof = dict(kind="def", axiom=False, private=False, name="validateMemory",
                      kernel={"sealed": prefix + ".validateMemory"})
         obj = dict(kind="module", module=prefix, axioms=[], holes=[], skipped_declarations=[],
-                   interface={"globals": [proof]})
+                   refused_declarations=[], interface={"globals": [proof]})
         self.assertEqual(sealed_names(obj, "VTwo"), {"validateMemory"})
-        for field in ("axioms", "holes", "skipped_declarations"):
+        for field in ("axioms", "holes", "skipped_declarations", "refused_declarations"):
             with self.subTest(field=field), self.assertRaises(ValueError):
                 sealed_names(dict(obj, **{field: ["bad"]}), "VTwo")
         with self.assertRaises(ValueError):
@@ -52,6 +55,48 @@ class Validation(unittest.TestCase):
             with self.subTest(patch=patch):
                 wrong = dict(obj, interface={"globals": [dict(proof, **patch)]})
                 self.assertEqual(sealed_names(wrong, "VTwo"), set())
+
+    def test_retained_module_identity(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            cache = root / "entry.mir.cache"
+            cache.mkdir()
+            entry = {"name": "app::main", "callee": "lib::next"}
+            units = [SimpleNamespace(path=root / name) for name in ("app.mir", "lib.mir")]
+            def inventory():
+                return native.artifacts.verdict_modules(root / "entry.mir", entry, units)
+            with self.assertRaises(ValueError):
+                inventory()
+            paths = [cache / name for name in ("Program.oantt", "Quoted-app.oantt",
+                                                "Quoted-lib.oantt", "Quoted-lib.piece'1.oantt")]
+            for name in ("app", "lib"):
+                folder = root / (name + ".contracts.cache")
+                folder.mkdir()
+                paths.append(folder / ("Rattle-" + name + "-contracts.oantt"))
+            for path in paths:
+                path.write_bytes(b"original")
+            initial = inventory()
+            for path in paths:
+                with self.subTest(path=path):
+                    path.write_bytes(b"different")
+                    self.assertNotEqual(initial, inventory())
+                    path.write_bytes(b"original")
+
+    def test_full_replay(self):
+        modules = {"Quoted-lib.piece'1": "abc", "Program": "def", "Quoted-lib": "ghi"}
+        retained = {name + ".oantt": sha for name, sha in modules.items()}
+        retained["contracts/lib/Rattle-lib-contracts.oantt"] = "pinned separately"
+        report = dict(verdict_modules=retained, verdict_sha256="mir")
+        raw = json.dumps(modules, sort_keys=True, separators=(",", ":")).encode()
+        replay = dict(compiler_sha256="compiler", mir_sha256="mir", program_sha256="def",
+                      module_count=3, inventory_sha256=hashlib.sha256(raw).hexdigest())
+        native.artifacts.match_replay(replay, report, "compiler")
+        for key in replay:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "replayed verdict"):
+                native.artifacts.match_replay(dict(replay, **{key: "changed"}), report, "compiler")
+        retained["Quoted-lib.piece'1.oantt"] = "changed"
+        with self.assertRaisesRegex(ValueError, "replayed verdict"):
+            native.artifacts.match_replay(replay, report, "compiler")
 
     def test_dependent_targets(self):
         label, child = b"driver::main", b"mylib::next"
@@ -116,6 +161,10 @@ class Validation(unittest.TestCase):
         self.assertEqual(basic["VCrates"], {"crate-0"})
         self.assertIn("typed-1", basic["VTyped"])
         self.assertNotIn("signed-exit", basic["VTyped"])
+        many = native.artifacts.expected(dict(report, object_prefix={"functions": ["a", "b"]}))
+        self.assertEqual(many["VManySelected"], {"selected", "selected-0", "selected-1"})
+        self.assertIn("loaded", many["VManyLayout"])
+        self.assertNotIn("VFinal", many)
         launch = native.artifacts.expected(dict(report, entry={}))
         self.assertIn("signed-exit", launch["VTyped"])
         self.assertIn("through-wrapper", launch["VLib"])
@@ -126,6 +175,21 @@ class Validation(unittest.TestCase):
         helper = native.artifacts.expected(dict(report, entry={"darwin_stack_suffix": True}))
         self.assertIn("checked-helper", helper["VTyped"])
         self.assertIn("failure", helper["VStartupHelper"])
+        for case, module in (({}, "VUniqueOne"), ({"twice": True}, "VUniqueTwice"),
+                             ({"second": 0}, "VUniquePair")):
+            proof = native.artifacts.expected(dict(report, entry=case))
+            self.assertIn(module, proof)
+            self.assertIn("only-result", proof["VTyped"])
+        full = native.artifacts.expected(dict(report, entry=dict(
+            object_layout=True, object_recipes=True, startup_stubs=True,
+            quoted_verdict=True, darwin_stack_policy=True)))
+        self.assertIn("same-bodies", full["VVerdictLink"])
+        self.assertIn("linked", full["VStartupStubs"])
+        self.assertIn("verified", full["VStartupCopy"])
+        self.assertIn("post-bindings", full["VBoundWorld"])
+        self.assertIn("callee-saved", full["VStartupSaves"])
+        self.assertIn("validated", full["VFinal"])
+        self.assertTrue({"bound-launch", "loaded-launch", "checked-policy"} <= full["VTyped"])
 
 
 if __name__ == "__main__":

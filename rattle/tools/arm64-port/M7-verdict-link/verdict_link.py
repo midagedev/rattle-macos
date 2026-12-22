@@ -287,7 +287,7 @@ from Rattle.mir.specs.VLib use groups, verified-index, entry-evidence
 from Rattle.mir.specs.VLoad use program, model
 from Rattle.mir.specs.VBundle use same, function-units
 from Rattle.mir.specs.VLookup use resolved
-from Rattle.mir.specs.VTyped use selected-program, parsed-entry, parsed-{i}, only-result
+from Rattle.mir.specs.VTyped use selected-program, parsed-entry, parsed-{i}, only-result, known-result
 from Rattle.mir.specs.VUniqueResults use Unique
 from Rattle.mir.specs.Probe use decoded
 from RattleDenotation.Program use Program
@@ -328,4 +328,12 @@ upstream-lookup calls extra =
     (same-bodies,
      ap (λ (f : ℕ → Option Function). f {out['entry'][0]}) tables ∙ installed-entry,
      ap (λ (f : ℕ → Option Function). f {out['leaf'][0]}) tables ∙ installed-leaf)
+
+-- The same two functions have a unique silent return in this program
+-- even after choosing the system call table and adding loader statics.
+pub upstream-result : (calls : String → Option SystemCall) (extra : List Static) →
+    Unique (upstream calls extra) {out['entry'][0]} (int u8 (pos {top['result']}))
+upstream-result calls extra =
+    let pair = upstream-lookup calls extra in
+    known-result (upstream calls extra) pair.1 pair.2
 """

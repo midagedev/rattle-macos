@@ -1,0 +1,9 @@
+
+-- SPDX-License-Identifier: Apache-2.0
+-- Link the derived text locations to the same signed image and slide
+-- that are used for the executable fetches and its return to C.
+pub loaded-launch : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (top limit : ℕ)
+        (g : Bool) (raw : Store) → Launch z r top limit raw →
+    Loaded z × Checked z (status z r c values top limit g raw)
+loaded-launch z r c values top limit g raw env =
+    (load-text z env.placed.0, checked-launch z r c values top limit g raw env)

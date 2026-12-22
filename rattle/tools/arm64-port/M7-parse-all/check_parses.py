@@ -17,7 +17,7 @@ def sealed_names(obj, module):
     """Require compiled sealed definitions in the intended module."""
     prefix = 'Rattle-mir-specs.' + module
     if (obj['kind'] != 'module' or obj['module'] != prefix or obj['axioms']
-            or obj['holes'] or obj['skipped_declarations']):
+            or obj['holes'] or obj['skipped_declarations'] or obj['refused_declarations']):
         raise ValueError(f'incomplete or unexpected AnTT module {prefix}')
     return {item['name'] for item in obj['interface']['globals']
             if item['kind'] == 'def' and not item['axiom'] and not item['private']

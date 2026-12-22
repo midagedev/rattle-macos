@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A single evidence record for the supported direct-call images.
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌
+from Prim.Native.String use String
+from std.Bool use Bool, false
+from std.List use List
+from std.Option use Option
+from std.Path use ◌≡◌, subst, sym
+from RattleLanguage.Value use int
+from RattleLanguage.Syntax use u8, Static
+from RattleIntegers.Integer use pos
+from RattleDenotation.Platform use SystemCall
+from Rattle.mir.specs.VDarwinMemory use Bytes
+from Rattle.mir.specs.VCall use identifier
+from Rattle.mir.specs.VStartup use Bank
+from Rattle.mir.specs.VStartupLive use Plan, World, old, raw, sample, sample-world
+from Rattle.mir.specs.VStartupSaves use Clear, Foreign, pushed, returned, clear-sample, clear-pre, exact
+from Rattle.mir.specs.VStartupStubs use Resolver, All, calls, Linked
+from Rattle.mir.specs.VStartupRegisters use Preserved, registers
+from Rattle.mir.specs.VObjectRecipes use Rebased, rebase-loaded
+from Rattle.mir.specs.VBoundWorld use Lower, bound-plan, bound-world, Pointers, Named,
+    bound-pointers, bound-got, post-bindings, sample-lower
+from Rattle.mir.specs.VLib use status, live-image, save-lower-post
+from Rattle.mir.specs.VTyped use CheckedSaves, checked-saves
+from Rattle.mir.specs.VVerdictLink use upstream, upstream-result
+from Rattle.mir.specs.VUniqueResults use Unique
+
+-- The selected functions execute without system calls. This projection
+-- remains valid under the upstream link model for any external table
+-- and extra statics. It makes no assertion about a foreign call itself.
+abbrev pub Matches : ℕ → Type 0
+Matches byte = (table : String → Option SystemCall) (extra : List Static) →
+    Unique (upstream table extra) (identifier 4) (int u8 (pos byte))
+
+pub same-return : (byte : ℕ) → byte ≡ RETURN_BYTE → Matches byte
+same-return byte eq = subst Matches (sym eq) (λ table extra. upstream-result table extra)
+
+abbrev pub observed : Plan → Bank → (ℕ → Bank) → Bool → Bytes → ℕ
+observed p other values g bytes =
+    let c = (returned p other bytes).regs in
+    status p.z p.r c values (c 0) (c 1) g (raw (pushed p))
+
+pub record Result (p : Plan) (f : Resolver) (other : Bank) (values : ℕ → Bank)
+        (g : Bool) (bytes : Bytes) : Type 0 where
+    pub rebases : Rebased p.z p.pre
+    pub dispatch : Linked p.z p.pre f
+    pub registers-at-import : All (Preserved p.z p.pre f) calls
+    pub pointers : Pointers p (old (bound-plan p f))
+    pub imports : All (Named p f (old (bound-plan p f))) calls
+    pub run : CheckedSaves (bound-plan p f) other values g bytes
+    pub preserved :
+        let post = live-image (pushed (bound-plan p f)) other in
+        Pointers p post × All (Named p f post) calls
+    pub agreement : Matches (observed (bound-plan p f) other values g bytes)
+
+-- Bind and rebase first. This determines the bytes that the helper sees
+-- before its frame saves, input copies and the three settings writes.
+pub validated : (p : Plan) (f : Resolver) (other : Bank) (values : ℕ → Bank)
+        (g : Bool) (bytes : Bytes) →
+    World p → Lower p → Clear p → ((name : List ℕ) → f name < 256 ^ 8) →
+    Foreign (bound-plan p f) bytes → Result p f other values g bytes
+validated p f other values g bytes world above below fits frame =
+    let q = bound-plan p f in
+    let free : Clear q = clear-pre p q.pre below in
+    let loaded = bound-world p f world above in
+    let named = registers p.z p.pre f world.fit.0 fits in
+    let done = checked-saves q other values g bytes loaded free frame in
+    let kept = post-bindings p f (live-image (pushed q) other) world fits
+        (save-lower-post q other loaded free) in
+    record {
+        rebases = rebase-loaded p.z p.pre world.fit.0;
+        dispatch = named.0; registers-at-import = named.1;
+        pointers = bound-pointers p f world; imports = bound-got p f world fits;
+        run = done; preserved = kept;
+        agreement = same-return (observed q other values g bytes) done.0.result
+    }
+
+pub sample-launch : (f : Resolver) → ((name : List ℕ) → f name < 256 ^ 8) →
+    Result sample f sample.r (λ _. sample.r) false (raw (pushed (bound-plan sample f)))
+sample-launch f fits =
+    let q = bound-plan sample f in
+    validated sample f sample.r (λ _. sample.r) false (raw (pushed q))
+        sample-world sample-lower clear-sample fits (exact q)

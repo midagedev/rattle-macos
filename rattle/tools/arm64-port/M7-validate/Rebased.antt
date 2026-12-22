@@ -1,0 +1,14 @@
+
+-- SPDX-License-Identifier: Apache-2.0
+-- The later dyld binds may choose arbitrary pointer values. Both
+-- descriptors must still point to the two functions used at this slide.
+pub bound-launch : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (top limit : ℕ)
+        (g : Bool) (raw : Store) (m : BytesAtLoad) (binds : ℕ → ℕ) → Launch z r top limit raw →
+    let out = write-sites sites z binds (recipe-memory z m) in
+    Rebased z m × (read-at 8 out (recipe-start + z) ≡ leaf-pc + z) ×
+    (read-at 8 out (recipe-start + 16 + z) ≡ caller-pc + z) ×
+    Checked z (status z r c values top limit g raw)
+bound-launch z r c values top limit g raw m binds env =
+    let addresses = after-binding z m binds env.placed.0 in
+    (rebase-loaded z m env.placed.0, addresses.0, addresses.1,
+     (loaded-launch z r c values top limit g raw env).1)
