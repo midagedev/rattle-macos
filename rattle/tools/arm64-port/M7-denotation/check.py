@@ -18,7 +18,7 @@ base_modules = grammar.stage_modules
 base_reject = grammar.reject_changes
 
 
-def probe(path):
+def probe(path, families=()):
     text = base_probe(path)
     imports, body = (HERE / 'Decoded.antt').read_text().split('abbrev pub decoded :')
     text = imports + text + '\nabbrev pub decoded :' + body
@@ -30,7 +30,7 @@ def probe(path):
     if callee in text:
         callee = ''
     text = extra + text + '\n' + callee + packed + proof
-    for family in ('Wide', 'Binary', 'Caller'):
+    for family in ('Wide', 'Binary', 'Caller', *families):
         template = (HERE / f'{family}Packed.antt').read_text()
         imports, proof = (HERE / f'{family}Decoded.antt').read_text().split(family.upper() + '_TEMPLATE')
         text = imports + text + '\n' + template + proof
@@ -39,13 +39,13 @@ def probe(path):
     return text
 
 
-def stage_modules(path, work, root, args):
+def stage_modules(path, work, root, args, families=()):
     base_modules(path, work, root, args)
     root = work / 'Lib.antt'
     source = root.read_text()
     if source.count('pub mod Probe') != 1:
         raise ValueError('expected one native MIR probe')
-    modules = ('Dispatch', 'Leaves', 'Wide', 'Binary', 'Call')
+    modules = ('Dispatch', 'Leaves', 'Wide', 'Binary', 'Call', *families)
     additions = ''.join(f'pub mod {module}\n' for module in modules)
     root.write_text(source.replace('pub mod Probe', additions + 'pub mod Probe'))
     for module in modules:

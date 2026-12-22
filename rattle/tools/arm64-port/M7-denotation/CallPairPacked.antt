@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One direct call with two distinct u8 operand positions.
+abbrev pub call-pair-packed : ℕ → ℕ → ℕ → List ℕ
+call-pair-packed id x y =
+    [ 0, 0, 0, 6, 0, 10, 11, 0, 0, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3,
+      42, 0, 0, 0, 4, 0, 0 ]
+    ++ to_le_bytes w64 id ++ [ 0, 3, 22, 0, 0, 0, 1, 6, 0 ]
+    ++ to_le_bytes w64 x ++ [ 1, 6, 0 ] ++ to_le_bytes w64 y ++ [ 13, 0, 0 ]

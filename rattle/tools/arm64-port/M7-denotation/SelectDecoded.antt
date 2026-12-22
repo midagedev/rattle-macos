@@ -1,0 +1,16 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Select use fn as select-fn
+
+SELECT_TEMPLATE
+
+abbrev pub SelectParses : LaneTy → ℕ → Bool → Type 0
+SelectParses t tag greatest =
+    let bytes = select-packed tag greatest in
+    (length bytes ≡ 72) × ((function.run bytes).1 ≡ []) × (decoded bytes ≡ select-fn t greatest)
+
+pub select-ops : (greatest : Bool) →
+    SelectParses u8 0 greatest × SelectParses short-ty 1 greatest ×
+    SelectParses word-ty 2 greatest × SelectParses long-ty 3 greatest
+unfolding function generics entry pair statement rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+select-ops false = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+select-ops true = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))

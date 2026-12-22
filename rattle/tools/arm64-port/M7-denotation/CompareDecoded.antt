@@ -1,0 +1,20 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Compare use fn as compare-fn
+
+COMPARE_TEMPLATE
+
+abbrev pub CompareParses : LaneTy → ℕ → ℕ → Type 0
+CompareParses t tag op =
+    let bytes = compare-packed tag op in
+    (length bytes ≡ 46) × ((function.run bytes).1 ≡ []) × (decoded bytes ≡ compare-fn t op)
+
+pub compare-ops : (op : ℕ) →
+    CompareParses u8 0 op × CompareParses short-ty 1 op ×
+    CompareParses word-ty 2 op × CompareParses long-ty 3 op
+unfolding function generics entry pair statement rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+compare-ops zero = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+compare-ops (suc zero) = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+compare-ops (suc (suc zero)) = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+compare-ops (suc (suc (suc zero))) = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+compare-ops (suc (suc (suc (suc zero)))) = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+compare-ops (suc (suc (suc (suc (suc n))))) = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))

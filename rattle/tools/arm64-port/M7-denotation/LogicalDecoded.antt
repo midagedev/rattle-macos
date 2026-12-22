@@ -1,0 +1,17 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Logical use fn as logical-fn
+
+LOGICAL_TEMPLATE
+
+abbrev pub LogicalParses : LaneTy → ℕ → ℕ → Type 0
+LogicalParses t tag op =
+    let bytes = logical-packed tag op in
+    (length bytes ≡ 48) × ((function.run bytes).1 ≡ []) × (decoded bytes ≡ logical-fn t op)
+
+pub logical-ops : (op : ℕ) →
+    LogicalParses u8 0 op × LogicalParses short-ty 1 op ×
+    LogicalParses word-ty 2 op × LogicalParses long-ty 3 op
+unfolding function generics entry pair statement rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+logical-ops zero = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+logical-ops (suc zero) = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+logical-ops (suc (suc n)) = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
