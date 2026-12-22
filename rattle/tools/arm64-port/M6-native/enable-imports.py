@@ -50,10 +50,9 @@ def stage(work):
     patch(lib, 'pool, require_runtime)', 'pool, require_runtime, check_imports)')
     patch(link+'macho.rt', 'mod reader;', 'mod imports;\nmod reader;')
     exe = link+'macho/executable.rt'
-    patch(exe, 'fn text(bytes: &[u8])', 'pub(crate) fn text(bytes: &[u8])')
-    patch(exe, 'require_runtime: bool)', 'require_runtime: bool, check_imports: bool)')
+    patch(exe, 'require_runtime: bool,', 'require_runtime: bool,\n    check_imports: bool,')
     patch(exe, '    let resolutions = resolutions_of(', '''    if check_imports {
-        super::imports::check(imports.as_slice())?;
+        super::imports::check(imports.as_slice(), is_weak.as_slice())?;
     }
     let resolutions = resolutions_of(''')
     for name, content in [('imports.rs', DISPATCH), ('imports/host.rt', HOST)]:
@@ -74,7 +73,7 @@ pub(crate) use host::check;
 
 #[cfg(not(target_os = "macos"))]
 #[partial]
-pub(crate) fn check(_imports: &[Vec<u8>]) -> Result<(), String> {
+pub(crate) fn check(_imports: &[Vec<u8>], _is_weak: &[bool]) -> Result<(), String> {
     Err(String::from("--check-imports needs a compiler running on macOS"))
 }
 '''
@@ -95,14 +94,14 @@ unsafe extern "C" {
 }
 
 #[partial]
-pub(crate) fn check(imports: &[Vec<u8>]) -> Result<(), String> {
+pub(crate) fn check(imports: &[Vec<u8>], is_weak: &[bool]) -> Result<(), String> {
     // Darwin RTLD_FIRST | RTLD_NOLOAD | RTLD_LOCAL | RTLD_LAZY.
     let path: &[u8] = b"/usr/lib/libSystem.B.dylib\0";
     let handle = unsafe { open_system(path.as_ptr(), 0x115) };
     if handle.is_null() {
         return Err(String::from("cannot inspect this Mac's libSystem"));
     }
-    let result = check_loaded(handle, imports);
+    let result = check_loaded(handle, imports, is_weak);
     let status = unsafe { close_system(handle) };
     if status != 0 {
         return Err(String::from("cannot release libSystem handle"));
@@ -111,8 +110,12 @@ pub(crate) fn check(imports: &[Vec<u8>]) -> Result<(), String> {
 }
 
 #[partial]
-fn check_loaded(handle: *mut u8, imports: &[Vec<u8>]) -> Result<(), String> {
+fn check_loaded(handle: *mut u8, imports: &[Vec<u8>], is_weak: &[bool]) -> Result<(), String> {
     for index in 0..imports.len() {
+        // The program may run without it.
+        if is_weak[index] {
+            continue;
+        }
         // Names come from the reader's NUL-delimited string table. Darwin
         // dlsym expects the C spelling, without the first Mach-O underscore.
         let name = imports[index].as_slice();
@@ -122,7 +125,7 @@ fn check_loaded(handle: *mut u8, imports: &[Vec<u8>]) -> Result<(), String> {
         let mut key = name[1..].to_vec();
         key.push(0);
         if unsafe { lookup(handle, key.as_ptr()) }.is_null() {
-            let label = super::super::executable::text(name);
+            let label = super::super::reader::text(name);
             return Err(format!("unresolved Mach-O import {}: supply its definition via --native-object", label));
         }
     }

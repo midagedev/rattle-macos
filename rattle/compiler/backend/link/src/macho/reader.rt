@@ -37,6 +37,10 @@ pub const ADDEND: u32 = 10;
 /// aligned to more.
 const MAX_ALIGN: u32 = 14;
 
+/// An entry of `__compact_unwind`: a function's address, length and encoding, then its personality's
+/// address and that of its data.
+const UNWIND_ENTRY_BYTES: u64 = 32;
+
 /// Symbols may share the end of a longer name, so the names can take more than the file.
 const NAME_BYTES_PER_BYTE: u64 = 16;
 
@@ -397,6 +401,58 @@ fn check_relocations(bytes: &[u8], parsed: &Parsed) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Whether a function catches or cleans up as the stack unwinds, which the executable leaves out: an
+/// entry of the compact unwind table names a personality or its data, or a CIE of `__eh_frame` a
+/// personality. Every C object has entries that name neither.
+pub fn has_handlers(bytes: &[u8], parsed: &Parsed) -> bool {
+    for section in parsed.sections.iter() {
+        if section.is_zerofill() {
+            continue;
+        }
+        if is_named(&section.segment, b"__LD") && is_named(&section.name, b"__compact_unwind") {
+            let mut index = 0;
+            while index < section.relocation_count {
+                // An entry's function, length and encoding are before its personality.
+                if relocation(bytes, section, index).offset % UNWIND_ENTRY_BYTES >= 16 {
+                    return true;
+                }
+                index += 1;
+            }
+        } else if is_named(&section.segment, b"__TEXT") && is_named(&section.name, b"__eh_frame") {
+            let start = section.offset as usize;
+            if has_personality(&bytes[start..start + section.size as usize]) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether a CIE in `__eh_frame` has a `P` in its augmentation.
+fn has_personality(frames: &[u8]) -> bool {
+    let mut at = 0;
+    while at + 4 <= frames.len() {
+        let length = u32_at(frames, at) as usize;
+        at += 4;
+        // The 64-bit form, which no compiler makes for arm64 macOS, ends the search too.
+        if length > frames.len() - at {
+            return false;
+        }
+        // A CIE's identifier is 0. Its version follows, and then the augmentation.
+        if length > 5 && u32_at(frames, at) == 0 {
+            let mut index = at + 5;
+            while index < at + length && frames[index] != 0 {
+                if frames[index] == b'P' {
+                    return true;
+                }
+                index += 1;
+            }
+        }
+        at += length;
+    }
+    false
 }
 
 /// A name for a message.
