@@ -1,0 +1,164 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+//
+// The runtime of a WebAssembly module that variant-b-llvm/mir2ll.py lowers: the start, the aborts, pages,
+// and the few C functions that LLVM calls. It plays the part of ../variant-b-llvm/rt/rt.c, with
+// JavaScript in the place of an operating system. Nothing here is proved.
+//
+// It is compiled for wasm64, so an address has 64 bits here as in Rattle's layouts. build.sh lowers the
+// module to a 32-bit memory at the end.
+
+#include <stdint.h>
+
+#define PAGE 4096ull
+#define MAP_ALIGN 0x200000ull
+#define WASM_PAGE 65536ull
+#define EXPORT(name) __attribute__((export_name(name), used))
+#define IMPORT(name) __attribute__((import_module("rattle"), import_name(name)))
+
+typedef uint64_t u64;
+
+// ---- aborts
+
+IMPORT("abort") __attribute__((noreturn)) void host_abort(int32_t kind);
+
+// The host throws, so this doesn't return. If it does, the trap ends the call.
+__attribute__((noreturn, cold)) void rattle_rt_abort(int32_t kind) {
+    host_abort(kind);
+    __builtin_trap();
+}
+
+// ---- pages
+
+// The free blocks, in order of address. Each starts with the address of the next one and its own end.
+struct block { struct block *next; u64 end; };
+
+extern unsigned char __heap_base;
+static struct block *free_blocks;
+static u64 mapped_end;   // the end of the last mapping, where unmapped memory starts
+static u64 touched_end;  // the highest end that a mapping ever had: memory above it is still zero
+
+static u64 up(u64 value, u64 to) { return (value + to - 1) & -to; }
+
+static void give_back(u64 start, u64 end) {
+    if (start == end) return;
+    struct block **at = &free_blocks;
+    struct block *before = 0;
+    while (*at && (u64)*at < start) before = *at, at = &before->next;
+    struct block *after = *at;
+    if (before && before->end == start) start = (u64)before;
+    else before = 0;
+    if (after && end == (u64)after) end = after->end, after = after->next;
+    struct block *it = (struct block *)start;
+    if (!before) *at = it;
+    it->next = after;
+    it->end = end;
+    if (end == mapped_end) {
+        // The last block: unmapped memory starts there again.
+        for (at = &free_blocks; *at != it; at = &(*at)->next) {}
+        *at = 0;
+        mapped_end = start;
+    }
+}
+
+// Zeroed memory, aligned to 2 MiB, which is what the library's heap wants for its segments; or null.
+void *rattle_rt_mappages1(u64 size) {
+    if (size == 0 || size > 1ull << 32) return 0;
+    size = up(size, PAGE);
+    if (!mapped_end) mapped_end = touched_end = up((u64)&__heap_base, PAGE);
+    for (struct block **at = &free_blocks; *at; at = &(*at)->next) {
+        struct block *it = *at;
+        u64 start = up((u64)it, MAP_ALIGN), first = (u64)it, end = it->end;
+        if (start >= end || end - start < size) continue;
+        *at = it->next;
+        // Neither piece is the last block, or touches another free one.
+        give_back(start + size, end);
+        give_back(first, start);
+        __builtin_memset((void *)start, 0, size);
+        return (void *)start;
+    }
+    u64 start = up(mapped_end, MAP_ALIGN), end = start + size, now = (u64)__builtin_wasm_memory_size(0) * WASM_PAGE;
+    if (end > now && __builtin_wasm_memory_grow(0, up(end - now, WASM_PAGE) / WASM_PAGE) == (__SIZE_TYPE__)-1) return 0;
+    if (start < touched_end) __builtin_memset((void *)start, 0, (end < touched_end ? end : touched_end) - start);
+    u64 gap = mapped_end;
+    mapped_end = end;
+    if (end > touched_end) touched_end = end;
+    give_back(gap, start);
+    return (void *)start;
+}
+
+void rattle_rt_unmappages2(void *p, u64 size) { give_back((u64)p, (u64)p + up(size, PAGE)); }
+
+// MIR allows a remap to be refused for no reason, and then the library maps, copies and unmaps.
+void *rattle_rt_remappages3(void *p, u64 old_size, u64 new_size) {
+    (void)p, (void)old_size, (void)new_size;
+    return 0;
+}
+
+// ---- waits. There is one thread, so nothing can end a wait: a lock that is held stays so.
+
+void rattle_rt_wait2(uint32_t *p, uint32_t expected) {
+    if (__atomic_load_n(p, __ATOMIC_SEQ_CST) == expected) rattle_rt_abort(5);
+}
+// A wait may end early, and the library then looks at the clock again.
+void rattle_rt_wait3(uint32_t *p, uint32_t expected, u64 nanoseconds) { (void)p, (void)expected, (void)nanoseconds; }
+void rattle_rt_wake1(uint32_t *p) { (void)p; }
+void rattle_rt_wake2(uint32_t *p, uint32_t count) { (void)p, (void)count; }
+
+// ---- what LLVM calls
+
+// Word by word, then the first byte that differs.
+int memcmp(const void *a0, const void *b0, u64 size) {
+    typedef u64 __attribute__((aligned(1), may_alias)) word;
+    const unsigned char *a = a0, *b = b0;
+    while (size >= 8) {
+        u64 x = *(const word *)a, y = *(const word *)b;
+        if (x != y) {
+            x = __builtin_bswap64(x), y = __builtin_bswap64(y);
+            return x < y ? -1 : 1;
+        }
+        a += 8, b += 8, size -= 8;
+    }
+    for (; size; a++, b++, size--)
+        if (*a != *b) return *a < *b ? -1 : 1;
+    return 0;
+}
+int bcmp(const void *a, const void *b, u64 size) { return memcmp(a, b, size); }
+
+IMPORT("remainder") double host_remainder(double a, double b);
+IMPORT("fused") double host_fused(double a, double b, double c);
+IMPORT("fused_single") float host_fused_single(float a, float b, float c);
+double fmod(double a, double b) { return host_remainder(a, b); }
+float fmodf(float a, float b) { return (float)host_remainder(a, b); }
+double fma(double a, double b, double c) { return host_fused(a, b, c); }
+float fmaf(float a, float b, float c) { return host_fused_single(a, b, c); }
+
+// To the nearest whole number, and half away from zero.
+double round(double x) {
+    double whole = __builtin_trunc(x);
+    if (__builtin_fabs(x - whole) >= 0.5) whole += __builtin_copysign(1.0, x);
+    return __builtin_copysign(whole, x);
+}
+float roundf(float x) {
+    float whole = __builtin_truncf(x);
+    if (__builtin_fabsf(x - whole) >= 0.5f) whole += __builtin_copysignf(1.0f, x);
+    return __builtin_copysignf(whole, x);
+}
+
+// ---- the start
+
+// ItemId::input_bounds (2001): the first argument, the first variable, the end of the strings, and the
+// same three for the list of their addresses (compiler/backend/runtime/src/inputs.rt). The host fills it
+// before `_start`; it is the shape that std::env reads. Without it there are no arguments: the list of
+// each half is one null.
+static u64 no_inputs[2];
+static char no_strings[1];
+u64 rattle_input_bounds[6] = {(u64)no_strings, (u64)no_strings, (u64)no_strings,
+                              (u64)no_inputs,  (u64)(no_inputs + 1), (u64)(no_inputs + 2)};
+
+#ifndef LIBRARY
+extern uint8_t rattle_main(void);
+EXPORT("_start") int32_t start(void) { return rattle_main(); }
+EXPORT("rattle_map") void *map(u64 size) { return rattle_rt_mappages1(size); }
+EXPORT("rattle_inputs_at") int32_t inputs_at(void) { return (int32_t)(u64)rattle_input_bounds; }
+#endif

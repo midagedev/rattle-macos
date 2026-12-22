@@ -49,6 +49,7 @@ class Unsupported(Exception):
 SIGNED = {"I8", "I16", "I32", "I64", "I128"}
 FLOAT = {"F32": "float", "F64": "double", "MN32": "float", "MN64": "double"}
 MAX_TYPE_DEPTH = 128
+ABORTS = ["UserAbort", "StackOverflow", "HeapOverflow", "TypeOverflow", "TableOverflow"]
 
 
 def ty_scalar(t):
@@ -345,9 +346,18 @@ class Module:
         self.strings = {}
         self.unsupported = {}
         self.imported = {}
+        self.wasm = args.target.startswith("wasm")
+        self.js_exports = []
+        self.import_attributes = []   # WebAssembly: the module and name of each import, as attribute groups
 
     def declare(self, text):
         self.decls.add(text)
+
+    def import_from(self, module, name):
+        """WebAssembly: the attribute group that names what a declaration imports."""
+        if (module, name) not in self.import_attributes:
+            self.import_attributes.append((module, name))
+        return "#%d" % (self.import_attributes.index((module, name)) + 1)
 
     def function(self, fid, args):
         key = (fid, tuple(args))
@@ -382,6 +392,91 @@ class Module:
             c = fields[0]
         self.check_c_type(c, name)
         return c
+
+    # ---- WebAssembly: calls to and from JavaScript
+
+    def js_types(self, fid):
+        """For a function that crosses to JavaScript: (type inside, type outside, signed) for each parameter
+        that isn't `()`, and for the result, or None for `()`. An address or a size is an i32 outside, which
+        JavaScript has as a number, and an i64 inside. A smaller integer or a bool is an i32 outside too. A
+        u64 or i64 is a BigInt."""
+        f, name = self.p.functions[fid], self.p.names.get(fid, "?")
+        env = self.p.environment(f["generics"], [])
+
+        def cross(t):
+            c = self.p.concrete_type(env, t)
+            inside = llty(c)
+            if inside is None or inside == "i128":
+                raise Unsupported("%s in the extern \"C\" signature of %s" % (show_c(c), name))
+            if inside == "void":
+                return None
+            narrow = t[0] in ("Usize", "Isize") or inside in ("ptr", "i1", "i8", "i16")
+            return inside, "i32" if narrow else inside, c[1] in SIGNED
+        return [x for x in map(cross, f["parameters"]) if x], cross(f["result"])
+
+    def js_convert(self, value, what, outward, new):
+        """The lines that take a value across, and its name after them."""
+        inside, outside, signed = what
+        if inside == outside:
+            return [], value
+        a, b = (inside, outside) if outward else (outside, inside)
+        if b == "i1":
+            return ["%s = icmp ne i32 %s, 0" % (new, value)], new
+        if "ptr" in (a, b):
+            op = "ptrtoint" if a == "ptr" else "inttoptr"
+        elif int(a[1:]) > int(b[1:]):
+            op = "trunc"
+        else:
+            op = "sext" if signed else "zext"
+        return ["%s = %s %s %s to %s" % (new, op, a, value, b)], new
+
+    def export_to_js(self, fid, cname):
+        params, result = self.js_types(fid)
+        inner = self.function(fid, [])
+        lines, args = [], []
+        for i, what in enumerate(params):
+            more, v = self.js_convert("%%p%d" % i, what, False, "%%a%d" % i)
+            lines += more
+            args.append("%s %s" % (what[0], v))
+        call = "call %s @%s(%s)" % (result[0] if result else "void", inner, ", ".join(args))
+        if result:
+            lines.append("%r = " + call)
+            more, v = self.js_convert("%r", result, True, "%o")
+            lines += more + ["ret %s %s" % (result[1], v)]
+        else:
+            lines += [call, "ret void"]
+        thunk = '@"js.%s"' % cname
+        self.out.append('define %s %s(%s) #0 "wasm-export-name"="%s" {\n  %s\n}\n' % (
+            result[1] if result else "void", thunk,
+            ", ".join("%s %%p%d" % (w[1], i) for i, w in enumerate(params)), cname, "\n  ".join(lines)))
+        self.js_exports.append(thunk)
+
+    def import_from_js(self, cname):
+        """The function that Rattle's code calls for an import, which is JavaScript's in the module `env`."""
+        if cname in self.imported:
+            return
+        fid = next((f for f, c in self.p.wrappers.items() if c == cname), None)
+        if fid is None:
+            raise Unsupported("the import %s has no declaration" % cname)
+        params, result = self.js_types(fid)
+        lines, args = [], []
+        for i, what in enumerate(params):
+            more, v = self.js_convert("%%p%d" % i, what, True, "%%a%d" % i)
+            lines += more
+            args.append("%s %s" % (what[1], v))
+        outer = '@"env.%s"' % cname
+        call = "call %s %s(%s)" % (result[1] if result else "void", outer, ", ".join(args))
+        if result:
+            lines.append("%r = " + call)
+            more, v = self.js_convert("%r", result, False, "%o")
+            lines += more + ["ret %s %s" % (result[0], v)]
+        else:
+            lines += [call, "ret void"]
+        self.imported[cname] = "declare %s %s(%s) %s" % (
+            result[1] if result else "void", outer, ", ".join(w[1] for w in params), self.import_from("env", cname))
+        self.out.append('define internal %s @"%s"(%s) #0 {\n  %s\n}\n' % (
+            result[0] if result else "void", cname, ", ".join("%s %%p%d" % (w[0], i) for i, w in enumerate(params)),
+            "\n  ".join(lines)))
 
     def c_pointer(self, sid):
         """The code that a pointer to this static means, if it is an `extern "C" fn` pointer. In MIR one is
@@ -553,11 +648,14 @@ class Module:
         # convention and C's are both LLVM's ccc).
         self.exported = set()
         for fid, cname in self.p.exports:
+            if self.wasm:
+                self.export_to_js(fid, cname)
+                continue
             self.check_c_signature(fid)
             self.done[(fid, ())] = cname
             self.queue.append((fid, ()))
             self.exported.add(cname)
-        entry = self.function(main_id, [])
+        entry = self.function(main_id, []) if main_id is not None else None
         while self.queue:
             key = self.queue.pop()
             Fn(self, key).emit()
@@ -697,7 +795,6 @@ class Fn:
         self.body(f["body"])
         if not self.terminated:
             self.trap("UserAbort" if False else None)
-        attrs = '"probe-stack"="inline-asm" "frame-pointer"="non-leaf" nounwind'
         link = "" if (self.m.args.export_all or self.name in self.m.exported) else "internal "
         # C may call it, and then expects a narrow result to be extended.
         text = ["define %s%s @%s(%s) #0 {" % (link, " ".join(x for x in (extension(result), rt) if x), self.name, ", ".join(incoming)), "entry:"]
@@ -1212,7 +1309,11 @@ class Fn:
 
     def trap(self, kind):
         """A panic dies by SIGILL, the other aborts by SIGTRAP, as with Rattle's backends."""
-        if kind == "UserAbort" or kind is None:
+        if self.m.wasm:
+            # The host learns which abort it was (mir/src/body.rt, AbortKind).
+            self.m.declare("declare void @rattle_rt_abort(i32) cold noreturn nounwind")
+            self.emit_line("call void @rattle_rt_abort(i32 %d)" % ABORTS.index(kind or "UserAbort"))
+        elif kind == "UserAbort" or kind is None:
             self.m.declare("declare void @rattle_rt_panic() noreturn nounwind")
             self.emit_line("call void @rattle_rt_panic()")
         else:
@@ -1303,7 +1404,11 @@ class Fn:
                 fixed = [a.split(" ")[0] for a in args]
         cc = ""
         types = ", ".join([a.split(" ")[0] for a in args] if fixed is None else fixed + ["..."])
-        if is_import:
+        if is_import and self.m.wasm:
+            if fixed is not None:
+                raise Unsupported("a variadic import")
+            self.m.import_from_js(callee[1:])
+        elif is_import:
             self.m.imported[callee] = "declare %s %s(%s)" % (rt, callee, types)
         if fixed is not None:
             callee = "(%s) %s" % (types, callee)
@@ -1554,7 +1659,8 @@ class Fn:
                     v = r
                 vals.append("i64 " + v)
             fn = "rattle_sys_" + name
-            self.m.declare("declare i64 @%s(%s) nounwind" % (fn, ", ".join(["i64"] * len(vals))))
+            where = " " + self.m.import_from("sys", name) if self.m.wasm else ""
+            self.m.declare("declare i64 @%s(%s) nounwind%s" % (fn, ", ".join(["i64"] * len(vals)), where))
             self.m.syscalls = getattr(self.m, "syscalls", set()) | {(name, len(vals))}
             v = self.tmp()
             self.emit_line("%s = call i64 @%s(%s)" % (v, fn, ", ".join(vals)))
@@ -1653,6 +1759,8 @@ class Fn:
             fn = "rattle_rt_%s%d" % (k.lower(), len(vals))
             self.m.declare("declare %s @%s(%s) nounwind" % (sig, fn, ", ".join(t for t, _ in vals)))
             args = ", ".join("%s %s" % tv for tv in vals)
+            if self.m.wasm and k == "Spawn":
+                raise Unsupported("a thread")
             if sig == "void":
                 self.emit_line("call void @%s(%s)" % (fn, args))
             else:
@@ -2143,6 +2251,8 @@ def main():
     ap.add_argument("-o", "--output", required=True)
     ap.add_argument("--main", help="the program's main, by its full name (default: the last crate's ::main)")
     ap.add_argument("--target", default="arm64-apple-macosx13.0.0")
+    ap.add_argument("--library", action="store_true", help="WebAssembly: no main, only the exported `extern \"C\" fn`s")
+    ap.add_argument("--features", help="target-features for every function, such as +bulk-memory")
     ap.add_argument("--cpu", help="target-cpu for every function, as rustc and clang set it (so that LTO may inline across)")
     ap.add_argument("--verdict", action="store_true", help="read one whole-program MIR from a successful verdict --mir; implies --proved and --strict")
     ap.add_argument("--proved", action="store_true", help="the program has a verdict: emit nsw/nuw and unreachable")
@@ -2152,6 +2262,8 @@ def main():
     ap.add_argument("--sys-c", help="write the C wrappers of the system calls that the program makes")
     args = ap.parse_args()
     verdict = None
+    if args.library and not args.target.startswith("wasm"):
+        ap.error("--library is for a WebAssembly target")
     if args.verdict:
         if len(args.mir) != 1 or args.main or args.export_all:
             ap.error("--verdict takes one MIR file and uses its own entry point")
@@ -2164,14 +2276,24 @@ def main():
         for item_id, name, f in last["functions"]:
             if (args.main and name == args.main) or (not args.main and name.endswith("::main") and name.count("::") == 1):
                 main_id = item_id
-    if main_id is None:
+    if args.library:
+        main_id = None
+    elif main_id is None:
         sys.exit("mir2ll: no main in %s" % args.mir[-1])
     prog = Program(args.mir, verdict)
     mod = Module(prog, args)
     entry = mod.run(main_id)
+    if args.library and not mod.js_exports:
+        sys.exit("mir2ll: a library exports something: #[unsafe(no_mangle)] pub extern \"C\" fn")
     with open(args.output, "w") as out:
         out.write("; Rattle MIR lowered by tools/variant-b-llvm/mir2ll.py\n")
+        if mod.wasm:
+            # Pointers of 64 bits, as Rattle's layouts have them: see tools/wasm-llvm.
+            out.write('target datalayout = "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"\n')
         out.write('target triple = "%s"\n\n' % args.target)
+        if mod.js_exports:
+            out.write("@llvm.used = appending global [%d x ptr] [%s], section \"llvm.metadata\"\n" % (
+                len(mod.js_exports), ", ".join("ptr " + e for e in mod.js_exports)))
         for g in mod.globals:
             out.write(g + "\n")
         out.write("\n")
@@ -2180,11 +2302,17 @@ def main():
         out.write("\n")
         for f in mod.out:
             out.write(f + "\n")
-        out.write("define i8 @rattle_main() #0 {\n  %%r = call i8 @%s()\n  ret i8 %%r\n}\n" % entry)
+        if entry is not None:
+            out.write("define i8 @rattle_main() #0 {\n  %%r = call i8 @%s()\n  ret i8 %%r\n}\n" % entry)
         cpu = ' "target-cpu"="%s"' % args.cpu if args.cpu else ""
+        if args.features:
+            cpu += ' "target-features"="%s"' % args.features
         # No mustprogress: a Rattle loop or recursion may run forever (logic/semantics: Terminates is
         # a precondition on the run, not a promise of the code), so LLVM may not assume it ends.
-        out.write('attributes #0 = { nounwind "probe-stack"="inline-asm" "frame-pointer"="non-leaf"%s }\n' % cpu)
+        shape = "" if mod.wasm else ' "probe-stack"="inline-asm" "frame-pointer"="non-leaf"'
+        out.write("attributes #0 = { nounwind%s%s }\n" % (shape, cpu))
+        for i, (module, name) in enumerate(mod.import_attributes):
+            out.write('attributes #%d = { nounwind "wasm-import-module"="%s" "wasm-import-name"="%s" }\n' % (i + 1, module, name))
     if args.sys_c:
         write_sys_c(args.sys_c, sorted(getattr(mod, "syscalls", set())))
     for n in mod.notes:
