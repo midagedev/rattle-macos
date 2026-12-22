@@ -3,7 +3,8 @@
 //! A small ARM64 target for the original's passes over Low: moves, sums, differences, comparisons,
 //! conditional branches and returns.
 //!
-//! General register `n` is Xn, and 31 is SP. Virtual registers start at 32.
+//! A general register has the number that the original gives it: `rax` is 0 and SP is 4. Which X register
+//! that is, `words/src/Numbers.antt` says, and 23 to 31 are none. Virtual registers start at 32.
 
 #![targets("x86_64-linux", "aarch64-macos")]
 #![total]
@@ -21,12 +22,12 @@ use low_func::target::{Asks, Constant, Fold, Machine, Odds};
 use low_pairs::{Paired, Pairs};
 use machine::{Reg, Size};
 
-pub const SP: Reg = Reg { n: 31 };
+pub const SP: Reg = Reg { n: 4 };
 
 pub const FIRST_VIRTUAL: u32 = 32;
 
-/// X19 to X28.
-const KEPT: [u32; 10] = [19, 20, 21, 22, 23, 24, 25, 26, 27, 28];
+/// `rbx`, `rbp` and `r12` to `r15`.
+const KEPT: [u32; 6] = [3, 5, 12, 13, 14, 15];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SumOp {
@@ -87,12 +88,12 @@ impl Machine for A64 {
     }
 
     fn is_kept(n: u32) -> bool {
-        19 <= n && n <= 28
+        n == 3 || n == 5 || (12 <= n && n <= 15)
     }
 
-    /// X16 and X17, which are the assembler's, X18, which is the system's, X29, X30 and SP.
+    /// SP and the numbers of no register. `r14` and `r15` are for the caller of the allocator to spare.
     fn reserved() -> u64 {
-        0xE007_0000
+        0xFF80_0010
     }
 
     fn reads(op: Op, out: &mut Locs) {

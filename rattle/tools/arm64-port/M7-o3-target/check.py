@@ -39,7 +39,7 @@ MUTATIONS = [
      "lines-cond_for"),
     ("select", "src/lines.rt", "Term::Jcc { cond, yes, no }", "Term::Jcc { cond, yes: no, no: yes }",
      "lines-branch"),
-    ("select", "src/places.rt", "n <= 28", "n <= 27", "Answers/Places.antt"),
+    ("select", "src/places.rt", "0xF038", "0xF030", "places-are_distinct"),
     ("select", "specs/Conds.antt", "MidCond.Ugt = Cond.Hi", "MidCond.Ugt = Cond.Hs",
      "Compared.antt"),
 ]

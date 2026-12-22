@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One thread of an executable on ARM64, as `X86` and `host_of` of the original's `Compiled.antt` have it for x86.
+-- That its chip `Follows` is no assumption here: M7-follows proves it.
+from Prim.Native.Nat use ℕ
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.assembler.specs.Arm64 use chip
+from Rattle.assembler.specs.Assembler use HasFragment
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.assembler.specs.Theorem use follows
+from Rattle.o3_interface.specs.Frame use Scene
+from Rattle.o3_interface.specs.Names use Names
+from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
+from Rattle.wide_low.specs.Graph use Graph
+from Rattle.wide_run.specs.Run use Floats
+from Rattle.x64_refinement.specs.Host use Host
+from Rattle.x64_refinement.specs.Internal.Memory.Routines use
+    CompareRoutine, CopyRoutine, FillRoutine, RemainderRoutine
+from Rattle.x64_refinement.specs.Internal.TableRuntime use HasTableRuntime
+from Rattle.x64_refinement.specs.Linking use IsLinked, Linking
+from RattleFunction.Processor use Setting
+
+pub record A64 (linked : Linked) : Type 1 where
+  pub linking : Linking
+  pub setting : Setting
+  pub is_linked : IsLinked linking linked setting
+  pub has_copy_routine : HasFragment linked (linked.address (Symbol.Runtime Runtime.Copy)) CopyRoutine
+  pub has_fill_routine : HasFragment linked (linked.address (Symbol.Runtime Runtime.Fill)) FillRoutine
+  pub has_compare_routine : HasFragment linked (linked.address (Symbol.Runtime Runtime.Compare)) CompareRoutine
+  pub has_remainder_routine : HasFragment linked (linked.address (Symbol.Runtime Runtime.Remainder)) RemainderRoutine
+  pub has_table_runtime : HasTableRuntime linked chip follows linking setting is_linked.has_code
+
+abbrev pub host_of : {linked : Linked} → A64 linked → Host linked
+host_of it = record {
+  chip = chip;
+  follows = follows;
+  linking = it.linking;
+  setting = it.setting;
+  is_linked = it.is_linked;
+  has_copy_routine = it.has_copy_routine;
+  has_fill_routine = it.has_fill_routine;
+  has_compare_routine = it.has_compare_routine;
+  has_remainder_routine = it.has_remainder_routine;
+  has_table_runtime = it.has_table_runtime;
+}
+
+abbrev pub scene_of : {linked : Linked} → A64 linked → Names → Floats → (entry constants : ℕ) → Graph a64 → Scene
+scene_of {linked} it names floats entry constants graph = record {
+  linked = linked;
+  host = host_of it;
+  names = names;
+  floats = floats;
+  entry = entry;
+  constants = constants;
+  area = graph.area;
+}

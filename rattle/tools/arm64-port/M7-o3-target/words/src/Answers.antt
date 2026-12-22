@@ -1,0 +1,57 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The Low of the two theorems gets to its return, and with these words. `Emitted` asks nothing of code that is stuck.
+from Prim.Native.Nat use ℕ, suc, zero
+use A64Words.Difference
+use A64Words.SumDown
+from A64Words.Theorem use places
+from Rattle.a64_target.specs.Meaning use a64, meaning as means
+from Rattle.wide_low.specs.Graph use Graph
+from Rattle.wide_low.specs.Meaning use finish, initial, meaning, step
+from Rattle.wide_run.specs.Run use Fun, Mem, call, go, ret, stuck
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Memory use update, writable
+from std.Bool use false
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl
+
+mod _ (f : Fun) where
+  -- What it returns after at most `fuel` steps.
+  after : (fuel : ℕ) → f.S → Mem → Option (List ℕ)
+  after zero s m = none
+  after (suc fuel) s m = elim (f.act s m) [
+    | stuck ↦ none
+    | go next last ↦ after fuel (next (λ _. 0)) last
+    | call _ _ _ ↦ none
+    | ret words ↦ some words
+  ]
+
+nothing : Mem
+nothing = record {
+  space = record {
+    fixed = λ _. false; heap = λ _. false; symbol = λ _. 0; rom = λ _. false;
+    floats = record { nan = λ _ _ _. 0; nan3 = λ _ _ _ _. 0; above = λ _ _ _. 0 };
+  };
+  at = λ _. 0;
+  world = record { held = λ _. writable };
+}
+
+answer : Graph a64 → List ℕ → Option (List ℕ)
+answer graph words = let f = meaning places graph in after f 99 (f.enter 4096 words (λ _. 0)) nothing
+
+difference_up : answer Difference.low [ 3, 10 ] ≡ some [ 7 ]
+unfolding answer after nothing step finish initial means perform update
+difference_up = refl
+
+difference_down : answer Difference.low [ 10, 3 ] ≡ some [ 7 ]
+unfolding answer after nothing step finish initial means perform update
+difference_down = refl
+
+-- 4 + 3 + 2 + 1, less 2 four times
+sums_down : answer SumDown.low [ 4, 2 ] ≡ some [ 2 ]
+unfolding answer after nothing step finish initial means perform update
+sums_down = refl
+
+sums_nothing : answer SumDown.low [ 0, 2 ] ≡ some [ 0 ]
+unfolding answer after nothing step finish initial means perform update
+sums_nothing = refl

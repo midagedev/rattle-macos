@@ -1,0 +1,158 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Each operation of Low is one word, which does as `Meaning.antt` says. The 32-bit forms come with the decoder's.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌
+from A64Words.Numbers use Agrees, apart, count, flags_of, in_file, is_other, is_plain, updates, x_of
+from Rattle.a64_target.specs.Meaning use a64, compared, meaning
+from Rattle.a64_target.types use Op, SumOp
+from Rattle.assembler.specs.Encoding use fields, sum_immediate
+from Rattle.assembler.specs.Integers use Nzcv, inverse_of, put, summed
+from Rattle.assembler.specs.Steps use Acts, by_fields, moves_zero, subtracts, sums_number
+from Rattle.machine.types use Reg, Size
+from Rattle.wide_low.specs.Meaning use Regs, core, put as set
+from Rattle.wide_low.types use Loc
+from Rattle.wide_run.specs.Run use Mem
+from RattleLemmas.Instructions use perform
+from RattleLemmas.Widths use w64
+from native.Bool use eqb
+from std.Bool use false
+from std.Logic use inl, inr
+from std.Option use some
+from std.Path use ◌≡◌, refl, ◌∙◌
+
+-- From agreeing states, the word and the operation lead to agreeing states.
+pub record Did (op : Op) (word : ℕ) (ρ : Regs a64) (m : Mem) (x : ℕ → ℕ) (f : Nzcv) : Type 0 where
+  pub after : Regs a64
+  pub y : ℕ → ℕ
+  pub g : Nzcv
+  pub acts : Acts word x f y g
+  pub performs : perform (a64.meaning op) (core ρ m) ≡ some (core after m)
+  pub agrees : Agrees after y g
+  pub keeps_sp : y 31 ≡ x 31
+  pub keeps_link : y 30 ≡ x 30
+
+abbrev pub Does : Op → (word : ℕ) → Type 0
+Does op word = (ρ : Regs a64) (m : Mem) (x : ℕ → ℕ) (f : Nzcv) → Agrees ρ x f → Did op word ρ m x f
+
+abbrev pub compares : (ρ : Regs a64) (a b : ℕ) → Regs a64
+compares ρ a b = record ρ { flags = compared w64 a b }
+
+abbrev reg : ℕ → Reg
+reg n = record { n = n }
+
+kept : (x : ℕ → ℕ) (d v j : ℕ) → eqb j d ≡ false → put x d v j ≡ x j
+kept x d v j other = rw other refl
+
+-- A general register other than SP.
+abbrev pub IsPlain : ℕ → Type 0
+IsPlain n = (n < count) × (eqb n 4 ≡ false)
+
+-- Whatever sets a register to the right number does the operation.
+sets : (op : Op) (word d v w : ℕ) (ρ : Regs a64) (m : Mem) (x : ℕ → ℕ) (f : Nzcv)
+    → IsPlain d → v ≡ w % 2 ^ 64 → Agrees ρ x f
+    → Acts word x f (put x (x_of d) w) f
+    → perform (a64.meaning op) (core ρ m) ≡ some (core (set ρ (Loc.Gpr (reg d)) v) m)
+    → Did op word ρ m x f
+sets op word d v w ρ m x f d_is is agrees acts performs = record {
+  after = set ρ (Loc.Gpr (reg d)) v;
+  y = put x (x_of d) w;
+  g = f;
+  acts = acts;
+  performs = performs;
+  agrees = record { gprs = updates ρ.gpr x d v w d_is.0 is agrees.gprs; flags = agrees.flags };
+  keeps_sp = kept x (x_of d) w 31 (apart 4 d omega d_is.0 ∙ (let no = d_is.1 in grind));
+  keeps_link = kept x (x_of d) w 30 (let no = is_other d 30 d_is.0 refl in grind);
+}
+
+-- MOVZ.
+pub does_const : (d v : ℕ) → IsPlain d → v < 65536 → Does (Op.Const (reg d) v) (0xD2800000 + 2 ^ 21 * 0 + 32 * v + x_of d)
+unfolding meaning perform
+does_const d v d_is small ρ m x f agrees =
+    sets _ _ d (v % 2 ^ 64) (v * 2 ^ (16 * 0)) ρ m x f d_is omega agrees
+      (moves_zero 0 v (x_of d) x f omega small (is_plain d d_is.0 d_is.1)) refl
+
+-- ADD and SUB with a register as UXTX, whose other operand may be SP.
+abbrev pub sum_top : SumOp → ℕ
+sum_top SumOp.Add = 0x459
+sum_top SumOp.Sub = 0x659
+
+pub does_sum : (op : SumOp) (d a b : ℕ) → IsPlain d → a < count → IsPlain b
+    → Does (Op.Sum op Size.S64 (reg d) (reg a) (reg b)) (fields (sum_top op) (x_of b) 24 (x_of a) (x_of d))
+unfolding meaning perform
+does_sum SumOp.Add d a b d_is low b_is ρ m x f agrees =
+    let to = is_plain d d_is.0 d_is.1 in
+    let other = is_plain b b_is.0 b_is.1 in
+    let one : eqb (x_of b) 31 ≡ false = grind in
+    let w = (x (x_of a) % 2 ^ 64 + x (x_of b) % 2 ^ 64) % 2 ^ 64 in
+    sets _ _ d ((ρ.gpr a + ρ.gpr b) % 2 ^ 64) w ρ m x f d_is (rw (agrees.gprs a low, agrees.gprs b b_is.0) omega) agrees
+      (by_fields 0x459 (x_of b) 24 (x_of a) (x_of d) omega (omega other) omega (in_file a low) (omega to) refl grind refl (rw one refl)) refl
+does_sum SumOp.Sub d a b d_is low b_is ρ m x f agrees =
+    let to = is_plain d d_is.0 d_is.1 in
+    let other = is_plain b b_is.0 b_is.1 in
+    let one : eqb (x_of b) 31 ≡ false = grind in
+    let w = (x (x_of a) % 2 ^ 64 + 2 ^ 64 - x (x_of b) % 2 ^ 64) % 2 ^ 64 in
+    sets _ _ d ((ρ.gpr a + 2 ^ 64 - ρ.gpr b) % 2 ^ 64) w ρ m x f d_is (rw (agrees.gprs a low, agrees.gprs b b_is.0) omega) agrees
+      (by_fields 0x659 (x_of b) 24 (x_of a) (x_of d) omega (omega other) omega (in_file a low) (omega to) refl grind refl (rw one refl)) refl
+
+-- ADD and SUB with a number.
+abbrev pub sum_group : SumOp → ℕ
+sum_group SumOp.Add = 0x122
+sum_group SumOp.Sub = 0x1A2
+
+pub does_sum_imm : (op : SumOp) (d a k : ℕ) → IsPlain d → a < count → k < 4096
+    → Does (Op.SumImm op Size.S64 (reg d) (reg a) k) (sum_immediate (sum_group op) k (x_of a) (x_of d))
+unfolding meaning perform
+does_sum_imm SumOp.Add d a k d_is low small ρ m x f agrees =
+    let to = is_plain d d_is.0 d_is.1 in
+    let w = (x (x_of a) % 2 ^ 64 + k) % 2 ^ 64 in
+    sets _ _ d ((ρ.gpr a + k) % 2 ^ 64) w ρ m x f d_is (rw (agrees.gprs a low) omega) agrees
+      (sums_number 0x122 0 k (x_of a) (x_of d) (in_file a low) (omega to) grind (inl (refl, refl)) refl) refl
+does_sum_imm SumOp.Sub d a k d_is low small ρ m x f agrees =
+    let to = is_plain d d_is.0 d_is.1 in
+    let w = (x (x_of a) % 2 ^ 64 + 2 ^ 64 - k) % 2 ^ 64 in
+    sets _ _ d ((ρ.gpr a + 2 ^ 64 - k) % 2 ^ 64) w ρ m x f d_is (rw (agrees.gprs a low) omega) agrees
+      (sums_number 0x1A2 2 k (x_of a) (x_of d) (in_file a low) (omega to) grind (inr (inr (inl (refl, refl)))) refl) refl
+
+-- ## Comparisons
+
+-- `Meaning.antt` and the decoder say the flags of SUBS in their own ways.
+same_flags : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → compared w64 a b ≡ flags_of (summed a (inverse_of b) 1)
+same_flags a b h k = λ i. record { n = first i; z = second i; c = third i; v = last i }
+  where
+    first : (compared w64 a b).n ≡ (summed a (inverse_of b) 1).n
+    first = grind
+    second : (compared w64 a b).z ≡ (summed a (inverse_of b) 1).z
+    second = grind
+    third : (compared w64 a b).c ≡ (summed a (inverse_of b) 1).c
+    third = grind
+    last : (compared w64 a b).v ≡ (summed a (inverse_of b) 1).o
+    last = grind
+
+-- SUBS with XZR as its destination.
+pub does_cmp : (a b : ℕ) → IsPlain a → IsPlain b
+    → Does (Op.Cmp Size.S64 (reg a) (reg b)) (fields 0x758 (x_of b) 0 (x_of a) 31)
+unfolding meaning perform
+does_cmp a b a_is b_is ρ m x f agrees = record {
+  after = compares ρ (ρ.gpr a) (ρ.gpr b);
+  y = x;
+  g = summed (x (x_of a) % 2 ^ 64) (inverse_of (x (x_of b) % 2 ^ 64)) 1;
+  acts = subtracts (x_of b) (x_of a) 31 x f (is_plain b b_is.0 b_is.1) (is_plain a a_is.0 a_is.1) omega;
+  performs = refl;
+  agrees = record { gprs = agrees.gprs; flags = rw (agrees.gprs a a_is.0, agrees.gprs b b_is.0)
+      (same_flags (x (x_of a) % 2 ^ 64) (x (x_of b) % 2 ^ 64) omega omega) };
+  keeps_sp = refl;
+  keeps_link = refl;
+}
+
+pub does_cmp_imm : (a k : ℕ) → a < count → k < 4096
+    → Does (Op.CmpImm Size.S64 (reg a) k) (sum_immediate 0x1E2 k (x_of a) 31)
+unfolding meaning perform
+does_cmp_imm a k low small ρ m x f agrees = record {
+  after = compares ρ (ρ.gpr a) k;
+  y = x;
+  g = summed (x (x_of a) % 2 ^ 64) (inverse_of k) 1;
+  acts = sums_number 0x1E2 3 k (x_of a) 31 (in_file a low) omega grind (inr (inr (inr (refl, refl)))) refl;
+  performs = refl;
+  agrees = record { gprs = agrees.gprs; flags = rw (agrees.gprs a low) (same_flags (x (x_of a) % 2 ^ 64) k omega omega) };
+  keeps_sp = refl;
+  keeps_link = refl;
+}

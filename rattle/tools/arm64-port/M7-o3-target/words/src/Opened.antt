@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What holds as a function starts, and of the saved registers as it ends, whichever way it returns.
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌^◌
+from A64Words.Code use falls
+from A64Words.Ends use Told, drawn, is_real, receives, starts
+from A64Words.Leaf use Inside, Leaf, Steady, low, scene
+from A64Words.Numbers use Agrees, is_home
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.assembler.specs.Arm64 use chip
+from Rattle.assembler.specs.Follows use core_of
+from Rattle.assembler.specs.Instructions use R12, R13, R14, R15, Rbp, Rbx, Register
+from Rattle.assembler.specs.Machine use register_number
+from Rattle.o3_interface.specs.Frame use CpuOf
+from Rattle.o3_interface.specs.Names use word_at
+from Rattle.wide_low.specs.Meaning use Regs, initial, restored
+from Rattle.wide_run.specs.Run use Bytes
+from Rattle.x64_refinement.specs.Convention use callee_saved
+from std.Bool use true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
+
+mod _ (it : Leaf) (has_params : Told it.names.parameters (it.places it.graph.id).params) (start : CpuOf (scene it))
+    (Entered : Type 0) (entered : Entered) (is_at : start.registers.pc ≡ it.laid.entry) where
+  abbrev words : List ℕ
+  words = map (word_at (core_of chip start)) it.names.parameters
+
+  agreed : Agrees (initial it.places it.graph (start.registers.x 31 % 2 ^ 64) words (drawn start.registers.x start.registers.flags))
+      start.registers.x start.registers.flags
+  unfolding initial
+  agreed =
+      receives (core_of chip start) start.registers.x start.registers.flags _ (λ r _. refl) has_params
+        (starts it.graph start.registers.x start.registers.flags it.laid.has_no_outgoing)
+
+  pub opened : Inside it Entered start (suc (it.rank 0))
+      ((low it).enter (start.registers.x 31 % 2 ^ 64) words (drawn start.registers.x start.registers.flags)) start.bytes start
+  opened = record {
+    code = falls 0 (it.laid.starts ∙ sym is_at) omega;
+    steady = record {
+      entered = entered;
+      agrees = agreed;
+      began = agreed.gprs;
+      keeps_sp = refl;
+      keeps_link = refl;
+      same_bytes = refl;
+      is_seen = refl;
+    };
+  }
+
+mod _ (it : Leaf) (start : CpuOf (scene it)) (Entered : Type 0) (regs : Regs a64) (first : ℕ → ℕ) (bytes : Bytes)
+    (cpu : CpuOf (scene it)) (steady : Steady it Entered start regs first bytes cpu)
+    (is_restored : restored regs.gpr first a64.saved ≡ true) where
+  is_back : (r : Register) → regs.gpr (register_number r) ≡ first (register_number r)
+      → (core_of chip cpu).register r ≡ (core_of chip start).register r
+  is_back r same =
+      ap (λ a. cpu.registers.x a % 2 ^ 64) (sym (is_home r)) ∙ sym (steady.agrees.gprs _ (is_real r)) ∙ same
+        ∙ steady.began _ (is_real r) ∙ ap (λ a. start.registers.x a % 2 ^ 64) (is_home r)
+
+  pub saved_back : map (core_of chip cpu).register callee_saved ≡ map (core_of chip start).register callee_saved
+  saved_back = λ i. [ is_back Rbx grind i, is_back Rbp grind i, is_back R12 grind i, is_back R13 grind i,
+    is_back R14 grind i, is_back R15 grind i ]

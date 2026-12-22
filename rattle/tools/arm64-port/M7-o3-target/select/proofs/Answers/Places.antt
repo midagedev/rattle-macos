@@ -5,7 +5,7 @@ mod Places {𝓁} ⦃this_target : ThisTarget⦄ where
 from Prim.Native.Nat use ◌+◌, ◌<◌, ◌≤◌
 use Rattle.a64_select.crate.needs {𝓁} as goal
 from Rattle.a64_select.specs.At use Travels
-from Rattle.a64_select.specs.Lemmas.Distinct use Distinct, Distinct-more, free_at, not_kept, one_bit
+from Rattle.a64_select.specs.Lemmas.Distinct use Distinct, Distinct-more, free_at, one_bit
 from Rattle.a64_select.specs.Lemmas.Words use received, sent
 use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
@@ -58,17 +58,12 @@ places-are_distinct-loop-k-preserved known =
     let this =
       bridge.element_is sg.ats (ats.first + k) known.element-sigs-ats.value (ids-types.Gpr 0)
         known.element-sigs-ats.is in
-    let kept =
-      not_kept n (elim known.not-then-n.branch [
-        | inl way ↦ inl way.if-n.is
-        | inr way ↦ inr way.if-n-le28.is
-      ]) in
     loops.ranged_at (k + 1) grind_qf (record {
       starts = omega;
       stays = grind_qf;
       holds = (omega,
-        rw (known.taken-2.is, one_bit n low, row_next sg.ats ats k (At.Gpr 0) less fit, this, known.in-Gpr.is)
-          (Distinct-more (take k (rows sg.ats ats)) t n inv.1 low kept
+        rw (known.taken.is, one_bit n low, row_next sg.ats ats k (At.Gpr 0) less fit, this, known.in-Gpr.is)
+          (Distinct-more (take k (rows sg.ats ats)) t n inv.1 low
             (free_at t n known.if-taken-eq1.is)));
     })
 
