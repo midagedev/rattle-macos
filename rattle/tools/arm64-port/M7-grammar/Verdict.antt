@@ -16,7 +16,37 @@ use Rattle.mir.specs.Internal.Shape
 use Rattle.mir.specs.Internal.Shapes
 use Rattle.mir.specs.Internal.Sound
 
+from Rattle.mir.specs.Coverage use
+    page, slice, start-lease, audit, reviewed, Group, total, fn10, decl10
+from Rattle.mir.specs.Replay use replayed, replayed-all, tail-ids
+
+abbrev pub window : List ℕ
+window = page 0
+
 VERDICT_INPUTS
+
+-- Unit 9 is empty. Both streams of unit 10 use one-byte counts.
+-- The audit checks every group position and every proposed record length.
+abbrev pub span : List Group → ℕ
+span [] = 0
+span ((_, sizes) ∷ rest) = total sizes + span rest
+
+abbrev pub lease-position : ℕ
+lease-position = length envelope + 2 + 1 + span fn10 + 1 + span decl10
+
+-- An empty unit, one declaration with a short name, then another empty unit.
+abbrev pub lease-size : ℕ
+lease-size =
+    let item = slice (lease-position + 4) 1024 in
+    4 + 13 + name-size item + payload-size item + 2
+
+abbrev pub lease-window : List ℕ
+lease-window = slice lease-position lease-size
+
+pub lease-aligned : (lease-position ≡ start-lease) × (lease-size ≡ 79)
+lease-aligned = (refl, refl)
+
+COMPANION_CHECKS
 
 abbrev pub caller : List ℕ
 caller = body-of (drop 1 (first-unit envelope))
@@ -24,9 +54,9 @@ caller = body-of (drop 1 (first-unit envelope))
 abbrev pub callee : List ℕ
 callee = body-of (drop 1 (eighth-unit envelope))
 
-pub replayed : linked-items envelope app-file ≡ true
+pub matched : linked-items envelope app-file ≡ true
 unfolding child_id
-replayed = rw (companions-accepted.0, companions-accepted.1) refl
+matched = rw (companions-accepted.0, companions-accepted.1) refl
 
 abbrev pub select-items : Option (WirePrefix × List ℕ) → Option (List ℕ × List ℕ)
 select-items (some ((_, _, _, [ ([ (_, _, x) ], []), _, _, _, _, _, _, ([ (_, _, y) ], []) ]), _)) =
@@ -34,7 +64,7 @@ select-items (some ((_, _, _, [ ([ (_, _, x) ], []), _, _, _, _, _, _, ([ (_, _,
 select-items _ = none
 
 abbrev pub selected : Option (List ℕ × List ℕ)
-selected = cond (linked-items envelope app-file) (select-items (wire-prefix.read window)) none
+selected = cond (remaining-ok && linked-items envelope app-file) (select-items (wire-prefix.read window)) none
 
 pub selected-bodies : selected ≡ some (caller, callee)
-selected-bodies = rw (replayed, wire-checked.0) refl
+selected-bodies = rw (covered, matched, wire-checked.0) refl

@@ -57,10 +57,11 @@ def probe(path):
 def stage_modules(path, work, root, args):
     modules = ''
     if path:
-        from execution_source import verdict
-        (work / 'Verdict.antt').write_text(verdict(path))
-        args.extend(['--antt', f'Verdict.antt={work}/Verdict.antt'])
-        modules += 'pub mod Verdict\n'
+        from execution_source import stage_verdict
+        stage_verdict(path, work)
+        for name in ('Pages', 'Coverage', 'Replay', 'Verdict'):
+            args.extend(['--antt', f'{name}.antt={work}/{name}.antt'])
+            modules += f'pub mod {name}\n'
     (work / 'Lib.antt').write_text(root.read_text() + '\n' + modules + 'pub mod Probe\n')
     args.extend(['--antt', f'Probe.antt={work}/Probe.antt'])
 
@@ -72,6 +73,10 @@ def reject_changes(work, command):
               ('call = refl', '`42` (expected)', '`41` (found)'))]
     if envelope.exists():
         cases.extend([
+            (envelope, 'lease-position = length envelope + 2',
+             'lease-position = length envelope + 3', ('lease-aligned =',)),
+            (work / 'Replay.antt', 'equal-records (from-groups fn10) heap-functions',
+             'equal-records (from-groups fn10) heap-declarations', ('replayed-all =',)),
             (envelope, 'some (x, y)', 'some (y, x)', ('selected-bodies =',)),
             (probe_file, '32, 5, 128, 210', '64, 5, 128, 210',
              ('typed-agreement =', '`43` (expected)', '`42` (found)')),
@@ -152,7 +157,7 @@ def main():
         roots[name] = work
     modules = ['types', 'specs.Internal.Grammar', 'specs.Probe']
     if a.artifacts:
-        modules.append('specs.Verdict')
+        modules.extend(['specs.Pages', 'specs.Coverage', 'specs.Replay', 'specs.Verdict'])
     for module in modules:
         path = work / 'mir.contracts.cache' / f'Rattle-mir-{module}.oantt'
         if path.stat().st_size == 0:

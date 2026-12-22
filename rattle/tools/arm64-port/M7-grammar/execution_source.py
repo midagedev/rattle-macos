@@ -44,21 +44,26 @@ def program(path):
     return '\n\n'.join(out)
 
 
-def verdict(path):
+def stage_verdict(path, work):
+    """Reuse the paged M7-execution proof, importing the native dependencies."""
+    sys.path.insert(0, str(PORT / 'M7-execution'))
     from boundary import Reader
+    from coverage_pages import stage as stage_coverage
+    from replay_records import stage as stage_replay
+
     raw = (path / 'p.build/prove/p.mir').read_bytes()
-    image = {'window': raw[:1024]}
-    reader = Reader(raw)
-    reader.take(12)
-    if reader.count() != 15:
-        raise ValueError('unexpected unit count')
-    seen = {}
-    for _ in range(10):
-        reader.unit(seen)
-    start = reader.pos
-    for _ in range(3):
-        reader.unit(seen)
-    image['lease-window'] = raw[start:reader.pos]
+    stage_coverage(work, Reader(raw))
+    stage_replay(work, path, raw)
+    for module in ('Coverage', 'Replay'):
+        source = work / (module + '.antt')
+        text = source.read_text()
+        for name in ('Format', 'Primitives'):
+            text = text.replace('MirStep.' + name, 'Rattle.encoding.specs.' + name)
+        for name in ('Parser', 'Shape', 'Shapes', 'Sound'):
+            text = text.replace('MirStep.' + name, 'Rattle.mir.specs.Internal.' + name)
+        source.write_text(text.replace('MirStep.', 'Rattle.mir.specs.'))
+
+    image = {}
     for line in (path / 'p.build/prove/objects.tsv').read_text().splitlines():
         if line.startswith(('crate\tapp\t', 'crate\tmylib\t', 'crate\tglobal\t')):
             _, crate, directory = line.split('\t')
@@ -72,7 +77,12 @@ def verdict(path):
         excerpt('M7-mir-step/Payload.antt', 'abbrev pub same :', '-- Fixed type tables'),
         excerpt('M7-execution/Wire.antt', 'abbrev pub name-size :', '-- The eighth unit'),
         excerpt('M7-execution/Packed.antt', 'abbrev pub statements-of :', '-- Only the concrete'),
+    ])
+    checks = [
         (PORT / 'M7-execution/Companions.antt').read_text(),
         excerpt('M7-execution/Envelope.antt', 'abbrev pub hex-version :', '-- Evaluate the two'),
-    ])
-    return (PORT / 'M7-grammar/Verdict.antt').read_text().replace('VERDICT_INPUTS', '\n\n'.join(out))
+        excerpt('M7-execution/Envelope.antt', 'abbrev pub inventory :', 'abbrev pub verdict-result :'),
+    ]
+    template = (PORT / 'M7-grammar/Verdict.antt').read_text()
+    template = template.replace('COMPANION_CHECKS', '\n\n'.join(checks))
+    (work / 'Verdict.antt').write_text(template.replace('VERDICT_INPUTS', '\n\n'.join(out)))
