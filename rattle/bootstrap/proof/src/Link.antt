@@ -17,6 +17,7 @@ from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.link.specs.Link use
     AllTargets, CanLink, Defines, IsDefined, IsPlaceable, MayUse, declared_symbols, definitions_of,
     is_from_linux, is_from_runtime as needs_no_import, suits
+from Rattle.object.specs.Code use slides
 from Rattle.object.specs.Contents use align_of, pointers_of, relocations_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
@@ -123,10 +124,11 @@ mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
 
   targets : (contents : Contents)
       → has_targets hints (size_of contents) contents ≡ true
-      → All (λ r. is_defined hints r.target ≡ true) (relocations_of contents)
+      → All (λ r. (slides r.field && is_defined hints r.target) ≡ true) (relocations_of contents)
         × All (λ own. is_pointer (size_of contents) own ≡ true) (pointers_of contents)
   targets contents passes =
-      (All_of_all (λ (r : Relocation Symbol). is_defined hints r.target) (relocations_of contents)
+      (All_of_all (λ (r : Relocation Symbol). slides r.field && is_defined hints r.target)
+          (relocations_of contents)
           (grind_qf only passes),
         All_of_all (is_pointer (size_of contents)) (pointers_of contents) (grind_qf only passes))
 
@@ -188,7 +190,11 @@ mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
                 (every (AllTargets (MayUse [ the_object ] the_object)) λ at laid.
                   let (relocations, pointers) =
                     targets (made at).contents laid.is_fine.has_its_targets in
-                  (λ k d inside. may_use _ (relocations k d inside),
+                  (λ k d inside.
+                      let passes = relocations k d inside in
+                      (grind_qf only passes,
+                        may_use (get_or (relocations_of (made at).contents) k d).target
+                          (grind_qf only passes)),
                     λ k d inside.
                       may_use (get_or (pointers_of (made at).contents) k d).target
                         (grind_qf only (pointers k d inside)))))

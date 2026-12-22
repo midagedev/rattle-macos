@@ -56,7 +56,7 @@ mod _ (offset place target : ℕ) (bytes : List ℕ) where
   length-fill Abs64 fits = (address_is_local place target).keeps_length offset bytes fits
   length-fill _ fits = length-overwrite _ _ bytes fits
 
-  fill-append : (field : Field) (more : List ℕ)
+  pub fill-append : (field : Field) (more : List ℕ)
       → offset + width field ≤ length bytes
       → fill field offset place target (bytes ++ more)
         ≡ fill field offset place target bytes ++ more

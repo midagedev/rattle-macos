@@ -56,7 +56,7 @@ pub AllTargets-weaken : (P Q : Symbol → Type 0)
     → All (AllTargets Q) definitions
 AllTargets-weaken _ _ implies _ all k d inside =
     let (relocations, pointers) = all k d inside in
-    (λ j r within. implies _ (relocations j r within),
+    (λ j r within. let (moves, known) = relocations j r within in (moves, implies _ known),
       λ j p within. implies _ (pointers j p within))
 
 pub all_ok_iff : {X T E : Type 0} (P : X → Type 0) (xs : List X) (results : List (Result T E))

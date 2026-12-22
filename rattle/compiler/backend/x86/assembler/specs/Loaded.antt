@@ -5,16 +5,17 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.base.specs.Text use Bytes
-from Rattle.object.specs.Code use Code, field_value, is_close, is_near, relocate, width
-from Rattle.object.specs.Stubs use jump_end, or_stub, stub, suits_stub, way_back
+from Rattle.object.specs.Code use
+    Code, field_value, fill, is_close, is_near, long_distance, relocate, width
+from Rattle.object.specs.Stubs use far_branch, jump_end, or_stub, stub, suits_stub, way_back
 from Rattle.object.types use
-    FarHigh, FarLow, relocation-Field as Field, relocation-Relocation as Relocation,
+    AdrpAdd, Branch26, Cond19, FarHigh, FarLow, relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
 from RattleLemmas.Quantifiers use All
 from RattleLemmas.Tests use if◌then◌else◌
 from native.Bool use ltb
 from native.List use get_or, length
-from std.Bool use false, true
+from std.Bool use Bool, false, true
 from std.List use map
 from std.Option use Option, none, some
 from std.Path use ◌≡◌
@@ -41,15 +42,27 @@ pub record Linked : Type 0 where
 
 -- ## Stubs
 
+-- The stub at `start`, which may jump back by `back`.
+abbrev pub filled_stub : Field → (start target back : ℕ) → Bytes
+filled_stub Branch26 start target _ = fill AdrpAdd 0 start target far_branch
+filled_stub Cond19 start target _ = fill AdrpAdd 0 start target far_branch
+filled_stub field start target back =
+    stub field (field_value FarLow (start + 3) target) (field_value FarHigh (start + 17) target) back
+
 -- The stub at `start`, for the field at `place`.
 abbrev pub linked_stub : Field → (start place target : ℕ) → Bytes
-linked_stub field start place target =
-    stub field (field_value FarLow (start + 3) target) (field_value FarHigh (start + 17) target)
-      (way_back start place)
+linked_stub field start place target = filled_stub field start target (way_back start place)
+
+-- The field at `place` reaches the target itself. An arm64 branch counts from its own start.
+abbrev pub is_direct : Field → (place target : ℕ) → Bool
+is_direct Branch26 place target =
+    ltb ((long_distance place target + 2 ^ 27) % 2 ^ 64) (2 * 2 ^ 27)
+is_direct Cond19 place target = ltb ((long_distance place target + 2 ^ 20) % 2 ^ 64) (2 * 2 ^ 20)
+is_direct field place target = is_close (place + width field) target
 
 -- The field at `place` jumps this far, to its stub.
 pub record HasStub (text : Text) (field : Field) (place gap target : ℕ) : Type 0 where
-  pub is_far : is_close (place + width field) target ≡ false
+  pub is_far : is_direct field place target ≡ false
   pub is_short : gap + 32 < 2 ^ 31
   pub suits : suits_stub field ≡ true
   pub has_text :

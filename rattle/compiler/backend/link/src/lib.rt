@@ -59,7 +59,8 @@ pub enum Error {
     UnknownTarget(Name, Symbol),
     /// This item's alignment isn't a power of two.
     BadAlignment(Name),
-    /// This item's contents don't suit its symbol, or one of its pointers is out of range.
+    /// This item's contents don't suit its symbol, one of its pointers is out of range, or its code
+    /// holds an address and not a distance.
     Malformed(Name),
     /// No object defines `Runtime::Start`.
     NoStart,

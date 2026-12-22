@@ -7,7 +7,7 @@ ghost { from Rattle.encoding.specs.Format use ◌>>=◌ };
 ghost {
   from Rattle.object.specs.Code use
     access_size, close_or, field_value, fill, has_near, is_close, is_near, overwrite, pages, set_bits,
-    width, word_at
+    slides, width, word_at
 };
 ghost { from Rattle.object.specs.Formats.Relocation use format as format_of_Relocation };
 ghost { from Rattle.object.specs.Formats.RelocationField use format as format_of_Field };
@@ -109,6 +109,14 @@ impl Field {
             }
             _ => u64::MAX,
         }
+    }
+
+    /// Whether it holds a distance, which stays the same wherever whole pages of the image are loaded.
+    /// The others hold an address, which only a linker that knows the load address can fill in.
+    pub fn slides(self) -> bool
+        ensures { result ≡ slides self }
+    {
+        !matches!(self, Field::MovWide | Field::Abs64)
     }
 
     /// Whether an arm64 instruction holds it. `WordLow` and `WordHigh` are data, and suit both.

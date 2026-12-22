@@ -7,7 +7,7 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌
 from Rattle.base.specs.Item use input_bounds_id, input_bytes_id, input_pointers_id
 from Rattle.base.specs.Text use Bytes
 from Rattle.limits.specs.TheConstants use MAX_IMAGE_BYTES, MAX_NAME_BYTES, MAX_OFFSET
-from Rattle.object.specs.Code use has_near
+from Rattle.object.specs.Code use has_near, slides
 from Rattle.object.specs.Contents use align_of, pointers_of, relocations_of, size_of
 from Rattle.object.specs.Object use Declaration, Definition, Object, symbol_of
 from Rattle.object.specs.Types.Contents use Contents
@@ -138,9 +138,11 @@ name_size it = cond (is_listed it) (length it.declaration.name + suffix_size (sy
 abbrev pub declared_symbols : Object → List Symbol
 declared_symbols object = map symbol_of object.definitions ++ map (λ it. it.symbol) object.imports
 
+-- The image can be loaded at any page, so its code can't hold an address.
 abbrev pub AllTargets : (P : Symbol → Type 0) → Definition → Type 0
 AllTargets P it =
-    All (λ relocation. P relocation.target) (relocations_of it.contents)
+    All (λ relocation. (slides relocation.field ≡ true) × P relocation.target)
+      (relocations_of it.contents)
     × All (λ pointer. P pointer.target) (pointers_of it.contents)
 
 abbrev pub all_relocations : List Definition → List (Relocation Symbol)
