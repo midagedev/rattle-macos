@@ -27,14 +27,23 @@ with tempfile.TemporaryDirectory() as tmp:
     text = (specs / "Encoding.antt").read_text()
     text = between(text, "abbrev pub InRange", "abbrev pub xmm_number", (here / "src/Forms.txt").read_text() + "\n")
     text = between(text, "unfoldable pub encode", None, (here / "src/Words.txt").read_text())
-    for old, new in [("Integer use ℤ", "Integer use ℤ, negsuc, pos"), ("std.Bool use Bool, not,", "std.Bool use Bool, false, true, not,"),
-                     ("from std.List use []", "from std.Path use ◌≡◌\nfrom std.List use List, []")]:
+    for old, new in [("Integer use ℤ", "Integer use ℤ, negsuc, pos"), ("std.Bool use Bool, not,", "std.Bool use Bool, cond, false, true, not,"),
+                     ("from std.List use []", "from std.Logic use ◌⊎◌\nfrom std.Path use ◌≡◌\nfrom std.List use List, []")]:
         if text.count(old) != 1:
             raise ValueError(old)
         text = text.replace(old, new)
     encoding = specs / "Encoding.antt"
     encoding.write_text(text)
     shutil.copy(here / "src/Arm64.antt", specs)
+    # Plain loads and stores are atomic on x86. On ARM64 that takes LDAR and STLR.
+    follows = specs / "Follows.antt"
+    original = follows.read_text()
+    changed = original
+    for line in ("Suits _ (Mov _ (Mem _)) = Unit\n", "Suits _ (Load _ _ _) = Unit\n", "Suits _ (Store _ _ _) = Unit\n"):
+        if changed.count(line) != 1:
+            raise ValueError(line)
+        changed = changed.replace(line, "")
+    follows.write_text(changed)
     index = root / "src/specs.antt"
     index.write_text(index.read_text() + "pub mod Arm64\n")
 
@@ -53,7 +62,10 @@ with tempfile.TemporaryDirectory() as tmp:
                      ("0x9BC07CD0", "0x9B407CD0"), ("0xAA1003E2", "0xAA1003E6"),
                      ("code_of Below = 3", "code_of Below = 2"), (", 0xD500401F ]", " ]"),
                      ("65537 * home r + 4096 * code_of c + 32 * home from", "65536 * home from + 4096 * code_of c + 33 * home r"),
-                     ("% 2 ^ 21 / 4 * 32", "% 2 ^ 20 / 4 * 32")]:
+                     ("% 2 ^ 21 / 4 * 32", "% 2 ^ 20 / 4 * 32"),
+                     ("transfer 1 width r a", "transfer 0 width r a"), ("transfer 0 width r a", "transfer 1 width r a"),
+                     ("size_of Bits32 = 2", "size_of Bits32 = 3"), ("= 511 - n", "= 512 - n"),
+                     ("/ 2 ^ size_of width) 4096", "/ 2 ^ size_of width) 8192"), ("0x38000000", "0x38200000")]:
         if text.count(old) != 1:
             raise ValueError(old)
         encoding.write_text(text.replace(old, new))
@@ -61,3 +73,9 @@ with tempfile.TemporaryDirectory() as tmp:
         if code != 1 or "rejected" not in output:
             raise SystemExit(f"accepted {new}")
         print(f"Rejected {new}", flush=True)
+    encoding.write_text(text)
+    follows.write_text(original)
+    code, output = check("Arm64")
+    if code != 1 or "rejected" not in output:
+        raise SystemExit("accepted plain loads and stores as atomic")
+    print("Rejected plain loads and stores as atomic", flush=True)

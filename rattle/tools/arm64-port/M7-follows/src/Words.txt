@@ -13,6 +13,13 @@ code_of Less = 11
 code_of Greater = 12
 code_of LessOrEqual = 13
 
+-- LDR and STR, or LDUR and STUR. `op` is 1 for a load.
+abbrev pub transfer : (op : ℕ) → Width → Register → Address → ℕ
+transfer op width r a =
+    2 ^ 30 * size_of width + 2 ^ 22 * op + 32 * home a.base + home r
+    + cond (is_scaled width a.offset) (0x39000000 + 1024 * (whole a.offset / 2 ^ size_of width))
+        (0x38000000 + 4096 * near_field a.offset)
+
 abbrev pub words_of : Instruction → List ℕ
 words_of (Mov r (Reg from)) = [ 0xAA0003E0 + 65536 * home from + home r ]
 words_of (Alu Cmp r (Reg from)) = [ 0xEB00001F + 65536 * home from + 32 * home r ]
@@ -23,6 +30,8 @@ words_of (Cmov c r from) = [ 0x9A800000 + 65537 * home r + 4096 * code_of c + 32
 words_of (Relative (JumpIf c) distance) = [ 0x54000000 + (distance + 4) % 2 ^ 21 / 4 * 32 + code_of c ]
 words_of (Relative _ distance) = [ 0x14000000 + (distance + 4) % 2 ^ 28 / 4 ]
 -- UMULH X16, X6, Xr; MUL X6, X6, Xr; MOV X2, X16.
+words_of (Load r width a) = [ transfer 1 width r a ]
+words_of (Store width a r) = [ transfer 0 width r a ]
 words_of (Mul r) = [ 0x9BC07CD0 + 65536 * home r, 0x9B007CC6 + 65536 * home r, 0xAA1003E2 ]
 words_of _ = []
 

@@ -4,26 +4,31 @@
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, leb, ltb
 from native.List use get_or, length
-from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from native.Nat use pow-succ'
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from RattleIntegers.Integer use ℤ, negsuc, pos
 from std.List use List, [], ◌∷◌
 from std.Option use Option, some, none
 from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
-from RattleFunction.Processor use Cpu, Image, Rights, atomic, plain
-from RattleLanguage.Bytes use in_range
+from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads, writes
+from RattleLanguage.Bytes use in_range, range
 from Rattle.object.specs.Code use little_endian
-from Rattle.assembler.specs.Encoding use code_of, encode, home, in_memory, is_plain, number, words_of
+from Rattle.assembler.specs.Encoding use IsNear, code_of, encode, home, is_scaled, near_field, size_of, transfer, whole, in_memory, is_plain, number, words_of
 from Rattle.assembler.specs.Follows use
     Allows, Chip, Finishes, Follows, HasCode, Settles, Shows, Suits, finished, goes_on, settles_at_once
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Loaded use displace, sign_extend
 from Rattle.assembler.specs.Instructions use
+    Address, Bits16, Bits32, Bits64, Bits8, Load, Store, Width,
     Above, AboveOrEqual, Add, Alu, Below, BelowOrEqual, Cmov, Cmp, Condition, Equal, Greater, GreaterOrEqual, JumpIf, Less,
     LessOrEqual, NoParity, NotEqual, Parity, Sub,
     Instruction, Jump, Mov, Mul, Reg, Relative, Register, Xmm, Rax, Rcx, Rdx, Rbx, Rsp, Rbp, Rsi, Rdi,
     R8, R9, R10, R11, R12, R13, R14, R15
 from Rattle.assembler.specs.Machine use
     CanExecute, Core, Flags, MayGive, borrowed, carried, compared, compared_floats, destination, exchanged, execute,
-    flip_sign, is_known, negate, set_register, test, unknown_flags, wrap
+    access_of, byte_count, effective, flip_sign, immediate_word, is_known, load, negate, set_register, stored, test,
+    unknown_flags, wrap
 
 pub record Nzcv : Type 0 where
   pub n : Bool
@@ -154,14 +159,55 @@ perform word cpu =
       (some (counts d ((r.x n % 2 ^ 64 + r.x m % 2 ^ 64) % 2 ^ 64) (adding (r.x n % 2 ^ 64) (r.x m % 2 ^ 64)) cpu))
     (cond (ltb d 31 && ltb m 31) (write d (result_of high middle n m r.x r.flags) cpu) none)))))
 
+-- LDR and STR with a scaled offset, LDUR and STUR, of 1, 2, 4 or 8 bytes. X31 and SP aren't covered.
+abbrev pub is_transfer : ℕ → Bool
+is_transfer word =
+    (eqb (word / 2 ^ 24 % 64) 0x39
+      || (eqb (word / 2 ^ 24 % 64) 0x38 && eqb (word / 1024 % 4) 0 && eqb (word / 2 ^ 21 % 2) 0))
+    && ltb (word / 2 ^ 22 % 4) 2 && ltb (word % 32) 31 && ltb (word / 32 % 32) 31
+
+abbrev pub size_in : ℕ → ℕ
+size_in word = 2 ^ (word / 2 ^ 30 % 4)
+
+abbrev pub reached : (word : ℕ) → (ℕ → ℕ) → ℕ
+reached word x =
+    let base = x (word / 32 % 32) % 2 ^ 64 in
+    let field = word / 4096 % 512 in
+    cond (eqb (word / 2 ^ 24 % 64) 0x39) ((base + word / 1024 % 4096 * size_in word) % 2 ^ 64)
+      (cond (ltb field 256) ((base + field) % 2 ^ 64) ((base + 2 ^ 64 + field - 512) % 2 ^ 64))
+
+abbrev pub touched : (word : ℕ) → (ℕ → ℕ) → Access
+touched word x =
+    let part = range (reached word x) (size_in word) in
+    cond (eqb (word / 2 ^ 22 % 4) 1) (reads part) (writes part)
+
+abbrev pub transferred : ℕ → Cpu Registers → Cpu Registers
+transferred word cpu =
+    let r = cpu.registers in
+    let address = reached word r.x in
+    cond (eqb (word / 2 ^ 22 % 4) 1)
+      (record { registers = advance r (put r.x (word % 32) (load (size_in word) address cpu.bytes)); bytes = cpu.bytes })
+      (record { registers = advance r r.x; bytes = stored (size_in word) address (r.x (word % 32) % 2 ^ 64) cpu.bytes })
+
+abbrev pub act : ℕ → Cpu Registers → Option (Cpu Registers)
+act word cpu = cond (is_transfer word) (some (transferred word cpu)) (perform word cpu)
+
+-- Plain loads and stores aren't ordered between threads, so they may not stand for atomic ones.
+abbrev pub Permits : Rights → Access → Type 0
+Permits (plain readable writable) access = Allows (plain readable writable) (some access)
+Permits (atomic _) _ = ⊥
+
+abbrev pub May : Rights → ℕ → Cpu Registers → Type 0
+May rights word cpu = cond (is_transfer word) (Permits rights (touched word cpu.registers.x)) Unit
+
 abbrev pub chip : Chip
 chip = record {
   Registers = Registers;
   program_counter = λ r. r.pc;
   MayRun = λ image rights cpu. (word : ℕ) × (after : Cpu Registers) × Fetches image cpu.registers.pc word
-      × (perform word cpu ≡ some after);
+      × (act word cpu ≡ some after) × May rights word cpu;
   Step = λ image rights before after. (word : ℕ) × Fetches image before.registers.pc word
-      × (perform word before ≡ some after);
+      × (act word before ≡ some after);
   register = λ r q. r.x (home q) % 2 ^ 64;
   xmm = λ r q. r.v q % 2 ^ 64;
   wide = λ r. r.wide;
@@ -609,24 +655,38 @@ unfolding encode
 fetches image at i from to small has is =
     stands image (words_of i) from small λ k inside. has _ _ (is.has_text.byte k inside)
 
--- One word: it may run, and the only step is the one `perform` gives.
-pub one_word : (image : Image) (rights : Rights) (Next : Cpu Registers → Type 0) (word : ℕ)
-    (cpu after : Cpu Registers) → Fetches image cpu.registers.pc word → perform word cpu ≡ some after → Next after →
+-- One word: it may run, and the only step is the one `act` gives.
+pub one_act : (image : Image) (rights : Rights) (Next : Cpu Registers → Type 0) (word : ℕ)
+    (cpu after : Cpu Registers) → Fetches image cpu.registers.pc word → act word cpu ≡ some after → May rights word cpu →
+    Next after →
     chip.MayRun image rights cpu × ((other : Cpu Registers) → chip.Step image rights cpu other → Next other)
-one_word image rights Next word cpu after here does rest =
-    ((word, after, here, does), λ other step.
+one_act image rights Next word cpu after here does may rest =
+    ((word, after, here, does, may), λ other step.
       let same = fetched-once image cpu.registers.pc step.0 word step.1 here in
-      subst Next (only after other (sym does ∙ ap (λ w. perform w cpu) (sym same) ∙ step.2)) rest)
+      subst Next (only after other (sym does ∙ ap (λ w. act w cpu) (sym same) ∙ step.2)) rest)
   where
     only : (a b : Cpu Registers) → some a ≡ some b → a ≡ b
     only a b e = ap (λ (o : Option (Cpu Registers)). elim o [ some k ↦ k | none ↦ a ]) e
 
+-- A word that leaves memory alone.
+pub one_word : (image : Image) (rights : Rights) (Next : Cpu Registers → Type 0) (word : ℕ)
+    (cpu after : Cpu Registers) → is_transfer word ≡ false →
+    Fetches image cpu.registers.pc word → perform word cpu ≡ some after → Next after →
+    chip.MayRun image rights cpu × ((other : Cpu Registers) → chip.Step image rights cpu other → Next other)
+one_word image rights Next word cpu after calm here does rest =
+    one_act image rights Next word cpu after here (rw calm does) (rw calm tt) rest
+
 pub another : (image : Image) (rights : Rights) (Done : Cpu Registers → Type 0) (word : ℕ)
-    (cpu after : Cpu Registers) → Fetches image cpu.registers.pc word → perform word cpu ≡ some after →
+    (cpu after : Cpu Registers) → is_transfer word ≡ false →
+    Fetches image cpu.registers.pc word → perform word cpu ≡ some after →
     Finishes chip image rights Done after → Finishes chip image rights Done cpu
-another image rights Done word cpu after here does rest =
-    let it = one_word image rights (Finishes chip image rights Done) word cpu after here does rest in
+another image rights Done word cpu after calm here does rest =
+    let it = one_word image rights (Finishes chip image rights Done) word cpu after calm here does rest in
     goes_on it.0 it.1
+
+-- Not a load or store, by its top bits.
+pub is_calm : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 0x39) → ¬ (word / 2 ^ 24 % 64 ≡ 0x38) → is_transfer word ≡ false
+is_calm word a b = grind
 
 -- Every condition that the small machine knows tests the same on NZCV.
 pub agrees : (c : Condition) (f : Nzcv) (flags : Flags) → Means f flags → is_known c flags ≡ true →
@@ -737,7 +797,7 @@ moves image at rights r q from to registers s has is shows =
     let low = plain-low r is.in_range.0 in
     let up = plain-low q is.in_range.1 in
     let word = 0xAA0003E0 + 65536 * home q + home r in
-    one_word image rights (Leaves (Mov r (Reg q)) to s) word (begins registers s) _
+    one_word image rights (Leaves (Mov r (Reg q)) to s) word (begins registers s) _ (is_calm word (omega (low, up)) (omega (low, up)))
       (rw shows.is_at (fetches image at (Mov r (Reg q)) from to (omega (low, up), tt) has is).0)
       (writes_one word 0x550 0 31 (home q) (home r) (registers.x (home q)) (begins registers s)
         (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) up low (omega, omega) refl)
@@ -753,7 +813,7 @@ jumps image at rights distance from to registers s has is shows =
     let word = 0x14000000 + (distance + 4) % 2 ^ 28 / 4 in
     let goal : branch_to registers.pc word ≡ displace to distance =
         rw (shows.is_at, is.ends) (lands from distance (is.has_text.in_user_space) is.in_range.0 is.in_range.1 is.in_range.2) in
-    one_word image rights (Leaves (Relative Jump distance) to s) word (begins registers s) _
+    one_word image rights (Leaves (Relative Jump distance) to s) word (begins registers s) _ (is_calm word (omega) (omega))
       (rw shows.is_at (fetches image at (Relative Jump distance) from to (omega, tt) has is).0) (jump distance (begins registers s))
       (0, tt, record { is_at = goal; register = shows.register; xmm = shows.xmm; wide = shows.wide;
           flags = shows.flags }, refl)
@@ -805,7 +865,7 @@ compares image at rights r q from to registers s has is shows =
     let word = 0xEB00001F + 65536 * home q + 32 * home r in
     let left = word_in registers from s r shows in
     let right = word_in registers from s q shows in
-    one_word image rights (Leaves (Alu Cmp r (Reg q)) to s) word (begins registers s) _
+    one_word image rights (Leaves (Alu Cmp r (Reg q)) to s) word (begins registers s) _ (is_calm word (omega (low, up)) (omega (low, up)))
       (rw shows.is_at (fetches image at (Alu Cmp r (Reg q)) from to (omega (low, up), tt) has is).0)
       (counting word 31 (home r) (home q) false (begins registers s)
         (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) low up)
@@ -826,7 +886,7 @@ subtracts image at rights r q from to registers s has is shows =
     let other : eqb (home r) 31 ≡ false = grind in
     let small : s.register r < 2 ^ 64 = rw (← left) omega in
     let small_too : s.register q < 2 ^ 64 = rw (← right) omega in
-    one_word image rights (Leaves (Alu Sub r (Reg q)) to s) word (begins registers s) _
+    one_word image rights (Leaves (Alu Sub r (Reg q)) to s) word (begins registers s) _ (is_calm word (omega (low, up)) (omega (low, up)))
       (rw shows.is_at (fetches image at (Alu Sub r (Reg q)) from to (omega (low, up), tt) has is).0)
       (counting word (home r) (home r) (home q) false (begins registers s)
         (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) low up)
@@ -858,10 +918,10 @@ adds image at rights r q from to registers s has is shows =
     let summed = counts (home r) ((registers.x (home r) % 2 ^ 64 + registers.x (home q) % 2 ^ 64) % 2 ^ 64)
         (adding (registers.x (home r) % 2 ^ 64) (registers.x (home q) % 2 ^ 64)) (begins registers s) in
     let next : (registers.pc + 4) % 2 ^ 64 ≡ from + 4 = omega (shows.is_at, is.ends, is.has_text.in_user_space) in
-    one_word image rights (Finishes chip image rights End) word (begins registers s) summed (rw shows.is_at all.0)
+    one_word image rights (Finishes chip image rights End) word (begins registers s) summed (is_calm word (omega (low, up)) (omega (low, up))) (rw shows.is_at all.0)
       (counting word (home r) (home r) (home q) true (begins registers s)
         (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) (omega (low, up)) low up)
-      (another image rights End 0xD500401F summed _ (rw next all.1.0) refl
+      (another image rights End 0xD500401F summed _ refl (rw next all.1.0) refl
         (finished (0, tt, record { is_at = omega (shows.is_at, is.ends, is.has_text.in_user_space);
           register = rw other (wrote r registers.x s _ _ shows.register (rw (left, right) (more (s.register r) (s.register q))));
           xmm = shows.xmm; wide = shows.wide;
@@ -885,7 +945,7 @@ chooses image at rights c r q from to registers s has is shows known =
     let one : ltb (home q) 31 ≡ true = grind in
     let whole : eqb (4 * code_of c % 4) 0 ≡ true = grind in
     let back_again : 4 * code_of c / 4 ≡ code_of c = omega in
-    one_word image rights (Leaves (Cmov c r q) to s) word (begins registers s) _
+    one_word image rights (Leaves (Cmov c r q) to s) word (begins registers s) _ (is_calm word (omega (low, up, code)) (omega (low, up, code)))
       (rw shows.is_at (fetches image at (Cmov c r q) from to (omega (low, up, code), tt) has is).0)
       (writes_one word 0x4D4 (4 * code_of c) (home q) (home r) (home r)
         (cond (holds (code_of c) registers.flags) (registers.x (home q)) (registers.x (home r))) (begins registers s)
@@ -918,10 +978,162 @@ branches image at rights c distance from to registers s has is shows known =
     let next : (registers.pc + 4) % 2 ^ 64 ≡ to = omega (shows.is_at, is.ends, is.has_text.in_user_space) in
     one_word image rights (Leaves (Relative (JumpIf c) distance) to s) word (begins registers s)
       (record { registers = at_pc registers (cond (holds (code_of c) registers.flags) (branch_if_to registers.pc word)
-          ((registers.pc + 4) % 2 ^ 64)); bytes = s.bytes })
+          ((registers.pc + 4) % 2 ^ 64)); bytes = s.bytes }) (is_calm word (omega code) (omega code))
       (rw shows.is_at (fetches image at (Relative (JumpIf c) distance) from to (omega code, tt) has is).0)
       (rw (no, not_inverting, high, bottom, small) refl)
       (0, tt, record { is_at = rw (agrees c registers.flags s.flags shows.flags known, there, next) refl;
+        register = shows.register; xmm = shows.xmm; wide = shows.wide; flags = shows.flags }, refl)
+
+-- What the fields of a load or store say.
+pub record Decoded (word op size t n : ℕ) (shift : ℕ → ℕ) : Type 0 where
+  pub fits : word < 2 ^ 32
+  pub transfers : is_transfer word ≡ true
+  pub op_is : word / 2 ^ 22 % 4 ≡ op
+  pub size_is : size_in word ≡ 2 ^ size
+  pub t_is : word % 32 ≡ t
+  pub reaches : (x : ℕ → ℕ) → reached word x ≡ shift (x n % 2 ^ 64)
+
+scaled_fields : (op size t n k : ℕ) → op < 2 → size < 4 → t < 31 → n < 31 → k < 4096 →
+    Decoded (2 ^ 30 * size + 2 ^ 22 * op + 32 * n + t + (0x39000000 + 1024 * k)) op size t n
+      (λ b. (b + k * 2 ^ size) % 2 ^ 64)
+scaled_fields op size t n k a b c d e =
+    let w = 2 ^ 30 * size + 2 ^ 22 * op + 32 * n + t + (0x39000000 + 1024 * k) in
+    let class : w / 2 ^ 24 % 64 ≡ 0x39 = omega in
+    let o : w / 2 ^ 22 % 4 ≡ op = omega in
+    let s : w / 2 ^ 30 % 4 ≡ size = omega in
+    let low : w % 32 ≡ t = omega in
+    let base : w / 32 % 32 ≡ n = omega in
+    let middle : w / 1024 % 4096 ≡ k = omega in
+    let one : ltb op 2 ≡ true = grind in
+    let two : ltb t 31 ≡ true = grind in
+    let three : ltb n 31 ≡ true = grind in
+    record { fits = omega; transfers = rw (class, o, low, base, one, two, three) refl; op_is = o;
+      size_is = ap (λ i. 2 ^ i) s; t_is = low; reaches = λ x. rw (class, base, middle, s) refl }
+
+unscaled_fields : (op size t n k : ℕ) → op < 2 → size < 4 → t < 31 → n < 31 → k < 512 →
+    Decoded (2 ^ 30 * size + 2 ^ 22 * op + 32 * n + t + (0x38000000 + 4096 * k)) op size t n
+      (λ b. cond (ltb k 256) ((b + k) % 2 ^ 64) ((b + 2 ^ 64 + k - 512) % 2 ^ 64))
+unscaled_fields op size t n k a b c d e =
+    let w = 2 ^ 30 * size + 2 ^ 22 * op + 32 * n + t + (0x38000000 + 4096 * k) in
+    let class : w / 2 ^ 24 % 64 ≡ 0x38 = omega in
+    let o : w / 2 ^ 22 % 4 ≡ op = omega in
+    let s : w / 2 ^ 30 % 4 ≡ size = omega in
+    let low : w % 32 ≡ t = omega in
+    let base : w / 32 % 32 ≡ n = omega in
+    let middle : w / 4096 % 512 ≡ k = omega in
+    let zero_a : w / 1024 % 4 ≡ 0 = omega in
+    let zero_b : w / 2 ^ 21 % 2 ≡ 0 = omega in
+    let one : ltb op 2 ≡ true = grind in
+    let two : ltb t 31 ≡ true = grind in
+    let three : ltb n 31 ≡ true = grind in
+    record { fits = omega; transfers = rw (class, zero_a, zero_b, o, low, base, one, two, three) refl; op_is = o;
+      size_is = ap (λ i. 2 ^ i) s; t_is = low; reaches = λ x. rw (class, base, middle) refl }
+
+pub small_size : (width : Width) → size_of width < 4
+small_size Bits8 = omega
+small_size Bits16 = omega
+small_size Bits32 = omega
+small_size Bits64 = omega
+
+pub counts_bytes : (width : Width) → 2 ^ size_of width ≡ byte_count width
+counts_bytes Bits8 = refl
+counts_bytes Bits16 = refl
+counts_bytes Bits32 = refl
+counts_bytes Bits64 = refl
+
+pub decodes : (op : ℕ) (width : Width) (r : Register) (a : Address) → op < 2 → home r < 31 → home a.base < 31 →
+    IsNear width a.offset →
+    Decoded (transfer op width r a) op (size_of width) (home r) (home a.base)
+      (λ b. (b + immediate_word a.offset) % 2 ^ 64)
+decodes op width r a small low base near = by_offset a.offset near
+  where
+    size : ℕ
+    size = size_of width
+    moved : {word : ℕ} {f g : ℕ → ℕ} → ((b : ℕ) → f b ≡ g b) → Decoded word op size (home r) (home a.base) f →
+        Decoded word op size (home r) (home a.base) g
+    moved same it = record { fits = it.fits; transfers = it.transfers; op_is = it.op_is; size_is = it.size_is;
+      t_is = it.t_is; reaches = λ x. it.reaches x ∙ same (x (home a.base) % 2 ^ 64) }
+
+    splits : (width : Width) (n : ℕ) → n % 2 ^ size_of width ≡ 0 → n / 2 ^ size_of width * 2 ^ size_of width ≡ n
+    splits Bits8 n e = omega
+    splits Bits16 n e = omega
+    splits Bits32 n e = omega
+    splits Bits64 n e = omega
+
+    by_offset : (offset : ℤ) → IsNear width offset →
+        Decoded (2 ^ 30 * size + 2 ^ 22 * op + 32 * home a.base + home r
+            + cond (is_scaled width offset) (0x39000000 + 1024 * (whole offset / 2 ^ size))
+                (0x38000000 + 4096 * near_field offset))
+          op size (home r) (home a.base) (λ b. (b + immediate_word offset) % 2 ^ 64)
+    by_offset (negsuc n) h =
+        moved (λ b. let no : ltb (511 - n) 256 ≡ false = grind in rw no omega)
+          (unscaled_fields op size (home r) (home a.base) (511 - n) small (small_size width) low base omega)
+    by_offset (pos n) h = by_scale (is_scaled width (pos n)) refl
+      where
+        by_scale : (b : Bool) → is_scaled width (pos n) ≡ b →
+            Decoded (2 ^ 30 * size + 2 ^ 22 * op + 32 * home a.base + home r
+                + cond b (0x39000000 + 1024 * (n / 2 ^ size)) (0x38000000 + 4096 * n))
+              op size (home r) (home a.base) (λ b. (b + n) % 2 ^ 64)
+        by_scale true e =
+            let whole_is : n % 2 ^ size ≡ 0 = grind in
+            let fits : n / 2 ^ size < 4096 = grind in
+            moved (λ b. ap (λ k. (b + k) % 2 ^ 64) (splits width n whole_is))
+              (scaled_fields op size (home r) (home a.base) (n / 2 ^ size) small (small_size width) low base fits)
+        by_scale false e =
+            let near_enough : n < 256 = elim h [ inl it_is ↦ absurd grind | inr below ↦ below ] in
+            let within : ltb n 256 ≡ true = grind in
+            moved (λ b. rw within refl)
+              (unscaled_fields op size (home r) (home a.base) n small (small_size width) low base omega)
+
+pub load_lt : (count address : ℕ) (bytes : ℕ → ℕ) → load count address bytes < 256 ^ count
+unfolding load
+load_lt zero address bytes = omega
+load_lt (suc count) address bytes = omega (load_lt count (address + 1) bytes, pow-succ' 256 count)
+
+loads : (image : Image) (at : Placement) (readable writable : ℕ → Bool) (r : Register) (width : Width) (a : Address)
+    (from to : ℕ) (registers : Registers) (s : Core) → HasCode image at.image → Is (Load r width a) at from to →
+    Shows chip registers from s → Allows (plain readable writable) (access_of (Load r width a) s) →
+    Moves image (plain readable writable) (Leaves (Load r width a) to s) registers s
+unfolding encode little_endian
+loads image at readable writable r width a from to registers s has is shows allowed =
+    let it = decodes 1 width r a omega (plain-low r is.in_range.0) (plain-low a.base is.in_range.1) is.in_range.2 in
+    let base = word_in registers from s a.base shows in
+    let there : reached (transfer 1 width r a) registers.x ≡ effective a s = it.reaches registers.x ∙ rw base refl in
+    let count = it.size_is ∙ counts_bytes width in
+    let value = load (byte_count width) (effective a s) s.bytes in
+    one_act image (plain readable writable) (Leaves (Load r width a) to s) (transfer 1 width r a) (begins registers s)
+      (record { registers = advance registers (put registers.x (home r) value); bytes = s.bytes })
+      (rw shows.is_at (fetches image at (Load r width a) from to (it.fits, tt) has is).0)
+      (rw (it.transfers, it.op_is, it.t_is, there, count) refl)
+      (rw (it.transfers, it.op_is, there, count) allowed)
+      (0, tt, record { is_at = omega (shows.is_at, is.ends, is.has_text.in_user_space);
+        register = wrote r registers.x s _ _ shows.register (narrow width (load_lt (byte_count width) (effective a s) s.bytes));
+        xmm = shows.xmm; wide = shows.wide; flags = shows.flags }, refl)
+  where
+    narrow : (width : Width) {n : ℕ} → n < 256 ^ byte_count width → n % 2 ^ 64 ≡ n
+    narrow Bits8 h = omega
+    narrow Bits16 h = omega
+    narrow Bits32 h = omega
+    narrow Bits64 h = omega
+
+stores : (image : Image) (at : Placement) (readable writable : ℕ → Bool) (r : Register) (width : Width) (a : Address)
+    (from to : ℕ) (registers : Registers) (s : Core) → HasCode image at.image → Is (Store width a r) at from to →
+    Shows chip registers from s → Allows (plain readable writable) (access_of (Store width a r) s) →
+    Moves image (plain readable writable) (Leaves (Store width a r) to s) registers s
+unfolding encode little_endian
+stores image at readable writable r width a from to registers s has is shows allowed =
+    let it = decodes 0 width r a omega (plain-low r is.in_range.0) (plain-low a.base is.in_range.1) is.in_range.2 in
+    let base = word_in registers from s a.base shows in
+    let value = word_in registers from s r shows in
+    let there : reached (transfer 0 width r a) registers.x ≡ effective a s = it.reaches registers.x ∙ rw base refl in
+    let count = it.size_is ∙ counts_bytes width in
+    one_act image (plain readable writable) (Leaves (Store width a r) to s) (transfer 0 width r a) (begins registers s)
+      (record { registers = advance registers registers.x;
+        bytes = stored (byte_count width) (effective a s) (s.register r) s.bytes })
+      (rw shows.is_at (fetches image at (Store width a r) from to (it.fits, tt) has is).0)
+      (rw (it.transfers, it.op_is, it.t_is, there, count, value) refl)
+      (rw (it.transfers, it.op_is, there, count) allowed)
+      (0, tt, record { is_at = omega (shows.is_at, is.ends, is.has_text.in_user_space);
         register = shows.register; xmm = shows.xmm; wide = shows.wide; flags = shows.flags }, refl)
 
 multiplies : (image : Image) (at : Placement) (rights : Rights) (r : Register) (from to : ℕ) (registers : Registers)
@@ -930,14 +1142,14 @@ multiplies : (image : Image) (at : Placement) (rights : Rights) (r : Register) (
 unfolding encode little_endian
 multiplies image at rights r from to registers s has is shows =
     let all = fetches image at (Mul r) from to (omega low, (omega low, (omega, tt))) has is in
-    one_word image rights (Finishes chip image rights End) (0x9BC07CD0 + 65536 * m) start first (rw shows.is_at all.0)
+    one_word image rights (Finishes chip image rights End) (0x9BC07CD0 + 65536 * m) start first (is_calm (0x9BC07CD0 + 65536 * m) (omega low) (omega low)) (rw shows.is_at all.0)
       (writes_one (0x9BC07CD0 + 65536 * m) 0x4DE 31 6 m 16 high start
         (omega low) (omega low) (omega low) (omega low) (omega low) low omega (omega, omega) refl)
-      (another image rights End (0x9B007CC6 + 65536 * m) first second (rw at_second all.1.0)
+      (another image rights End (0x9B007CC6 + 65536 * m) first second (is_calm (0x9B007CC6 + 65536 * m) (omega low) (omega low)) (rw at_second all.1.0)
         (writes_one (0x9B007CC6 + 65536 * m) 0x4D8 31 6 m 6 down first
           (omega low) (omega low) (omega low) (omega low) (omega low) low omega (omega, omega)
           (rw (kept r) refl))
-        (another image rights End 0xAA1003E2 second third (rw at_third all.1.1.0)
+        (another image rights End 0xAA1003E2 second third refl (rw at_third all.1.1.0)
           (writes_one 0xAA1003E2 0x550 0 31 16 2 high second refl refl refl refl refl omega omega (omega, omega) refl)
           (finished (0, tt, record { is_at = at_end; register = λ j o. left o j; xmm = shows.xmm; wide = shows.wide;
               flags = tt }, refl))))
@@ -1021,8 +1233,8 @@ follows = record {
   are_words = λ registers r. grind;
   are_halves = λ registers x. grind;
   has_unknown_flags = λ registers. tt;
-  executes = λ image at rights i from to registers s has is shows bytes stored can allows suits.
-      settles image at rights i from to registers s has is shows can suits;
+  executes = λ image at rights i from to registers s has is shows bytes_are image_is can allows suits.
+      settles image at rights i from to registers s has is shows can allows suits;
 }
   where
     at_once : (image : Image) (rights : Rights) (i : Instruction) (to : ℕ) (registers : Registers) (s : Core) →
@@ -1032,24 +1244,30 @@ follows = record {
 
     settles : (image : Image) (at : Placement) (rights : Rights) (i : Instruction) (from to : ℕ)
         (registers : Registers) (s : Core) → HasCode image at.image → Is i at from to → Shows chip registers from s →
-        CanExecute i to s → Suits rights i → Moves image rights (Settles chip image rights i (Leaves i to s)) registers s
-    settles image at rights (Mov r (Reg q)) from to registers s has is shows can suits =
+        CanExecute i to s → Allows rights (access_of i s) → Suits rights i → Moves image rights (Settles chip image rights i (Leaves i to s)) registers s
+    settles image at rights (Mov r (Reg q)) from to registers s has is shows can allows suits =
         at_once image rights (Mov r (Reg q)) to registers s (moves image at rights r q from to registers s has is shows)
-    settles image at rights (Alu Cmp r (Reg q)) from to registers s has is shows can suits =
+    settles image at rights (Alu Cmp r (Reg q)) from to registers s has is shows can allows suits =
         at_once image rights (Alu Cmp r (Reg q)) to registers s (compares image at rights r q from to registers s has is shows)
-    settles image at rights (Alu Sub r (Reg q)) from to registers s has is shows can suits =
+    settles image at rights (Alu Sub r (Reg q)) from to registers s has is shows can allows suits =
         at_once image rights (Alu Sub r (Reg q)) to registers s (subtracts image at rights r q from to registers s has is shows)
-    settles image at (plain a b) (Alu Add r (Reg q)) from to registers s has is shows can suits =
+    settles image at (plain a b) (Alu Add r (Reg q)) from to registers s has is shows can allows suits =
         adds image at (plain a b) r q from to registers s has is shows
-    settles image at (atomic a) (Alu Add r (Reg q)) from to registers s has is shows can suits = absurd suits
-    settles image at rights (Cmov c r q) from to registers s has is shows can suits =
+    settles image at (atomic a) (Alu Add r (Reg q)) from to registers s has is shows can allows suits = absurd suits
+    settles image at rights (Cmov c r q) from to registers s has is shows can allows suits =
         at_once image rights (Cmov c r q) to registers s (chooses image at rights c r q from to registers s has is shows can)
-    settles image at (plain a b) (Mul r) from to registers s has is shows can suits =
+    settles image at (plain a b) (Mul r) from to registers s has is shows can allows suits =
         multiplies image at (plain a b) r from to registers s has is shows
-    settles image at (atomic a) (Mul r) from to registers s has is shows can suits = absurd suits
-    settles image at rights (Relative Jump distance) from to registers s has is shows can suits =
+    settles image at (atomic a) (Mul r) from to registers s has is shows can allows suits = absurd suits
+    settles image at rights (Relative Jump distance) from to registers s has is shows can allows suits =
         at_once image rights (Relative Jump distance) to registers s (jumps image at rights distance from to registers s has is shows)
-    settles image at rights (Relative (JumpIf c) distance) from to registers s has is shows can suits =
+    settles image at rights (Relative (JumpIf c) distance) from to registers s has is shows can allows suits =
         at_once image rights (Relative (JumpIf c) distance) to registers s
           (branches image at rights c distance from to registers s has is shows can.1)
-    settles image at rights i from to registers s has is shows can suits = absurd is.in_range
+    settles image at (plain a b) (Load r width q) from to registers s has is shows can allows suits =
+        at_once image (plain a b) (Load r width q) to registers s (loads image at a b r width q from to registers s has is shows allows)
+    settles image at (atomic _) (Load _ _ _) from to registers s has is shows can allows suits = absurd suits
+    settles image at (plain a b) (Store width q r) from to registers s has is shows can allows suits =
+        at_once image (plain a b) (Store width q r) to registers s (stores image at a b r width q from to registers s has is shows allows)
+    settles image at (atomic _) (Store _ _ _) from to registers s has is shows can allows suits = absurd suits
+    settles image at rights i from to registers s has is shows can allows suits = absurd is.in_range

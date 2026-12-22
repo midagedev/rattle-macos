@@ -22,9 +22,10 @@ follows them. An atomic access is still one step.
 - CMP, SUBS and ADDS with their flags
 - CSEL and B.cond for every condition that the small machine knows
 - B
+- LDR, STR, LDUR and STUR of 1, 2, 4 and 8 bytes, where the offset fits in the word
 
 `InRange` is false for every other instruction, so the theorem says nothing about
-them yet. It is also false for a branch out of reach.
+them yet. It is also false for a branch or an offset out of reach.
 
 **Flags.** The assembler in the compiler remembers whether C is x86's carry or its
 inverse, so its bytes depend on earlier instructions. A theorem about one
@@ -32,9 +33,17 @@ instruction can't see those. Here C always means that nothing was borrowed, and
 ADDS is followed by CFINV. The compiler's assembler doesn't do this yet, so these
 are not all its bytes.
 
+**Memory shared by threads.** The original lets a plain load or store stand for an
+atomic access. That holds on x86. On ARM64 it takes LDAR and STLR, so `check.py`
+removes those three lines of `Suits`, and checks that the theorem fails with them.
+Three places in the original's proofs rely on them: two reads of the table cache
+(`abi/tables/lemmas/Running/Shared.antt`) and the store that clears a lock
+(`runtime/theory/lemmas/Locking.antt`).
+
 What is left before the original's theorems can be used:
 
 - The other instruction forms.
+- LDAR and STLR for those three places. The compiler has both instructions already.
 - `Div` divides 128 bits on x86. Our words divide only RAX, so they need RDX to be
   zero. The small machine doesn't ask for that.
 - BL puts the return address in X30, and the small machine pushes it. Calls,
