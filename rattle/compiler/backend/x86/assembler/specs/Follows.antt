@@ -6,12 +6,13 @@
 from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Instructions use
-    Address, Equal, Imm, Instruction, JumpIf, Load, Locked, LockedOp, Mem, Mov, Register, Relative,
-    Ret, Store, Width, Xmm
+    Address, Equal, Imm, Instruction, JumpIf, Locked, LockedOp, Mov, Register, Relative, Ret, Width,
+    Xmm
 from Rattle.assembler.specs.Loaded use IsUserAddress, Linked
 from Rattle.assembler.specs.Machine use
     CanExecute, Core, Flags, MayGive, access_of, byte_count, destination, effective, execute,
     unknown_flags
+from Rattle.assembler.specs.Targets use IsShared
 from RattleFunction.Processor use Access, Cpu, Image, Rights, atomic, plain, reads, updates, writes
 from RattleLanguage.Bytes use Range, end_of, in_range, range
 from RattleIntegers.Integer use pos
@@ -40,14 +41,11 @@ Allows (atomic only) (some made) =
     × IsUserAddress (end_of (range_of made))
 Allows _ _ = ⊥
 
--- Only these instructions make an atomic access.
+-- Only these instructions make an atomic access. A target says which of its loads and stores do.
 abbrev pub Suits : Rights → Instruction → Type 0
 Suits (plain _ _) _ = Unit
-Suits _ (Mov _ (Mem _)) = Unit
-Suits _ (Load _ _ _) = Unit
-Suits _ (Store _ _ _) = Unit
 Suits _ (Locked _ _ _ _) = Unit
-Suits _ _ = ⊥
+Suits _ i = IsShared i
 
 -- These take one step on every processor, even if other threads change memory meanwhile.
 abbrev pub is_brief : Instruction → Bool

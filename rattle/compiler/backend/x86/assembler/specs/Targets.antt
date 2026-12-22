@@ -30,6 +30,13 @@ load_acquire r width from = Load r width from
 abbrev pub load_shared : Register → Address → Instruction
 load_shared r from = Mov r (Mem from)
 
+-- The loads and stores that make an atomic access, in one step.
+abbrev pub IsShared : Instruction → Type 0
+IsShared (Mov _ (Mem _)) = Unit
+IsShared (Load _ _ _) = Unit
+IsShared (Store _ _ _) = Unit
+IsShared _ = ⊥
+
 abbrev pub store_release : Width → Address → Register → Instruction
 store_release width to r = Store width to r
 

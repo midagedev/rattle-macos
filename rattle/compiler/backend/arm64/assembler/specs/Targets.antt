@@ -30,6 +30,12 @@ load_acquire r width from = LoadAcquire r width from
 abbrev pub load_shared : Register → Address → Instruction
 load_shared r from = LoadAcquire r Bits64 from
 
+-- The loads and stores that make an atomic access, in one step. A plain one isn't ordered.
+abbrev pub IsShared : Instruction → Type 0
+IsShared (LoadAcquire _ _ _) = Unit
+IsShared (StoreRelease _ _ _) = Unit
+IsShared _ = ⊥
+
 -- `stlr`.
 abbrev pub store_release : Width → Address → Register → Instruction
 store_release width to r = StoreRelease width to r

@@ -16,6 +16,14 @@ def between(text, start, end, new):
     return text[:i] + new + (text[text.index(end, i):] if end else "")
 
 
+def replaced(text, *pairs):
+    for old, new in zip(pairs[::2], pairs[1::2]):
+        if text.count(old) != 1:
+            raise ValueError(old)
+        text = text.replace(old, new)
+    return text
+
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     shutil.copytree(mount / "src", root / "src")
@@ -28,6 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
     text = between(text, "abbrev pub InRange", "abbrev pub xmm_number", (here / "src/Forms.txt").read_text() + "\n")
     text = between(text, "unfoldable pub encode", None, (here / "src/Words.txt").read_text())
     for old, new in [("Integer use ℤ", "Integer use ℤ, negsuc, pos"), ("from Prim.Native.Nat use ℕ,", "from Prim.Native.Nat use suc, zero, ℕ,"),
+                     ("Load, LoadAddress,", "Load, LoadAcquire, LoadAddress,"), ("Store, StoreWide,", "Store, StoreRelease, StoreWide,"),
                      ("std.Bool use Bool, not,", "std.Bool use Bool, cond, false, true, not,"),
                      ("from std.List use []", "from std.Logic use ◌⊎◌\nfrom std.Path use ◌≡◌\nfrom std.List use List, []")]:
         if text.count(old) != 1:
@@ -36,17 +45,27 @@ with tempfile.TemporaryDirectory() as tmp:
     encoding = specs / "Encoding.antt"
     encoding.write_text(text)
     shutil.copy(here / "src/Arm64.antt", specs)
-    # Plain loads and stores are atomic on x86. On ARM64 that takes LDAR and STLR.
-    follows = specs / "Follows.antt"
-    original = follows.read_text()
-    changed = original
-    for line in ("Suits _ (Mov _ (Mem _)) = Unit\n", "Suits _ (Load _ _ _) = Unit\n", "Suits _ (Store _ _ _) = Unit\n"):
-        if changed.count(line) != 1:
-            raise ValueError(line)
-        changed = changed.replace(line, "")
-    follows.write_text(changed)
+    shutil.copy(here / "src/Ordered.antt", specs)
+    # The ARM64 assembler has x86's instructions and a few more. Its own `Targets` says which make an atomic access.
+    arm64 = here.parents[2] / "compiler/backend/arm64/assembler"
+    awk = subprocess.run(["gawk", "-f", str(here.parents[2] / "bootstrap/mounts/types.awk")], check=True, text=True,
+                         input="#file instruction-. .*\n" + (arm64 / "src/instruction.rt").read_text(), stdout=subprocess.PIPE)
+    types = root / "src/types.antt"
+    types.write_text(between(types.read_text(), "\npub data instruction-Register", None, awk.stdout))
+    instructions = specs / "Instructions.antt"
+    instructions.write_text(replaced(instructions.read_text(), "Less, LessOrEqual, Load, LoadAddress,", "Less, LessOrEqual, Load, LoadAcquire, LoadAddress,", "Store, StoreWide,", "Store, StoreRelease, StoreWide,"))
+    targets = specs / "Targets.antt"
+    original = (arm64 / "specs/Targets.antt").read_text()
+    targets.write_text(original)
+    # What the two do on the small machine. ARM64 wants the address aligned.
+    machine = specs / "Machine.antt"
+    text_of = replaced(machine.read_text(), "Less,\n    LessOrEqual, Load,", "Less,\n    LessOrEqual, Load, LoadAcquire,", "Store, StoreWide,", "Store, StoreRelease, StoreWide,",
+        "execute (ZeroExtend r w)", "execute (LoadAcquire r w a) _ _ s = set_register r (load (byte_count w) (effective a s) s.bytes) s\nexecute (StoreRelease w a r) _ _ s = set_bytes (byte_count w) (effective a s) (s.register r) s\nexecute (ZeroExtend r w)",
+        "access_of (LoadWide a) s", "access_of (LoadAcquire _ w a) s = some (reads (range (effective a s) (byte_count w)))\naccess_of (StoreRelease w a _) s = some (writes (range (effective a s) (byte_count w)))\naccess_of (LoadWide a) s",
+        "CanExecute Ud2 _ _", "CanExecute (LoadAcquire _ w a) _ s = effective a s % byte_count w ≡ 0\nCanExecute (StoreRelease w a _) _ s = effective a s % byte_count w ≡ 0\nCanExecute Ud2 _ _")
+    machine.write_text(text_of)
     index = root / "src/specs.antt"
-    index.write_text(index.read_text() + "pub mod Arm64\n")
+    index.write_text(index.read_text() + "pub mod Arm64\npub mod Ordered\n")
 
     def check(name):
         run = subprocess.run([os.environ["ANTT"], "check", "--no-cache", "-j", "1", f"src/specs/{name}.antt"],
@@ -73,7 +92,9 @@ with tempfile.TemporaryDirectory() as tmp:
                      ("words_of (CallIndirect r) = [ 0x100000B1", "words_of (CallIndirect r) = [ 0x10000091"),
                      ("words_of (Relative Call distance) = [ 0x100000B1, 0xD10023FF", "words_of (Relative Call distance) = [ 0x100000B1, 0xD10043FF"),
                      ("0x94000000", "0x14000000"), ("0xD63F0000", "0xD61F0000"),
-                     ("0xF940021E", "0xF9400210"), ("0x910023FF", "0x910043FF")]:
+                     ("0xF940021E", "0xF9400210"), ("0x910023FF", "0x910043FF"),
+                     ("ordered 1 width r a", "ordered 0 width r a"), ("ordered 0 width r a", "ordered 1 width r a"),
+                     ("0x089FFC00", "0x089F7C00")]:
         if text.count(old) != 1:
             raise ValueError(old)
         encoding.write_text(text.replace(old, new))
@@ -82,8 +103,10 @@ with tempfile.TemporaryDirectory() as tmp:
             raise SystemExit(f"accepted {new}")
         print(f"Rejected {new}", flush=True)
     encoding.write_text(text)
-    follows.write_text(original)
-    code, output = check("Arm64")
-    if code != 1 or "rejected" not in output:
-        raise SystemExit("accepted plain loads and stores as atomic")
-    print("Rejected plain loads and stores as atomic", flush=True)
+    for old, new in [("IsShared (LoadAcquire _ _ _) = Unit", "IsShared (LoadAcquire _ _ _) = Unit\nIsShared (Load _ _ _) = Unit"),
+                     ("IsShared (StoreRelease _ _ _) = Unit", "IsShared (StoreRelease _ _ _) = Unit\nIsShared (Store _ _ _) = Unit")]:
+        targets.write_text(replaced(replaced(original, "LoadAcquire, Mov,", "Load, LoadAcquire, Mov,", "Rsp, StoreRelease,", "Rsp, Store, StoreRelease,"), old, new))
+        code, output = check("Arm64")
+        if code != 1 or "rejected" not in output:
+            raise SystemExit("accepted a plain access as atomic")
+        print(f"Rejected {new.splitlines()[-1]}", flush=True)

@@ -69,4 +69,7 @@ InRange (Relative (JumpIf _) distance) =
 InRange (Relative Call distance) = (distance < 2 ^ 32) × (distance % 4 ≡ 0) × ((distance + 4 + 2 ^ 27) % 2 ^ 32 < 2 ^ 28)
 InRange (CallIndirect r) = is_plain r ≡ true
 InRange Ret = Unit
+-- With an offset they take a second word, so the access isn't the only step.
+InRange (LoadAcquire r _ a) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × (a.offset ≡ pos 0)
+InRange (StoreRelease _ a r) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × (a.offset ≡ pos 0)
 InRange _ = ⊥
