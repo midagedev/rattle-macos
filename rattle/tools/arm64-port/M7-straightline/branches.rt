@@ -1,0 +1,24 @@
+// Leaves with comparisons, branches and early returns. The line above
+// each one is its result in Python.
+// max(x, y)
+fn larger(x: u64, y: u64) -> u64 { if x > y { x } else { y } }
+// lo if x < lo else min(x, hi)
+fn clamp(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else { if x > hi { hi } else { x } } }
+// x & y if x & 1 else x ^ y
+fn pick(x: u32, y: u32) -> u32 { if x & 1 == 0 { x ^ y } else { x & y } }
+// abs(x - y)
+fn distance(x: u64, y: u64) -> u64 { if x > y { x - y } else { y - x } }
+// abs(x - y)
+fn distance32(x: u32, y: u32) -> u32 { if x >= y { x - y } else { y - x } }
+// 7 if x == 0 else y if x <= 9 else x | y
+fn early(x: u64, y: u64) -> u64 { if x == 0 { return 7; } if x <= 9 { return y; } x | y }
+// (x if x != y else 5) ^ y
+fn joined(x: u64, y: u64) -> u64 { let mut r = 5; if x != y { r = x; } r ^ y }
+// (x & z if x < y else x | z) ^ (y if z < y else 1)
+fn twice(x: u32, y: u32, z: u32) -> u32 {
+    let mut r = x; if x < y { r = r & z; } else { r = r | z; } if z < y { r ^ y } else { r ^ 1 }
+}
+// x if x >= y and x >= z else max(y, z)
+fn largest(x: u64, y: u64, z: u64) -> u64 { if x >= y { if x >= z { return x; } } if y > z { y } else { z } }
+// x + y if x < 1000 and y < 1000 else 0
+fn bounded(x: u32, y: u32) -> u32 { if x < 1000 { if y < 1000 { return x + y; } } 0 }

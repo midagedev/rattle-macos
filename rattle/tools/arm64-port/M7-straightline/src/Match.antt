@@ -3,11 +3,11 @@
 from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and
 from native.Bool use eqb, ltb
 from native.Nat use mod-eq_of_lt
-from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
-from A64Straight.Agree use both, check, check-sound, Same
+from A64Straight.Agree use both, either, check, check-sound, Same
 from A64Straight.Control use Tree, leaf, fork, stuck
 from A64Straight.Term use
     Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term, input, lit, low, node, Regs,
@@ -48,11 +48,47 @@ tiny-bound regs (node wide op a b) h =
     go shl h x y = absurd grind
     go shr h x y = absurd grind
 
+-- A comparison of W registers is one of X registers with cleared tops.
+abbrev pub widen : Bool → Op → Term → Term → Term
+widen false op t u = cond (logic op) (node true op (low t) (low u)) (node false op t u)
+widen true op t u = node true op t u
+
+pub widen-value : (regs : Regs) (wide : Bool) (op : Op) (t u : Term) →
+    value regs (widen wide op t u) ≡ value regs (node wide op t u)
+widen-value regs true op t u = refl
+widen-value regs false op t u =
+    let x = value regs t in
+    let y = value regs u in
+    let p : x % 2 ^ 32 % 2 ^ 64 ≡ x % 2 ^ 32 = omega in
+    let q : y % 2 ^ 32 % 2 ^ 64 ≡ y % 2 ^ 32 = omega in
+    go op p q
+  where
+    go : (o : Op) →
+        let x = value regs t in
+        let y = value regs u in
+        x % 2 ^ 32 % 2 ^ 64 ≡ x % 2 ^ 32 → y % 2 ^ 32 % 2 ^ 64 ≡ y % 2 ^ 32 →
+        value regs (cond (logic o) (node true o (low t) (low u)) (node false o t u))
+            ≡ value regs (node false o t u)
+    go eq p q = rw (p, q) refl
+    go ne p q = rw (p, q) refl
+    go lt p q = rw (p, q) refl
+    go le p q = rw (p, q) refl
+    go and p q = refl
+    go or p q = refl
+    go xor p q = refl
+    go bic p q = refl
+    go orn p q = refl
+    go add p q = refl
+    go sub p q = refl
+    go mul p q = refl
+    go shl p q = refl
+    go shr p q = refl
+
 -- A compiler tests a comparison result as a byte that isn't zero.
 abbrev pub drop-test : Bool → Op → Term → Term → Term
-drop-test wide ne t (lit n) = cond (tiny t && eqb n 0) t (node wide ne t (lit n))
+drop-test wide ne t (lit n) = cond (tiny t && eqb n 0) t (widen wide ne t (lit n))
 drop-test wide and t (lit n) = cond (tiny t && eqb n 255) t (node wide and t (lit n))
-drop-test wide op t u = node wide op t u
+drop-test wide op t u = widen wide op t u
 
 abbrev pub peel : Term → Term
 peel (input j) = input j
@@ -66,8 +102,11 @@ answer out (leaf env) regs = some (value regs (env out))
 answer out (fork t a b) regs = cond (eqb (value regs t) 0) (answer out b regs) (answer out a regs)
 answer out stuck regs = none
 
+abbrev pub settled : ℕ → Term → Term → Bool
+settled n t u = check n t u || check n (peel t) (peel u)
+
 abbrev pub matches : (n out : ℕ) → Tree → Tree → Bool
-matches n out (leaf e) (leaf f) = check n (e out) (f out)
+matches n out (leaf e) (leaf f) = settled n (e out) (f out)
 matches n out (fork t a b) (fork u c d) =
     check n (peel t) (peel u) && (matches n out a c && matches n out b d)
 matches n out _ _ = false
@@ -87,8 +126,8 @@ short true v h = omega
 short false v h = omega
 
 pub drop-ne : (regs : Regs) (wide : Bool) (t : Term) (n : ℕ) (b : Bool) → (tiny t && eqb n 0) ≡ b →
-    value regs (cond b t (node wide ne t (lit n))) ≡ value regs (node wide ne t (lit n))
-drop-ne regs wide t n false h = refl
+    value regs (cond b t (widen wide ne t (lit n))) ≡ value regs (node wide ne t (lit n))
+drop-ne regs wide t n false h = widen-value regs wide ne t (lit n)
 drop-ne regs wide t n true h =
     let parts = both _ _ h in
     let zeroed : n ≡ 0 = grind in
@@ -114,24 +153,24 @@ pub drop-value : (regs : Regs) (wide : Bool) (op : Op) (t u : Term) →
     value regs (drop-test wide op t u) ≡ value regs (node wide op t u)
 drop-value regs wide ne t (lit n) = drop-ne regs wide t n (tiny t && eqb n 0) refl
 drop-value regs wide and t (lit n) = drop-and regs wide t n (tiny t && eqb n 255) refl
-drop-value regs wide and t (input j) = refl
-drop-value regs wide and t (low u) = refl
-drop-value regs wide and t (node w p a b) = refl
-drop-value regs wide or t u = refl
-drop-value regs wide xor t u = refl
-drop-value regs wide bic t u = refl
-drop-value regs wide orn t u = refl
-drop-value regs wide add t u = refl
-drop-value regs wide sub t u = refl
-drop-value regs wide mul t u = refl
-drop-value regs wide shl t u = refl
-drop-value regs wide shr t u = refl
-drop-value regs wide eq t u = refl
-drop-value regs wide ne t (input j) = refl
-drop-value regs wide ne t (low u) = refl
-drop-value regs wide ne t (node w p a b) = refl
-drop-value regs wide lt t u = refl
-drop-value regs wide le t u = refl
+drop-value regs wide and t (input j) = widen-value regs wide and t (input j)
+drop-value regs wide and t (low u) = widen-value regs wide and t (low u)
+drop-value regs wide and t (node w p a b) = widen-value regs wide and t (node w p a b)
+drop-value regs wide or t u = widen-value regs wide or t u
+drop-value regs wide xor t u = widen-value regs wide xor t u
+drop-value regs wide bic t u = widen-value regs wide bic t u
+drop-value regs wide orn t u = widen-value regs wide orn t u
+drop-value regs wide add t u = widen-value regs wide add t u
+drop-value regs wide sub t u = widen-value regs wide sub t u
+drop-value regs wide mul t u = widen-value regs wide mul t u
+drop-value regs wide shl t u = widen-value regs wide shl t u
+drop-value regs wide shr t u = widen-value regs wide shr t u
+drop-value regs wide eq t u = widen-value regs wide eq t u
+drop-value regs wide ne t (input j) = widen-value regs wide ne t (input j)
+drop-value regs wide ne t (low u) = widen-value regs wide ne t (low u)
+drop-value regs wide ne t (node w p a b) = widen-value regs wide ne t (node w p a b)
+drop-value regs wide lt t u = widen-value regs wide lt t u
+drop-value regs wide le t u = widen-value regs wide le t u
 
 pub peel-low : (regs : Regs) (t : Term) (b : Bool) → tiny t ≡ b →
     value regs (cond b t (low t)) ≡ value regs t % 2 ^ 32
@@ -146,14 +185,23 @@ peel-value regs (low t) =
 peel-value regs (node wide op a b) =
     drop-value regs wide op (peel a) (peel b) ∙ rw (peel-value regs a, peel-value regs b) refl
 
+pub peeled : (n : ℕ) (t u : Term) → check n (peel t) (peel u) ≡ true → Same t u
+peeled n t u h regs ok =
+    sym (peel-value regs t) ∙ check-sound n (peel t) (peel u) h regs ok ∙ peel-value regs u
+
+pub settled-sound : (n : ℕ) (t u : Term) → settled n t u ≡ true → Same t u
+settled-sound n t u h = elim (either _ _ h) [
+  | inl s ↦ check-sound n t u s
+  | inr s ↦ peeled n t u s ]
+
 pub matches-sound : (n out : ℕ) (t u : Tree) → matches n out t u ≡ true →
     (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) → answer out t regs ≡ answer out u regs
-matches-sound n out (leaf e) (leaf f) h regs ok = ap some (check-sound n (e out) (f out) h regs ok)
+matches-sound n out (leaf e) (leaf f) h regs ok = ap some (settled-sound n (e out) (f out) h regs ok)
 matches-sound n out (fork t a b) (fork u c d) h regs ok =
     let head = both _ _ h in
     let tail = both _ _ head.1 in
     let same : value regs t ≡ value regs u =
-        sym (peel-value regs t) ∙ check-sound n (peel t) (peel u) head.0 regs ok ∙ peel-value regs u in
+        peeled n t u head.0 regs ok in
     rw (same, matches-sound n out a c tail.0 regs ok, matches-sound n out b d tail.1 regs ok) refl
 matches-sound n out (leaf e) (fork u c d) h regs ok = absurd grind
 matches-sound n out (leaf e) stuck h regs ok = absurd grind

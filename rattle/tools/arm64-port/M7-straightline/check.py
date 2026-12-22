@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Certify straight-line native O3 leaves against their source MIR."""
+"""Certify native O3 leaves without loops, memory or calls against their MIR."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -26,17 +26,23 @@ spec.loader.exec_module(tidy)
 RUNTIME = here.parents[2]/"compiler/backend/runtime/darwin"
 RET = 0xD65F03C0
 OPS = {"BitAnd": "and", "BitOr": "or", "BitXor": "xor", "Add": "add", "Sub": "sub", "Mul": "mul"}
+SYNTAX = {"and": "bit_and", "or": "bit_or", "xor": "bit_xor",
+          **{x: f"(BinaryOp.{x} strict)" for x in ("add", "sub", "mul")}}
+# Gt and Ge are Lt and Le with the operands swapped.
+ORDERS = {"Eq": ("eq", "false"), "Ne": ("ne", "false"), "Lt": ("lt", "false"),
+          "Le": ("le", "false"), "Gt": ("lt", "true"), "Ge": ("le", "true")}
 HEAD = """-- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ
 from std.Bool use true, false
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl
-from RattleLanguage.Syntax use Ty, u32, u64, Function, skip, assign, return, binary, operand,
+from RattleLanguage.Syntax use Ty, u32, u64, Function, Statement, skip, assign, return, binary, operand,
     copy, strict, bit_and, bit_or, bit_xor, BinaryOp, Operand, ◌⨾◌
-from A64Straight.Term use Op, and, or, xor, add, sub, mul
+from A64Straight.Term use Op, and, or, xor, add, sub, mul, eq, ne, lt, le
 from A64Straight.Mir use Step, move, compute, local, constant
-from A64Straight.Certify use Certified, certify, leaf
-from A64Straight.Frame use Framed, Complete, complete
+from A64Straight.Source use Code, done, step, compare, branch, ret
+from A64Straight.Frame use Framed
+from A64Straight.Whole use Certified, certify, leaf, Complete, complete
 """
 
 
@@ -67,41 +73,96 @@ def argument(node, own):
 
 
 def translate(fn):
-    """The function as a list of steps, and again as Rattle syntax."""
+    """The function as nested statements that render as proof terms."""
     own = fn[4]
     if fn[2] != ("Generics", "Generics", ("u32", 0), ("*Term",)) or fn[6] != ("Entry", "Start"):
         raise Unsupported("generic or resumed function")
     if own[1] != "Int" or own[2][1] not in ("U32", "U64") or any(t != own for t in fn[3][1:]):
         raise Unsupported("signature")
-    steps, syntax = [], []
-    *body, last = fn[7][1:]
-    for s in body:
+
+    def one(s):
+        if s[1] == "Return":
+            if s[2][:2] != ("Operand", "Copy"):
+                raise Unsupported("return")
+            return "ret", s[2][2][1]
+        if s[1] == "Cond":
+            if s[2][:2] != ("Operand", "Copy"):
+                raise Unsupported("condition")
+            return "branch", s[2][2][1], many(s[3]), many(s[4])
         if s[1] != "Assign" or s[2][0] != "Local":
             raise Unsupported(f"statement {s[1]}")
         d, value = s[2][1], s[3]
         if value[1] == "Operand":
-            a, x = argument(value[2], own)
-            steps.append(f"move {d} {a}")
-            syntax.append(f"assign {d} (operand {x})")
-            continue
-        if value[1] != "Binary" or value[2][1] not in OPS or value[3] != own:
+            return "move", d, argument(value[2], own)
+        if value[1] != "Binary" or value[3] != own:
             raise Unsupported(f"value {value[1:3]}")
         name = value[2][1]
         if len(value[2]) == 3 and value[2][2] != ("Mode", "Strict"):
             raise Unsupported("arithmetic mode")
-        a, x = argument(value[4], own)
-        b, y = argument(value[5], own)
-        steps.append(f"compute {OPS[name]} {d} {a} {b}")
-        op = {"BitAnd": "bit_and", "BitOr": "bit_or", "BitXor": "bit_xor"}.get(
-            name, f"(BinaryOp.{name.lower()} strict)")
-        syntax.append(f"assign {d} (binary {op} {ty(own)} {x} {y})")
-    if last[1] != "Return" or last[2][:2] != ("Operand", "Copy"):
-        raise Unsupported("return")
-    r = last[2][2][1]
-    syntax += [f"return (copy {r})", "skip"]
-    return {"wide": own[2][1] == "U64", "n": len(fn[3]) - 1, "steps": steps, "r": r,
-            "vars": [ty(t) for t in fn[5][1:]], "own": ty(own), "syntax": " ⨾ ".join(syntax),
-            "arithmetic": any(re.match(r"compute (add|sub|mul)", s) for s in steps)}
+        operands = argument(value[4], own), argument(value[5], own)
+        if name in ORDERS:
+            return "compare", name, d, *operands
+        if name not in OPS:
+            raise Unsupported(f"operator {name}")
+        return "compute", OPS[name], d, *operands
+
+    def many(body):
+        return [one(s) for s in body[1:]]
+
+    code = many(fn[7])
+    return {"wide": own[2][1] == "U64", "n": len(fn[3]) - 1, "code": code,
+            "vars": [ty(t) for t in fn[5][1:]], "own": ty(own),
+            "arithmetic": any(s[0] == "compute" and s[1] in ("add", "sub", "mul") for _, s in walk(code))}
+
+
+def walk(code, path=()):
+    """Every statement, with the way to it."""
+    for i, s in enumerate(code):
+        yield (*path, i), s
+        if s[0] == "branch":
+            yield from walk(s[2], (*path, i, 2))
+            yield from walk(s[3], (*path, i, 3))
+
+
+def replaced(code, path, new):
+    code = list(code)
+    if len(path) == 1:
+        code[path[0]] = new
+    else:
+        s = list(code[path[0]])
+        s[path[1]] = replaced(s[path[1]], path[2:], new)
+        code[path[0]] = tuple(s)
+    return code
+
+
+def render(code, own):
+    """The model's code, Rattle's syntax and the shape of the typing proof."""
+    model, syntax, typing = "done", "skip", "tt"
+    for s in reversed(code):
+        if s[0] == "ret":
+            if model != "done":
+                raise Unsupported("code after a return")
+            model, syntax = f"(ret {s[1]})", f"(return (copy {s[1]}) ⨾ skip)"
+            continue
+        if s[0] == "branch":
+            yes, no = render(s[2], own), render(s[3], own)
+            model = f"(branch {s[1]} {yes[0]} {no[0]} {model})"
+            syntax = f"(Statement.cond (copy {s[1]}) {yes[1]} {no[1]} ⨾ {syntax})"
+            typing = f"({yes[2]}, {no[2]}, {typing})"
+            continue
+        if s[0] == "move":
+            d, a = s[1:]
+            model, value = f"(step (move {d} {a[0]}) {model})", f"operand {a[1]}"
+        else:
+            name, d, a, b = s[1:]
+            if s[0] == "compare":
+                op, swapped = ORDERS[name]
+                model, op = f"(compare {op} {swapped} {d} {a[0]} {b[0]} {model})", f"BinaryOp.{name.lower()}"
+            else:
+                model, op = f"(step (compute {name} {d} {a[0]} {b[0]}) {model})", SYNTAX[name]
+            value = f"binary {op} {own} {a[1]} {b[1]}"
+        syntax, typing = f"(assign {d} ({value}) ⨾ {syntax})", f"(refl, {typing})"
+    return model, syntax, typing
 
 
 def linked(path):
@@ -131,31 +192,29 @@ def linked(path):
 def certificate(label, f, start, trap, trap_word, words, lift=False):
     push, fp, sub, compare, branch, jump, install, *body, stack, pop, ret = words
     wide, flag = str(f["wide"]).lower(), str(lift).lower()
-    shape = "tt"
-    for _ in f["steps"]:
-        shape = f"(refl, {shape})"
-    head = f"{flag} {wide} {f['n']} vars-{label} steps-{label} {f['r']}"
+    model, syntax, typing = render(f["code"], f["own"])
+    head = f"{flag} {wide} {f['n']} vars-{label} code-{label}"
     frame = [push, fp, sub, compare, branch, jump, install, trap_word, stack, pop, ret]
     return f"""
 abbrev pub vars-{label} : List Ty
 vars-{label} = {listed(f["vars"])}
 
-abbrev pub steps-{label} : List Step
-steps-{label} = {listed(f["steps"])}
+abbrev pub code-{label} : Code
+code-{label} = {model}
 
 -- The checked theorem speaks about exactly this Rattle function.
 abbrev pub image-{label} : Function
 image-{label} = record {{
     generics = record {{ parameter_count = 0; terms = [] }};
     parameters = {listed([f["own"]] * f["n"])}; result = {f["own"]}; variables = vars-{label};
-    body = {f["syntax"]} }}
+    body = {syntax} }}
 
 pub same-{label} : image-{label} ≡
-    leaf {wide} {f["n"]} (record {{ parameter_count = 0; terms = [] }}) vars-{label} steps-{label} {f["r"]}
+    leaf {wide} {f["n"]} (record {{ parameter_count = 0; terms = [] }}) vars-{label} code-{label}
 same-{label} = refl
 
 pub body-{label} : Certified {head} {listed(list(map(str, body)))}
-body-{label} = certify {head} {listed(list(map(str, body)))} (refl, {shape}) refl
+body-{label} = certify {head} {listed(list(map(str, body)))} (refl, {typing}) refl
 
 pub whole-{label} : Complete {head} {start} {trap} {sub} {branch} {jump} {ret} {len(body)} body-{label}.0
 whole-{label} = complete {head} {start} {trap} {" ".join(map(str, frame))} {len(body)} {listed(list(map(str, body)))}
@@ -182,18 +241,25 @@ def antt(work, source, fresh=False):
 
 def fixture(work):
     source = (here/"leaves.rt").read_text()
-    heads = re.findall(r"^fn (\w+)\(([^)]*)\) -> u(\d+) \{ (.*) \}$", source, re.M)
+    heads = [(*head, "leaf") for head in
+             re.findall(r"^fn (\w+)\(([^)]*)\) -> u(\d+) \{ (.*) \}$", source, re.M)]
+    branches = (here/"branches.rt").read_text()
+    heads += [(name, params, width, expr, "branch") for expr, name, params, width in
+              re.findall(r"^// (.*)\nfn (\w+)\(([^)]*)\) -> u(\d+)", branches, re.M)]
+    source += branches
     rng = random.Random(7)
     calls = []
-    for i, (name, params, width, expr) in enumerate(heads):
+    for i, (name, params, width, expr, kind) in enumerate(heads):
         names, width = re.findall(r"(\w+):", params), int(width)
         done = 0
         while done < 24:
             values = [rng.getrandbits(rng.choice([4, 13, width // 2 - 2, width])) for _ in names]
+            if kind == "branch" and done % 4 == 0:
+                values[1] = values[0]
             env = dict(zip(names, values))
             result = eval(expr, {}, env)
             # Stay inside the strict range of every subterm.
-            if re.search(r"[-+*]", expr) and (max(values) >= 1 << (width // 2 - 2) or
+            if kind == "leaf" and re.search(r"[-+*]", expr) and (max(values) >= 1 << (width // 2 - 2) or
                     ("-" in expr and env["x"] < env["y"])):
                 continue
             calls.append(f"    if {name}({', '.join(map(str, values))}) != {result} {{ return {i+1}; }}")
@@ -216,12 +282,11 @@ def fixture(work):
 
 
 SWAP = {"and": "or", "or": "and", "xor": "and", "add": "sub", "sub": "add", "mul": "add"}
-SYNTAX = {"and": "bit_and", "or": "bit_or", "xor": "bit_xor",
-          **{x: f"(BinaryOp.{x} strict)" for x in ("add", "sub", "mul")}}
+ORDER_SWAP = {"Eq": "Ne", "Ne": "Eq", "Lt": "Le", "Le": "Lt", "Gt": "Ge", "Ge": "Gt"}
 
 
 def mutations(rng, f, words):
-    """One changed word in the body, one in the frame, or one MIR operator."""
+    """One changed word in the body, one in the frame, or one MIR statement."""
     body = range(7, len(words) - 3)
     for _ in range(4):
         bad = list(words)
@@ -231,13 +296,14 @@ def mutations(rng, f, words):
         bad = list(words)
         bad[i] ^= 1 << 5
         yield "frame", f, bad
-    i = next(i for i, step in enumerate(f["steps"]) if step.startswith("compute"))
-    op = f["steps"][i].split()[1]
-    steps = list(f["steps"])
-    steps[i] = steps[i].replace(op, SWAP[op], 1)
-    syntax = f["syntax"].split(" ⨾ ")
-    syntax[i] = syntax[i].replace(SYNTAX[op], SYNTAX[SWAP[op]], 1)
-    yield "mir", {**f, "steps": steps, "syntax": " ⨾ ".join(syntax)}, words
+    for path, s in walk(f["code"]):
+        if s[0] in ("compute", "compare"):
+            new = (s[0], (SWAP if s[0] == "compute" else ORDER_SWAP)[s[1]], *s[2:])
+        elif s[0] == "branch" and s[2] != s[3]:
+            new = (s[0], s[1], s[3], s[2])
+        else:
+            continue
+        yield "mir", {**f, "code": replaced(f["code"], path, new)}, words
 
 
 def main():
