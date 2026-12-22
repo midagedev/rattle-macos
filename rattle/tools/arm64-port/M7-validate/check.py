@@ -305,7 +305,8 @@ def check(work, exe, names, negative, proof_dir=None, validate_entry=False):
     if top is not None:
         report["entry"] = top
         report["scope"] += ", including one direct call from the MIR entry"
-        print(f'Checked entry {top["name"]} at {top["pc"]:#x} calling {top["callee"]}({top["argument"]})')
+        arguments = ", ".join(str(top[k]) for k in ("argument", "second") if k in top)
+        print(f'Checked entry {top["name"]} at {top["pc"]:#x} calling {top["callee"]}({arguments})')
     (work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     for s in selected:
         op = s["operator"]
