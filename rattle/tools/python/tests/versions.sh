@@ -15,7 +15,9 @@ fi
 failed=0 summary=
 for version in "$@"; do
   env=$work/env-$version
-  uv venv -q --seed --python "$version" "$env" || { summary+="$version: no such Python"$'\n'; failed=1; continue; }
+  # uv may take a free-threaded Python for a plain 3.14, so say which one.
+  case $version in *t | 3.9 | 3.1[0-2]) request=$version ;; *) request=$version+gil ;; esac
+  uv venv -q --seed --python "$request" "$env" || { summary+="$version: no such Python"$'\n'; failed=1; continue; }
   python=$env/bin/python
   if [ -n "${RATTLE_NATIVE_DIST:-}" ]; then
     uv pip install -q --python "$python" "$RATTLE_NATIVE_DIST"/rattle_native-*.whl || failed=1
