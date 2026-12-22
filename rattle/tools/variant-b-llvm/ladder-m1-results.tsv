@@ -1,156 +1,156 @@
-1	m1.1	PASS	2.1	3	3	same	0.41	tests/prover/claims/unconfined:unconfined	-
-2	m1.1	PASS	20.9	7	7	same	0.35	tests/main:alias	-
-3	m1.1	PASS	21.7	3	3	same	0.43	tests/prover/claims/never_panics:never_panics	-
-4	m1.1	PASS	22.7	3	3	same	0.39	tests/prover/claims/partial_spec:partial_spec	-
-5	m1.1	PASS	24.7	3	3	same	0.32	tests/prover/claims/total_spec:total_spec	-
-6	m1.1	PASS	25.0	3	3	same	0.41	tests/prover/claims/inputs:inputs	-
-7	m1.1	PASS	25.0	3	3	same	0.39	tests/prover/claims/total:total	-
-8	m1.1	PASS	23.6	7	7	same	0.42	tests/programs/reports/never:never	-
-9	m1.1	PASS	23.7	47	47	same	0.43	compiler/typeck/tests/addresses:addresses	-
-10	m1.1	PASS	23.1	0	0	same	0.43	tests/main:unit	-
-11	m1.1	PASS	23.6	7	7	same	0.43	tests/programs/levels/claim:claim	-
+1	m1.1	PASS	10.5	3	3	same	0.44	tests/prover/claims/unconfined:unconfined	-
+2	m1.1	PASS	1.7	7	7	same	0.31	tests/main:alias	-
+3	m1.1	PASS	9.9	3	3	same	0.35	tests/prover/claims/never_panics:never_panics	-
+4	m1.1	PASS	11.2	3	3	same	0.41	tests/prover/claims/partial_spec:partial_spec	-
+5	m1.1	PASS	10.6	3	3	same	0.39	tests/prover/claims/total_spec:total_spec	-
+6	m1.1	PASS	10.4	3	3	same	0.35	tests/prover/claims/inputs:inputs	-
+7	m1.1	PASS	12.2	3	3	same	0.39	tests/prover/claims/total:total	-
+8	m1.1	PASS	10.6	7	7	same	0.37	tests/programs/reports/never:never	-
+9	m1.1	PASS	9.9	47	47	same	0.38	compiler/typeck/tests/addresses:addresses	-
+10	m1.1	PASS	10.1	0	0	same	0.28	tests/main:unit	-
+11	m1.1	PASS	11.7	7	7	same	0.42	tests/programs/levels/claim:claim	-
 12	m1.1	BUILD-FAIL	30.0	-	-	-	-	tests/config:tables_fit	exit 1: error: build.sh failed
-13	m1.1	PASS	24.9	0	0	same	0.40	tests/language/erased_runs:erased_runs	-
-14	m1.1	PASS	26.3	0	0	same	0.42	tests/language/lexical/raw_files:raw_files	-
-15	m1.1	PASS	23.5	7	7	same	0.40	tests/programs/levels/specs:specs	-
-17	m1.1	PASS	24.4	0	0	same	0.43	tests/dialect/resetting_patterns:resetting_patterns	-
-18	m1.1	PASS	21.4	0	0	same	0.27	tests/prover/claims/rows:rows	-
-19	m1.1	PASS	23.8	7	7	same	0.41	library/core/tests/unaligned:unaligned	-
-20	m1.1	PASS	23.4	23	23	same	0.58	tests/language/lent_statics:lent_statics	-
-21	m1.1	PASS	21.8	7	7	same	0.23	tests/programs/operations:operations	-
-22	m1.1	PASS	44.8	10	10	same	0.39	tests/prover/axioms/classical:classical	-
-23	m1.1	PASS	33.2	0	0	same	0.52	library/core/tests/total_loops/parts:parts	-
-24	m1.1	PASS	29.2	42	42	same	0.32	tests/programs/importing:importing	-
-25	m1.1	FAIL	47.8	133	15	same	0.34	tests/language/constants/closures:closures	status 133, wanted 15
-26	m1.1	PASS	25.3	0	0	same	0.41	tests/dialect/skipped:skipped	-
-27	m1.1	PASS	31.6	42	42	same	0.42	tests/language/constants/apart:apart	-
-28	m1.1	PASS	27.8	42	42	same	0.32	tests/language/constants/apart:apart_linked	-
-16	m1.1	PASS	33.4	12	12	same	0.40	tests/prover/libraries/order:order	-
-32	m1.1	PASS	22.9	42	42	same	0.21	library/core/tests/sequences/bytes/recast:recast	-
-36	m1.1	PASS	92.6	0	0	same	0.40	library/core/tests/filled_copies:filled_copies	-
-40	m1.1	PASS	16.8	0	0	same	0.26	tests/dialect/kept_temporaries:kept_temporaries	-
-44	m1.1	PASS	24.3	0	0	same	0.31	tests/language/trivial_drops:trivial_drops	-
-48	m1.1	PASS	26.7	0	0	same	0.42	tests/language/macros/rules:rules	-
-52	m1.1	PASS	26.4	0	0	same	0.41	library/core/tests/total_loops/pieces:pieces	-
-56	m1.1	PASS	23.5	0	0	same	0.42	library/core/tests/total_loops/lent_chunks:lent_chunks	-
-60	m1.1	PASS	19.5	7	7	same	0.43	compiler/proving/proof-terms/tests/examples/constants/projected:projected	-
-64	m1.1	PASS	18.8	1	1	same	0.22	tests/language/unsafe_bounds:unsafe_bounds	-
-68	m1.1	PASS	19.5	0	0	same	0.43	compiler/lower/tests/programs/drops:drops	-
-72	m1.1	PASS	19.7	0	0	same	0.38	tests/dialect/shadowed_impls:shadowed_impls	-
-76	m1.1	PASS	51.2	7	7	same	0.36	tests/language/linked/unused:unused	-
-80	m1.1	FAIL	17.7	133	0	same	0.42	compiler/lower/tests/programs/tables:tables	status 133, wanted 0
-84	m1.1	FAIL	43.6	133	0	same	0.43	tests/language/type_ids:type_ids	status 133, wanted 0
-88	m1.1	PASS	16.5	0	0	same	0.50	tests/prover/given/shortened:shortened	-
-92	m1.1	PASS	17.8	0	0	same	0.43	tests/language/macros/places:places	-
-96	m1.1	PASS	17.4	0	0	same	0.64	tests/language/hidden/held:held	-
-100	m1.1	PASS	30.8	7	7	same	0.38	tests/programs/feeding/app:app	-
-104	m1.1	PASS	30.9	42	42	same	0.41	tests/language/ring/b:b	-
-108	m1.1	PASS	18.3	0	0	same	0.34	tests/language/patterns/linear_elements:linear_elements	-
-112	m1.1	PASS	31.9	7	7	same	0.42	tests/programs/keyed/app:app	-
-116	m1.1	PASS	18.8	132	132	same	0.60	tests/library/integers/mixed_signs:sub_signed_below	-
-120	m1.1	PASS	18.0	132	132	same	0.62	tests/dialect/panics:add	-
-124	m1.1	PASS	19.7	132	132	same	0.39	tests/dialect/panics:multiply	-
-128	m1.1	PASS	21.9	132	132	same	0.39	tests/dialect/panics:signed_add	-
-132	m1.1	BUILD-TIMEOUT	1800.7	-	-	-	-	compiler/backend/abi/tables/tests/too_deep:too_deep	no build in 1800s; /Volumes/StorSSD/rattle/scratch/variant-b/ladder-m1b/shard-0/0132-compiler_backend_abi_tables_tests_too_deep_too_deep/build.log
-136	m1.1	PASS	14.8	132	132	same	0.42	tests/dialect/panics:index_mut_by_path	-
-140	m1.2	PASS	15.4	7	7	same	0.36	tests/language/wide:wide	-
-144	m1.2	PASS	14.9	0	0	same	0.37	tests/language/maybe_nan:maybe_nan	-
-148	m1.2	PASS	24.4	0	0	same	0.35	examples/rounding/tests:hard	-
-152	m1.2	PASS	14.7	132	132	same	0.40	tests/library/integers/mixed_signs:sub_signed_above	-
-156	m1.4	PASS	24.6	42	42	same	0.39	library/arena/tests/given:given	-
-29	m1.1	FAIL	20.1	133	0	same	0.42	tests/language/hidden/copy_brings_drop:copy_brings_drop	status 133, wanted 0
-33	m1.1	PASS	19.2	15	15	same	0.41	tests/language/global_paths:global_paths	-
-37	m1.1	PASS	24.3	7	7	same	0.62	tests/programs/triples:triples	-
-41	m1.1	PASS	59.5	4	4	same	0.38	tests/prover/linked/clauses/app:app	-
-45	m1.1	PASS	21.9	0	0	same	0.23	tests/dialect/two_step_projection:two_step_projection	-
-49	m1.1	PASS	16.5	0	0	same	0.39	tests/language/nested_linear:nested_linear	-
-53	m1.1	PASS	23.5	0	0	same	0.43	tests/language/cyclic_impls:cyclic_impls	-
-57	m1.1	PASS	43.8	7	7	same	0.41	tests/programs/levels/app:app	-
-61	m1.1	PASS	26.7	21	21	same	0.42	tests/language/rival_impls/remembered:remembered	-
-65	m1.1	PASS	19.3	6	6	same	0.38	tests/prover/scalars/width:width	-
-69	m1.1	PASS	19.0	0	0	same	0.58	tests/language/patterns/linear_alternatives:linear_alternatives	-
-73	m1.1	PASS	19.8	0	0	same	0.41	library/core/tests/closures:closures	-
+13	m1.1	PASS	9.6	0	0	same	0.39	tests/language/erased_runs:erased_runs	-
+14	m1.1	PASS	10.3	0	0	same	0.41	tests/language/lexical/raw_files:raw_files	-
+15	m1.1	PASS	9.9	7	7	same	0.26	tests/programs/levels/specs:specs	-
+16	m1.1	PASS	18.0	12	12	same	0.31	tests/prover/libraries/order:order	-
+17	m1.1	PASS	9.9	0	0	same	0.36	tests/dialect/resetting_patterns:resetting_patterns	-
+18	m1.1	PASS	10.1	0	0	same	0.28	tests/prover/claims/rows:rows	-
+19	m1.1	PASS	9.7	7	7	same	0.40	library/core/tests/unaligned:unaligned	-
+20	m1.1	PASS	10.9	23	23	same	0.38	tests/language/lent_statics:lent_statics	-
+21	m1.1	PASS	10.0	7	7	same	0.20	tests/programs/operations:operations	-
+22	m1.1	PASS	17.7	10	10	same	0.35	tests/prover/axioms/classical:classical	-
+23	m1.1	PASS	10.4	0	0	same	0.40	library/core/tests/total_loops/parts:parts	-
+24	m1.1	PASS	9.1	42	42	same	0.38	tests/programs/importing:importing	-
+25	m1.1	FAIL	16.9	133	15	same	0.36	tests/language/constants/closures:closures	status 133, wanted 15
+26	m1.1	PASS	8.9	0	0	same	0.30	tests/dialect/skipped:skipped	-
+27	m1.1	PASS	16.6	42	42	same	0.42	tests/language/constants/apart:apart	-
+28	m1.1	PASS	13.8	42	42	same	0.41	tests/language/constants/apart:apart_linked	-
+29	m1.1	FAIL	6.7	133	0	same	0.42	tests/language/hidden/copy_brings_drop:copy_brings_drop	status 133, wanted 0
+30	m1.1	PASS	9.4	0	0	same	0.21	tests/library/bits:bits	-
+31	m1.1	PASS	10.3	5	5	same	0.40	tests/programs/triples/closure_specs:closure_specs	-
+32	m1.1	PASS	9.9	42	42	same	0.37	library/core/tests/sequences/bytes/recast:recast	-
+33	m1.1	PASS	9.6	15	15	same	0.54	tests/language/global_paths:global_paths	-
+34	m1.1	PASS	10.1	0	0	same	0.21	tests/dialect/own_index:own_index	-
+35	m1.1	PASS	9.9	0	0	same	0.39	tests/language/hidden/copied:copied	-
+36	m1.1	PASS	30.6	0	0	same	0.35	library/core/tests/filled_copies:filled_copies	-
+37	m1.1	PASS	9.6	7	7	same	0.35	tests/programs/triples:triples	-
+38	m1.1	PASS	10.5	0	0	same	0.47	compiler/proving/proof-terms/tests/examples/resources/first_events:first_events	-
+39	m1.1	PASS	10.0	0	0	same	0.28	library/core/tests/copies_out:copies_out	-
+40	m1.1	PASS	9.4	0	0	same	0.21	tests/dialect/kept_temporaries:kept_temporaries	-
+41	m1.1	PASS	22.1	4	4	same	0.40	tests/prover/linked/clauses/app:app	-
+42	m1.1	FAIL	8.3	133	2	same	0.44	compiler/backend/tests/exposed:exposed	status 133, wanted 2
+43	m1.1	FAIL	9.2	133	2	same	0.32	compiler/backend/tests/exposed:exposed.o3	status 133, wanted 2
+44	m1.1	PASS	9.9	0	0	same	0.35	tests/language/trivial_drops:trivial_drops	-
+45	m1.1	PASS	10.0	0	0	same	0.38	tests/dialect/two_step_projection:two_step_projection	-
+46	m1.1	FAIL	8.8	133	0	same	0.32	compiler/backend/abi/tables/tests/in_static:in_static	status 133, wanted 0
+47	m1.1	PASS	9.9	7	7	same	0.43	compiler/proving/proof-terms/tests/examples/hiding/family:family	-
+48	m1.1	PASS	9.1	0	0	same	0.30	tests/language/macros/rules:rules	-
+49	m1.1	PASS	8.6	0	0	same	0.35	tests/language/nested_linear:nested_linear	-
+50	m1.1	PASS	15.7	0	0	same	0.39	tests/language/padded/app:app	-
+51	m1.1	FAIL	9.5	133	7	same	0.37	compiler/backend/abi/tables/tests/deep_part:deep_part	status 133, wanted 7
+52	m1.1	PASS	9.9	0	0	same	0.30	library/core/tests/total_loops/pieces:pieces	-
+53	m1.1	PASS	22.1	0	0	same	0.41	tests/language/cyclic_impls:cyclic_impls	-
+54	m1.1	PASS	9.1	121	121	same	0.39	tests/programs/orders/rivals:rivals	-
+55	m1.1	PASS	26.0	0	0	same	0.41	library/core/tests/copies:copies	-
+56	m1.1	PASS	9.8	0	0	same	0.27	library/core/tests/total_loops/lent_chunks:lent_chunks	-
+57	m1.1	PASS	21.3	7	7	same	0.34	tests/programs/levels/app:app	-
+58	m1.1	PASS	15.5	11	11	same	0.41	tests/prover/scalars/in_traits:in_traits	-
+59	m1.1	PASS	11.2	0	0	same	0.28	tests/dialect/pointers:pointers	-
+60	m1.1	PASS	9.2	7	7	same	0.40	compiler/proving/proof-terms/tests/examples/constants/projected:projected	-
+61	m1.1	PASS	10.5	21	21	same	0.41	tests/language/rival_impls/remembered:remembered	-
+62	m1.1	PASS	9.7	20	20	same	0.43	tests/programs/macros:macros	-
+63	m1.1	PASS	9.8	0	0	same	0.37	tests/language/tags/discriminants/proved:proved	-
+64	m1.1	PASS	9.3	1	1	same	0.44	tests/language/unsafe_bounds:unsafe_bounds	-
+65	m1.1	PASS	8.8	6	6	same	0.39	tests/prover/scalars/width:width	-
+66	m1.1	FAIL	9.1	133	42	same	0.36	compiler/backend/tests/dyn_methods:dyn_methods	status 133, wanted 42
+67	m1.1	PASS	10.5	0	0	same	0.38	tests/language/keys_for_all:keys_for_all	-
+68	m1.1	PASS	9.5	0	0	same	0.30	compiler/lower/tests/programs/drops:drops	-
+69	m1.1	PASS	9.4	0	0	same	0.38	tests/language/patterns/linear_alternatives:linear_alternatives	-
+70	m1.1	PASS	8.9	100	100	same	0.38	tests/dialect/varint:varint	-
+71	m1.1	PASS	9.3	0	0	same	0.38	tests/dialect/projected_members:projected_members	-
+72	m1.1	PASS	10.3	0	0	same	0.33	tests/dialect/shadowed_impls:shadowed_impls	-
+73	m1.1	PASS	10.2	0	0	same	0.39	library/core/tests/closures:closures	-
+74	m1.1	PASS	9.2	0	0	same	0.37	tests/language/hidden/families:families	-
+75	m1.1	PASS	11.4	0	0	same	0.38	tests/language/forms:forms	-
+76	m1.1	PASS	25.4	7	7	same	0.21	tests/language/linked/unused:unused	-
 77	m1.1	BUILD-TIMEOUT	1800.7	-	-	-	-	compiler/backend/abi/tables/tests/deep:deep	no build in 1800s; /Volumes/StorSSD/rattle/scratch/variant-b/ladder-m1b/shard-1/0077-compiler_backend_abi_tables_tests_deep_deep/build.log
-81	m1.1	PASS	19.3	7	7	same	0.36	tests/programs/triples/marks/conditions:conditions	-
-85	m1.1	PASS	20.4	0	0	same	0.40	tests/language/local_items:local_items	-
-89	m1.1	PASS	38.8	9	9	same	0.40	tests/programs/impl_trait/game:game	-
-93	m1.1	PASS	20.8	0	0	same	0.41	tests/dialect/handlers:handlers	-
-97	m1.1	PASS	18.5	21	21	same	0.41	tests/dialect/inner_bounds:inner_bounds	-
-101	m1.1	PASS	19.1	0	0	same	0.40	tests/dialect/clones:clones	-
-105	m1.1	PASS	20.9	0	0	same	0.41	tests/dialect/iterators:iterators	-
-109	m1.1	PASS	31.1	30	30	same	0.43	compiler/proving/proof-terms/tests/examples/constants/reader:reader	-
-113	m1.1	PASS	16.9	132	132	same	0.47	tests/library/integers/mixed_signs:add_signed_above	-
-117	m1.1	PASS	18.5	132	132	same	0.41	tests/library/integers/mixed_signs:sub_unsigned_below	-
-121	m1.1	PASS	17.8	132	132	same	0.49	tests/dialect/panics:divide	-
-125	m1.1	PASS	18.0	132	132	same	0.41	tests/dialect/panics:range	-
-129	m1.1	PASS	19.0	132	132	same	0.39	tests/dialect/panics:signed_subtract	-
-133	m1.1	PASS	17.4	132	132	same	0.38	tests/dialect/panics:generic	-
-137	m1.1	BUILD-FAIL	1197.8	-	-	-	-	tests/config:tables_overflow	exit 1: error: build.sh failed
-141	m1.2	PASS	34.2	3	3	same	0.31	tests/programs/quadratic:quadratic	-
-145	m1.2	PASS	25.8	0	0	same	0.42	tests/dialect/numbers:numbers	-
-149	m1.2	PASS	23.3	0	0	same	0.41	tests/dialect/rules:rules	-
-153	m1.2	PASS	20.0	132	132	same	0.39	tests/dialect/panics:wide_shift	-
-30	m1.1	PASS	20.0	0	0	same	0.40	tests/library/bits:bits	-
-34	m1.1	PASS	19.5	0	0	same	0.42	tests/dialect/own_index:own_index	-
-38	m1.1	PASS	24.0	0	0	same	0.40	compiler/proving/proof-terms/tests/examples/resources/first_events:first_events	-
-42	m1.1	FAIL	24.8	133	2	same	0.38	compiler/backend/tests/exposed:exposed	status 133, wanted 2
-46	m1.1	FAIL	24.1	133	0	same	0.41	compiler/backend/abi/tables/tests/in_static:in_static	status 133, wanted 0
-50	m1.1	PASS	36.7	0	0	same	0.41	tests/language/padded/app:app	-
-54	m1.1	PASS	18.1	121	121	same	0.42	tests/programs/orders/rivals:rivals	-
-58	m1.1	PASS	46.4	11	11	same	0.36	tests/prover/scalars/in_traits:in_traits	-
-62	m1.1	PASS	23.8	20	20	same	0.40	tests/programs/macros:macros	-
-66	m1.1	FAIL	24.9	133	42	same	0.41	compiler/backend/tests/dyn_methods:dyn_methods	status 133, wanted 42
-70	m1.1	PASS	19.8	100	100	same	0.41	tests/dialect/varint:varint	-
-74	m1.1	PASS	19.3	0	0	same	0.19	tests/language/hidden/families:families	-
-78	m1.1	PASS	87.3	3	3	same	0.43	tests/prover/diamond/top:top	-
-82	m1.1	PASS	17.6	15	15	same	0.42	tests/dialect/bounded_defaults:bounded_defaults	-
-86	m1.1	PASS	19.4	50	50	same	0.41	tests/language/macros/fragments:fragments	-
-90	m1.1	PASS	47.0	7	7	same	0.75	tests/language/linked/app:app	-
-94	m1.1	PASS	52.4	19	19	same	0.40	tests/programs/orders/app:app	-
-98	m1.1	PASS	30.4	14	14	same	0.42	compiler/proving/proof-terms/tests/examples/constants/bounded:bounded	-
-102	m1.1	PASS	29.3	19	19	same	0.56	tests/prover/given/app:app	-
-106	m1.1	PASS	19.3	0	0	same	0.58	tests/language/operators:operators	-
-110	m1.1	FAIL	41.5	133	19	same	0.48	tests/programs/levels/instances:instances	status 133, wanted 19
-114	m1.1	PASS	17.3	132	132	same	0.39	tests/library/integers/mixed_signs:add_signed_below	-
-118	m1.1	PASS	19.3	132	132	same	0.21	tests/main:never	-
-122	m1.1	PASS	22.8	132	132	same	0.41	tests/dialect/panics:divide_by_literal	-
-126	m1.1	PASS	24.1	132	132	same	0.39	tests/dialect/panics:remainder	-
-130	m1.1	PASS	23.4	132	132	same	0.43	tests/dialect/panics:subtract	-
-134	m1.1	PASS	21.7	132	132	same	0.42	tests/dialect/panics:index_by_path	-
-138	m1.1	PASS	23.1	132	132	same	0.42	tests/dialect/panics:from_macro	-
-142	m1.2	PASS	21.4	0	0	same	0.33	library/core/tests/numbers/maybe_nan:maybe_nan	-
-146	m1.2	FAIL	45.8	133	0	same	0.34	tests/language/returned/app:app	status 133, wanted 0
-150	m1.2	PASS	104.9	0	0	same	0.47	library/core/tests/numbers/refined:refined	-
-154	m1.2	PASS	21.0	132	132	same	0.37	tests/dialect/panics:wide_shift_back	-
-31	m1.1	PASS	20.1	5	5	same	0.40	tests/programs/triples/closure_specs:closure_specs	-
-35	m1.1	PASS	18.9	0	0	same	0.43	tests/language/hidden/copied:copied	-
-39	m1.1	PASS	24.3	0	0	same	0.35	library/core/tests/copies_out:copies_out	-
-43	m1.1	FAIL	25.2	133	2	same	0.31	compiler/backend/tests/exposed:exposed.o3	status 133, wanted 2
-47	m1.1	PASS	24.0	7	7	same	0.23	compiler/proving/proof-terms/tests/examples/hiding/family:family	-
-51	m1.1	FAIL	22.4	133	7	same	0.22	compiler/backend/abi/tables/tests/deep_part:deep_part	status 133, wanted 7
-55	m1.1	PASS	17.7	0	0	same	0.35	library/core/tests/copies:copies	-
-59	m1.1	PASS	20.6	0	0	same	0.22	tests/dialect/pointers:pointers	-
-63	m1.1	FAIL	29.4	1	0	same	0.42	tests/language/tags/discriminants/proved:proved	status 1, wanted 0
-67	m1.1	PASS	22.3	0	0	same	0.39	tests/language/keys_for_all:keys_for_all	-
-71	m1.1	FAIL	27.9	3	0	same	0.42	tests/dialect/projected_members:projected_members	status 3, wanted 0
-75	m1.1	PASS	19.1	0	0	same	0.37	tests/language/forms:forms	-
-79	m1.1	PASS	19.8	0	0	same	0.69	tests/dialect/function_names:function_names	-
-83	m1.1	PASS	19.8	0	0	same	0.43	tests/dialect/default_methods:default_methods	-
-87	m1.1	PASS	20.3	0	0	same	0.41	tests/language/held_impls:held_impls	-
-91	m1.1	PASS	20.7	0	0	same	0.42	tests/dialect/closure_bounds:closure_bounds	-
-95	m1.1	PASS	20.2	0	0	same	0.42	library/core/tests/total_loops:total_loops	-
-99	m1.1	FAIL	18.1	133	0	same	0.42	tests/language/derefs:derefs	status 133, wanted 0
-103	m1.1	PASS	19.4	0	0	same	0.59	library/core/tests/total_loops/adapters:adapters	-
-107	m1.1	PASS	19.7	0	0	same	0.53	library/core/tests/numbers/unsigned:unsigned	-
-111	m1.1	PASS	18.0	42	42	same	0.59	tests/programs/triples/marks:marks	-
-115	m1.1	PASS	19.1	132	132	same	0.36	tests/library/integers/mixed_signs:add_unsigned_above	-
-119	m1.1	PASS	17.9	132	132	same	0.64	tests/panic:panic	-
-123	m1.1	PASS	17.2	132	132	same	0.39	tests/dialect/panics:index	-
-127	m1.1	PASS	17.4	132	132	same	0.39	tests/dialect/panics:shift	-
-131	m1.1	PASS	18.1	132	132	same	0.43	tests/dialect/panics:word_shift	-
+78	m1.1	PASS	40.4	3	3	same	0.36	tests/prover/diamond/top:top	-
+79	m1.1	PASS	9.2	0	0	same	0.30	tests/dialect/function_names:function_names	-
+80	m1.1	FAIL	9.4	133	0	same	0.33	compiler/lower/tests/programs/tables:tables	status 133, wanted 0
+81	m1.1	PASS	9.5	7	7	same	0.36	tests/programs/triples/marks/conditions:conditions	-
+82	m1.1	PASS	9.8	15	15	same	0.38	tests/dialect/bounded_defaults:bounded_defaults	-
+83	m1.1	PASS	7.0	0	0	same	0.40	tests/dialect/default_methods:default_methods	-
+84	m1.1	FAIL	22.0	133	0	same	0.21	tests/language/type_ids:type_ids	status 133, wanted 0
+85	m1.1	PASS	9.4	0	0	same	0.39	tests/language/local_items:local_items	-
+86	m1.1	PASS	9.8	50	50	same	0.40	tests/language/macros/fragments:fragments	-
+87	m1.1	PASS	9.5	0	0	same	0.32	tests/language/held_impls:held_impls	-
+88	m1.1	PASS	8.9	0	0	same	0.39	tests/prover/given/shortened:shortened	-
+89	m1.1	PASS	15.7	9	9	same	0.38	tests/programs/impl_trait/game:game	-
+90	m1.1	PASS	25.9	7	7	same	0.41	tests/language/linked/app:app	-
+91	m1.1	PASS	9.9	0	0	same	0.37	tests/dialect/closure_bounds:closure_bounds	-
+92	m1.1	PASS	9.5	0	0	same	0.33	tests/language/macros/places:places	-
+93	m1.1	PASS	9.9	0	0	same	0.42	tests/dialect/handlers:handlers	-
+94	m1.1	PASS	28.6	19	19	same	0.32	tests/programs/orders/app:app	-
+95	m1.1	PASS	10.1	0	0	same	0.50	library/core/tests/total_loops:total_loops	-
+96	m1.1	PASS	9.8	0	0	same	0.35	tests/language/hidden/held:held	-
+97	m1.1	PASS	9.8	21	21	same	0.32	tests/dialect/inner_bounds:inner_bounds	-
+98	m1.1	PASS	15.9	14	14	same	0.56	compiler/proving/proof-terms/tests/examples/constants/bounded:bounded	-
+99	m1.1	FAIL	9.7	133	0	same	0.38	tests/language/derefs:derefs	status 133, wanted 0
+100	m1.1	PASS	16.0	7	7	same	0.40	tests/programs/feeding/app:app	-
+101	m1.1	PASS	10.0	0	0	same	0.46	tests/dialect/clones:clones	-
+102	m1.1	PASS	15.9	19	19	same	0.21	tests/prover/given/app:app	-
+103	m1.1	PASS	10.6	0	0	same	0.46	library/core/tests/total_loops/adapters:adapters	-
+104	m1.1	PASS	16.1	42	42	same	0.40	tests/language/ring/b:b	-
+105	m1.1	PASS	11.8	0	0	same	0.40	tests/dialect/iterators:iterators	-
+106	m1.1	PASS	9.9	0	0	same	0.41	tests/language/operators:operators	-
+107	m1.1	PASS	9.8	0	0	same	0.40	library/core/tests/numbers/unsigned:unsigned	-
+108	m1.1	PASS	9.7	0	0	same	0.36	tests/language/patterns/linear_elements:linear_elements	-
+109	m1.1	PASS	16.6	30	30	same	0.39	compiler/proving/proof-terms/tests/examples/constants/reader:reader	-
+110	m1.1	FAIL	20.2	133	19	same	0.42	tests/programs/levels/instances:instances	status 133, wanted 19
+111	m1.1	PASS	9.6	42	42	same	0.35	tests/programs/triples/marks:marks	-
+112	m1.1	PASS	16.3	7	7	same	0.20	tests/programs/keyed/app:app	-
+113	m1.1	PASS	9.1	132	132	same	0.47	tests/library/integers/mixed_signs:add_signed_above	-
+114	m1.1	PASS	9.4	132	132	same	0.38	tests/library/integers/mixed_signs:add_signed_below	-
+115	m1.1	PASS	10.9	132	132	same	0.50	tests/library/integers/mixed_signs:add_unsigned_above	-
+116	m1.1	PASS	9.5	132	132	same	0.39	tests/library/integers/mixed_signs:sub_signed_below	-
+117	m1.1	PASS	10.7	132	132	same	0.47	tests/library/integers/mixed_signs:sub_unsigned_below	-
+118	m1.1	PASS	9.2	132	132	same	0.36	tests/main:never	-
+119	m1.1	PASS	9.7	132	132	same	0.49	tests/panic:panic	-
+120	m1.1	PASS	9.4	132	132	same	0.32	tests/dialect/panics:add	-
+121	m1.1	PASS	11.6	132	132	same	0.37	tests/dialect/panics:divide	-
+122	m1.1	PASS	9.5	132	132	same	0.38	tests/dialect/panics:divide_by_literal	-
+123	m1.1	PASS	14.6	132	132	same	0.41	tests/dialect/panics:index	-
+124	m1.1	PASS	9.3	132	132	same	0.34	tests/dialect/panics:multiply	-
+125	m1.1	PASS	15.2	132	132	same	0.41	tests/dialect/panics:range	-
+126	m1.1	PASS	9.1	132	132	same	0.36	tests/dialect/panics:remainder	-
+127	m1.1	PASS	14.6	132	132	same	0.35	tests/dialect/panics:shift	-
+128	m1.1	PASS	9.3	132	132	same	0.41	tests/dialect/panics:signed_add	-
+129	m1.1	PASS	13.1	132	132	same	0.35	tests/dialect/panics:signed_subtract	-
+130	m1.1	PASS	9.4	132	132	same	0.40	tests/dialect/panics:subtract	-
+131	m1.1	PASS	12.2	132	132	same	0.42	tests/dialect/panics:word_shift	-
+132	m1.1	BUILD-TIMEOUT	1800.7	-	-	-	-	compiler/backend/abi/tables/tests/too_deep:too_deep	no build in 1800s; /Volumes/StorSSD/rattle/scratch/variant-b/ladder-m1b/shard-0/0132-compiler_backend_abi_tables_tests_too_deep_too_deep/build.log
+133	m1.1	PASS	9.7	132	132	same	0.42	tests/dialect/panics:generic	-
+134	m1.1	PASS	11.4	132	132	same	0.37	tests/dialect/panics:index_by_path	-
 135	m1.1	BUILD-TIMEOUT	1800.8	-	-	-	-	compiler/backend/abi/tables/tests/too_nested:too_nested	no build in 1800s; /Volumes/StorSSD/rattle/scratch/variant-b/ladder-m1b/shard-3/0135-compiler_backend_abi_tables_tests_too_nested_too_nested/build.log
-139	m1.2	PASS	17.1	0	0	same	0.42	tests/language/lexical:lexical	-
-143	m1.2	PASS	17.0	0	0	same	0.33	tests/language/items:items	-
-147	m1.2	FAIL	19.5	0	42	same	0.44	tests/language/constants:constants	status 0, wanted 42
-151	m1.2	PASS	22.2	0	0	same	0.42	library/core/tests/numbers/nearest:nearest	-
-155	m1.4	PASS	31.8	5	5	same	0.56	tests/programs/bare:bare	-
+136	m1.1	PASS	9.7	132	132	same	0.38	tests/dialect/panics:index_mut_by_path	-
+137	m1.1	BUILD-FAIL	1197.8	-	-	-	-	tests/config:tables_overflow	exit 1: error: build.sh failed
+138	m1.1	PASS	12.8	132	132	same	0.37	tests/dialect/panics:from_macro	-
+139	m1.2	PASS	9.5	0	0	same	0.34	tests/language/lexical:lexical	-
+140	m1.2	PASS	11.4	7	7	same	0.41	tests/language/wide:wide	-
+141	m1.2	PASS	15.9	3	3	same	0.28	tests/programs/quadratic:quadratic	-
+142	m1.2	PASS	10.4	0	0	same	0.38	library/core/tests/numbers/maybe_nan:maybe_nan	-
+143	m1.2	PASS	9.3	0	0	same	0.21	tests/language/items:items	-
+144	m1.2	PASS	7.4	0	0	same	0.37	tests/language/maybe_nan:maybe_nan	-
+145	m1.2	PASS	11.1	0	0	same	0.40	tests/dialect/numbers:numbers	-
+146	m1.2	FAIL	11.5	133	0	same	0.51	tests/language/returned/app:app	status 133, wanted 0
+147	m1.2	PASS	9.6	42	42	same	0.42	tests/language/constants:constants	-
+148	m1.2	PASS	16.8	0	0	same	0.35	examples/rounding/tests:hard	-
+149	m1.2	PASS	10.2	0	0	same	0.30	tests/dialect/rules:rules	-
+150	m1.2	PASS	57.1	0	0	same	0.41	library/core/tests/numbers/refined:refined	-
+151	m1.2	PASS	11.9	0	0	same	0.47	library/core/tests/numbers/nearest:nearest	-
+152	m1.2	PASS	12.5	132	132	same	0.42	tests/library/integers/mixed_signs:sub_signed_above	-
+153	m1.2	PASS	9.3	132	132	same	0.39	tests/dialect/panics:wide_shift	-
+154	m1.2	PASS	12.6	132	132	same	0.36	tests/dialect/panics:wide_shift_back	-
+155	m1.4	PASS	14.2	5	5	same	0.30	tests/programs/bare:bare	-
+156	m1.4	PASS	23.9	42	42	same	0.40	library/arena/tests/given:given	-

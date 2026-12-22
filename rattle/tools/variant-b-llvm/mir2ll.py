@@ -465,10 +465,15 @@ class Module:
             variant = k[2]
             shape = lay["shape"]
             fields = k[3]
-            if fields[0] == "Bytes":
-                data = fields[1]
-                out.append((at, bytes(data)))
+            if fields[0] == "Bytes" and c[0] == "arr":
+                if variant != 0 or len(fields[1]) != lay["size"]:
+                    raise Unsupported("inconsistent array constant")
+                out.append((at, bytes(fields[1])))
                 return
+            if fields[0] == "Bytes":
+                # Each field is a `u8`, or there is none, as in a variant with no fields. They have
+                # offsets and a tag like any others (compiler/mir/src/constant.rt).
+                fields = ("List", [("Scalar", ("Int", ("U8",)), b) for b in fields[1]])
             if c[0] == "arr":
                 # Large arrays deliberately omit their per-element variant
                 # layout. Their elements still have a uniform byte stride.
@@ -480,6 +485,8 @@ class Module:
                     self.encode_constant(env, element, field, at + index * stride, out)
                 return
             vfields = shape["variants"][variant]
+            if len(vfields) != len(fields[1]):
+                raise Unsupported("a constant with %d of %d fields" % (len(fields[1]), len(vfields)))
             for (off, fc), fk in zip(vfields, fields[1]):
                 self.encode_constant(env, fc, fk, at + off, out)
             self.write_tag_bytes(shape, variant, at, out)

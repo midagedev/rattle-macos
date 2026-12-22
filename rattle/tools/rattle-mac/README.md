@@ -154,6 +154,8 @@ not given to the driver.
   and build.sh exits 5 and says so. Rust or C that the Rattle crates don't call (constructors, for example)
   can be linked to a proved program; `tests/rattle-mac/prove.sh`'s case `c` does that.
 - `tests/rattle-mac/prove.sh` checks that `--prove`'s OUT is the proved build.
+- `tests/rattle-mac/llvm-c.sh WORK` and `tests/rattle-mac/llvm-constants.sh WORK` compare the LLVM lowering of
+  `extern "C"` and of constants with the baseline.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
   array constant, rejects a corrupted verdict MIR, and verifies that an invalid contract fails before a
   reused output is optimized.
