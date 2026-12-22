@@ -1,0 +1,198 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Optional Clang-specific helper suffix for the retained Apple Silicon builds.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, ◌∙◌
+from Validate.FetchSlide use shifted, shiftedFetch, sameFetch, Span, span
+from Validate.Startup use Bank, head, Fits, arguments, startup, resumed, block
+from ValidateLeaf use branch
+
+abbrev pub helper : ℕ
+helper = (head 0 (λ _. 0)).pc
+
+abbrev pub sizing : List ℕ
+sizing = [ 0x52880008, 0xf140129f, 0x9a888288, 0xf9000ae8, 0xeb13039f, 0x54000169 ]
+
+abbrev pub suffix : List ℕ
+suffix = [
+    0x52880008, 0xf14012bf, 0x9a8882a8, 0x5287ffe9, 0x8b090389, 0x8b080128,
+    0x9272c513, 0x91401261, 0xd2800000, 0x52800062, 0x52820043, 0x12800004,
+    0xd2800005, 0x9400024d, 0xb100041f, 0x54000120, 0xaa0003f4, 0x52880001,
+    0x52800002, 0x9400024a, 0x34000100, 0x91401261, 0xaa1403e0, 0x94000249,
+    0x90000020, 0x9122cc00, 0x9400000f, 0x17ffff64, 0xb4ffff94, 0x91401288,
+    0x8b130100, 0x8b1c0101, 0x17ffff61 ]
+
+abbrev pub epilogue : List ℕ
+epilogue = [ 0xd2800000, 0xd2800001, 0xa9497bfd, 0xa9484ff4, 0xa94757f6,
+    0xa9465ff8, 0xa94567fa, 0xa9446ffc, 0x910283ff, 0xd65f03c0 ]
+
+abbrev pub Block : ℕ → ℕ → ℕ → List ℕ → Type 0
+Block z off n ws = Span (helper + off) n z ×
+    (shiftedFetch z (helper + off + z) n ≡ ws)
+
+abbrev pub Code : ℕ → Type 0
+Code z = Block z 0x350 6 sizing × Block z 0x390 33 suffix × Block z 0x18c 10 epilogue
+
+pub code : (z : ℕ) → Fits z → Code z
+code z fit =
+    let even : z % 4 ≡ 0 = omega (fit.0) in
+    ((span (helper + 0x350) 6 z omega omega refl even fit.1, sameFetch (helper + 0x350) 6 z even ∙ refl),
+     (span (helper + 0x390) 33 z omega omega refl even fit.1, sameFetch (helper + 0x390) 33 z even ∙ refl),
+     (span (helper + 0x18c) 10 z omega omega refl even fit.1, sameFetch (helper + 0x18c) 10 z even ∙ refl))
+
+-- MOVZ, CMP with shifted imm12, CSEL HI, two ADDs and AND #-16384.
+-- The code equality above pins the register choices and bitmask opcode.
+abbrev pub mov : ℕ → ℕ
+mov w = w / 32 % 65536
+
+abbrev pub page-imm : ℕ → ℕ
+page-imm w = w / 1024 % 4096 * 4096
+
+abbrev pub clamp : List ℕ → ℕ → ℕ
+clamp ws x = cond (ltb (page-imm (get_or ws 1 0)) x) x (mov (get_or ws 0 0))
+
+abbrev pub rounded : List ℕ → ℕ → ℕ → ℕ
+rounded ws x reserve =
+    let x9 = (reserve + mov (get_or ws 3 0)) % (2 ^ 64) in
+    let x8 = (x9 + clamp ws x) % (2 ^ 64) in
+    x8 / 16384 * 16384
+
+abbrev pub bytes : ℕ → ℕ
+bytes x = rounded suffix x 102400
+
+abbrev pub length : ℕ → ℕ
+length x = (bytes x + page-imm (get_or suffix 7 0)) % (2 ^ 64)
+
+abbrev pub SizeOK : ℕ → Type 0
+SizeOK x = x + 102400 + 16383 + 16384 < 2 ^ 64
+
+pub floor : (x : ℕ) →
+    (16384 ≤ clamp suffix x) × (x ≤ clamp suffix x) × (clamp suffix x ≤ x + 16384)
+floor x = (grind, grind, grind)
+
+pub round-up : (x : ℕ) → SizeOK x →
+    let requested = clamp suffix x in
+    (requested + 102400 ≤ bytes x) × (bytes x < requested + 102400 + 16384) ×
+    (bytes x % 16384 ≡ 0) × (length x ≡ bytes x + 16384) × (length x < 2 ^ 64)
+round-up x safe =
+    let n = clamp suffix x in
+    let hi : n + 102400 + 16383 + 16384 < 2 ^ 64 = grind (safe) in
+    let exact : bytes x ≡ (118783 + n) / 16384 * 16384 = omega in
+    let bounded : bytes x + 16384 < 2 ^ 64 = omega in
+    (omega, omega, omega, omega, omega)
+
+abbrev pub Mapping : ℕ → ℕ → Type 0
+Mapping x base = (0 < base) × (base % 16384 ≡ 0) × (base + length x < 2 ^ 63)
+
+-- X20 is the successful mmap result. X19 and X28 survive the external
+-- calls. X8 advances by one guard page before X0 and X1 are formed.
+abbrev pub low : ℕ → ℕ
+low base = (base + page-imm (get_or suffix 29 0)) % (2 ^ 64)
+
+abbrev pub top : ℕ → ℕ → ℕ
+top x base = (low base + bytes x) % (2 ^ 64)
+
+abbrev pub limit : ℕ → ℕ
+limit base = (low base + 102400) % (2 ^ 64)
+
+pub record Stack (x base : ℕ) : Type 0 where
+    pub guard : low base ≡ base + 16384
+    pub reserve : limit base ≡ low base + 102400
+    pub end : top x base ≡ base + length x
+    pub nz : eqb (top x base) 0 ≡ false
+    pub aligned : top x base % 16384 ≡ 0
+    pub signed : top x base < 2 ^ 63
+    pub usable : limit base + clamp suffix x ≤ top x base
+    pub slack : top x base < limit base + clamp suffix x + 16384
+    pub room : limit base + 224 ≤ top x base
+    pub writable : (p : ℕ) → limit base ≤ p → p < top x base →
+        (base + 16384 ≤ p) × (p < base + length x)
+
+pub stack : (x base : ℕ) → SizeOK x → Mapping x base → Stack x base
+stack x base safe map =
+    let size = round-up x safe in
+    let enough = (floor x).0 in
+    let lo : low base ≡ base + 16384 = omega (map.2, size.3) in
+    let k : limit base ≡ low base + 102400 = omega (map.2, size.3, size.0) in
+    let hi : top x base ≡ base + length x = omega (map.2, size.3) in
+    let room : limit base + clamp suffix x ≤ top x base = omega (size.0, size.3) in
+    record {
+        guard = lo; reserve = k; end = hi; nz = grind (room);
+        aligned = omega (map.1, size.2, size.3); signed = omega (map.2);
+        usable = room; slack = omega (size.1, size.3); room = omega;
+        writable = λ p start last. (omega, omega)
+    }
+
+-- Both branches target the same epilogue. Failure first clears X0 and X1.
+pub routes : (z : ℕ) → Fits z →
+    (branch (helper + 0x390 + z) 108 (get_or suffix 27 0) ≡ helper + 0x18c + z) ×
+    (branch (helper + 0x390 + z) 128 (get_or suffix 32 0) ≡ helper + 0x194 + z)
+routes z fit = (omega (fit.2), omega (fit.2))
+
+pub success : (z : ℕ) (r : Bank) (x base : ℕ) → Fits z → SizeOK x → Mapping x base →
+    Code z × ((head z r).pc ≡ helper + z) × ((head z r).regs 6 ≡ 102400) × Stack x base
+success z r x base fit safe map =
+    let args = arguments z r fit.0 (omega (fit.2)) in
+    (code z fit, args.0, args.10, stack x base safe map)
+
+pub failure : (z : ℕ) (r c : Bank) → Fits z →
+    let x0 = mov (get_or epilogue 0 0) in
+    let x1 = mov (get_or epilogue 1 0) in
+    let halt = block z 84 2 (resumed z r c x0 x1) in
+    Code z × (x0 ≡ 0) × (x1 ≡ 0) × (shifted z halt.pc ≡ some 0xd4200000)
+failure z r c fit =
+    let trap = startup.noStack z r c 0 fit in
+    (code z fit, refl, refl, rw trap.1 trap.2)
+
+-- Shifted imm12 register setup, mmap length and mprotect guard length.
+-- The return convention is external. In particular the BL targets are
+-- assumed to be the appropriate Darwin services.
+pub requests : (x : ℕ) → SizeOK x →
+    let w : ℕ → ℕ = λ i. get_or suffix i 0 in
+    (length x ≡ bytes x + 16384) × (mov (w 8) ≡ 0) × (mov (w 9) ≡ 3) ×
+    (mov (w 10) ≡ 0x1002) × (mov (w 11) ≡ 0) × (mov (w 12) ≡ 0) ×
+    (mov (w 17) ≡ 16384) × (mov (w 18) ≡ 0) × (page-imm (w 21) ≡ 16384)
+requests x safe = ((round-up x safe).3, refl, refl, refl, refl, refl, refl, refl, refl)
+
+-- Targets relative to the first suffix word. The last CBZ is backward.
+abbrev pub offset : ℕ → ℕ
+offset i = get_or suffix i 0 / 32 % 524288 * 4
+
+pub jumps : (60 + offset 15 ≡ 96) × (80 + offset 20 ≡ 112) ×
+    (112 + offset 28 ≡ 2097152 + 96) × (get_or sizing 5 0 / 32 % 524288 * 4 ≡ 44)
+jumps = (refl, refl, refl, refl)
+
+-- CMN X0,#1 / B.EQ identifies MAP_FAILED. CBZ W0 tests the protection
+-- result and CBZ X20 rejects even a successfully mapped null base.
+abbrev pub result : ℕ → ℕ → ℕ → ℕ × ℕ
+result x base status =
+    let none : ℕ × ℕ = (mov (get_or epilogue 0 0), mov (get_or epilogue 1 0)) in
+    cond (eqb ((base + 1) % (2 ^ 64)) 0) none
+        (cond (eqb (status % (2 ^ 32)) 0)
+            (cond (eqb base 0) none (top x base, limit base)) none)
+
+pub returned : (x base status : ℕ) → Mapping x base → status % (2 ^ 32) ≡ 0 →
+    result x base status ≡ (top x base, limit base)
+returned x base status map ok =
+    let valid : eqb ((base + 1) % (2 ^ 64)) 0 ≡ false = grind (map.2) in
+    let nonzero : eqb base 0 ≡ false = grind (map.0) in
+    rw (valid, ok, nonzero) refl
+
+pub failed-map : (x status : ℕ) → result x 0xffffffffffffffff status ≡ (0, 0)
+failed-map x status = refl
+
+pub either : (flag : Bool) → (pair : ℕ × ℕ) → cond flag pair pair ≡ pair
+either true pair = refl
+either false pair = refl
+
+pub failed-protect : (x base status : ℕ) → 0 < status % (2 ^ 32) → result x base status ≡ (0, 0)
+failed-protect x base status failed =
+    let bad : eqb (status % (2 ^ 32)) 0 ≡ false = grind in
+    rw bad (either (eqb ((base + 1) % (2 ^ 64)) 0) (0, 0))
+
+pub failed-null : (x : ℕ) → result x 0 0 ≡ (0, 0)
+failed-null x = refl

@@ -1,0 +1,54 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌, refl
+from Validate.StartupHelper use top, limit, bytes, result, length, Mapping, SizeOK,
+    Stack, stack, Code, code, failed-map, failed-protect, failed-null
+
+pub linked : Code 16384
+linked = code 16384 (refl, omega, omega)
+
+pub minimum : Stack 0 4294967296
+minimum = stack 0 4294967296 omega (omega, refl, omega)
+
+pub aligned : bytes 28672 ≡ 131072
+aligned = refl
+
+pub next-page : bytes 28673 ≡ 147456
+next-page = refl
+
+pub normal : result 8388608 4294967296 0 ≡ (4303486976, 4295086080)
+normal = refl
+
+pub failed : result 8388608 0xffffffffffffffff 0 ≡ (0, 0)
+failed = failed-map 8388608 0
+
+pub protected : result 0 4294967296 0xffffffff ≡ (0, 0)
+protected = failed-protect 0 4294967296 0xffffffff omega
+
+pub null : result 0 0 0 ≡ (0, 0)
+null = failed-null 0
+
+-- Negative controls
+pub bad-page : bytes 28673 ≡ 131072
+bad-page = refl
+
+pub bad-guard : length 28672 ≡ 131072
+bad-guard = refl
+
+pub bad-reserve : limit 4294967296 ≡ 4294983680
+bad-reserve = refl
+
+pub bad-top : top 8388608 4294967296 ≡ 4303486975
+bad-top = refl
+
+pub bad-overflow : SizeOK 0xffffffffffffffff
+bad-overflow = omega
+
+pub bad-high : Mapping 0 0x7fffffffffffc000
+bad-high = (omega, refl, omega)
+
+pub bad-misaligned : Mapping 0 4294967312
+bad-misaligned = (omega, refl, omega)
+
+pub bad-protection : result 8388608 4294967296 1 ≡ (4303486976, 4295086080)
+bad-protection = refl
