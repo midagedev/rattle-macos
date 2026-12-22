@@ -64,7 +64,7 @@ wrong = {
     "a status with more than its byte": (LG, "now.registers.x 0 % 256 ≡ code", "now.registers.x 0 % 65536 ≡ code", "has_ended"),
     "the import after": (LB, "≡ process.address_of (get_or plan.imports k default)", "≡ process.address_of (get_or plan.imports (suc k) default)", "is_bound"),
     # The whole program.
-    "tables twice as large": (LA, "can.tables ≡ 4096", "can.tables ≡ 8192", "begins"),
+    "tables twice as large": (LA, "can.tables ≡ 4096", "can.tables ≡ 8192", "goes_on"),
     "an entry point after the first word": (LA, "now.registers.pc ≡ entry\n", "now.registers.pc ≡ entry + 4\n", "begins"),
     "main at another symbol": (LA, "main_at = address_in image main_symbol", "main_at = address_in image room_symbol", "has_distances"),
     "a stack that isn't in the room": (LA, "stored 8 (room_at + 61432) back told", "stored 8 (room_at + 61440) back told", "ready_is_as_written"),
