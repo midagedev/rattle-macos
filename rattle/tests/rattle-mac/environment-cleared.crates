@@ -1,0 +1,3 @@
+# tests/ffi/environment: a C constructor drops the environment before main (Bazel: cc_deps = [":cleared_early"]).
+early        c:../../tools/arm64-port/upstream-tests/darwin/ffi/environment/cleared.c
+environment  ../ffi/environment/src/main.rt std early

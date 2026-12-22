@@ -25,5 +25,7 @@ for crate in plan["c"]:
         subprocess.run(["clang", "-arch", "arm64", "-O2", *crate["cflags"],
                         "-c", source, "-o", target], check=True)
         objects.append(target)
-subprocess.run([os.environ.get("CC", "cc"), "-arch", "arm64", "-O2", obj, *objects,
+# C constructors may change the environment before main, which only this entry point passes on.
+entry = [runtime / "entry.c", "-Wl,-e,_rattle_darwin_main"] if objects else []
+subprocess.run([os.environ.get("CC", "cc"), "-arch", "arm64", "-O2", obj, *objects, *entry,
                 runtime / "shim.c", runtime / "threads.c", "-o", output], check=True)
