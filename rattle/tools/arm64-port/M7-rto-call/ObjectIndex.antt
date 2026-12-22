@@ -1,0 +1,106 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The header and both footers determine the span of indexed definition
+-- blocks. The selected canonical block is checked all the way through.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌
+from native.List use get_or, length
+from native.Bool use eqb, leb, ltb
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, true, false, ◌&&◌
+from RattleLemmas.Digits use read_le, to_le_bytes
+from RattleLemmas.Widths use w32, w64
+from Validate.Call use identifier
+from Validate.Directory use join
+from Validate.ObjectA use pages as a
+from Validate.ObjectB use pages as b
+from Validate.ObjectCall use Objects, objects, part, record-bytes, caller-object, leaf-object, overflow, call-field
+
+abbrev pub pages-ok : List (List ℕ) → Bool
+pages-ok [] = false
+pages-ok [ p ] = ltb 0 (length p) && leb (length p) 1024
+pages-ok (p ∷ rest) = eqb (length p) 1024 && pages-ok rest
+
+abbrev pub end : List (List ℕ) → ℕ
+end pages =
+    let n = length pages - 1 in
+    n * 1024 + length (get_or pages n [])
+
+abbrev pub start : List (List ℕ) → ℕ
+start pages = 51 + read_le w64 (part pages 31 8) 0
+
+abbrev pub without-listing : List (List ℕ) → ℕ
+without-listing pages = end pages - 24 - read_le w32 (part pages (end pages - 12) 4) 0
+
+abbrev pub symbol : ℕ → ℕ → List ℕ
+symbol tag at = [ tag ] ++ to_le_bytes w64 (identifier at)
+
+abbrev pub declaration : ℕ → ℕ → List (List ℕ) → List ℕ → List ℕ
+declaration tag at path interface = symbol tag at ++ [ length (join path) ] ++ join path ++
+    to_le_bytes w32 (length interface) ++ interface
+
+-- The Recipe and empty Thunk precede Function. Both recipe relocations
+-- point to the same Descriptors definition at the end of the block.
+abbrev pub leading : ℕ → List (List ℕ) → List ℕ → List ℕ
+leading at path interface =
+    [ 4 ] ++ declaration 5 at path interface ++
+    [ 0, 16, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2,
+      6, 0, 0, 0, 3 ] ++ symbol 7 at ++ [ 10, 0, 0, 0, 4 ] ++ symbol 7 at ++
+    declaration 6 at path interface ++ [ 0, 0, 0, 0, 0, 0 ]
+
+abbrev pub trailing : ℕ → List (List ℕ) → List ℕ → List ℕ
+trailing at path interface =
+    declaration 7 at path interface ++ [ 1, 1 ] ++ to_le_bytes w64 0 ++ to_le_bytes w64 8 ++
+    [ 1 ] ++ to_le_bytes w64 0 ++ symbol 6 at ++ to_le_bytes w64 0 ++ to_le_bytes w64 8
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (n ∷ more) = n + total more
+
+abbrev pub sizes : List ℕ → List ℕ
+sizes [] = []
+sizes (n ∷ more) = to_le_bytes w64 n ++ sizes more
+
+abbrev pub sums : List (List ℕ) → ℕ → List ℕ → List ℕ
+sums pages pos [] = []
+sums pages pos (n ∷ more) = part pages (pos + n - 8) 8 ++ sums pages (pos + n) more
+
+abbrev pub directory : List (List ℕ) → List ℕ → List ℕ → List ℕ
+directory pages imports blocks =
+    imports ++ to_le_bytes w32 (8 * length blocks) ++ sizes blocks ++
+    to_le_bytes w32 (8 * length blocks) ++ sums pages (start pages) blocks
+
+abbrev pub Boundary : List (List ℕ) → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → Type 0
+Boundary pages imports before after prefix function suffix pos =
+    let block = prefix ++ function ++ suffix in
+    let blocks = before ++ [ length block + 8 ] ++ after in
+    let base = start pages + total before in
+    let index = start pages + total blocks in
+    let raw = directory pages imports blocks in
+    (pages-ok pages ≡ true) × (part pages 0 7 ≡ [ 114, 97, 116, 116, 108, 101, 32 ]) ×
+    (part pages 23 8 ≡ [ 32, 111, 98, 106, 101, 99, 116, 10 ]) ×
+    (index + length raw + 20 ≡ without-listing pages) ×
+    (part pages (index + length raw + 8) 4 ≡ to_le_bytes w32 (length raw + 8)) ×
+    (part pages index (length raw) ≡ raw) ×
+    (base + length prefix ≡ pos) × (part pages base (length block) ≡ block)
+
+-- The caller imports the exact declaration provided by the callee,
+-- including its interface. Other imports use short names and opaque bytes.
+abbrev pub other : ℕ → ℕ → List ℕ → List ℕ → List ℕ
+other tag id name interface = [ tag ] ++ to_le_bytes w64 id ++ [ length name ] ++ name ++
+    to_le_bytes w32 (length interface) ++ interface
+
+abbrev pub Indexed : Type 0
+Indexed =
+    Objects × (part a 7 16 ≡ part b 7 16) × (part a (start a - 12) 12 ≡ part b (start b - 12) 12) ×
+    Boundary a (CALLER_IMPORTS) CALLER_BEFORE CALLER_AFTER
+        (leading CALLER_POS CALLER_PATH CALLER_INTERFACE)
+        (record-bytes CALLER_POS CALLER_PATH CALLER_INTERFACE caller-object ([ 2 ] ++ overflow ++ call-field))
+        (trailing CALLER_POS CALLER_PATH CALLER_INTERFACE) CALLER_START ×
+    Boundary b [ 0 ] LEAF_BEFORE LEAF_AFTER
+        (leading LEAF_POS LEAF_PATH LEAF_INTERFACE)
+        (record-bytes LEAF_POS LEAF_PATH LEAF_INTERFACE leaf-object ([ 1 ] ++ overflow))
+        (trailing LEAF_POS LEAF_PATH LEAF_INTERFACE) LEAF_START
+
+pub indexed : Indexed
+indexed = (objects, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl))

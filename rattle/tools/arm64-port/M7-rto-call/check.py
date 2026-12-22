@@ -62,13 +62,73 @@ def proposal(proof, top, child):
     src = (HERE/'ObjectCall.antt').read_text()
     for name, val in args.items():
         src = src.replace(name, str(val))
-    return objects, src
+    return objects, src, args
 
 
 def render(proof, top, child):
-    objects, src = proposal(proof, top, child)
+    objects, src, _ = proposal(proof, top, child)
     return {'ObjectA': pages(objects['CALLER'][0]), 'ObjectB': pages(objects['LEAF'][0]),
             'ObjectCall': src}
+
+
+def directory(data, record, child):
+    """Propose block lengths and import declarations, to be re-encoded in AnTT."""
+    def little(pos, size=4):
+        if not 0 <= pos <= len(data)-size:
+            raise ValueError('RTO field out of bounds')
+        return int.from_bytes(data[pos:pos+size], 'little')
+
+    start = 51 + little(31, 8)
+    end = len(data)-24-little(len(data)-12)
+    index = end-12-little(end-12)
+    count = little(index, 1)
+    if count == 255:
+        raise ValueError('only short import counts supported')
+    imports = [numbers([count])]
+    pos = index + 1
+    matches = 0
+    for _ in range(count):
+        tag, item, n = little(pos, 1), little(pos+1, 8), little(pos+9, 1)
+        if tag not in (0, 5) or n == 255:
+            raise ValueError('outside the Function/Recipe import profile')
+        pos += 10
+        name = data[pos:pos+n]
+        pos += n
+        size = little(pos)
+        interface = data[pos+4:pos+4+size]
+        pos += size+4
+        if tag == 0 and name == child['name'].encode():
+            imports.append('declaration 0 LEAF_POS LEAF_PATH LEAF_INTERFACE')
+            matches += 1
+        else:
+            imports.append(f'other {tag} {item} {numbers(name)} {numbers(interface)}')
+    if matches != (1 if count else 0):
+        raise ValueError('missing or repeated direct callee import')
+    size = little(pos)
+    if size % 8 or size > 1024:
+        raise ValueError('unexpected length table')
+    sizes = [little(pos+4+i, 8) for i in range(0, size, 8)]
+    for i, size in enumerate(sizes):
+        if start <= record < start+size:
+            return ' ++\n        '.join(imports), numbers(sizes[:i]), numbers(sizes[i+1:])
+        start += size
+    raise ValueError('candidate outside the indexed blocks')
+
+
+def render_indexed(proof, top, child):
+    objects, src, args = proposal(proof, top, child)
+    for key in ('CALLER', 'LEAF'):
+        imports, before, after = directory(objects[key][0], args[key+'_START'], child)
+        if (key == 'LEAF') != (imports == '[ 0 ]'):
+            raise ValueError('expected caller imports and independent leaf')
+        args[key+'_IMPORTS'] = imports
+        args[key+'_BEFORE'] = before
+        args[key+'_AFTER'] = after
+    index = (HERE/'ObjectIndex.antt').read_text()
+    for name, val in reversed(args.items()):
+        index = index.replace(name, str(val))
+    return {'ObjectA': pages(objects['CALLER'][0]), 'ObjectB': pages(objects['LEAF'][0]),
+            'ObjectCall': src, 'ObjectIndex': index}
 
 
 def main():
@@ -87,30 +147,43 @@ def main():
         root.mkdir(exist_ok=True)
         src = stage(root, data, binary, groups, selected, top)
         child = next(s for s in selected if s['name'] == top['callee'])
-        for name, module in render(proof, top, child).items():
+        for name, module in render_indexed(proof, top, child).items():
             (src/(name+'.antt')).write_text(module)
         (src/'Lib.antt').write_text(''.join(f'pub mod {p.stem}\n' for p in sorted(src.glob('*.antt')) if p.stem!='Lib'))
-        cmd = [os.environ['ANTT'], 'check', '-j', '1', '--no-advice', 'src/ObjectCall.antt']
+        cmd = [os.environ['ANTT'], 'check', '-j', '1', '--no-advice', 'src/ObjectIndex.antt']
         subprocess.run(cmd + ['--no-cache'], cwd=root, check=True)
         if a.mutations:
-            objects, _ = proposal(proof, top, child)
+            objects, _, args = proposal(proof, top, child)
             caller, code, end = objects['CALLER']
             leaf, target, tail = objects['LEAF']
-            for label, module, raw, index in [
+            footer = len(caller)-24-int.from_bytes(caller[-12:-8], 'little')-12
+            directory_start = footer-int.from_bytes(caller[footer:footer+4], 'little')
+            imported = caller.index(child['name'].encode(), directory_start, footer)
+            mutations = [
                 ('call target', 'A', caller, end - 8),
                 ('field', 'A', caller, end - 10),
                 ('call site', 'A', caller, end - 14),
                 ('BL opcode', 'A', caller, code + 35 + 4*('second' in top)),
                 ('overflow target', 'B', leaf, tail - 1),
                 ('leaf body', 'B', leaf, target),
-            ]:
+            ]
+            index_mutations = [
+                ('imported interface', 'A', caller, imported+len(child['name'].encode())+4),
+                ('index length', 'A', caller, footer),
+                ('block checksum', 'A', caller, footer-9),
+                ('recipe count', 'A', caller, 51+int.from_bytes(caller[31:39], 'little')),
+                ('thunk record', 'B', leaf, args['LEAF_START']-1),
+                ('descriptors record', 'B', leaf, tail),
+            ]
+            for label, module, raw, index in mutations + index_mutations:
+                goal = 'indexed' if (label, module, raw, index) in index_mutations else 'objects'
                 path = src/f'Object{module}.antt'
                 bad = bytearray(raw)
                 bad[index] ^= 1
                 path.write_text(pages(bad))
                 try:
                     out = subprocess.run(cmd, cwd=root, text=True, capture_output=True)
-                    if out.returncode != 1 or 'in `objects`' not in out.stdout + out.stderr:
+                    if out.returncode != 1 or f'in `{goal}`' not in out.stdout + out.stderr:
                         raise RuntimeError(f'unexpected {label} result: {out.stdout} {out.stderr}')
                     print('Rejected', label, flush=True)
                 finally:
