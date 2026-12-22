@@ -15,6 +15,7 @@ import sys
 HERE = Path(__file__).resolve().parent
 STATUSES = ("pass", "fail", "skip", "unrun")
 LINUX, O3, BUILD, BUG = "Linux-only", "native -O3 missing", "build infrastructure", "real bug"
+GAP, SLOW = "known gap in the port", "timeout"
 UCONTEXT = "its C helper needs glibc's feature macros; the darwin row runs it with Darwin's"
 IMAGE = "over 2 GiB of static data; a C program with a 2.2 GB static does not start on macOS either"
 IN_PLACE = "expects the executable to be patched in place, as ELF is; the darwin row leaves out that line"
@@ -33,11 +34,13 @@ REASONS = [
     (r"tests/library/net:options", r".*", LINUX, "sends multicast from a loopback socket, which macOS refuses without IP_MULTICAST_IF"),
     (r"tests/programs/linux/options:.*", r".*", LINUX, "expects Linux's default probe count, hop limit and least buffer sizes"),
     (r"tests/programs/linux/others:.*", r".*", LINUX, "calls tee and splice, which macOS lacks; its later checks did not run"),
-    (r"tests/programs/linux/tcp:.*", r".*", BUG,
-     "TIOCOUTQ fails on every socket, since the shim passes it to macOS, which has SO_NWRITE instead; "
-     "the test's other differences are TCP_INFO, TCP_QUICKACK, TCP_USER_TIMEOUT and TCP_RTO_*, which are Linux-only"),
+    (r"tests/programs/linux/tcp:.*", r".*", LINUX, "uses TCP_INFO, TCP_QUICKACK, TCP_USER_TIMEOUT and TCP_RTO_*, which macOS lacks"),
     (r"tests/unproved:incremental(\.baseline)?_test", r".*app .* differ.*", LINUX, IN_PLACE),
     (r"tests/unproved:damaged_test", r".*`imports` makes an ELF.*", LINUX, "checks the ELF imports step; the darwin row leaves that step out"),
+    (r"tests/unproved:stale_test", r".*-O3 is unavailable.*", O3, "stops at its first `build -O3`; its later checks did not run"),
+    (r".*", r"outcome `faulted: UnknownItem.*", GAP,
+     "the interpreter does not know the libSystem calls of macOS's std; `interpret` uses std's Linux calls"),
+    (r".*", r"(exit )?timeout after.*", SLOW, "took longer than the limit in the detail column"),
     (r"tests/config:limits(_run)?_test", r".*O3 declined.*", O3, "stops at its first -O3 build; its later checks did not run"),
     (r"tests/unproved:refusals_test", r".*-O3 is unavailable.*", O3, "stops at an -O3 option; its later checks did not run"),
     (r".*", r"needs an x86 processor.*", LINUX, "is x86 assembly and needs AVX-512"),
@@ -73,8 +76,9 @@ def main():
         print("no reason:", *r, file=sys.stderr)
     text = ["# Upstream test counts on Apple Silicon", "", "Written by `table.py` from `targets.tsv`. One row is one target in one variant:",
             "`-` is a test without variants, `baseline`, `dev`, `o3` and `o3_crates` are native code generators,",
-            "`interpret` runs the MIR, and `darwin` and `darwin-dev` repeat a Linux-only test with macOS's value or C.", "",
-            "`Unrun` rows have no verdict yet. No `o3` row ran, since native -O3 is experimental.", "",
+            "`interpret` runs the MIR with std's Linux calls and `interpret-darwin` with macOS's,",
+            "`without-o3` is a script without its -O3 steps, and `darwin` and `darwin-dev` repeat a Linux-only test with macOS's value or C.", "",
+            "`Unrun` rows have no verdict yet. No `o3` row ran, since native -O3 is experimental and falls back to baseline code.", "",
             "| Suite | Variant | Pass | Fail | Skip | Unrun |", "| --- | --- | ---: | ---: | ---: | ---: |"]
     counts = defaultdict(Counter)
     for r in data:
@@ -84,7 +88,7 @@ def main():
         name = "**All**" if suite == "~" else f"tests/{suite}"
         text.append(f"| {name} | {'**all**' if variant == '~' else variant} | " + " | ".join(str(c[s]) for s in STATUSES) + " |")
     text += ["", "## Reasons for each fail and skip"]
-    for kind in (BUG, LINUX, O3, BUILD):
+    for kind in (BUG, GAP, LINUX, O3, BUILD, SLOW):
         mine = [r for r in data if r[5] == kind]
         text += ["", f"### {kind[0].upper() + kind[1:]}: {len(mine)} {'row' if len(mine) == 1 else 'rows'}", ""]
         groups = defaultdict(list)

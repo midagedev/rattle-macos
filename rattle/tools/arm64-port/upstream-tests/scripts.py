@@ -80,12 +80,23 @@ wait "$compiler"
 """
 
 # Lines that state a fact about ELF. The original still runs. A second row, `darwin`, runs the script without them.
+PATCHED = [("cmp app - <&3\n", "")]
+# The scripts that end at an -O3 step also run without those steps, as `without-o3`.
+LIMITS = [("  if grep -E 'declined|failed a check' notes; then exit 1; fi\n", ""),
+          ("build --unproved -O3 app=built.rti", "build --unproved app=built.rti")]
 ADAPTED = {
     # An ELF executable is patched in place. A signed Mach-O file has to be a new one.
-    "tests/unproved:incremental_test": "cmp app - <&3\n",
-    "tests/unproved:incremental.baseline_test": "cmp app - <&3\n",
+    "tests/unproved:incremental_test": ("darwin", PATCHED),
+    "tests/unproved:incremental.baseline_test": ("darwin", PATCHED),
     # The imports step describes an ELF image, and Mach-O has none.
-    "tests/unproved:damaged_test": "imports\ncp low.rts whole\ntry imports low.rts no mix_index low.rts\n",
+    "tests/unproved:damaged_test": ("darwin", [("imports\ncp low.rts whole\ntry imports low.rts no mix_index low.rts\n", "")]),
+    "tests/config:limits_test": ("without-o3", LIMITS),
+    "tests/config:limits_run_test": ("without-o3", LIMITS),
+    "tests/unproved:refusals_test": ("without-o3", [
+        ("refuses 'would overwrite' object -O3 --profile core.rtc --output core.rtc app.rt\n", "")]),
+    "tests/unproved:stale_test": ("without-o3", [
+        ("'' --baseline -O3 --incremental '--incremental", "'' --baseline --incremental '--incremental"),
+        ("'' --baseline -O3 --incremental; do", "'' --baseline --incremental; do")]),
 }
 
 
@@ -93,6 +104,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--only", action="append", default=[])
+    parser.add_argument("--variant", action="append", help="-, darwin or without-o3 (default: all)")
     parser.add_argument("--logic", type=Path)
     parser.add_argument("--timeout", type=int, default=1800)
     args = parser.parse_args()
@@ -123,18 +135,22 @@ def main():
             continue
         if suite.excluded(t, "-")[0] == "skip":
             continue
-        for variant in ["-", "darwin"] if label in ADAPTED else ["-"]:
+        for variant in ["-", ADAPTED[label][0]] if label in ADAPTED else ["-"]:
+            if args.variant and variant not in args.variant:
+                continue
             work = out / "cases" / re.sub(r"[^\w.]", "-", label + variant)
             shutil.rmtree(work, ignore_errors=True)
             work.mkdir(parents=True)
             env = dict(os.environ, RATTLE=str(wrapper), LOGIC_HASHES=str(hashes), TEST_TMPDIR=str(work),
                        PATH=f"{GNU}:/opt/homebrew/bin:{os.environ['PATH']}")
             script = (t["folder"] / t["program"]).relative_to(top)
-            if variant == "darwin":
+            if variant != "-":
                 text = (top / script).read_text()
-                assert ADAPTED[label] in text, label
-                script = script.with_name("darwin-" + script.name)
-                (top / script).write_text(text.replace(ADAPTED[label], ""))
+                for old, new in ADAPTED[label][1]:
+                    assert old in text, (label, old)
+                    text = text.replace(old, new)
+                script = script.with_name(f"{variant}-{script.name}")
+                (top / script).write_text(text)
             with (work / "log").open("wb") as log:
                 try:
                     code = subprocess.run([suite.BASH, script, work / "cache", *roots, *t.get("args", [])], cwd=top, env=env,
