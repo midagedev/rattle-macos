@@ -72,3 +72,21 @@ caller exit are PC, SP, FP, LR and X6.
 Stage `run_source(names)` as SequenceArmRun after Oracle and SequenceARM.
 For native validation `run_join(count)` supplies VSequenceReturn after
 VSequenceLeaf. Use the number of call occurrences, including repetitions.
+
+## Mapped calls
+
+`--execute-proof` also checks the mapped execution. SequenceArmMapped
+checks that the root has the entry position and name used by SequenceProof,
+and relates every occurrence to its retained row by MIR offset, ID, name
+and address. For each BL it decodes the displacement again, proves that
+the physical destination and return address under the common slide fit
+in 64 bits, invokes the leaf interpreter on the shifted fetch, then checks
+the physical continuation before resuming the caller. Its internal caller
+cursor uses relative word indices. The result of `mapped-execution` includes
+the exact test bindings and the same register and memory postconditions.
+
+Stage `mapped_source(names, manifest)` after OracleMapped, SequenceArmRun
+and SequenceProof. Stage native `mapped_join()` after VSequenceReturn and
+VSequenceArmMapped. Run `python3 -B mapped_controls.py WORK` against a
+retained portable `--execute-proof --work WORK` project. A private copy
+must reject a displaced MIR root, wrong target, missing slide and wrong LR.

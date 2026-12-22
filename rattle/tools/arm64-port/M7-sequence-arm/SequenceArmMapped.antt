@@ -1,0 +1,157 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_or, length, drop
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from ValidateLeaf use Store, Cpu, cpu, saved, branch, slideBranch
+from Validate.Machine use vm, vm-size
+from Validate.Directory use Groups
+from Validate.ManyModel use identifier
+from Validate.ManyLayout use Layout, rows, ROOT_BATCH as root
+from Validate.SequenceMir use Test, tests, success
+from Validate.SequenceProof use entry-pos, entry-name
+from Validate.SequenceARM use All, test-returns, Trace, Execution, validated, frame, code,
+    Block, step, both, word
+from Validate.SequenceArmRun use Noise, continues, flags, restore, Complete, tail, prior, last,
+    passed, Restored, restore-frame
+from Validate.Oracle use ReturnsAt, Frame
+from Validate.OracleMapped use mapped, shifted-run
+
+-- Independent reindexing by the manifest proposal. The calls can be
+-- repeated and can occur in a different order from the object table.
+abbrev pub Rows : List Test → List ℕ → Type 0
+Rows [] [] = true ≡ true
+Rows (t ∷ rest) (i ∷ more) =
+    let b = get_or rows i root in
+    ((ltb i (length rows - 1) ≡ true) × (t.pos ≡ b.at) × (t.id ≡ identifier b.at) ×
+        (t.name ≡ b.path) × (t.pc ≡ b.pc)) × Rows rest more
+Rows _ _ = false ≡ true
+
+abbrev pub order : List ℕ
+order = CALL_INDICES
+
+abbrev pub Indexed : Type 0
+Indexed = (entry-pos ≡ root.at) × (entry-name ≡ root.path) × Rows tests order
+
+pub indexed : Indexed
+indexed = (refl, refl, ROW_PROOF)
+
+-- Recover the BL location from its continuation, re-read the instruction
+-- there, and check both ends before adding the load slide.
+abbrev pub offset : ℕ → Block → ℕ
+offset pc b = b.lr - pc - 4
+
+abbrev pub ins : List ℕ → ℕ → Block → ℕ
+ins xs pc b = word xs (offset pc b / 4)
+
+abbrev pub destination : List ℕ → ℕ → Block → ℕ → ℕ
+destination xs pc b z = branch (pc + z) (offset pc b) (ins xs pc b)
+
+abbrev pub continuation : ℕ → Block → ℕ → ℕ
+continuation pc b z = pc + z + offset pc b + 4
+
+abbrev pub site : List ℕ → ℕ → Block → ℕ → Bool
+site xs pc b limit =
+    eqb (offset pc b % 4) 0 && eqb (ins xs pc b / 67108864) 37 &&
+    ltb (offset pc b) (4 * b.next) && eqb (pc + offset pc b + 4) b.lr &&
+    eqb (branch pc (offset pc b) (ins xs pc b)) b.target &&
+    ltb b.lr limit && ltb b.target limit
+
+abbrev pub sites : List ℕ → ℕ → ℕ → List Test → ℕ → Bool
+sites xs pc n [] limit = true
+sites xs pc n (t ∷ rest) limit =
+    let b = step xs pc n t in
+    site xs pc b limit && sites (drop b.next xs) (pc + 4 * b.next) n rest limit
+
+pub all-sites : sites (drop 7 code) (root.pc + 28) frame tests (vm + vm-size) ≡ true
+all-sites = refl
+
+pub relocated : (xs : List ℕ) (pc : ℕ) (b : Block) (limit z : ℕ) →
+    site xs pc b limit ≡ true → limit + z ≤ 2 ^ 64 →
+    (destination xs pc b z ≡ b.target + z) × (continuation pc b z ≡ b.lr + z) ×
+    (b.target + z < 2 ^ 64) × (b.lr + z < 2 ^ 64)
+relocated xs pc b limit z ok fits =
+    let same : branch pc (offset pc b) (ins xs pc b) ≡ b.target = grind in
+    let bound : b.target < limit = grind in
+    let lr : pc + offset pc b + 4 ≡ b.lr = grind in
+    let low : b.lr < limit = grind in
+    (slideBranch pc (offset pc b) (ins xs pc b) z (omega only (same, bound, fits)) ∙
+        ap (λ x. x + z) same, omega, omega, omega)
+
+abbrev pub slid : Block → ℕ → Block
+slid b z = record {
+    next = b.next; target = b.target; x = b.x; y = b.y; lr = b.lr + z;
+    result-slot = b.result-slot; flag-slot = b.flag-slot; constant = b.constant
+}
+
+abbrev pub dispatch : (gs : Groups) (xs : List ℕ) (pc fp n k z : ℕ) (m : Store)
+    (noise : Noise) (b : Block) → ReturnsAt gs b.target b.x b.y b.constant → Cpu
+dispatch gs xs pc fp n k z m noise b cert =
+    let lr = continuation pc b z in
+    let u = noise lr in
+    shifted-run cert.op z (destination xs pc b z) k (cpu 0 (fp - n) fp lr b.x u.0 u.2 m) b.y u.1
+
+pub dispatched : (gs : Groups) (xs : List ℕ) (pc fp n k z : ℕ) (m : Store)
+    (noise : Noise) (b : Block) (cert : ReturnsAt gs b.target b.x b.y b.constant) →
+    site xs pc b (vm + vm-size) ≡ true → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 →
+    fp - n < 2 ^ 63 → k + 128 ≤ fp - n →
+    Frame (fp - n) fp (b.lr + z) m b.constant (dispatch gs xs pc fp n k z m noise b cert)
+dispatched gs xs pc fp n k z m noise b cert ok align fits low guard =
+    let pair = relocated xs pc b (vm + vm-size) z ok fits in
+    let u = noise (b.lr + z) in
+    let run = mapped gs b.target b.x b.y b.constant cert z align fits in
+    rw (pair.0, pair.1) (run.1 (fp - n) k fp (b.lr + z) u.0 u.1 u.2 m low guard)
+
+-- Unlike the normalized run, every incoming LR and leaf dispatch
+-- address is reconstructed from the BL under the actual load slide.
+abbrev pub exec : (gs : Groups) (xs : List ℕ) (pc n : ℕ) (ts : List Test) (exit : ℕ) →
+    Trace (ReturnsAt gs) xs pc n ts exit → ℕ → ℕ → ℕ → Store → Noise → Cpu
+exec gs xs pc n [] exit path z fp k m noise = tail xs fp n m
+exec gs xs pc n (t ∷ ts) exit path z fp k m noise =
+    let b = step xs pc n t in
+    let r = dispatch gs xs pc fp n k z m noise b path.1 in
+    let out = flags b t r in
+    cond (continues fp n (slid b z) r t)
+        (exec gs (drop b.next xs) (pc + 4 * b.next) n ts exit path.2 z fp k out noise)
+        (restore fp out t.error)
+
+pub completes : (gs : Groups) (xs : List ℕ) (pc n : ℕ) (ts : List Test) (exit : ℕ)
+    (path : Trace (ReturnsAt gs) xs pc n ts exit) (z fp k : ℕ) (m : Store) (noise : Noise) →
+    n ≤ fp → fp - n < 2 ^ 63 → k + 128 ≤ fp - n →
+    sites xs pc n ts (vm + vm-size) ≡ true → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 →
+    Complete fp n m exit (exec gs xs pc n ts exit path z fp k m noise)
+completes gs xs pc n [] exit path z fp k m noise room low guard ok align fits =
+    last xs fp n exit m room path
+completes gs xs pc n (t ∷ ts) exit path z fp k m noise room low guard ok align fits =
+    let b = step xs pc n t in
+    let next = drop b.next xs in
+    let addr = pc + 4 * b.next in
+    let pair = both (site xs pc b (vm + vm-size)) (sites next addr n ts (vm + vm-size)) ok in
+    let r = dispatch gs xs pc fp n k z m noise b path.1 in
+    let ret = dispatched gs xs pc fp n k z m noise b path.1 pair.0 align fits low guard in
+    let good = passed fp n (slid b z) r t m room path.0 ret in
+    let out = flags b t r in
+    let rest = completes gs (drop b.next xs) (pc + 4 * b.next) n ts exit path.2 z fp k out noise
+        room low guard pair.1 align fits in
+    rw good.0 (prior fp n exit m out (exec gs next addr n ts exit path.2 z fp k out noise) good.1 rest)
+
+abbrev pub run-root : (gs : Groups) (z s k f l : ℕ) (m : Store) (noise : Noise) →
+    Execution (ReturnsAt gs) z s k → Cpu
+run-root gs z s k f l m noise cert =
+    exec gs (drop 7 code) (root.pc + 28) frame tests success cert.7 z (s - 16) k (saved s f l m) noise
+
+pub completed : (gs : Groups) (rs : All (test-returns (ReturnsAt gs)) tests)
+    (z s k f l : ℕ) (m : Store) (noise : Noise) (align : z % 4 ≡ 0)
+    (fits : vm + vm-size + z ≤ 2 ^ 64) (low : s < 2 ^ 63)
+    (room : k + frame + 144 ≤ s) (stack : s % 16 ≡ 0) →
+    let ok = validated (ReturnsAt gs) rs z s k align fits low room stack in
+    Indexed × Layout × Execution (ReturnsAt gs) z s k ×
+        Restored s frame f l m success (run-root gs z s k f l m noise ok.1)
+completed gs rs z s k f l m noise align fits low room stack =
+    let ok = validated (ReturnsAt gs) rs z s k align fits low room stack in
+    let result = completes gs (drop 7 code) (root.pc + 28) frame tests success ok.1.7 z
+        (s - 16) k (saved s f l m) noise (omega only (room)) ok.1.4 ok.1.5 all-sites align fits in
+    (indexed, ok.0, ok.1, restore-frame s frame f l m success (run-root gs z s k f l m noise ok.1)
+        (omega only (room)) result)

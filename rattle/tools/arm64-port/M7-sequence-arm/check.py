@@ -28,6 +28,49 @@ def run_source(names):
     return (HERE/'SequenceArmRun.antt').read_text().replace('ROOT_BATCH', f'batch{len(names)-1}')
 
 
+def mapped_source(names, manifest):
+    order = [names.index(t['name']) for t in manifest['calls']]
+    if not order or len(set(names)) != len(names) or len(names)-1 in order:
+        raise ValueError('expected distinct named leaves before the root')
+    proof = '((refl, refl, refl, refl, refl), '*len(order) + 'refl' + ')'*len(order)
+    return ((HERE/'SequenceArmMapped.antt').read_text()
+            .replace('CALL_INDICES', '[ '+', '.join(map(str, order))+' ]')
+            .replace('ROW_PROOF', proof)
+            .replace('ROOT_BATCH', f'batch{len(names)-1}'))
+
+
+def mapped_body():
+    return """
+pub mapped-execution : (z s k f l : ℕ) (m : Store) (noise : Noise) (align : z % 4 ≡ 0)
+    (fits : vm + vm-size + z ≤ 2 ^ 64) (low : s < 2 ^ 63)
+    (room : k + frame + 144 ≤ s) (stack : s % 16 ≡ 0) →
+    let ok = validated Returns machines z s k align fits low room stack in
+    Exact groups tests machines × Indexed × Layout × Execution Returns z s k ×
+        Restored s frame f l m success (mapped-root groups z s k f l m noise ok.1)
+mapped-execution z s k f l m noise align fits low room stack =
+    let done = mapped-completed groups machines z s k f l m noise align fits low room stack in
+    (exact, done.0, done.1, done.2, done.3)
+"""
+
+
+def mapped_join():
+    """Native VSequenceMappedReturn, after VSequenceReturn and VSequenceArmMapped."""
+    return """-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+from Rattle.mir.specs.VMachine use vm, vm-size
+from Rattle.mir.specs.VManyLayout use Layout
+from Rattle.mir.specs.VSequenceMir use tests, success
+from Rattle.mir.specs.VSequenceARM use validated, frame, Execution
+from Rattle.mir.specs.VSequenceArmRun use Exact, Noise, Restored
+from Rattle.mir.specs.VSequenceArmMapped use Indexed, completed as mapped-completed, run-root as mapped-root
+from Rattle.mir.specs.VLeaf use Store
+from Rattle.mir.specs.VLib use groups
+from Rattle.mir.specs.VSequenceLeaf use Returns, machines
+from Rattle.mir.specs.VSequenceReturn use exact
+""" + mapped_body()
+
+
 def controls(names, binary, pc):
     """Negative checks against the first ordinary conditional call."""
     import struct
@@ -88,7 +131,12 @@ abbrev pub groups :''')
             text = f'pub mod {module}\n'+text
     text = leaf['stage'](src, text, {'functions': functions}, proposal)
     (src/'SequenceArmRun.antt').write_text(run_source(names))
+    (src/'OracleMapped.antt').write_bytes((PORT/'M7-sequence-leaf/Mapped.antt').read_bytes())
+    (src/'SequenceArmMapped.antt').write_text(mapped_source(names, proposal))
     imports = """pub mod SequenceArmRun
+pub mod OracleMapped
+pub mod SequenceArmMapped
+from Validate.SequenceArmMapped use Indexed, completed as mapped-completed, run-root as mapped-root
 from Prim.Native.Nat use ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from Validate.Machine use vm, vm-size
 from Validate.ManyLayout use Layout
@@ -109,7 +157,7 @@ same-entry = refl
 
 abbrev pub machines : All (test-returns Returns) tests
 machines = {cert}
-""" + join_body(len(proposal['calls'])))
+""" + join_body(len(proposal['calls'])) + mapped_body())
 
 
 def join_body(count):
