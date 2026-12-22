@@ -28,7 +28,9 @@ A proved build relies on the ARM64 backend, linker and Darwin shim. The
 [experimental validator](../tools/arm64-port/M7-validate/) additionally
 compares supported functions in the signed executable with MIR. It can
 check a direct call from the entry function through both returns, including
-the two stack checks. A general end-to-end proof remains open.
+the two stack checks. With [`--validate-typed`](../tools/arm64-port/M7-validate/#native-mir-check)
+it also uses Rattle's generated parser and compares the verdict with
+the proof units retained by the build. A general end-to-end proof remains open.
 Unproved programs can use [Darwin std](MACOS-STD.md) directly.
 
 ## Using the macOS port

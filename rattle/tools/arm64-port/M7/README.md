@@ -28,19 +28,30 @@ layout, so review any changed instructions before updating its expectations.
 
 The [translation validator](../M7-validate/) checks named functions in a
 signed baseline executable against the packed MIR from that build.
-Use `--validate-entry` to check a supported call from the MIR entry or
-`--validate-leaf mylib::medium` for one function. Both require an AnTT
+Use `--validate-entry` to check a supported call from the MIR entry,
+`--validate-leaf mylib::medium` for one function or
+[`--validate-crate mylib`](../M7-validate/#whole-libraries) to check every
+function of a library in the verdict. Each requires an AnTT
 proof before the build publishes its output. Each requested function must match a
 supported instruction sequence and the proof must cover all allowed inputs.
 See the [model of linked functions](../M7-validate-leaf/) and the
 [symbol table lookup](../M7-symbols/) for the scope of this check.
 
+The [entry proof](../M7-validate/Exit.antt) connects the [Mach-O startup
+wrapper](../M7-startup/) to the caller and callee. It follows X6 into
+the status byte in W0, verifies the saved registers on the C stack and
+checks the [writable data ranges](../M7-startup-data/). The Darwin helper
+and the mapping of the stacks remain assumptions.
+
 The [call semantics](../M7-denotation/) describe a single request and its
 continuation. The [program witness](../M7-resolve/) follows both function
 lookups through thread steps to a possible return or stack exhaustion.
 The [entry validator](../M7-validate/Program.antt) resolves both IDs in the
-complete verdict directory given a matching decoder. It assumes successful
-initial memory placement.
+complete verdict directory given a matching decoder and initial memory placement.
+The [native MIR check](../M7-validate/#native-mir-check) uses the generated
+decoder, [matches the retained proof units](../M7-replay/) and constructs
+an initial placement for the decoded statics in an explicit target model.
+Darwin's actual loading and process startup remain outside the proof.
 The [text slide proof](../M7-validate-leaf/FetchSlide.antt) checks both
 function bodies and the trap on the ARM64 side.
 

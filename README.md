@@ -31,13 +31,14 @@ programs. Both are experimental source-build options on macOS.
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
-**What’s verified?** Rattle checks program proofs against its intermediate
-representation (MIR). In a source checkout, the experimental [ARM64 validator](rattle/tools/arm64-port/M7-validate/)
-can also check the signed executable before publishing it. Use `--validate-entry`
-for a supported direct call from `main`, or `--validate-leaf` for individual
-functions. It covers selected unsigned arithmetic, bitwise operations,
-comparisons and min/max branches. Ordinary builds still trust the ARM64
-code generator, linker and runtime.
+**What’s verified?** Rattle checks proofs against its intermediate representation
+(MIR). For a supported function, you can also check the instructions in the
+signed Mac executable. The experimental [ARM64 validator](rattle/tools/arm64-port/M7-validate/)
+in this checkout stops the build if that check fails. Try [`--validate-typed`](rattle/tools/arm64-port/M7-validate/#native-mir-check)
+to follow a call from `main` back to the Mac exit status, or
+[`--validate-crate`](rattle/tools/arm64-port/M7-validate/#whole-libraries) to check a small library.
+Ordinary builds still trust the ARM64 code
+generator, linker and runtime.
 
 **[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
 the old one serves requests, migrate sessions one at a time and roll back. This experimental
@@ -122,18 +123,18 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Compare [execution time and code size](rattle/tools/arm64-port/M6/OPTIMIZING.md#execution-and-size-comparison)
     on the assembler and two zlib programs. O3 stays opt-in. Assembler text roughly doubled.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
-  The [baseline validator](rattle/tools/arm64-port/M7-validate/) checked
-  arithmetic, bitwise operations, all six comparisons and both paths
-  through [min/max branches](rattle/tools/arm64-port/M7-validate/Select.antt)
-  at four unsigned widths in signed programs. Two separate entry checks followed
-  `41 + 1` and `172 - 130` from the MIR call target through both ARM64
-  returns. The [stack proof](rattle/tools/arm64-port/M7-validate-leaf/src/Bytes.antt)
-  covers byte loads, register restoration, alignment and both stack guards
-  on this path. The [load-address proof](rattle/tools/arm64-port/M7-validate-leaf/FetchSlide.antt)
-  checks instruction fetches after any aligned slide that keeps `__TEXT`
-  in range. The [typed call check](rattle/tools/arm64-port/M7-grammar/)
-  also validates the selection of 340 verdict items from 28,616 replay records
-  in the [first native example](rattle/tools/arm64-port/M7-path/).
+  The [baseline validator](rattle/tools/arm64-port/M7-validate/) checked 78 functions
+  from six libraries in one signed image. They cover arithmetic, bitwise operations,
+  comparisons and [min/max branches](rattle/tools/arm64-port/M7-validate/Select.antt)
+  at four unsigned widths. For supported direct calls, the validator checks
+  both returns, [stack guards](rattle/tools/arm64-port/M7-validate-leaf/src/Bytes.antt)
+  and [instruction fetches after relocation](rattle/tools/arm64-port/M7-validate-leaf/FetchSlide.antt).
+  The [typed check](rattle/tools/arm64-port/M7-validate/#native-mir-check) matches the
+  [retained proof files](rattle/tools/arm64-port/M7-replay/) and reproduces the signed executable.
+  For the [example returning 42](rattle/tools/arm64-port/M7-validate/#try-it), the
+  [startup wrapper](rattle/tools/arm64-port/M7-startup/) returns the same byte as a
+  [possible execution](rattle/tools/arm64-port/M7-resolve/) in Rattle’s model.
+  This assumes a working Darwin stack helper.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the

@@ -1,20 +1,21 @@
 # Validate linked ARM64 functions against proved MIR
 
-A proof about a Rust-like source function is useful only if the machine
-code keeps the same behavior. This experimental check starts with a
-specific program built with `--prove`. It checks named functions in the
-signed executable against the **actual MIR file written by the verdict**.
-A failed check stops the build before it publishes the executable.
+Does a function in the signed Mac executable do what Rattle proved?
+This experimental validator compares its instructions with the **MIR
+file written by the verdict**. Run it during a baseline build in a source
+checkout. A failed check stops publication of the executable.
 
 | Build option | Supported code | What it checks |
 | --- | --- | --- |
-| `--validate-entry` | `main` directly calls a supported `u8` function with one literal | The entry ID, target, argument, both returns and both stack checks |
+| `--validate-typed` | Any supported request below, with entry as the default | The compiler's MIR parser, retained proof units, a fresh link and, for entry calls, possible program outcomes |
+| `--validate-crate NAME` | A library whose entire function list in the verdict is supported and linked | Typed validation of every member in every matching MIR layer |
+| `--validate-entry` | `main` calls a supported `u8` function with one or two literals | The entry ID, target, arguments, both stack checks and the status byte returned by the startup wrapper |
 | `--validate-leaf NAME` | Strict unsigned addition or subtraction with a constant or two parameters | All safe inputs, register result, frame and stack check |
 | `--validate-leaf NAME` | Two unsigned inputs with `&`, `^` or `\|` | Bitwise result for all inputs and the flags used by this model |
 | `--validate-leaf NAME` | `==`, `!=`, `<`, `<=`, `>`, `>=` on two unsigned inputs | Boolean result, including its representation in X6 |
 | `--validate-leaf NAME` | `if x < y { x } else { y }` or the `>` version | Both arms, the jump to the common return and the larger stack frame |
 
-Both options imply `--prove`. They can be combined. Inputs have the same
+All four options imply `--prove`. They can be combined. Inputs have the same
 type, one of `u8`, `u16`, `u32` and `u64`. Comparisons return `bool`.
 The other functions return the input type. The selected function must
 match one of the supported MIR and ARM64 forms. Unsupported requests
@@ -52,6 +53,100 @@ that subtracts 130 from 172. The example returns 42 as its exit status.
 The checker discovers the target from the verdict. It also works for the
 [addition example](../../../tests/rattle-mac/prove-std.crates) with `41 + 1`.
 
+## Native MIR check
+
+For a stronger check, use the same compiler and checkout that made the
+proved build. This runs the portable checks above, then checks the same
+bytes with the generated MIR grammar inside the native compiler. Allow
+time for the extra logic and compiler contracts to build.
+
+```sh
+/opt/homebrew/bin/bash tools/rattle-mac/build.sh "$example/entry.crates" --validate-typed -o "$work/typed"
+code=0
+"$work/typed" || code=$?
+test "$code" -eq 42
+```
+
+The build records the checked logic, standard library and linker options. The
+[replay check](../M7-replay/) matches **every verdict record** to the
+corresponding function or declaration in the retained proof units.
+It checks the layer, original order, ID, name and body, including
+dependencies. This does not imply machine-code coverage of every record.
+
+The [framing proof](../M7-parse-all/) checks every function and declaration
+with the compiler's parser. Appending an arbitrary suffix must leave the
+parsed value unchanged and the suffix unread. The checker also verifies
+the counts and byte boundaries of four top-level lists in each function.
+The parser can still supply defaults for some malformed fields inside
+these frames. [The typed proof](native.py) requires each selected body
+to decode to the exact function used in its execution proof.
+
+For an entry call the validator checks the [initial placement of the
+statics](../M7-resolve/NativeLoad.antt) and reconstructs the program with
+[Rattle's `program_of`](../M7-resolve/NativeBundle.antt). It constructs
+a possible return and stack exhaustion in Rattle's thread model.
+The `signed-exit` theorem relates the modeled return to the status byte
+in W0 after the startup wrapper has consumed the Rattle result in X6.
+
+As a separate consistency check, the validator [rebuilds the Darwin
+objects](relink.py) with Clang and repeats the link with the original
+Rattle objects. The complete signed executable must match byte for byte.
+This catches changes outside the selected instructions, including a
+modified runtime helper with a fresh signature. The check assumes the
+same toolchain and runtime sources. It cannot establish the semantics
+of a C function or detect a systematic error in the linker.
+
+The generated `VTyped.antt` and `report.json` are in the directory printed
+by the build. The report includes the retained unit digests, offsets,
+lengths, framing counts and link inputs. The [artifact check](artifacts.py)
+reads AnTT's compiled declarations and requires each expected theorem,
+including one per requested library. To exercise the relink checks
+on the example built above, run the following command. The test changes
+only temporary copies and never executes the altered image.
+
+```sh
+python3 -B "$example/check_relink.py" --compiler "$RATTLE_BIN" "$work/typed"
+```
+
+For repeated checks, set `RATTLE_VALIDATION_CACHE` to a trusted local
+directory. This [optional cache](prelude.py) reuses the checked logic
+and six fixed compiler dependencies after checking their inputs and
+output digests. It always checks the current MIR and machine code anew.
+Keep the directory private. A digest alone cannot authenticate a cache
+supplied by somebody else.
+
+To include a pair of literal arguments, generate the two small programs
+using the same library. They compute `231 - 64` and `171 + 58`.
+
+```sh
+python3 -B "$example/../M7-validate-leaf/call_pair_fixture.py" "$work"
+/opt/homebrew/bin/bash tools/rattle-mac/build.sh "$work/call-pair-diff/crates" --validate-typed -o "$work/diff"
+code=0
+"$work/diff" || code=$?
+test "$code" -eq 167
+```
+
+## Whole libraries
+
+Use the crate name from the build manifest. In this example, all eight
+library functions appear in the signed program.
+
+```sh
+/opt/homebrew/bin/bash tools/rattle-mac/build.sh "$example/crates" --validate-crate mylib -o "$work/all"
+"$work/all"
+```
+
+Repeat `--validate-crate` to cover several libraries. The [coverage proof](Crates.antt)
+collects the function positions of every matching layer in verdict order.
+Each position needs a complete parse, evidence from the linked symbol and
+an execution proof. An empty request, an unsupported function or a function
+present in MIR but removed by the linker fails validation. Functions omitted
+before the verdict and other crates are outside this coverage. To exercise
+all six sample libraries with one signed program, run
+`python3 -B "$example/matrix.py" --work "$work/matrix" --typed`.
+
+## Named functions
+
 To check individual functions in a larger program, name them explicitly.
 
 ```sh
@@ -62,9 +157,11 @@ To check individual functions in a larger program, name them explicitly.
 
 Repeat `--validate-leaf` for each function. The build prints the location of
 `report.json`, which records the SHA-256 digests of the verdict and the
-executable. The build rechecks both digests before publishing the file. The AnTT project sits beside it. To run the
-proof again on the same checkout use `"$ANTT" check --no-cache -j 1 DIR/src`
-where `DIR` contains the report. To check other functions in the same
+executable. The build rechecks both digests before publishing the file.
+The portable AnTT project sits beside the report, or inside `portable/`
+for a typed build. To run that part again on the same checkout, use
+`"$ANTT" check --no-cache -j 1 DIR/src` where `DIR` holds `antt-project.json`.
+To check other functions in the same
 program, use the files already built.
 
 ```sh
@@ -107,6 +204,15 @@ checks with the example's driver outputs. Include
 `--retained-entry "$work/entry"` to replay the entry check with the leaf
 also named explicitly.
 
+The [combined test](matrix.py) builds six libraries together. It requests
+all 78 public functions by name, checks the report against the requested
+list and executable, verifies the code signature and runs the program.
+Pass `--typed` to include the native MIR check.
+
+```sh
+python3 -B "$example/matrix.py" --work "$work/matrix"
+```
+
 ## What is proved
 
 1. [Directory.antt](Directory.antt) reads an index over all functions and
@@ -139,27 +245,40 @@ also named explicitly.
    shortage case follows the branch to the breakpoint and checks the
    saved register state. It ends before Darwin handles the exception.
 
-5. [Call.antt](Call.antt) links the MIR entry ID and the callee ID to
-   their symbols and the signed displacement of BL. It checks the 15
-   caller instructions and the entire callee. Rattle's
+5. [Call.antt](Call.antt), [CallPair.antt](CallPair.antt) and
+   [CallValue.antt](CallValue.antt) link the MIR
+   entry ID and the callee ID to their symbols and the signed displacement
+   of BL. They check the 15 or 16 caller instructions and the entire callee. Rattle's
    [function semantics](../M7-denotation/src/Call.antt) produce a call
    request, the callee result and the caller's continuation. The result
    agrees with X6 for every admissible entry state with 208 bytes of
-   stack. The [byte memory proof](../M7-validate-leaf/src/Bytes.antt)
+   stack for arithmetic or bitwise operations and 224 for min/max.
+   The [byte memory proof](../M7-validate-leaf/src/Bytes.antt)
    checks the stack writes, reloads and alignment for this path, plus
    the two defined stack shortage cases. The [load-address proof](../M7-validate-leaf/FetchSlide.antt)
    checks executable reads for both functions and the trap at every
    nonnegative 4-byte-aligned slide that keeps the whole `__TEXT` segment
    within 64 bits. The branches, return value and stack checks still agree.
 
-6. [Program.antt](Program.antt) uses the [verdict directory](../M7-resolve/Lookup.antt)
+6. [Program.antt](Program.antt) and [ProgramPair.antt](ProgramPair.antt)
+   use the [verdict directory](../M7-resolve/Lookup.antt)
    for both function lookups. Given a decoder that reads the two selected
    bodies as specified and a successful initial memory placement,
    `entry-outcomes` constructs a possible execution in Rattle's
    [thread model](../M7-resolve/). Its return value equals the ARM64
    result. It also constructs the model's stack-exhaustion alternative.
-   These are `MayEnd` witnesses. They do not prove that every execution
+   The typed mode supplies the decoder and placement. These are `MayEnd`
+   witnesses. They do not prove that every execution
    terminates or that Darwin allocates the required stack.
+
+7. [Startup](../M7-startup/) follows `LC_MAIN`, the call to the Darwin
+   helper and the handoff to Rattle. [Startup data](../M7-startup-data/)
+   checks where the helper's arguments point in the writable zero-fill
+   section. [Exit.antt](Exit.antt) follows the successful call back to C.
+   It checks writes to X22 and reads the saved registers out of the C
+   stack frame after the call. The C frame and the Rattle stack writes
+   must be disjoint. The helper must provide a suitable stack and preserve
+   its caller's saved state.
 
 ## Trust and limits
 
@@ -172,13 +291,16 @@ certify the compiler for arbitrary inputs. It assumes a trusted checkout,
 compiler frontend, proof driver, verdict, cache, AnTT kernel and native
 extensions. Python reads the files, performs its own checksum check and
 stages the AnTT project. The proof matches exact supported MIR byte
-templates to the corresponding semantic functions. The separate
-[native decoder check](../M7-denotation/) uses the generated MIR grammar. The checker uses the native linker's current command order
+templates to the corresponding semantic functions. The optional
+[native decoder check](../M7-denotation/) uses the generated MIR grammar.
+Python still selects the proof files and locates the packed units inside
+their containers. The checker uses the native linker's current command order
 and section layout. File authenticity and signature enforcement depend
-on the host. The function table comes from the verdict. The program's
-declarations, statics, system calls and foreign code are parameters.
-The examples link heap statics, so successful initial memory placement
-is an explicit precondition.
+on the host. The function table comes from the verdict. Portable mode
+treats declarations and initial memory placement as parameters. Typed
+entry checks use an explicit 64-bit little-endian model with 16 KiB pages
+and no system-call implementations. A placement in that model says
+nothing about the physical placement chosen by Darwin.
 
 The ARM64 model uses logical stack cells, an entry-relative PC, a stack
 limit in X27 and file addresses before relocation. Only the direct entry
@@ -188,5 +310,5 @@ a valid ABI entry state, aligned and writable stack memory, SP below
 text. Standalone leaf checks assume safe arithmetic. The entry check verifies
 that the actual argument is safe for the selected operation. The result
 does not cover arbitrary source contracts, other call paths, unmodeled
-registers, process startup or concurrency. It excludes Quick,
+registers, startup outside the checked wrapper blocks or concurrency. It excludes Quick,
 O3, foreign code and arbitrary Darwin behavior.

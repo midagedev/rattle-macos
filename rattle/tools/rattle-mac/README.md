@@ -66,9 +66,13 @@ small `rust:glue.rs` crate that wraps it; `tests/rattle-mac/zlib/` does that for
 In a source checkout, `--validate-entry` proves the program and validates
 a direct call from its MIR entry to a supported byte function. Use
 `--validate-leaf mylib::medium` to check named functions independently.
-Repeat that flag for more functions. Both options use AnTT to check the
-signed executable before publishing it. The build fails if a requested
-shape is unsupported. See the [examples and limits](../arm64-port/M7-validate/).
+Repeat that flag for more functions. Add `--validate-typed` to use the
+compiler's MIR parser and check the verdict against the retained proof files.
+On its own, `--validate-typed` selects the entry call. Use `--validate-crate mylib`
+to require typed checks for every function of that library in the verdict.
+All four options imply `--prove` and require the baseline backend. AnTT checks the signed
+executable before the build publishes it. An unsupported request fails
+the build. See the [examples and limits](../arm64-port/M7-validate/).
 
 ## Commands
 
