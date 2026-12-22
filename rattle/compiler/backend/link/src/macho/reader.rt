@@ -6,6 +6,9 @@
 //! file's length, so the linker reads the rest without checks: a section's bytes, its relocations
 //! (and the field each one patches, and the symbol or section it names), the symbols and their
 //! names, and each defined symbol's section.
+//!
+//! No two parts of the file overlap, and the names together take at most `NAME_BYTES_PER_BYTE` times
+//! the file's size, so reading an object takes time and memory in proportion to its size.
 
 use super::format::{CPU_TYPE_ARM64, LC_BUILD_VERSION, LC_SEGMENT_64, LC_SYMTAB, MH_MAGIC_64, MH_OBJECT};
 
@@ -17,6 +20,9 @@ pub const N_UNDF: u8 = 0x0;
 pub const N_ABS: u8 = 0x2;
 pub const N_SECT: u8 = 0xe;
 
+/// In an undefined symbol's description: the program may run without it.
+pub const N_WEAK_REF: u16 = 0x40;
+
 pub const S_ZEROFILL: u32 = 0x1;
 pub const S_GB_ZEROFILL: u32 = 0xc;
 pub const S_THREAD_LOCAL_REGULAR: u32 = 0x11;
@@ -26,6 +32,13 @@ pub const S_ATTR_DEBUG: u32 = 0x0200_0000;
 
 /// `ARM64_RELOC_ADDEND`, whose symbol field is the addend of the relocation that follows it.
 pub const ADDEND: u32 = 10;
+
+/// The log of a page's size on arm64 macOS. dyld moves an image by whole pages, so no section can be
+/// aligned to more.
+const MAX_ALIGN: u32 = 14;
+
+/// Symbols may share the end of a longer name, so the names can take more than the file.
+const NAME_BYTES_PER_BYTE: u64 = 16;
 
 #[derive(Clone, Copy)]
 pub struct Section {
@@ -91,6 +104,7 @@ pub struct Symbol {
     pub name_end: usize,
     pub kind: u8,
     pub section: u8,
+    pub description: u16,
     pub value: u64,
 }
 
@@ -131,6 +145,8 @@ pub struct Relocation {
 pub struct Parsed {
     pub sections: Vec<Section>,
     pub symbols: Vec<Symbol>,
+    /// Each part of the file that holds something: its start and its end.
+    parts: Vec<(u64, u64)>,
     /// The largest `minos` and `sdk` of its LC_BUILD_VERSION, or 0.
     pub minos: u32,
     pub sdk: u32,
@@ -170,11 +186,14 @@ pub fn read(bytes: &[u8]) -> Result<Parsed, String> {
     let mut parsed = Parsed {
         sections: Vec::new(),
         symbols: Vec::new(),
+        parts: Vec::new(),
         minos: 0,
         sdk: 0,
     };
     let mut at = 32u64;
     let mut command = 0;
+    let mut has_symbols = false;
+    parsed.parts.push((0, commands_end));
     while command < count {
         if at + 8 > commands_end {
             return Err(String::from("has a load command past the commands' end"));
@@ -190,6 +209,10 @@ pub fn read(bytes: &[u8]) -> Result<Parsed, String> {
             if size < 24 {
                 return Err(String::from("has a short LC_SYMTAB"));
             }
+            if has_symbols {
+                return Err(String::from("has two symbol tables"));
+            }
+            has_symbols = true;
             read_symbols(bytes, at as usize, &mut parsed)?;
         } else if kind == LC_BUILD_VERSION && size >= 24 {
             let minos = u32_at(bytes, at as usize + 12);
@@ -204,6 +227,7 @@ pub fn read(bytes: &[u8]) -> Result<Parsed, String> {
         at += size;
         command += 1;
     }
+    check_parts(&mut parsed.parts)?;
     check_symbols(&parsed)?;
     check_relocations(bytes, &parsed)?;
     Ok(parsed)
@@ -239,8 +263,11 @@ fn read_sections(bytes: &[u8], at: u64, size: u64, parsed: &mut Parsed) -> Resul
             relocation_count: u32_at(bytes, base + 60),
             flags: u32_at(bytes, base + 64),
         };
-        if section.align > 15 {
-            return Err(String::from("has a section aligned to more than 32 KiB"));
+        if section.align > MAX_ALIGN {
+            return Err(format!(
+                "has the section `{}` aligned to more than 16 KiB, which macOS can't give it",
+                text(name_of(&section.name))
+            ));
         }
         if section.size >= 1 << 32 || section.address.wrapping_add(section.size) < section.address {
             return Err(String::from("has a section of 4 GiB or more"));
@@ -251,6 +278,11 @@ fn read_sections(bytes: &[u8], at: u64, size: u64, parsed: &mut Parsed) -> Resul
         if section.relocations as u64 + 8 * section.relocation_count as u64 > bytes.len() as u64 {
             return Err(String::from("has relocations past its end"));
         }
+        if !section.is_zerofill() {
+            parsed.parts.push((section.offset as u64, section.offset as u64 + section.size));
+        }
+        let relocations = section.relocations as u64;
+        parsed.parts.push((relocations, relocations + 8 * section.relocation_count as u64));
         parsed.sections.push(section);
         index += 1;
     }
@@ -266,7 +298,10 @@ fn read_symbols(bytes: &[u8], at: usize, parsed: &mut Parsed) -> Result<(), Stri
     if symbols + 16 * count > length || strings + strings_size > length {
         return Err(String::from("has a symbol table past its end"));
     }
+    parsed.parts.push((symbols, symbols + 16 * count));
+    parsed.parts.push((strings, strings + strings_size));
     parsed.symbols = Vec::with_capacity(count as usize);
+    let mut named = 0u64;
     let mut index = 0;
     while index < count {
         let base = (symbols + 16 * index) as usize;
@@ -283,14 +318,35 @@ fn read_symbols(bytes: &[u8], at: usize, parsed: &mut Parsed) -> Result<(), Stri
         if end == limit && strings_size > 0 {
             return Err(String::from("has a symbol name with no end"));
         }
+        named += (end - start) as u64;
+        if named > NAME_BYTES_PER_BYTE * length {
+            return Err(String::from("has symbols whose names share too much of the strings"));
+        }
         parsed.symbols.push(Symbol {
             name_start: start,
             name_end: if strings_size == 0 { start } else { end },
             kind: bytes[base + 4],
             section: bytes[base + 5],
+            description: bytes[base + 6] as u16 | (bytes[base + 7] as u16) << 8,
             value: u64_at(bytes, base + 8),
         });
         index += 1;
+    }
+    Ok(())
+}
+
+/// No two parts of the file share a byte.
+fn check_parts(parts: &mut Vec<(u64, u64)>) -> Result<(), String> {
+    parts.sort_unstable_by(|a, b| if a.0 != b.0 { a.0.cmp(&b.0) } else { a.1.cmp(&b.1) });
+    let mut reached = 0;
+    for &(start, end) in parts.iter() {
+        if start == end {
+            continue;
+        }
+        if start < reached {
+            return Err(String::from("has parts that overlap in the file"));
+        }
+        reached = end;
     }
     Ok(())
 }
@@ -341,6 +397,15 @@ fn check_relocations(bytes: &[u8], parsed: &Parsed) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A name for a message.
+pub fn text(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for &byte in bytes {
+        out.push(if byte >= 0x20 && byte < 0x7f { byte as char } else { '?' });
+    }
+    out
 }
 
 pub fn u32_at(bytes: &[u8], at: usize) -> u32 {
