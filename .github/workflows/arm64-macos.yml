@@ -5,7 +5,8 @@ name: arm64-macos
 
 on:
   push:
-    branches: [main, arm64-macos]
+    # main always gets the same commit, whose status is shared.
+    branches: [arm64-macos]
   workflow_dispatch:
     inputs:
       c_only:

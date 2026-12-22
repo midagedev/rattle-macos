@@ -7,8 +7,8 @@ from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl
-from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, Term, input, lit, low, node,
-    Assign, size
+from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, div, asr, sdiv, ext, Term,
+    input, lit, low, node, Assign, size
 
 -- Field 31 reads zero in register forms.
 
@@ -73,6 +73,21 @@ decode w =
     (cond (eqb (w / 2097152) 0x550 && eqb six 0 && eqb n 31) (assign d (source m))
     (cond (eqb (w / 2097152) 0x150 && eqb six 0 && eqb n 31) (assign d (low (source m)))
     (cond (eqb key 0xd8 && eqb six 31) (assign d (node wide mul (source n) (source m)))
+    -- MADD and MSUB, then UDIV, LSLV and LSRV.
+    (cond (eqb key 0xd8 && ltb six 31)
+        (assign d (node wide add (source six) (node wide mul (source n) (source m))))
+    (cond (eqb key 0xd8 && ltb 31 six)
+        (assign d (node wide sub (source (six - 32)) (node wide mul (source n) (source m))))
+    (cond (eqb key 0xd6 && eqb six 2) (assign d (node wide div (source n) (source m)))
+    (cond (eqb key 0xd6 && eqb six 8) (assign d (node wide shl (source n) (source m)))
+    (cond (eqb key 0xd6 && eqb six 3) (assign d (node wide sdiv (source n) (source m)))
+    (cond (eqb key 0xd6 && eqb six 10) (assign d (node wide asr (source n) (source m)))
+    -- SBFM as ASR and as SXTB, SXTH or SXTW.
+    (cond (eqb top10 (cond wide 0x24d 0x4c) && eqb six (bits - 1) && ltb immr bits)
+        (assign d (node wide asr (source n) (lit immr)))
+    (cond (eqb top10 (cond wide 0x24d 0x4c) && eqb immr 0 && ltb six bits)
+        (assign d (node wide ext (source n) (lit (six + 1))))
+    (cond (eqb key 0xd6 && eqb six 9) (assign d (node wide shr (source n) (source m)))
     (cond (eqb (top10 % 512 / 2) 0x22 && not (eqb n 31)) (assign d (node wide add (input n) (lit imm12)))
     (cond (eqb (top10 % 512 / 2) 0xa2 && not (eqb n 31)) (assign d (node wide sub (input n) (lit imm12)))
     (cond (eqb (top9 % 256) 0x24) (with-mask (mask wide (top10 % 2) immr six) wide and (source n) d)
@@ -87,7 +102,7 @@ decode w =
         (assign d (node wide shr (source n) (lit (immr % bits))))
     (cond (eqb top10 (cond wide 0x34d 0x14c) && ltb six bits && ltb immr bits && eqb immr (six + 1))
         (assign d (node wide shl (source n) (lit (bits - immr))))
-    (cond (eqb six 0) (then (shifted wide key (source n) (source m)) d) none))))))))))))))))
+    (cond (eqb six 0) (then (shifted wide key (source n) (source m)) d) none)))))))))))))))))))))))))
 
 abbrev pub join : Option (List Assign) → Option (List Assign) → Option (List Assign)
 join (some a) (some b) = some (a ++ b)
@@ -106,4 +121,10 @@ pub samples :
     × (decode 0xaa0203e3 ≡ assign 3 (input 2)) × (decode 0x2a0003e0 ≡ assign 0 (low (input 0)))
     × (decode 0xd3607c20 ≡ assign 0 (node true shl (input 1) (lit 32)))
     × (decode 0xf9400000 ≡ none) × (decode 0xd65f03c0 ≡ none) × (decode 0xaa00001d ≡ none)
-samples = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+    × (decode 0x9ac30810 ≡ assign 16 (node true div (input 0) (input 3)))
+    × (decode 0x1ac22400 ≡ assign 0 (node false shr (input 0) (input 2)))
+    × (decode 0x9b039a02 ≡ assign 2 (node true sub (input 6) (node true mul (input 16) (input 3))))
+    × (decode 0x93407cc6 ≡ assign 6 (node true ext (input 6) (lit 32)))
+    × (decode 0x13037c00 ≡ assign 0 (node false asr (input 0) (lit 3)))
+    × (decode 0x9ac30cd0 ≡ assign 16 (node true sdiv (input 6) (input 3)))
+samples = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)

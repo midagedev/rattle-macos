@@ -1,13 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- The guarded frame around a certified body, for any local area size.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use leb
-from std.Bool use Bool
 from std.Path use ◌≡◌, refl, ◌∙◌
 from A64Absorb.Adapter use Regs, put
 from A64Absorb.Entry use cmp-test
 from A64Flags use ge, signed-ge
-from A64Straight.Arguments use arguments
 
 abbrev pub area : ℕ → ℕ
 area sub = sub / 1024 % 4096
@@ -40,12 +38,8 @@ Entry entry handler slide count sp limit =
     × (handler + slide + 4 ≤ 2 ^ 64)
     × (sp % 16 ≡ 0) × (16 ≤ sp) × (sp < 2 ^ 63) × (limit < 2 ^ 63)
 
-pub arguments-entered : (wide : Bool) (f : ℕ) (regs : Regs) (sp k n : ℕ) → k + n ≤ 6 →
-    arguments wide (entered f regs sp) k n ≡ arguments wide regs k n
-arguments-entered wide f regs sp k zero h = refl
-arguments-entered wide f regs sp k (suc n) h =
-    let same : entered f regs sp k ≡ regs k = grind in
-    rw (same, arguments-entered wide f regs sp (k + 1) n omega) refl
+pub argument-entered : (f : ℕ) (regs : Regs) (sp j : ℕ) → j < 6 → entered f regs sp j ≡ regs j
+argument-entered f regs sp j h = grind
 
 pub entered-bound : (f : ℕ) (regs : Regs) (sp : ℕ) → sp < 2 ^ 63 →
     ((j : ℕ) → regs j < 2 ^ 64) → (j : ℕ) → entered f regs sp j < 2 ^ 64

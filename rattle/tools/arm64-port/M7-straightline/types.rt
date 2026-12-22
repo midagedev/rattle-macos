@@ -1,0 +1,59 @@
+// Leaves on several types. The line above each one is its result in
+// Python, or None where Rattle's strict operation has none.
+// a & 1 == 1
+fn is_odd(a: u64) -> bool { a & 1 == 1 }
+// a if c else b
+fn choose(c: bool, a: u64, b: u64) -> u64 { if c { a } else { b } }
+// a and b
+fn both(a: bool, b: bool) -> bool { a && b }
+// not a
+fn flip(a: bool) -> bool { !a }
+// a == b
+fn same(a: bool, b: bool) -> bool { a == b }
+// c != (a < b)
+fn mixed(a: u64, b: u64, c: bool) -> bool { c ^ (a < b) }
+// a
+fn wider(a: u32) -> u64 { a as u64 }
+// a if a < 2**32 else None
+fn lower(a: u64) -> u32 { a as u32 }
+// a + b if a + b < 2**64 else None
+fn joined_sum(a: u32, b: u64) -> u64 { a as u64 + b }
+// a * 8 % 2**64
+fn by_eight(a: u64) -> u64 { a << 3 }
+// a >> 5
+fn drop_five(a: u32) -> u32 { a >> 5 }
+// (a << 7 | a >> 25) % 2**32
+fn turn(a: u32) -> u32 { a << 7 | a >> 25 }
+// a >> (n % 64)
+fn shifted(a: u64, n: u32) -> u64 { a >> (n & 63) }
+// a << (n % 32) & 0xFFFFFFFF
+fn raised(a: u32, n: u32) -> u32 { a << (n & 31) }
+// a // 7
+fn week(a: u64) -> u64 { a / 7 }
+// a // b if b else 0
+fn ratio(a: u64, b: u64) -> u64 { if b == 0 { return 0; } a / b }
+// a % b if b else 0
+fn rest(a: u32, b: u32) -> u32 { if b == 0 { return 0; } a % b }
+// a ^ 2**64 - 1
+fn opposite(a: u64) -> u64 { !a }
+// a ^ 2**32 - 1
+fn opposite32(a: u32) -> u32 { !a }
+// a if a < 256 else None
+fn narrow(a: u64) -> u8 { a as u8 }
+// a + b if a + b < 256 else None
+fn bytes(a: u8, b: u8) -> u8 { a + b }
+// a > b
+fn after(a: u16, b: u16) -> bool { a > b }
+// sum(a >> i & 1 for i in range(64))
+fn ones(a: u64) -> u32 {
+    let mut x = a; let mut n: u32 = 0; while x != 0 { n = n + (x & 1) as u32; x = x >> 1; } n
+}
+// math.gcd(a, b)
+fn euclid(a: u64, b: u64) -> u64 {
+    let mut x = a; let mut y = b; while y != 0 { let r = x % y; x = y; y = r; } x
+}
+// n > 1 and all(n % i for i in range(2, n))
+fn prime(n: u32) -> bool {
+    if n < 2 { return false; }
+    let mut i: u32 = 2; while i < n { if n % i == 0 { return false; } i = i + 1; } true
+}

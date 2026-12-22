@@ -2,10 +2,10 @@
 -- The decision trees of a structured MIR body: one from its start and one
 -- from the head of each loop.
 from Prim.Native.Nat use ℕ, zero, suc
-from std.Bool use Bool
 from A64Straight.Control use Tree, leaf, fork, again
-from A64Straight.Mir use meaning, term-of, Lift
-from A64Straight.Source use Code, done, step, compare, branch, block, loop, exit, ret, compared
+from A64Straight.Mir use meant, target, term-of, Lift
+from A64Straight.Scalars use Scalar, mask
+from A64Straight.Source use Code, done, step, branch, block, loop, exit, ret
 from A64Straight.Term use Term, put, subst
 
 abbrev pub Env : Type 0
@@ -16,18 +16,16 @@ abbrev pub under : (Env → Tree) → (ℕ → Env → Tree) → ℕ → Env →
 under next exits zero = next
 under next exits (suc d) = exits d
 
-abbrev pub plan : (lift : Lift) (wide : Bool) → Code → Env → (Env → Tree) → (ℕ → Env → Tree) → Tree
-plan lift wide done env next exits = next env
-plan lift wide (step s rest) env next exits =
-    let t = meaning lift wide s in plan lift wide rest (put env t.target (subst env t.term)) next exits
-plan lift wide (compare op swapped d a b rest) env next exits =
-    plan lift wide rest (put env d (subst env (compared lift wide op swapped a b))) next exits
-plan lift wide (branch c one two rest) env next exits =
-    let later = λ (e : Env). plan lift wide rest e next exits in
-    fork (env c) (plan lift wide one env later exits) (plan lift wide two env later exits)
-plan lift wide (block after inside rest) env next exits =
-    let later = λ (e : Env). plan lift wide rest e next exits in
-    plan lift wide inside env later (under later exits)
-plan lift wide (loop label head inside) env next exits = again label env
-plan lift wide (exit d) env next exits = exits d env
-plan lift wide (ret a) env next exits = leaf (λ _. subst env (term-of a))
+abbrev pub plan : Lift → (back : Scalar) → Code → Env → (Env → Tree) → (ℕ → Env → Tree) → Tree
+plan lift back done env next exits = next env
+plan lift back (step s rest) env next exits =
+    plan lift back rest (put env (target s) (subst env (meant lift s))) next exits
+plan lift back (branch c one two rest) env next exits =
+    let later = λ (e : Env). plan lift back rest e next exits in
+    fork (env c) (plan lift back one env later exits) (plan lift back two env later exits)
+plan lift back (block after inside rest) env next exits =
+    let later = λ (e : Env). plan lift back rest e next exits in
+    plan lift back inside env later (under later exits)
+plan lift back (loop label head inside) env next exits = again label env
+plan lift back (exit d) env next exits = exits d env
+plan lift back (ret a) env next exits = leaf (λ _. mask back (subst env (term-of a)))

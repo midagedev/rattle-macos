@@ -1,0 +1,847 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Two's complement in 64-bit registers. A register x stands for the integer
+-- `whole x`, and an integer n is kept as `register n`. On X registers the
+-- instructions follow integer arithmetic exactly. On W registers they do
+-- after a sign extension, as long as the result fits.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, leb, ltb
+from native.Nat use mod-eq_of_lt, mul-add, add-mul, mul_comm, div-mul-le_self, mod-eq-sub-div-mul, mod-le,
+    div-le_self
+from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst
+from RattleIntegers.Integer use ℤ, pos, negsuc, negative as minus, leb_ℤ, ltb_ℤ, eqb_ℤ, neg_ℤ, magnitude,
+    ◌+ℤ◌, ◌-ℤ◌, ◌*ℤ◌
+from RattleIntegers.Integer use floor_div, ◌/ℤ◌, ◌%ℤ◌
+from RattleLanguage.Syntax use IntTy, i8, i16, i32, i64, bit_and, bit_or, bit_xor, strict, BinaryOp, UnaryOp
+from RattleLanguage.Value use Value, bool, int, fits, to_bits, from_bits
+from RattleLanguage.Operators use exact, binary_value, unary_value, wrap
+from Prim.Native.Nat use bit_and as nat-and, bit_or as nat-or, bit_xor as nat-xor
+from native.Bits use bit_xor-two-pow-sub-one, bit_not_of_lt, bit_and-div-two-pow, bit_or-div-two-pow,
+    bit_xor-div-two-pow, bit_and-zero, bit_or-zero, bit_xor-zero, bit_and_self, bit_or_self, bit_xor_self,
+    bit_and_comm, bit_or_comm, bit_xor_comm, bit_and-mod-two-pow, bit_or-mod-two-pow, bit_xor-mod-two-pow,
+    bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use some
+from A64Straight.Term use Op, and, or, xor, bic, orn, shl, shr, div, lt, le, Term, lit, node, Regs, value,
+    add, sub, mul, asr, sdiv, slt, sle, eq, ne, ext, alu, alu-bound, extended, biased
+
+abbrev pub whole : ℕ → ℤ
+whole x = cond (ltb x (2 ^ 63)) (pos x) (negsuc (2 ^ 64 - 1 - x))
+
+abbrev pub register : ℤ → ℕ
+register (pos n) = n % 2 ^ 64
+register (negsuc n) = 2 ^ 64 - 1 - n % 2 ^ 64
+
+-- The integers of a signed type whose least value is -h.
+abbrev pub near : ℕ → ℤ → Bool
+near h n = leb_ℤ (minus h) n && leb_ℤ n (pos (h - 1))
+
+abbrev pub inside : ℕ → ℕ → Bool
+inside h x = ltb x h || leb (2 ^ 64 - h) x && ltb x (2 ^ 64)
+
+pub whole-register : (n : ℤ) → near (2 ^ 63) n ≡ true → whole (register n) ≡ n
+whole-register (pos n) h = grind
+whole-register (negsuc n) h = grind
+
+pub register-inside : (h : ℕ) (n : ℤ) → 0 < h → h ≤ 2 ^ 63 → near h n ≡ true → inside h (register n) ≡ true
+register-inside (suc h) (pos n) z s e = grind
+register-inside (suc h) (negsuc n) z s e = grind
+register-inside zero n z s e = absurd omega
+
+pub wider : (h : ℕ) (n : ℤ) → h ≤ 2 ^ 63 → near h n ≡ true → near (2 ^ 63) n ≡ true
+wider (suc h) (pos n) s e = grind
+wider (suc h) (negsuc n) s e = grind
+wider zero n s e = grind
+
+pub inside-near : (h x : ℕ) → 0 < h → h ≤ 2 ^ 63 → inside h x ≡ true → near h (whole x) ≡ true
+inside-near (suc h) x z s e = grind
+inside-near zero x z s e = absurd omega
+
+pub add-register : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    alu 64 add x y ≡ register (whole x +ℤ whole y)
+add-register x y p q = grind
+
+pub sub-register : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    alu 64 sub x y ≡ register (whole x -ℤ whole y)
+sub-register x y p q = grind
+
+pub both-parts : (x a y : ℕ) → x + a ≡ 2 ^ 64 → x * y + a * y ≡ 2 ^ 64 * y
+both-parts x a y h = sym (add-mul x a y) ∙ rw h refl
+pub other-parts : (a y b : ℕ) → y + b ≡ 2 ^ 64 → a * y + a * b ≡ a * 2 ^ 64
+other-parts a y b h = sym (mul-add a y b) ∙ rw h refl
+pub product : (xy ay ab y a : ℕ) → xy + ay ≡ 2 ^ 64 * y → ay + ab ≡ a * 2 ^ 64 → a ≤ 2 ^ 64 →
+    xy % 2 ^ 64 ≡ ab % 2 ^ 64
+product xy ay ab y a h k l = omega
+
+pub minus-register : (m v p : ℕ) → v + m ≡ 2 ^ 64 * p → v % 2 ^ 64 ≡ register (minus m)
+minus-register zero v p e = grind
+minus-register (suc m) v p e = grind
+
+pub mul-register : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    alu 64 mul x y ≡ register (whole x *ℤ whole y)
+mul-register x y p q = go (ltb x (2 ^ 63)) (ltb y (2 ^ 63)) refl refl
+  where
+    go : (b c : Bool) → ltb x (2 ^ 63) ≡ b → ltb y (2 ^ 63) ≡ c →
+        alu 64 mul x y ≡ register (cond b (pos x) (negsuc (2 ^ 64 - 1 - x)) *ℤ cond c (pos y) (negsuc (2 ^ 64 - 1 - y)))
+    go true true e f = refl
+    go true false e f =
+        let b = 2 ^ 64 - y in
+        let sb : suc (2 ^ 64 - 1 - y) ≡ b = omega in
+        rw sb (minus-register (x * b) (x * y) x (sym (mul-add x y b) ∙ ap (λ m. x * m) omega ∙ mul_comm x (2 ^ 64)))
+    go false true e f =
+        let a = 2 ^ 64 - x in
+        let sa : suc (2 ^ 64 - 1 - x) ≡ a = omega in
+        rw sa (minus-register (a * y) (x * y) y (both-parts x a y omega))
+    go false false e f =
+        let a = 2 ^ 64 - x in
+        let b = 2 ^ 64 - y in
+        let one : x * y + a * y ≡ 2 ^ 64 * y = both-parts x a y omega in
+        let two : a * y + a * b ≡ a * 2 ^ 64 = other-parts a y b omega in
+        let sa : suc (2 ^ 64 - 1 - x) ≡ a = omega in
+        let sb : suc (2 ^ 64 - 1 - y) ≡ b = omega in
+        rw (sa, sb) (product (x * y) (a * y) (a * b) y a one two omega)
+
+-- The low bits of a number that fits a narrow type give it back.
+pub again-32 : (x : ℕ) → inside (2 ^ 31) x ≡ true → extended 64 (x % 2 ^ 32) 32 ≡ x
+again-32 x h = grind
+pub again-16 : (x : ℕ) → inside (2 ^ 15) x ≡ true → extended 64 x 16 ≡ x
+again-16 x h = grind
+pub again-8 : (x : ℕ) → inside (2 ^ 7) x ≡ true → extended 64 x 8 ≡ x
+again-8 x h = grind
+
+pub add-narrow : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    alu 32 add (x % 2 ^ 32) (y % 2 ^ 32) ≡ alu 64 add x y % 2 ^ 32
+add-narrow x y p q = omega
+pub sub-narrow : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    alu 32 sub (x % 2 ^ 32) (y % 2 ^ 32) ≡ alu 64 sub x y % 2 ^ 32
+sub-narrow x y p q = omega
+
+pub less : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    ltb (biased 64 x) (biased 64 y) ≡ ltb_ℤ (whole x) (whole y)
+less x y p q = grind
+pub most : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 →
+    not (ltb (biased 64 y) (biased 64 x)) ≡ leb_ℤ (whole x) (whole y)
+most x y p q = grind
+pub alike : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → eqb x y ≡ eqb_ℤ (whole x) (whole y)
+alike x y p q = grind
+
+pub asr-register : (x n : ℕ) → x < 2 ^ 64 → n < 64 →
+    alu 64 asr x n ≡ register (floor_div (whole x) (2 ^ n))
+asr-register x n p q = grind
+
+pub sdiv-register : (x y : ℕ) → x < 2 ^ 64 → y < 2 ^ 64 → eqb y 0 ≡ false →
+    alu 64 sdiv x y ≡ register (whole x /ℤ whole y)
+sdiv-register x y p q h = grind
+
+pub data Width : Type 0 where
+  w8 w16 w32 w64 : Width
+
+abbrev pub wide-bits : Width → ℕ
+wide-bits w8 = 8
+wide-bits w16 = 16
+wide-bits w32 = 32
+wide-bits w64 = 64
+
+abbrev pub half-of : Width → ℕ
+half-of w8 = 2 ^ 7
+half-of w16 = 2 ^ 15
+half-of w32 = 2 ^ 31
+half-of w64 = 2 ^ 63
+
+abbrev pub signed-of : Width → IntTy
+signed-of w8 = i8
+signed-of w16 = i16
+signed-of w32 = i32
+signed-of w64 = i64
+
+abbrev pub number : Width → ℕ → Value
+number z x = int (signed-of z) (whole x)
+
+pub fits-near : (z : Width) (n : ℤ) → fits (signed-of z) n ≡ near (half-of z) n
+fits-near w8 n = refl
+fits-near w16 n = refl
+fits-near w32 n = refl
+fits-near w64 n = refl
+
+abbrev pub in-range : Width → ℤ → Bool
+in-range z n = fits (signed-of z) n
+
+pub half-range : (z : Width) → (0 < half-of z) × (half-of z ≤ 2 ^ 63)
+half-range w8 = (omega, omega)
+half-range w16 = (omega, omega)
+half-range w32 = (omega, omega)
+half-range w64 = (omega, omega)
+
+-- A strict result, and the register that holds it.
+pub exactly : (z : Width) (n : ℤ) (v : ℕ) → v ≡ register n → fits (signed-of z) n ≡ true →
+    (exact (signed-of z) n ≡ some (number z v)) × (inside (half-of z) v ≡ true)
+exactly z n v e h =
+    let range = half-range z in
+    let close : near (half-of z) n ≡ true = sym (fits-near z n) ∙ h in
+    let same : whole v ≡ n = ap whole e ∙ whole-register n (wider (half-of z) n range.1 close) in
+    (rw (h, same) refl, ap (inside (half-of z)) e ∙ register-inside (half-of z) n range.0 range.1 close)
+
+-- The bits from the sign up are all equal, and stay so under and, or and xor.
+abbrev pub Flat : ℕ → ℕ → ℕ → Type 0
+Flat k t x = (x / 2 ^ k ≡ 0) ⊎ (x / 2 ^ k ≡ t)
+
+pub flat-and : (k t x y : ℕ) → Flat k t x → Flat k t y → Flat k t (nat-and x y)
+flat-and k t x y (inl a) (inl b) = inl (bit_and-div-two-pow k x y ∙ rw (a, b) (bit_and-zero 0))
+flat-and k t x y (inl a) (inr b) = inl (bit_and-div-two-pow k x y ∙ rw (a, b) (bit_and_comm 0 t ∙ bit_and-zero t))
+flat-and k t x y (inr a) (inl b) = inl (bit_and-div-two-pow k x y ∙ rw (a, b) (bit_and-zero t))
+flat-and k t x y (inr a) (inr b) = inr (bit_and-div-two-pow k x y ∙ rw (a, b) (bit_and_self t))
+
+pub flat-or : (k t x y : ℕ) → Flat k t x → Flat k t y → Flat k t (nat-or x y)
+flat-or k t x y (inl a) (inl b) = inl (bit_or-div-two-pow k x y ∙ rw (a, b) (bit_or-zero 0))
+flat-or k t x y (inl a) (inr b) = inr (bit_or-div-two-pow k x y ∙ rw (a, b) (bit_or_comm 0 t ∙ bit_or-zero t))
+flat-or k t x y (inr a) (inl b) = inr (bit_or-div-two-pow k x y ∙ rw (a, b) (bit_or-zero t))
+flat-or k t x y (inr a) (inr b) = inr (bit_or-div-two-pow k x y ∙ rw (a, b) (bit_or_self t))
+
+pub flat-xor : (k t x y : ℕ) → Flat k t x → Flat k t y → Flat k t (nat-xor x y)
+flat-xor k t x y (inl a) (inl b) = inl (bit_xor-div-two-pow k x y ∙ rw (a, b) (bit_xor-zero 0))
+flat-xor k t x y (inl a) (inr b) = inr (bit_xor-div-two-pow k x y ∙ rw (a, b) (bit_xor_comm 0 t ∙ bit_xor-zero t))
+flat-xor k t x y (inr a) (inl b) = inr (bit_xor-div-two-pow k x y ∙ rw (a, b) (bit_xor-zero t))
+flat-xor k t x y (inr a) (inr b) = inl (bit_xor-div-two-pow k x y ∙ rw (a, b) (bit_xor_self t))
+
+abbrev pub top : Width → ℕ
+top z = 2 ^ (65 - wide-bits z) - 1
+
+pub to-flat : (z : Width) (x : ℕ) → inside (half-of z) x ≡ true → Flat (wide-bits z - 1) (top z) x
+to-flat z x h = go z (ltb x (half-of z)) refl h
+  where
+    go : (q : Width) (b : Bool) → ltb x (half-of q) ≡ b → inside (half-of q) x ≡ true →
+        Flat (wide-bits q - 1) (top q) x
+    go w8 true e h = inl grind
+    go w8 false e h = inr grind
+    go w16 true e h = inl grind
+    go w16 false e h = inr grind
+    go w32 true e h = inl grind
+    go w32 false e h = inr grind
+    go w64 true e h = inl grind
+    go w64 false e h = inr grind
+
+pub from-flat : (z : Width) (x : ℕ) → x < 2 ^ 64 → Flat (wide-bits z - 1) (top z) x → inside (half-of z) x ≡ true
+from-flat w8 x l (inl a) = grind
+from-flat w8 x l (inr a) = grind
+from-flat w16 x l (inl a) = grind
+from-flat w16 x l (inr a) = grind
+from-flat w32 x l (inl a) = grind
+from-flat w32 x l (inr a) = grind
+from-flat w64 x l (inl a) = grind
+from-flat w64 x l (inr a) = grind
+
+pub inside-quad : (z : Width) (x : ℕ) → inside (half-of z) x ≡ true → x < 2 ^ 64
+inside-quad w8 x h = grind
+inside-quad w16 x h = grind
+inside-quad w32 x h = grind
+inside-quad w64 x h = grind
+
+-- A register and the value's bits.
+pub bits-register : (z : Width) (x : ℕ) → inside (half-of z) x ≡ true →
+    to_bits (signed-of z) (whole x) ≡ x % 2 ^ wide-bits z
+bits-register w8 x h = grind
+bits-register w16 x h = grind
+bits-register w32 x h = grind
+bits-register w64 x h = grind
+
+pub register-bits : (z : Width) (x : ℕ) → inside (half-of z) x ≡ true →
+    from_bits (signed-of z) (x % 2 ^ wide-bits z) ≡ whole x
+register-bits w8 x h = grind
+register-bits w16 x h = grind
+register-bits w32 x h = grind
+register-bits w64 x h = grind
+
+-- Wrapping keeps the low bits and extends their sign.
+pub wrap-extended : (z : Width) (n : ℤ) (v : ℕ) → v ≡ register n →
+    (wrap (signed-of z) n ≡ whole (extended 64 v (wide-bits z)))
+    × (inside (half-of z) (extended 64 v (wide-bits z)) ≡ true)
+wrap-extended w8 (pos n) v e = (grind, grind)
+wrap-extended w8 (negsuc n) v e = (grind, grind)
+wrap-extended w16 (pos n) v e = (grind, grind)
+wrap-extended w16 (negsuc n) v e = (grind, grind)
+wrap-extended w32 (pos n) v e = (grind, grind)
+wrap-extended w32 (negsuc n) v e = (grind, grind)
+wrap-extended w64 (pos n) v e = (grind, grind)
+wrap-extended w64 (negsuc n) v e = (grind, grind)
+
+abbrev pub is-64 : Width → Bool
+is-64 w64 = true
+is-64 _ = false
+
+-- An operation on X registers, or on W registers followed by SXTW.
+abbrev pub joined : Bool → Op → Term → Term → Term
+joined true op a b = node true op a b
+joined false op a b = node true ext (node false op a b) (lit 32)
+
+pub of-32 : (z : Width) (x : ℕ) → is-64 z ≡ false → inside (half-of z) x ≡ true → inside (2 ^ 31) x ≡ true
+of-32 w8 x o h = grind
+of-32 w16 x o h = grind
+of-32 w32 x o h = h
+of-32 w64 x o h = absurd grind
+
+abbrev pub combines : Op → Bool
+combines and = true
+combines or = true
+combines xor = true
+combines add = true
+combines sub = true
+combines mul = true
+combines _ = false
+
+pub narrow-op : (op : Op) (x y : ℕ) → combines op ≡ true → x < 2 ^ 64 → y < 2 ^ 64 →
+    alu 32 op (x % 2 ^ 32) (y % 2 ^ 32) ≡ alu 64 op x y % 2 ^ 32
+narrow-op and x y h p q = sym (bit_and-mod-two-pow 32 x y)
+narrow-op or x y h p q = sym (bit_or-mod-two-pow 32 x y)
+narrow-op xor x y h p q = sym (bit_xor-mod-two-pow 32 x y)
+narrow-op add x y h p q = omega
+narrow-op sub x y h p q = omega
+narrow-op mul x y h p q = grind
+narrow-op bic x y h p q = absurd grind
+narrow-op orn x y h p q = absurd grind
+narrow-op shl x y h p q = absurd grind
+narrow-op shr x y h p q = absurd grind
+narrow-op div x y h p q = absurd grind
+narrow-op eq x y h p q = absurd grind
+narrow-op ne x y h p q = absurd grind
+narrow-op lt x y h p q = absurd grind
+narrow-op le x y h p q = absurd grind
+narrow-op asr x y h p q = absurd grind
+narrow-op sdiv x y h p q = absurd grind
+narrow-op ext x y h p q = absurd grind
+narrow-op slt x y h p q = absurd grind
+narrow-op sle x y h p q = absurd grind
+
+pub extend-32 : (v : ℕ) → inside (2 ^ 31) v ≡ true →
+    alu 64 ext (v % 2 ^ 32 % 2 ^ 64) (32 % 2 ^ 64) ≡ v
+extend-32 v h = grind
+
+-- Both widths give the X result when it is in the type's range.
+pub joined-value : (l : Bool) (z : Width) (op : Op) (a b : Term) (vals : Regs) → combines op ≡ true →
+    value vals a < 2 ^ 64 → value vals b < 2 ^ 64 →
+    inside (half-of z) (alu 64 op (value vals a) (value vals b)) ≡ true →
+    value vals (joined (l || is-64 z) op a b) ≡ alu 64 op (value vals a) (value vals b)
+joined-value l z op a b vals o p q h = go (l || is-64 z) refl
+  where
+    x : ℕ
+    x = value vals a
+    y : ℕ
+    y = value vals b
+    go : (m : Bool) → (l || is-64 z) ≡ m → value vals (joined m op a b) ≡ alu 64 op x y
+    go true e = rw (mod-eq_of_lt p, mod-eq_of_lt q) refl
+    go false e =
+        let small : is-64 z ≡ false = grind in
+        ap (λ v. alu 64 ext (v % 2 ^ 64) (32 % 2 ^ 64)) (narrow-op op x y o p q)
+            ∙ extend-32 (alu 64 op x y) (of-32 z (alu 64 op x y) small h)
+
+abbrev pub operator : Op → BinaryOp
+operator and = bit_and
+operator or = bit_or
+operator add = BinaryOp.add strict
+operator sub = BinaryOp.sub strict
+operator mul = BinaryOp.mul strict
+operator _ = bit_xor
+
+-- The integer that has to fit. Bitwise results always do.
+abbrev pub integral : Op → ℕ → ℕ → ℤ
+integral add x y = whole x +ℤ whole y
+integral sub x y = whole x -ℤ whole y
+integral mul x y = whole x *ℤ whole y
+integral _ x y = pos 0
+
+pub combined : (z : Width) (op : Op) (x y : ℕ) → combines op ≡ true →
+    inside (half-of z) x ≡ true → inside (half-of z) y ≡ true → fits (signed-of z) (integral op x y) ≡ true →
+    let v = alu 64 op x y in
+    (binary_value (operator op) (number z x) (number z y) ≡ some (number z v)) × (inside (half-of z) v ≡ true)
+combined z add x y o p q h =
+    let r = exactly z (whole x +ℤ whole y) (alu 64 add x y) (add-register x y (inside-quad z x p) (inside-quad z y q)) h in
+    (go z ∙ r.0, r.1)
+  where
+    go : (k : Width) → binary_value (BinaryOp.add strict) (number k x) (number k y)
+        ≡ exact (signed-of k) (whole x +ℤ whole y)
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+combined z sub x y o p q h =
+    let r = exactly z (whole x -ℤ whole y) (alu 64 sub x y) (sub-register x y (inside-quad z x p) (inside-quad z y q)) h in
+    (go z ∙ r.0, r.1)
+  where
+    go : (k : Width) → binary_value (BinaryOp.sub strict) (number k x) (number k y)
+        ≡ exact (signed-of k) (whole x -ℤ whole y)
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+combined z mul x y o p q h =
+    let r = exactly z (whole x *ℤ whole y) (alu 64 mul x y) (mul-register x y (inside-quad z x p) (inside-quad z y q)) h in
+    (go z ∙ r.0, r.1)
+  where
+    go : (k : Width) → binary_value (BinaryOp.mul strict) (number k x) (number k y)
+        ≡ exact (signed-of k) (whole x *ℤ whole y)
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+combined z and x y o p q h =
+    let v = nat-and x y in
+    let small : v < 2 ^ 64 = let px = inside-quad z x p in omega (bit_and-le_left x y) in
+    let good : inside (half-of z) v ≡ true =
+        from-flat z v small (flat-and (wide-bits z - 1) (top z) x y (to-flat z x p) (to-flat z y q)) in
+    (go z ∙ rw (bits-register z x p, bits-register z y q)
+        (ap (λ m. some (int (signed-of z) (from_bits (signed-of z) m))) (sym (bit_and-mod-two-pow (wide-bits z) x y))
+         ∙ ap (λ n. some (int (signed-of z) n)) (register-bits z v good)), good)
+  where
+    go : (k : Width) → binary_value bit_and (number k x) (number k y)
+        ≡ some (int (signed-of k) (from_bits (signed-of k)
+            (nat-and (to_bits (signed-of k) (whole x)) (to_bits (signed-of k) (whole y)))))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+combined z or x y o p q h =
+    let v = nat-or x y in
+    let small : v < 2 ^ 64 = bit_or-lt-two-pow 64 x y (inside-quad z x p) (inside-quad z y q) in
+    let good : inside (half-of z) v ≡ true =
+        from-flat z v small (flat-or (wide-bits z - 1) (top z) x y (to-flat z x p) (to-flat z y q)) in
+    (go z ∙ rw (bits-register z x p, bits-register z y q)
+        (ap (λ m. some (int (signed-of z) (from_bits (signed-of z) m))) (sym (bit_or-mod-two-pow (wide-bits z) x y))
+         ∙ ap (λ n. some (int (signed-of z) n)) (register-bits z v good)), good)
+  where
+    go : (k : Width) → binary_value bit_or (number k x) (number k y)
+        ≡ some (int (signed-of k) (from_bits (signed-of k)
+            (nat-or (to_bits (signed-of k) (whole x)) (to_bits (signed-of k) (whole y)))))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+combined z xor x y o p q h =
+    let v = nat-xor x y in
+    let small : v < 2 ^ 64 = bit_xor-lt-two-pow 64 x y (inside-quad z x p) (inside-quad z y q) in
+    let good : inside (half-of z) v ≡ true =
+        from-flat z v small (flat-xor (wide-bits z - 1) (top z) x y (to-flat z x p) (to-flat z y q)) in
+    (go z ∙ rw (bits-register z x p, bits-register z y q)
+        (ap (λ m. some (int (signed-of z) (from_bits (signed-of z) m))) (sym (bit_xor-mod-two-pow (wide-bits z) x y))
+         ∙ ap (λ n. some (int (signed-of z) n)) (register-bits z v good)), good)
+  where
+    go : (k : Width) → binary_value bit_xor (number k x) (number k y)
+        ≡ some (int (signed-of k) (from_bits (signed-of k)
+            (nat-xor (to_bits (signed-of k) (whole x)) (to_bits (signed-of k) (whole y)))))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+combined z bic x y o p q h = absurd grind
+combined z orn x y o p q h = absurd grind
+combined z shl x y o p q h = absurd grind
+combined z shr x y o p q h = absurd grind
+combined z div x y o p q h = absurd grind
+combined z eq x y o p q h = absurd grind
+combined z ne x y o p q h = absurd grind
+combined z lt x y o p q h = absurd grind
+combined z le x y o p q h = absurd grind
+combined z asr x y o p q h = absurd grind
+combined z sdiv x y o p q h = absurd grind
+combined z ext x y o p q h = absurd grind
+combined z slt x y o p q h = absurd grind
+combined z sle x y o p q h = absurd grind
+
+abbrev pub orders : Op → Bool
+orders eq = true
+orders ne = true
+orders slt = true
+orders sle = true
+orders _ = false
+
+abbrev pub comparing : Op → Bool → BinaryOp
+comparing eq _ = BinaryOp.eq
+comparing ne _ = BinaryOp.ne
+comparing slt swapped = cond swapped BinaryOp.gt BinaryOp.lt
+comparing _ swapped = cond swapped BinaryOp.ge BinaryOp.le
+
+abbrev pub outcome : Op → ℕ → ℕ → Bool
+outcome eq x y = eqb x y
+outcome ne x y = not (eqb x y)
+outcome slt x y = ltb (biased 64 x) (biased 64 y)
+outcome _ x y = not (ltb (biased 64 y) (biased 64 x))
+
+pub narrow-order : (op : Op) (x y : ℕ) → orders op ≡ true →
+    inside (2 ^ 31) x ≡ true → inside (2 ^ 31) y ≡ true →
+    alu 32 op (x % 2 ^ 32) (y % 2 ^ 32) ≡ alu 64 op x y
+narrow-order eq x y o p q = grind
+narrow-order ne x y o p q = grind
+narrow-order slt x y o p q = grind
+narrow-order sle x y o p q = grind
+narrow-order and x y o p q = absurd grind
+narrow-order or x y o p q = absurd grind
+narrow-order xor x y o p q = absurd grind
+narrow-order bic x y o p q = absurd grind
+narrow-order orn x y o p q = absurd grind
+narrow-order add x y o p q = absurd grind
+narrow-order sub x y o p q = absurd grind
+narrow-order mul x y o p q = absurd grind
+narrow-order shl x y o p q = absurd grind
+narrow-order shr x y o p q = absurd grind
+narrow-order div x y o p q = absurd grind
+narrow-order lt x y o p q = absurd grind
+narrow-order le x y o p q = absurd grind
+narrow-order asr x y o p q = absurd grind
+narrow-order sdiv x y o p q = absurd grind
+narrow-order ext x y o p q = absurd grind
+
+pub order-register : (l : Bool) (z : Width) (op : Op) (a b : Term) (vals : Regs) → orders op ≡ true →
+    inside (half-of z) (value vals a) ≡ true → inside (half-of z) (value vals b) ≡ true →
+    value vals (node (l || is-64 z) op a b) ≡ alu 64 op (value vals a) (value vals b)
+order-register l z op a b vals o p q = go (l || is-64 z) refl
+  where
+    go : (m : Bool) → (l || is-64 z) ≡ m → value vals (node m op a b) ≡ alu 64 op (value vals a) (value vals b)
+    go true e = rw (mod-eq_of_lt (inside-quad z (value vals a) p), mod-eq_of_lt (inside-quad z (value vals b) q)) refl
+    go false e =
+        let small : is-64 z ≡ false = grind in
+        narrow-order op (value vals a) (value vals b) o (of-32 z (value vals a) small p) (of-32 z (value vals b) small q)
+
+pub compared : (z : Width) (op : Op) (swapped : Bool) (x y : ℕ) → orders op ≡ true →
+    inside (half-of z) x ≡ true → inside (half-of z) y ≡ true →
+    let v = alu 64 op (cond swapped y x) (cond swapped x y) in
+    (binary_value (comparing op swapped) (number z x) (number z y) ≡ some (bool (not (eqb v 0)))) × (v < 2)
+compared z eq true x y o p q =
+    let same = alike x y (inside-quad z x p) (inside-quad z y q) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing eq true) (number k x) (number k y) ≡ some (bool (eqb_ℤ (whole x) (whole y)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z eq false x y o p q =
+    let same = alike x y (inside-quad z x p) (inside-quad z y q) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing eq false) (number k x) (number k y) ≡ some (bool (eqb_ℤ (whole x) (whole y)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z ne true x y o p q =
+    let same = alike x y (inside-quad z x p) (inside-quad z y q) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing ne true) (number k x) (number k y) ≡ some (bool (not (eqb_ℤ (whole x) (whole y))))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z ne false x y o p q =
+    let same = alike x y (inside-quad z x p) (inside-quad z y q) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing ne false) (number k x) (number k y) ≡ some (bool (not (eqb_ℤ (whole x) (whole y))))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z slt true x y o p q =
+    let same = less y x (inside-quad z y q) (inside-quad z x p) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing slt true) (number k x) (number k y) ≡ some (bool (ltb_ℤ (whole y) (whole x)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z slt false x y o p q =
+    let same = less x y (inside-quad z x p) (inside-quad z y q) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing slt false) (number k x) (number k y) ≡ some (bool (ltb_ℤ (whole x) (whole y)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z sle true x y o p q =
+    let same = most y x (inside-quad z y q) (inside-quad z x p) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing sle true) (number k x) (number k y) ≡ some (bool (leb_ℤ (whole y) (whole x)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z sle false x y o p q =
+    let same = most x y (inside-quad z x p) (inside-quad z y q) in
+    (go z ∙ ap (λ t. some (bool t)) grind, grind)
+  where
+    go : (k : Width) → binary_value (comparing sle false) (number k x) (number k y) ≡ some (bool (leb_ℤ (whole x) (whole y)))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+compared z and swapped x y o p q = absurd grind
+compared z or swapped x y o p q = absurd grind
+compared z xor swapped x y o p q = absurd grind
+compared z bic swapped x y o p q = absurd grind
+compared z orn swapped x y o p q = absurd grind
+compared z add swapped x y o p q = absurd grind
+compared z sub swapped x y o p q = absurd grind
+compared z mul swapped x y o p q = absurd grind
+compared z shl swapped x y o p q = absurd grind
+compared z shr swapped x y o p q = absurd grind
+compared z div swapped x y o p q = absurd grind
+compared z lt swapped x y o p q = absurd grind
+compared z le swapped x y o p q = absurd grind
+compared z asr swapped x y o p q = absurd grind
+compared z sdiv swapped x y o p q = absurd grind
+compared z ext swapped x y o p q = absurd grind
+
+pub negate-value : (z : Width) (x : ℕ) → inside (half-of z) x ≡ true → fits (signed-of z) (neg_ℤ (whole x)) ≡ true →
+    let v = alu 64 sub 0 x in
+    (unary_value UnaryOp.neg (number z x) ≡ some (number z v)) × (inside (half-of z) v ≡ true)
+negate-value z x p h =
+    let small = inside-quad z x p in
+    let r = exactly z (neg_ℤ (whole x)) (alu 64 sub 0 x) (sub-register 0 x omega small ∙ ap register (none (whole x))) h in
+    (go z ∙ r.0, r.1)
+  where
+    none : (n : ℤ) → pos 0 -ℤ n ≡ neg_ℤ n
+    none (pos zero) = refl
+    none (pos (suc n)) = grind
+    none (negsuc n) = grind
+    go : (k : Width) → unary_value UnaryOp.neg (number k x) ≡ exact (signed-of k) (neg_ℤ (whole x))
+    go w8 = refl
+    go w16 = refl
+    go w32 = refl
+    go w64 = refl
+
+pub invert-signed : (z : Width) (x : ℕ) → inside (half-of z) x ≡ true →
+    let v = nat-xor x (2 ^ 64 - 1) in
+    (unary_value UnaryOp.not (number z x) ≡ some (number z v)) × (inside (half-of z) v ≡ true)
+invert-signed z x p =
+    let small = inside-quad z x p in
+    let flipped : nat-xor x (2 ^ 64 - 1) ≡ 2 ^ 64 - 1 - x =
+        ap (λ v. nat-xor v (2 ^ 64 - 1)) (sym (mod-eq_of_lt small)) ∙ bit_xor-two-pow-sub-one 64 x ∙ bit_not_of_lt 64 x small in
+    rw flipped (go z p)
+  where
+    go : (k : Width) → inside (half-of k) x ≡ true →
+        (unary_value UnaryOp.not (number k x) ≡ some (number k (2 ^ 64 - 1 - x)))
+        × (inside (half-of k) (2 ^ 64 - 1 - x) ≡ true)
+    go w8 h = (grind, grind)
+    go w16 h = (grind, grind)
+    go w32 h = (grind, grind)
+    go w64 h = (grind, grind)
+
+-- A shift by less than the width, whose amount is any integer type.
+pub shift-right : (z : Width) (t : IntTy) (x n : ℕ) → inside (half-of z) x ≡ true → n < wide-bits z →
+    let v = alu 64 asr x n in
+    (binary_value (BinaryOp.shr strict) (number z x) (int t (pos n)) ≡ some (number z v))
+    × (inside (half-of z) v ≡ true)
+shift-right z t x n p l =
+    let range = half-range z in
+    let short : n < 64 = under z l in
+    let e : alu 64 asr x n ≡ register (floor_div (whole x) (2 ^ n)) = asr-register x n (inside-quad z x p) short in
+    let was = inside-near (half-of z) x range.0 range.1 p in
+    let close : near (half-of z) (floor_div (whole x) (2 ^ n)) ≡ true = smaller (half-of z) (whole x) was range.0 in
+    let back : whole (alu 64 asr x n) ≡ floor_div (whole x) (2 ^ n) =
+        ap whole e ∙ whole-register _ (wider (half-of z) _ range.1 close) in
+    (go z l ∙ ap (λ m. some (int (signed-of z) m)) (sym back),
+     ap (inside (half-of z)) e ∙ register-inside (half-of z) _ range.0 range.1 close)
+  where
+    under : (k : Width) → n < wide-bits k → n < 64
+    under w8 h = omega
+    under w16 h = omega
+    under w32 h = omega
+    under w64 h = h
+    smaller : (h : ℕ) (m : ℤ) → near h m ≡ true → 0 < h → near h (floor_div m (2 ^ n)) ≡ true
+    smaller (suc h) (pos m) e g = grind (div-le_self m (2 ^ n))
+    smaller (suc h) (negsuc m) e g = grind (div-le_self m (2 ^ n))
+    smaller zero m e g = absurd omega
+    go : (k : Width) → n < wide-bits k → binary_value (BinaryOp.shr strict) (number k x) (int t (pos n))
+        ≡ some (int (signed-of k) (floor_div (whole x) (2 ^ n)))
+    go w8 h = let c : ltb n 8 ≡ true = grind in rw c refl
+    go w16 h = let c : ltb n 16 ≡ true = grind in rw c refl
+    go w32 h = let c : ltb n 32 ≡ true = grind in rw c refl
+    go w64 h = let c : ltb n 64 ≡ true = grind in rw c refl
+
+pub shl-register : (x p : ℕ) → x < 2 ^ 64 → x * p % 2 ^ 64 ≡ register (whole x *ℤ pos p)
+shl-register x p h = go (ltb x (2 ^ 63)) refl
+  where
+    go : (b : Bool) → ltb x (2 ^ 63) ≡ b →
+        x * p % 2 ^ 64 ≡ register (cond b (pos x) (negsuc (2 ^ 64 - 1 - x)) *ℤ pos p)
+    go true e = refl
+    go false e =
+        let a = 2 ^ 64 - x in
+        let one : x * p + a * p ≡ 2 ^ 64 * p = both-parts x a p omega in
+        let sa : suc (2 ^ 64 - 1 - x) ≡ a = omega in
+        rw sa (minus-register (a * p) (x * p) p one)
+
+pub shift-left : (z : Width) (t : IntTy) (x n : ℕ) → inside (half-of z) x ≡ true → n < wide-bits z →
+    let v = extended 64 (x * 2 ^ n % 2 ^ 64) (wide-bits z) in
+    (binary_value (BinaryOp.shl strict) (number z x) (int t (pos n)) ≡ some (number z v))
+    × (inside (half-of z) v ≡ true)
+shift-left z t x n p l =
+    let r = wrap-extended z (whole x *ℤ pos (2 ^ n)) (x * 2 ^ n % 2 ^ 64) (shl-register x (2 ^ n) (inside-quad z x p)) in
+    (go z l ∙ ap (λ m. some (int (signed-of z) m)) r.0, r.1)
+  where
+    go : (k : Width) → n < wide-bits k → binary_value (BinaryOp.shl strict) (number k x) (int t (pos n))
+        ≡ some (int (signed-of k) (wrap (signed-of k) (whole x *ℤ pos (2 ^ n))))
+    go w8 h = let c : ltb n 8 ≡ true = grind in rw c refl
+    go w16 h = let c : ltb n 16 ≡ true = grind in rw c refl
+    go w32 h = let c : ltb n 32 ≡ true = grind in rw c refl
+    go w64 h = let c : ltb n 64 ≡ true = grind in rw c refl
+
+-- MIN / -1 is the one quotient that doesn't fit.
+pub quotient-value : (z : Width) (x y : ℕ) → inside (half-of z) x ≡ true → inside (half-of z) y ≡ true →
+    eqb y 0 ≡ false → fits (signed-of z) (whole x /ℤ whole y) ≡ true →
+    let v = alu 64 sdiv x y in
+    (binary_value (BinaryOp.div strict) (number z x) (number z y) ≡ some (number z v))
+    × (inside (half-of z) v ≡ true)
+quotient-value z x y p q n h =
+    let sy = inside-quad z y q in
+    let r = exactly z (whole x /ℤ whole y) (alu 64 sdiv x y) (sdiv-register x y (inside-quad z x p) sy n) h in
+    let some-y : eqb_ℤ (whole y) (pos 0) ≡ false = grind in
+    (go z some-y ∙ r.0, r.1)
+  where
+    go : (k : Width) → eqb_ℤ (whole y) (pos 0) ≡ false →
+        binary_value (BinaryOp.div strict) (number k x) (number k y) ≡ exact (signed-of k) (whole x /ℤ whole y)
+    go w8 e = rw e refl
+    go w16 e = rw e refl
+    go w32 e = rw e refl
+    go w64 e = rw e refl
+
+-- The remainder is what MSUB leaves: x - x / y * y.
+pub leftover : (a b : ℤ) → eqb_ℤ b (pos 0) ≡ false → a -ℤ a /ℤ b *ℤ b ≡ a %ℤ b
+leftover (pos m) (pos n) h = take m (m / n * n) (m % n) (div-mul-le_self m n) (mod-eq-sub-div-mul m n)
+  where
+    take : (m q v : ℕ) → q ≤ m → v ≡ m - q → pos m -ℤ pos q ≡ pos v
+    take m zero v l e = grind
+    take m (suc q) v l e = grind
+leftover (pos m) (negsuc n) h = split (m / suc n) refl
+  where
+    take : (m q v : ℕ) → q ≤ m → v ≡ m - q → pos m -ℤ pos q ≡ pos v
+    take m zero v l e = grind
+    take m (suc q) v l e = grind
+    split : (q : ℕ) → m / suc n ≡ q → pos m -ℤ minus q *ℤ negsuc n ≡ pos (m % suc n)
+    split zero e = let none : 0 * suc n ≡ 0 = omega in rw none (take m 0 (m % suc n) omega (mod-eq-sub-div-mul m (suc n) ∙ rw e omega))
+    split (suc q) e = take m (suc q * suc n) (m % suc n)
+        (subst (λ k. k * suc n ≤ m) e (div-mul-le_self m (suc n))) (mod-eq-sub-div-mul m (suc n) ∙ rw e refl)
+leftover (negsuc m) (pos n) h = split (suc m / n) refl
+  where
+    take : (m q v : ℕ) → q ≤ suc m → v ≡ suc m - q → negsuc m -ℤ minus q ≡ minus v
+    take m zero v l e = grind
+    take m (suc q) zero l e = grind
+    take m (suc q) (suc v) l e = grind
+    split : (q : ℕ) → suc m / n ≡ q → negsuc m -ℤ minus q *ℤ pos n ≡ minus (suc m % n)
+    split zero e = let none : 0 * n ≡ 0 = omega in rw none (take m 0 (suc m % n) omega (mod-eq-sub-div-mul (suc m) n ∙ rw e omega))
+    split (suc q) e = take m (suc q * n) (suc m % n)
+        (subst (λ k. k * n ≤ suc m) e (div-mul-le_self (suc m) n)) (mod-eq-sub-div-mul (suc m) n ∙ rw e refl)
+leftover (negsuc m) (negsuc n) h =
+    take m (suc m / suc n * suc n) (suc m % suc n) (div-mul-le_self (suc m) (suc n)) (mod-eq-sub-div-mul (suc m) (suc n))
+  where
+    take : (m q v : ℕ) → q ≤ suc m → v ≡ suc m - q → negsuc m -ℤ minus q ≡ minus v
+    take m zero v l e = grind
+    take m (suc q) zero l e = grind
+    take m (suc q) (suc v) l e = grind
+
+abbrev pub remainder : Term → Term → Term
+remainder a b = node true sub a (node true mul (node true sdiv a b) b)
+
+pub quotient-near : (a b : ℤ) → near (2 ^ 63) a ≡ true → eqb_ℤ b (pos 0) ≡ false →
+    near (2 ^ 63) (a /ℤ b *ℤ b) ≡ true
+quotient-near (pos m) (pos n) h e = grind (div-mul-le_self m n)
+quotient-near (pos m) (negsuc n) h e = go (m / suc n) (div-mul-le_self m (suc n))
+  where
+    go : (q : ℕ) → q * suc n ≤ m → near (2 ^ 63) (minus q *ℤ negsuc n) ≡ true
+    go zero l = grind
+    go (suc q) l = grind
+quotient-near (negsuc m) (pos n) h e = go (suc m / n) (div-mul-le_self (suc m) n)
+  where
+    settle : (v : ℕ) → v ≤ suc m → near (2 ^ 63) (minus v) ≡ true
+    settle zero l = refl
+    settle (suc v) l = grind
+    go : (q : ℕ) → q * n ≤ suc m → near (2 ^ 63) (minus q *ℤ pos n) ≡ true
+    go zero l = grind
+    go (suc q) l = settle (suc q * n) l
+quotient-near (negsuc m) (negsuc n) h e = settle (suc m / suc n * suc n) (div-mul-le_self (suc m) (suc n))
+  where
+    settle : (v : ℕ) → v ≤ suc m → near (2 ^ 63) (minus v) ≡ true
+    settle zero l = refl
+    settle (suc v) l = grind
+
+pub rest-near : (h : ℕ) (a b : ℤ) → 0 < h → near h a ≡ true → near h (a %ℤ b) ≡ true
+rest-near (suc h) (pos m) b z e = grind (mod-le m (magnitude b))
+rest-near (suc h) (negsuc m) b z e = settle (suc m % magnitude b) (mod-le (suc m) (magnitude b))
+  where
+    settle : (v : ℕ) → v ≤ suc m → near (suc h) (minus v) ≡ true
+    settle zero l = grind
+    settle (suc v) l = grind
+rest-near zero a b z e = absurd omega
+
+pub remainder-value : (z : Width) (a b : Term) (vals : Regs) →
+    let x = value vals a in
+    let y = value vals b in
+    inside (half-of z) x ≡ true → inside (half-of z) y ≡ true →
+    eqb y 0 ≡ false → fits (signed-of z) (whole x /ℤ whole y) ≡ true →
+    let v = value vals (remainder a b) in
+    (binary_value (BinaryOp.rem strict) (number z x) (number z y) ≡ some (number z v))
+    × (inside (half-of z) v ≡ true)
+remainder-value z a b vals p q n h =
+    let x = value vals a in
+    let y = value vals b in
+    let sx = inside-quad z x p in
+    let sy = inside-quad z y q in
+    let range = half-range z in
+    let some-y : eqb_ℤ (whole y) (pos 0) ≡ false = grind in
+    let d = alu 64 sdiv x y in
+    let whole-d : whole d ≡ whole x /ℤ whole y =
+        ap whole (sdiv-register x y sx sy n)
+            ∙ whole-register _ (wider (half-of z) _ range.1 (sym (fits-near z _) ∙ h)) in
+    let sd : d < 2 ^ 64 = alu-bound true sdiv x y sx sy in
+    let near-x : near (half-of z) (whole x) ≡ true = inside-near (half-of z) x range.0 range.1 p in
+    let m = alu 64 mul d y in
+    let whole-m : whole m ≡ whole x /ℤ whole y *ℤ whole y =
+        ap whole (mul-register d y sd sy ∙ ap (λ k. register (k *ℤ whole y)) whole-d)
+            ∙ whole-register _ (quotient-near (whole x) (whole y) (wider (half-of z) (whole x) range.1 near-x) some-y) in
+    let sm : m < 2 ^ 64 = alu-bound true mul d y sd sy in
+    let v = alu 64 sub x m in
+    let e : v ≡ register (whole x %ℤ whole y) =
+        sub-register x m sx sm ∙ ap register (ap (λ k. whole x -ℤ k) whole-m ∙ leftover (whole x) (whole y) some-y) in
+    let close = rest-near (half-of z) (whole x) (whole y) range.0 near-x in
+    let same : value vals (remainder a b) ≡ v =
+        rw (mod-eq_of_lt sx, mod-eq_of_lt sy, mod-eq_of_lt sd, mod-eq_of_lt sm) refl in
+    let back : whole v ≡ whole x %ℤ whole y = ap whole e ∙ whole-register _ (wider (half-of z) _ range.1 close) in
+    rw same (go z some-y h ∙ ap (λ k. some (int (signed-of z) k)) (sym back),
+        ap (inside (half-of z)) e ∙ register-inside (half-of z) _ range.0 range.1 close)
+  where
+    go : (k : Width) → eqb_ℤ (whole (value vals b)) (pos 0) ≡ false → fits (signed-of k) (whole (value vals a) /ℤ whole (value vals b)) ≡ true →
+        binary_value (BinaryOp.rem strict) (number k (value vals a)) (number k (value vals b))
+            ≡ some (int (signed-of k) (whole (value vals a) %ℤ whole (value vals b)))
+    go w8 e f = rw (e, f) refl
+    go w16 e f = rw (e, f) refl
+    go w32 e f = rw (e, f) refl
+    go w64 e f = rw (e, f) refl
+
+pub narrow-asr : (x n : ℕ) → inside (2 ^ 31) x ≡ true → n < 32 →
+    alu 64 ext (alu 32 asr (x % 2 ^ 32) n % 2 ^ 64) (32 % 2 ^ 64) ≡ alu 64 asr x n
+narrow-asr x n h l = go (ltb x (2 ^ 31)) refl
+  where
+    go : (b : Bool) → ltb x (2 ^ 31) ≡ b →
+        alu 64 ext (alu 32 asr (x % 2 ^ 32) n % 2 ^ 64) (32 % 2 ^ 64) ≡ alu 64 asr x n
+    go true e = grind (div-le_self x (2 ^ n))
+    go false e = grind (div-le_self (2 ^ 64 - 1 - x) (2 ^ n))
+
+pub register-whole : (x : ℕ) → x < 2 ^ 64 → register (whole x) ≡ x
+register-whole x h = go (ltb x (2 ^ 63)) refl
+  where
+    go : (b : Bool) → ltb x (2 ^ 63) ≡ b → register (cond b (pos x) (negsuc (2 ^ 64 - 1 - x))) ≡ x
+    go true e = mod-eq_of_lt h
+    go false e = grind
+
+pub keeps-type : (z : Width) (x : ℕ) → inside (half-of z) x ≡ true →
+    exact (signed-of z) (whole x) ≡ some (number z x)
+keeps-type z x h =
+    let range = half-range z in
+    (exactly z (whole x) x (sym (register-whole x (inside-quad z x h)))
+        (fits-near z (whole x) ∙ inside-near (half-of z) x range.0 range.1 h)).0
+
+pub zero-fits : (z : Width) → in-range z (pos 0) ≡ true
+zero-fits w8 = refl
+zero-fits w16 = refl
+zero-fits w32 = refl
+zero-fits w64 = refl

@@ -1,0 +1,72 @@
+// Signed leaves, and pointer-sized ones. The line above each one is its
+// result in Python, or None where Rattle's strict operation has none.
+// a + b
+fn plus(a: i32, b: i32) -> i32 { a + b }
+// a - b
+fn minus8(a: i8, b: i8) -> i8 { a - b }
+// a - b
+fn minus64(a: i64, b: i64) -> i64 { a - b }
+// a * b
+fn times(a: i32, b: i32) -> i32 { a * b }
+// a * b + 3
+fn times64(a: i64, b: i64) -> i64 { a * b + 3 }
+// -a
+fn negated(a: i32) -> i32 { -a }
+// -a
+fn negated16(a: i16) -> i16 { -a }
+// abs(a)
+fn absolute(a: i64) -> i64 { if a < 0 { return -a; } a }
+// ~a
+fn flipped(a: i32) -> i32 { !a }
+// (a & b) ^ (a | 6)
+fn bits(a: i32, b: i32) -> i32 { (a & b) ^ (a | 6) }
+// quot(a, b) if b else 0
+fn share(a: i32, b: i32) -> i32 { if b == 0 { return 0; } a / b }
+// a - quot(a, b) * b if b else 0
+fn over(a: i64, b: i64) -> i64 { if b == 0 { return 0; } a % b }
+// quot(a, 10)
+fn tenth(a: i16) -> i16 { a / 10 }
+// a >> 3
+fn eighth(a: i32) -> i32 { a >> 3 }
+// a >> (n % 64)
+fn slid(a: i64, n: u32) -> i64 { a >> (n & 63) }
+// (a * 8 + 2**31) % 2**32 - 2**31
+fn lifted(a: i32) -> i32 { a << 3 }
+// a < b
+fn below(a: i32, b: i32) -> bool { a < b }
+// a >= b
+fn reaches(a: i8, b: i8) -> bool { a >= b }
+// a == b
+fn equal(a: i16, b: i16) -> bool { a == b }
+// max(a, b)
+fn signed_larger(a: i64, b: i64) -> i64 { if a > b { a } else { b } }
+// (a > 0) - (a < 0)
+fn sign(a: i32) -> i32 { if a < 0 { return -1; } if a > 0 { return 1; } 0 }
+// a
+fn widened(a: i32) -> i64 { a as i64 }
+// a if a >= 0 else None
+fn unsigned(a: i32) -> u32 { a as u32 }
+// a if -128 <= a < 128 else None
+fn small(a: i64) -> i8 { a as i8 }
+// a if a < 2**31 else None
+fn signed(a: u32) -> i32 { a as i32 }
+// a * 2 + b
+fn index(a: usize, b: usize) -> usize { a * 2 + b }
+// a
+fn position(a: u32) -> usize { a as usize }
+// a - b
+fn offset(a: isize, b: isize) -> isize { a - b }
+// a if a >= 0 else 0
+fn clamped(a: isize) -> usize { if a < 0 { return 0; } a as usize }
+// sum(range(a, b))
+fn between(a: i32, b: i32) -> i32 {
+    let mut i = a; let mut s: i32 = 0; while i < b { s = s + i; i = i + 1; } s
+}
+// next(n for n in itertools.count() if a >> n in (0, -1))
+fn magnitude(a: i64) -> u32 {
+    let mut x = a; let mut n: u32 = 0; while x != 0 && x != -1 { x = x >> 1; n = n + 1; } n
+}
+// sum(i * i for i in range(n))
+fn squares(n: usize) -> usize {
+    let mut i: usize = 0; let mut s: usize = 0; while i < n { s = s + i * i; i = i + 1; } s
+}

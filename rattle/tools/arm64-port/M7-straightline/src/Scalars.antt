@@ -1,0 +1,142 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Every type of a value in a register: Booleans and unsigned integers, whose
+-- register holds the number, and signed integers, whose register holds the
+-- number modulo 2^64. The flag tells usize and isize from u64 and i64.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, beq, cond, true, false, ◌&&◌
+from std.Path use ◌≡◌, refl
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Target use bits64
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context, has_type
+from A64Straight.Agree use both, beq-sound
+from A64Straight.Signed use Width, w8, w16, w32, w64, wide-bits, half-of, signed-of, number, inside,
+    inside-quad, is-64, again-8, again-16
+from A64Straight.Sorts use Sort, flag, byte, half, long, quad, bits, bits-room, cover, cover-value, in-room,
+    is-quad, room, room-quad, same-sort, same-sound, type-of, typed, value-of
+from A64Straight.Term use Regs, Term, ext, extended, lit, node, value
+
+pub data Scalar : Type 0 where
+  natural : (sized : Bool) → Sort → Scalar
+  signed : (sized : Bool) → Width → Scalar
+
+abbrev pub type-in : Scalar → Ty
+type-in (natural w s) = cond (w && is-quad s) Ty.usize (type-of s)
+type-in (signed w z) = cond (is-64 z && w) Ty.isize (Ty.int (signed-of z))
+
+abbrev pub value-in : Scalar → ℕ → Value
+value-in (natural w s) x = value-of s x
+value-in (signed w z) x = number z x
+
+abbrev pub Within : Scalar → ℕ → Type 0
+Within (natural w s) x = x < 2 ^ bits s
+Within (signed w z) x = inside (half-of z) x ≡ true
+
+-- What a register with junk above the type's bits stands for.
+abbrev pub seen : Scalar → ℕ → ℕ
+seen (natural w s) x = x % 2 ^ room s
+seen (signed w z) x = extended 64 x (wide-bits z)
+
+abbrev pub mask : Scalar → Term → Term
+mask (natural w s) t = cover s t
+mask (signed w w64) t = t
+mask (signed w z) t = node true ext t (lit (wide-bits z))
+
+pub mask-value : (s : Scalar) (regs : Regs) (t : Term) → value regs t < 2 ^ 64 →
+    value regs (mask s t) ≡ seen s (value regs t)
+mask-value (natural w s) regs t h = cover-value s regs t h
+mask-value (signed w w8) regs t h = grind
+mask-value (signed w w16) regs t h = grind
+mask-value (signed w w32) regs t h = grind
+mask-value (signed w w64) regs t h = grind
+
+pub within-quad : (s : Scalar) (x : ℕ) → Within s x → x < 2 ^ 64
+within-quad (natural w s) x h = room-quad s x (bits-room s x h)
+within-quad (signed w z) x h = inside-quad z x h
+
+pub seen-quad : (s : Scalar) (x : ℕ) → x < 2 ^ 64 → seen s x < 2 ^ 64
+seen-quad (natural w s) x h = room-quad s (x % 2 ^ room s) (in-room s x)
+seen-quad (signed w w8) x h = grind
+seen-quad (signed w w16) x h = grind
+seen-quad (signed w w32) x h = grind
+seen-quad (signed w w64) x h = grind
+
+pub seen-within : (s : Scalar) (x : ℕ) → Within s x → seen s x ≡ x
+seen-within (natural w s) x h = mod-eq_of_lt (bits-room s x h)
+seen-within (signed w w8) x h = again-8 x h
+seen-within (signed w w16) x h = again-16 x h
+seen-within (signed w w32) x h = grind
+seen-within (signed w w64) x h = grind
+
+abbrev pub is-flag : Scalar → Bool
+is-flag (natural w flag) = true
+is-flag _ = false
+
+-- Only a Boolean asks something of its register.
+pub in-seen : (s : Scalar) (x : ℕ) → is-flag s ≡ false → x < 2 ^ 64 → Within s (seen s x)
+in-seen (natural w flag) x n h = absurd grind
+in-seen (natural w byte) x n h = in-room byte x
+in-seen (natural w half) x n h = in-room half x
+in-seen (natural w long) x n h = in-room long x
+in-seen (natural w quad) x n h = in-room quad x
+in-seen (signed w w8) x n h = grind
+in-seen (signed w w16) x n h = grind
+in-seen (signed w w32) x n h = grind
+in-seen (signed w w64) x n h = grind
+
+abbrev pub same-width : Width → Width → Bool
+same-width y z = eqb (wide-bits y) (wide-bits z)
+
+pub width-sound : (y z : Width) → same-width y z ≡ true → y ≡ z
+width-sound w8 w8 h = refl
+width-sound w16 w16 h = refl
+width-sound w32 w32 h = refl
+width-sound w64 w64 h = refl
+width-sound w8 w16 h = absurd grind
+width-sound w8 w32 h = absurd grind
+width-sound w8 w64 h = absurd grind
+width-sound w16 w8 h = absurd grind
+width-sound w16 w32 h = absurd grind
+width-sound w16 w64 h = absurd grind
+width-sound w32 w8 h = absurd grind
+width-sound w32 w16 h = absurd grind
+width-sound w32 w64 h = absurd grind
+width-sound w64 w8 h = absurd grind
+width-sound w64 w16 h = absurd grind
+width-sound w64 w32 h = absurd grind
+
+abbrev pub same-scalar : Scalar → Scalar → Bool
+same-scalar (natural v s) (natural w t) = beq v w && same-sort s t
+same-scalar (signed v y) (signed w z) = beq v w && same-width y z
+same-scalar _ _ = false
+
+pub scalar-sound : (s t : Scalar) → same-scalar s t ≡ true → s ≡ t
+scalar-sound (natural v s) (natural w t) h =
+    let p = both (beq v w) (same-sort s t) h in rw (beq-sound v w p.0, same-sound s t p.1) refl
+scalar-sound (signed v y) (signed w z) h =
+    let p = both (beq v w) (same-width y z) h in rw (beq-sound v w p.0, width-sound y z p.1) refl
+scalar-sound (natural v s) (signed w z) h = absurd grind
+scalar-sound (signed v y) (natural w t) h = absurd grind
+
+-- usize and isize have 64 bits.
+abbrev pub Wide : Context → Type 0
+Wide c = c.declarations.target.pointer_size ≡ bits64
+
+pub typed-in : (s : Scalar) (c : Context) (x : ℕ) → Wide c → Within s x →
+    has_type c (value-in s x) (type-in s) ≡ true
+typed-in (natural false s) c x wide h = typed s c x h
+typed-in (natural true flag) c x wide h = typed flag c x h
+typed-in (natural true byte) c x wide h = typed byte c x h
+typed-in (natural true half) c x wide h = typed half c x h
+typed-in (natural true long) c x wide h = typed long c x h
+typed-in (natural true quad) c x wide h = rw wide (typed quad c x h)
+typed-in (signed w z) c x wide h = go w z h
+  where
+    go : (v : Bool) (k : Width) → inside (half-of k) x ≡ true → has_type c (number k x) (type-in (signed v k)) ≡ true
+    go v w8 h = grind
+    go v w16 h = grind
+    go v w32 h = grind
+    go false w64 h = grind
+    go true w64 h = rw wide grind

@@ -1,8 +1,10 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Decode words with branches and comparisons. CMP keeps its two operands
--- in pseudo registers 32 and 33, and CSET and B.cond compare them. M7-flags
--- proves that the ARM64 conditions decide the same unsigned comparisons.
--- Other instructions that set flags leave the unknown registers 34 and 35
+-- in pseudo registers 32 and 33, and sign extended from their width in 34
+-- and 35. CSET and B.cond compare one of the pairs. M7-flags proves that
+-- the ARM64 conditions decide the same comparisons, and that CMN with a
+-- small number is CMP with its negation.
+-- Other instructions that set flags leave the unknown registers 36 and 37
 -- there, and no certificate accepts a result that reads an unknown.
 -- Pseudo register 63 + i is the 8-byte stack slot at X29 - 8 * i.
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
@@ -11,28 +13,39 @@ from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl
-from A64Straight.Term use and, or, bic, sub, eq, ne, lt, le, Term, input, lit, low, node, Assign
+from A64Straight.Term use and, or, bic, sub, eq, ne, lt, le, ext, slt, sle, Term, input, lit, low, node,
+    Assign
 from A64Straight.Decode use decode, source
 from A64Straight.Control use Action, act, jump, branch, leave, halt
 
 abbrev pub narrow : Bool → Term → Term
 narrow wide t = cond wide t (low t)
 
+abbrev pub sign : Bool → Term → Term
+sign wide t = cond wide t (node true ext t (lit 32))
+
 abbrev pub cmp : Bool → Term → Term → Action
 cmp wide a b = act [ record { target = 32; term = narrow wide a },
-    record { target = 33; term = narrow wide b } ]
+    record { target = 33; term = narrow wide b }, record { target = 34; term = sign wide a },
+    record { target = 35; term = sign wide b } ]
 
 -- CSET encodes the inverted condition.
 abbrev pub cset : ℕ → Option Term
 cset cc =
     let a = input 32 in
     let b = input 33 in
+    let c = input 34 in
+    let e = input 35 in
     cond (eqb cc 1) (some (node true eq a b))
     (cond (eqb cc 0) (some (node true ne a b))
     (cond (eqb cc 2) (some (node true lt a b))
     (cond (eqb cc 3) (some (node true le b a))
     (cond (eqb cc 9) (some (node true lt b a))
-    (cond (eqb cc 8) (some (node true le a b)) none)))))
+    (cond (eqb cc 8) (some (node true le a b))
+    (cond (eqb cc 10) (some (node true slt c e))
+    (cond (eqb cc 11) (some (node true sle e c))
+    (cond (eqb cc 13) (some (node true slt e c))
+    (cond (eqb cc 12) (some (node true sle c e)) none)))))))))
 
 abbrev pub set : ℕ → Option Term → Option Action
 set d (some t) = cond (ltb d 18) (some (act [ record { target = d; term = t } ])) none
@@ -55,20 +68,27 @@ test-to none nonzero u = none
 abbrev pub scratch-test : ℕ → Option Action → Option Action
 scratch-test r a = cond (ltb r 18) a none
 
--- Go when the condition holds. EQ, CS and LS negate NE, CC and HI.
+-- Go when the condition holds. EQ, CS, LS, GE and LE negate NE, CC, HI, LT and GT.
 abbrev pub when : ℕ → Option ℕ → Option Action
 when cc to =
     let a = input 32 in
     let b = input 33 in
+    let c = input 34 in
+    let e = input 35 in
     cond (eqb cc 0) (test-to to false (node true ne a b))
     (cond (eqb cc 1) (test-to to true (node true ne a b))
     (cond (eqb cc 3) (test-to to true (node true lt a b))
     (cond (eqb cc 2) (test-to to false (node true lt a b))
     (cond (eqb cc 8) (test-to to true (node true lt b a))
-    (cond (eqb cc 9) (test-to to false (node true lt b a)) none)))))
+    (cond (eqb cc 9) (test-to to false (node true lt b a))
+    (cond (eqb cc 11) (test-to to true (node true slt c e))
+    (cond (eqb cc 10) (test-to to false (node true slt c e))
+    (cond (eqb cc 12) (test-to to true (node true slt e c))
+    (cond (eqb cc 13) (test-to to false (node true slt e c)) none)))))))))
 
 abbrev pub forget : List Assign
-forget = [ record { target = 32; term = input 34 }, record { target = 33; term = input 35 } ]
+forget = [ record { target = 32; term = input 36 }, record { target = 33; term = input 37 },
+    record { target = 34; term = input 36 }, record { target = 35; term = input 37 } ]
 
 abbrev pub and-forget : Option (List Assign) → Option Action
 and-forget (some code) = some (act (code ++ forget))
@@ -126,10 +146,15 @@ action here w =
     (cond (eqb (w / 2097152 % 1024) 0x358 && eqb six 0 && eqb d 31) (some (cmp wide (source n) (source m)))
     (cond (eqb (w / 4194304 % 512) 0x1c4 && eqb d 31 && not (eqb n 31))
         (some (cmp wide (input n) (lit (w / 1024 % 4096))))
+    -- CMN with 1 to 4095 compares with the negative number.
+    (cond (eqb (w / 4194304 % 512) 0xc4 && eqb d 31 && not (eqb n 31) && ltb 0 (w / 1024 % 4096))
+        (some (cmp wide (input n) (lit (cond wide (2 ^ 64) (2 ^ 32) - w / 1024 % 4096))))
     (cond (eqb (w / 65536 % 32768) 0x1a9f && eqb (w % 4096 / 32) 0x3f) (set d (cset (w / 4096 % 16)))
-    (cond ((eqb (w / 1024) 0x14c007 || eqb (w / 1024) 0x34d007) && ltb d 18)
-        (some (act [ record { target = d; term = node true and (source n) (lit 255) } ]))
-        (plain (decode w))))))))))))))))))
+    -- UBFX of the lowest bits.
+    (cond ((eqb (w / 4194304) 0x14c || eqb (w / 4194304) 0x34d) && eqb (w / 65536 % 64) 0
+            && ltb six 31 && ltb d 18)
+        (some (act [ record { target = d; term = node true and (source n) (lit (2 ^ (six + 1) - 1)) } ]))
+        (plain (decode w)))))))))))))))))))
 
 abbrev pub push : Option (List Action) → Option (List Action) → Option (List Action)
 push (some a) (some more) = some (a ++ more)

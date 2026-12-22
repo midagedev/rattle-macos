@@ -1,17 +1,21 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor
-from native.Bool use eqb, ltb
+from native.Bool use eqb, leb, ltb
 from native.Bits use bit_not, bit_not-lt-two-pow, bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow,
     two-pow-pos
 from native.Nat use mod-lt, div-le_self
-from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Bool use Bool, beq, cond, true, false, not, ◌&&◌
 from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
 
 pub data Op : Type 0 where
-  and or xor bic orn add sub mul shl shr : Op
+  -- Division by zero gives 0, as UDIV does.
+  and or xor bic orn add sub mul shl shr div : Op
   -- Unsigned comparisons give 0 or 1.
   eq ne lt le : Op
+  -- Two's complement: the shift that copies the sign, SDIV, the sign
+  -- extension of the lowest b bits, and the comparisons.
+  asr sdiv ext slt sle : Op
 
 -- `low` keeps the low 32 bits. The flag of `node` is true for an X operation.
 pub data Term : Type 0 where
@@ -25,6 +29,23 @@ Regs = ℕ → ℕ
 abbrev pub size : Bool → ℕ
 size wide = cond wide 64 32
 
+-- Adding 2 ^ (w - 1) turns the signed order into the unsigned one.
+abbrev pub biased : ℕ → ℕ → ℕ
+biased w a = (a + 2 ^ (w - 1)) % 2 ^ w
+
+abbrev pub negative : ℕ → ℕ → Bool
+negative w a = leb (2 ^ (w - 1)) a
+
+abbrev pub size-of : ℕ → ℕ → ℕ
+size-of w a = cond (negative w a) (2 ^ w - a) a
+
+abbrev pub signed-as : ℕ → Bool → ℕ → ℕ
+signed-as w minus a = cond minus ((2 ^ w - a) % 2 ^ w) (a % 2 ^ w)
+
+abbrev pub extended : ℕ → ℕ → ℕ → ℕ
+extended w a b =
+    let x = a % 2 ^ b in cond (ltb x (2 ^ (b - 1))) x ((x + (2 ^ w - 2 ^ b)) % 2 ^ w)
+
 abbrev pub alu : ℕ → Op → ℕ → ℕ → ℕ
 alu w and a b = bit_and a b
 alu w or a b = bit_or a b
@@ -36,10 +57,18 @@ alu w sub a b = (a + 2 ^ w - b) % 2 ^ w
 alu w mul a b = a * b % 2 ^ w
 alu w shl a b = a * 2 ^ (b % w) % 2 ^ w
 alu w shr a b = a / 2 ^ (b % w)
+alu w div a b = cond (eqb b 0) 0 (a / b)
 alu w eq a b = cond (eqb a b) 1 0
 alu w ne a b = cond (eqb a b) 0 1
 alu w lt a b = cond (ltb a b) 1 0
 alu w le a b = cond (ltb b a) 0 1
+alu w asr a b =
+    let y = b % w in cond (negative w a) (2 ^ w - 1 - (2 ^ w - 1 - a) / 2 ^ y) (a / 2 ^ y)
+alu w sdiv a b = cond (eqb b 0) 0
+    (signed-as w (not (beq (negative w a) (negative w b))) (size-of w a / size-of w b))
+alu w ext a b = extended w a b % 2 ^ w
+alu w slt a b = cond (ltb (biased w a) (biased w b)) 1 0
+alu w sle a b = cond (ltb (biased w b) (biased w a)) 0 1
 
 abbrev pub value : Regs → Term → ℕ
 value regs (input j) = regs j
@@ -128,10 +157,33 @@ alu-bound false mul a b p q = grind
 alu-bound true shl a b p q = modulo-at 64 _
 alu-bound false shl a b p q = modulo-at 32 _
 alu-bound wide shr a b p q = omega (div-le_self a (2 ^ (b % size wide)))
+alu-bound wide div a b p q = zeroed (eqb b 0)
+  where
+    zeroed : (z : Bool) → cond z 0 (a / b) < 2 ^ size wide
+    zeroed true = two-pow-pos (size wide)
+    zeroed false = omega (div-le_self a b)
 alu-bound wide eq a b p q = flag wide (eqb a b) 1 0 omega omega
 alu-bound wide ne a b p q = flag wide (eqb a b) 0 1 omega omega
 alu-bound wide lt a b p q = flag wide (ltb a b) 1 0 omega omega
 alu-bound wide le a b p q = flag wide (ltb b a) 0 1 omega omega
+alu-bound wide asr a b p q = go (negative (size wide) a)
+  where
+    y : ℕ
+    y = b % size wide
+    go : (z : Bool) → cond z (2 ^ size wide - 1 - (2 ^ size wide - 1 - a) / 2 ^ y) (a / 2 ^ y) < 2 ^ size wide
+    go true = omega (two-pow-pos (size wide))
+    go false = omega (div-le_self a (2 ^ y))
+alu-bound wide sdiv a b p q = go (eqb b 0) (not (beq (negative (size wide) a) (negative (size wide) b)))
+  where
+    q0 : ℕ
+    q0 = size-of (size wide) a / size-of (size wide) b
+    go : (z m : Bool) → cond z 0 (signed-as (size wide) m q0) < 2 ^ size wide
+    go true m = two-pow-pos (size wide)
+    go false true = modulo-at (size wide) _
+    go false false = modulo-at (size wide) _
+alu-bound wide ext a b p q = modulo-at (size wide) _
+alu-bound wide slt a b p q = flag wide (ltb (biased (size wide) a) (biased (size wide) b)) 1 0 omega omega
+alu-bound wide sle a b p q = flag wide (ltb (biased (size wide) b) (biased (size wide) a)) 0 1 omega omega
 
 pub modulo : (wide : Bool) (a : ℕ) → a % 2 ^ size wide < 2 ^ size wide
 modulo true a = omega
