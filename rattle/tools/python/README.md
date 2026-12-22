@@ -123,6 +123,7 @@ owns must not return `*mut T`, because Python would free it.
 - **A panic** raises `RattlePanic`. See [below](#panics).
 - **A stack overflow or a bad address ends the whole Python process.** `try`/`except` can't catch it, and
   `finally` blocks and buffered output are lost. `python -X faulthandler` shows which Python line made the call.
+  A [worker process](#isolated-calls) keeps this away from your program.
 - **Fork.** The Rattle runtime has a thread that a forked child doesn't get. If the parent has made a call,
   a call in the child raises `RattleError`. Use the `spawn` start method, or make the first call after the
   fork.
@@ -155,6 +156,45 @@ waits for a lock at that moment. Other libraries go on working.
 - Nothing about this is proved.
 - It adds about 0.08 µs to a call (Apple M3 Pro). `build(..., catch_panics=False)`, or `catch_panics = false`
   in pyproject.toml, leaves it out. Then every panic ends the process.
+
+### Isolated calls
+
+This is off unless you ask for it. The module's calls then run in a worker process, so nothing that the
+library does can end your program:
+
+```python
+with rattle_native.isolated("kit", rattle_native.Isolation(timeout=5)) as kit:
+    kit.kit_count(b"a b", 32)
+```
+
+The functions, their checks and their errors are the same. To switch a program without changing it, set
+`RATTLE_NATIVE_ISOLATED=1`, or name the modules: `RATTLE_NATIVE_ISOLATED=kit,my_package._rattle`.
+
+- If the worker ends for any reason, the call raises `RattleCrashed` with the `signal` or the `exitcode`. The
+  next call starts a new worker. After `timeout` seconds the worker is killed, and `timed_out` is set.
+- **Nothing is ever repeated.** The call may have done part of its work, such as writing half a file.
+- A panic raises `RattlePanic`, and the next call works, because a new worker has a new library.
+- Handles stay in the worker and are lost with it. Using one after that raises an error, and closing it does
+  nothing. `handle.address` and `handle.release()` don't work, and neither do functions with raw pointers.
+- Buffers are copied to the worker, and `&mut` ones back after the call. If the call raises, yours is unchanged.
+- One call runs at a time. All calls run on the same thread of the worker, which has its own standard library
+  state and gets the environment and folder of the moment that it starts.
+- A worker that crashes can still make macOS show a crash dialog.
+
+### Which one to use
+
+1. `#[never_panics]` in Rattle, where the prover accepts it.
+2. `Option` or a result code for errors that you expect.
+3. `RattlePanic` as a safety net.
+4. Isolated calls for the rest.
+
+What stays:
+
+- `#[never_panics]` doesn't rule out that the stack or the heap runs out. Every proof assumes that the
+  hardware, macOS and the C code work.
+- Proved code may have no checks at run time, so a flipped bit can give a wrong answer and no error. Neither
+  `RattlePanic` nor a worker process detects that. It takes checksums, or computing twice.
+- On arm64 the proofs reach the MIR, and not the machine code.
 
 ## Put a crate in a wheel
 

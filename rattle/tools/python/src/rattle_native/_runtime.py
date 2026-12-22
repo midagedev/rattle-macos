@@ -11,6 +11,7 @@ import math
 import operator
 import os
 import re
+import sys
 import threading
 import weakref
 
@@ -36,6 +37,19 @@ class RattlePanic(RattleError):
     """
 
     refused = False
+
+
+class RattleCrashed(RattleError):
+    """Only from an isolated module: the worker process ended, or was killed after a timeout.
+
+    `signal` is the signal's number or None, `exitcode` is the exit code or None, and `timed_out` is
+    true after a timeout. The call may have done a part of its work, and nothing repeats it. The next
+    call starts a new worker.
+    """
+
+    signal = None
+    exitcode = None
+    timed_out = False
 
 
 # The outcomes that catch.c gives.
@@ -630,11 +644,41 @@ def _handle_ref(cls, mutable):
 # ---------------------------------------------------------------------------------------- library
 
 
+def _is_isolated(module):
+    """Whether this module's calls go to a worker process. A module asks once, when it is loaded."""
+    names = os.environ.get("RATTLE_NATIVE_ISOLATED", "").replace(" ", "")
+    isolation = sys.modules.get("rattle_native._isolation")
+    return names == "1" or module in names.split(",") or bool(isolation and isolation.wants(module))
+
+
+def binder(name, names):
+    """A function that puts a call's arguments in order."""
+
+    def bind(args, kwargs):
+        if len(args) > len(names):
+            raise TypeError(f"{name}() takes {len(names)} arguments, not {len(args)}")
+        values = list(args)
+        for missing in names[len(args) :]:
+            if missing not in kwargs:
+                raise TypeError(f"{name}() needs the argument {missing!r}")
+            values.append(kwargs.pop(missing))
+        if kwargs:
+            raise TypeError(f"{name}() got an unexpected argument {next(iter(kwargs))!r}")
+        return values
+
+    return bind
+
+
 class Library:
     """The start of a generated module: it opens the dylib beside the module's file.
 
     The Rattle runtime starts at the first call, not here.
     """
+
+    def __new__(cls, module_file, dylib, module, format=FORMAT):
+        if cls is Library and _is_isolated(module):
+            from ._isolation import IsolatedLibrary as cls
+        return object.__new__(cls)
 
     def __init__(self, module_file, dylib, module, format=FORMAT):
         if format > FORMAT:
@@ -643,8 +687,11 @@ class Library:
                 "run `pip install --upgrade rattle-native`"
             )
         self.module = module
-        self.native = _open(os.path.join(os.path.dirname(os.path.abspath(module_file)), dylib))
+        self.module_file = os.path.abspath(module_file)
+        self.native = self._connect(os.path.join(os.path.dirname(self.module_file), dylib))
         self.types = {}
+
+    _connect = staticmethod(_open)
 
     def struct(self, name, fields, doc=""):
         layout, namespace = [], {"__doc__": doc or None, "__module__": self.module, "__slots__": ()}
@@ -752,17 +799,7 @@ class Library:
         native_function.argtypes = argtypes
         native_function.restype = restype
 
-        def bind(args, kwargs):
-            if len(args) > len(names):
-                raise TypeError(f"{name}() takes {len(names)} arguments, not {len(args)}")
-            values = list(args)
-            for missing in names[len(args) :]:
-                if missing not in kwargs:
-                    raise TypeError(f"{name}() needs the argument {missing!r}")
-                values.append(kwargs.pop(missing))
-            if kwargs:
-                raise TypeError(f"{name}() got an unexpected argument {next(iter(kwargs))!r}")
-            return values
+        bind = binder(name, names)
 
         def convert_all(values, frame):
             raw = []

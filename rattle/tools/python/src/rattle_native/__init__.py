@@ -11,7 +11,7 @@ if _platform.problem():
     raise ImportError(_platform.problem())
 
 from ._bindings import BindingError
-from ._runtime import Handle, RattleError, RattlePanic, Struct
+from ._runtime import Handle, RattleCrashed, RattleError, RattlePanic, Struct
 from ._version import __version__
 
 __all__ = [
@@ -19,6 +19,8 @@ __all__ = [
     "Build",
     "BuildError",
     "Handle",
+    "Isolation",
+    "RattleCrashed",
     "RattleError",
     "RattlePanic",
     "Struct",
@@ -26,6 +28,7 @@ __all__ = [
     "__version__",
     "build",
     "doctor",
+    "isolated",
     "install_import_hook",
     "uninstall_import_hook",
 ]
@@ -36,6 +39,8 @@ _LATER = {
     "build": "_build",
     "ToolError": "_toolchain",
     "doctor": "_toolchain",
+    "Isolation": "_isolation",
+    "isolated": "_isolation",
     "install_import_hook": "_importer",
     "uninstall_import_hook": "_importer",
 }

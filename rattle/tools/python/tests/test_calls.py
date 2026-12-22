@@ -303,6 +303,7 @@ class Calls(unittest.TestCase):
         self.assertEqual(self.types.x_or(None, 4), 4)
         self.assertEqual(self.types.x_or(self.types.Point(1, 2), 4), 1)
 
+    @support.in_process
     def test_raw_pointers(self):
         cell = ctypes.c_uint8(77)
         self.assertEqual(self.types.peek(ctypes.addressof(cell)), 77)
@@ -329,6 +330,7 @@ class Calls(unittest.TestCase):
         self.addCleanup(setattr, cls, "_free", staticmethod(real))
         return freed
 
+    @support.in_process
     def test_handle_is_freed_once(self):
         kit, freed = self.kit, self.count_frees(self.kit.Counter)
         with kit.kit_counter_new() as counter:
@@ -358,6 +360,7 @@ class Calls(unittest.TestCase):
         gc.collect()
         self.assertEqual(len(freed), 3)
 
+    @support.in_process
     def test_handle_release(self):
         freed = self.count_frees(self.kit.Counter)
         counter = self.kit.kit_counter_new()
@@ -372,11 +375,13 @@ class Calls(unittest.TestCase):
     def path(self):
         return next(p for p in _runtime._natives if p.endswith("libkit.dylib"))
 
+    @support.in_process
     def test_handle_owner_is_unique(self):
         with self.kit.kit_counter_new() as counter:
             with self.assertRaisesRegex(RuntimeError, "already owns"):
                 self.kit.Counter._adopt(_runtime._natives[self.path()], counter.address)
 
+    @support.in_process
     def test_handle_misuse(self):
         kit = self.kit
         with self.assertRaises(TypeError):

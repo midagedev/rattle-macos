@@ -47,6 +47,18 @@ pub extern "C" fn give_up() {
     std::process::abort()
 }
 
+/// Ends the process with this exit code.
+#[unsafe(no_mangle)]
+pub extern "C" fn leave(code: i32) {
+    std::process::exit(code)
+}
+
+/// Reads from an address that isn't mapped.
+#[unsafe(no_mangle)]
+pub extern "C" fn touch(address: usize) -> u8 {
+    unsafe { *(address as *const u8) }
+}
+
 /// Panics on a thread of its own.
 #[unsafe(no_mangle)]
 pub extern "C" fn panic_elsewhere() -> u32 {

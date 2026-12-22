@@ -69,3 +69,23 @@ def python(code, *arguments, env=None, **options):
         timeout=600,
         **options,
     )
+
+
+def run_tests(name, **env):
+    """Run a test module in a new interpreter, with this environment."""
+    words = {**os.environ, **env}
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", name],
+        cwd=HERE,
+        env=words,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        universal_newlines=True,
+        timeout=600,
+    )
+
+
+# The value of a handle in a worker process has no address here.
+in_process = unittest.skipIf(
+    os.environ.get("RATTLE_NATIVE_ISOLATED") == "1", "it needs an address in this process"
+)
