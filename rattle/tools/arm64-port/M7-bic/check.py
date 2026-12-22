@@ -15,6 +15,7 @@ sys.path[:0] = [str(here.parent/name) for name in ("M6-reuse", "M7-writes")]
 from mir import functions
 from boundary import item_id
 from measure import section
+from object_code import witnesses
 
 
 def fixture(work):
@@ -115,6 +116,7 @@ def match(path, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mir", type=Path, help="require the exact source::changed lookup body")
+    parser.add_argument("--object", type=Path, help="check app::changed and app::changed32 in the native object")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -130,10 +132,12 @@ def main():
         path.parent.mkdir()
         model = (here/"src/Lib.antt").read_text()
         src = model + "".join(evidence(w, *cases[w]) for w in cases)
+        mutants = {}
+        src += witnesses(args.object, mutants)
         path.write_text(src)
         cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-advice", "src/Lib.antt"]
         subprocess.run(cmd + ["--no-cache"], cwd=work, timeout=180, check=True)
-        mutants = {}
+        print("X6 adapter:", args.object or "reference words")
         for w, (raw, fn, word, ret) in cases.items():
             original = evidence(w, raw, fn, word, ret)
             changes = []
@@ -151,6 +155,14 @@ def main():
                 label = f"bad-{w}-{i}"
                 mutants[label] = bad.replace(f"image{w}", f"input-{w}-{i}").replace(f"witness{w}", label)
             print(f"u{w} MIR ({len(raw)} bytes), BIC 0x{word:08X}")
+        ordered = model[model.index("pub ordered-returns :"):].split("\n\n", 1)[0]
+        for label, before, after in [
+            ("bad-order", "reordered ty bit_and bit_xor", "reordered ty bit_xor bit_and"),
+            ("bad-result", "pure (returning out)", "pure (returning x)"),
+        ]:
+            if ordered.count(before) != 1:
+                raise ValueError(label)
+            mutants[label] = ordered.replace("ordered-returns", label).replace(before, after)
         path.write_text(src + "\n".join(mutants.values()))
         result = subprocess.run(cmd, cwd=work, text=True, capture_output=True, timeout=120)
         output = result.stdout + result.stderr

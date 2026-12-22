@@ -1,9 +1,16 @@
 -- SPDX-License-Identifier: Apache-2.0
+from A64Absorb.Adapter use control, saved, restore, move
+from A64Absorb.Entry use Prefix, SafeStart, entered, Paths, paths
+from A64Steps use target26, execute, resume, at
+from DarwinMemory use Bytes
+from std.Bool use false
+from std.Logic use ◌⊎◌
+from Prim.Native.Nat use ◌+◌, ◌-◌, ◌≤◌
 from Prim.Native.Nat use ℕ, bit_and as band, bit_xor as bxor, ◌^◌, ◌<◌, ◌/◌, ◌%◌
 from native.Bits use bit_not as inv, eq_of_test_bit-eq_of_lt, digit_laws, bit_and-le_left, bit_xor-lt-two-pow
 from native.Bool use eqb
 from std.Bool use cond, true
-from std.Path use refl, ◌≡◌, ◌∙◌, ap
+from std.Path use refl, ◌≡◌, ◌∙◌, ap, sym
 from std.List use List, [], ◌∷◌
 from std.Option use some
 from RattleLanguage.Syntax use IntTy, Ty, Function, u32, u64, bit_and, bit_xor,
@@ -15,7 +22,7 @@ from RattleDenotation.Expressions use update
 from RattleDenotation.Denotation use run_body, run_statement, returning, normally, finish_with, and_then, run_function
 from RattleTrees.Tree use pure
 from RattleTrees.Proofs.Tree use pure-bind
-from A64Absorb use leaf, val, valid, valid32, valid64, types, start, ret, body, pure-function
+from A64Absorb use leaf, val, valid, valid32, valid64, types, start, ret, body, pure-function, reordered, ret3
 
 pub identity : (w x y : ℕ) → x < 2 ^ w →
     band x (bxor x y) ≡ band x (inv w y)
@@ -122,3 +129,116 @@ pub bic64 : Correct 0x8A210000 u64
 bic64 c x =
     (typed u64 64 valid64 xor64 c unused (x 0 % 2 ^ 64) (x 1 % 2 ^ 64) omega omega,
      omega (bit_and-le_left (x 0 % 2 ^ 64) (inv 64 (x 1 % 2 ^ 64))), λ i other. grind)
+
+
+-- The optimizer removes the eight unused locals and assigns 2 before 3.
+abbrev pub compact : IntTy → Function
+compact ty =
+    leaf (record { parameter_count = 0; terms = [] }) ty
+        [ Ty.int ty, Ty.int ty ] (reordered ty bit_and bit_xor)
+
+pub ordered-returns : (c : Context) (ty : IntTy) (rest : List Ty) (x y tmp out : Value) →
+    has_type c x (Ty.int ty) ≡ true → has_type c tmp (Ty.int ty) ≡ true →
+    has_type c out (Ty.int ty) ≡ true →
+    binary_value bit_xor x y ≡ some tmp → binary_value bit_and x tmp ≡ some out →
+    run_body c (types ty (Ty.int ty ∷ rest)) (reordered ty bit_and bit_xor) (start x y)
+        ≡ pure (returning out)
+ordered-returns c ty rest x y tmp out typedx mid result h k =
+    let ts = types ty (Ty.int ty ∷ rest) in
+    let before = start x y in
+    let middle = update before 2 tmp in
+    let after = update middle 3 out in
+    let tail = return (copy 3) ⨾ skip in
+    let next = assign 3 (binary bit_and (Ty.int ty) (copy 0) (copy 2)) in
+    let first : run_statement c ts (assign 2 (binary bit_xor (Ty.int ty) (copy 0) (copy 1))) before
+            ≡ pure (normally middle) =
+        rw (typedx, h) (pure-bind tmp (finish_with c ts before 2) ∙ rw mid refl) in
+    let second : run_statement c ts next middle ≡ pure (normally after) =
+        rw (typedx, k) (pure-bind out (finish_with c ts middle 3) ∙ rw result refl) in
+    rw first (pure-bind (normally middle) (and_then (run_body c ts (next ⨾ tail))) ∙
+        rw second (pure-bind (normally after) (and_then (run_body c ts tail)) ∙ ret3 c ts middle out))
+
+pub ordered : (ty : IntTy) (w : ℕ) → valid ty w → Xor ty w →
+    (c : Context) (x y : ℕ) → x < 2 ^ w → y < 2 ^ w →
+    let args = [ val ty x, val ty y ] in
+    run_function c (compact ty) args ≡ run_function c (original ty unused) args
+ordered ty w ok op c x y a b =
+    let vx = val ty x in
+    let vy = val ty y in
+    let z = bxor x y in
+    let small = bit_xor-lt-two-pow w x y a b in
+    let bounded : band x z < 2 ^ w = omega (bit_and-le_left x z) in
+    let result = ok.0 c (band x z) bounded in
+    let xt = ok.0 c x a in
+    let yt = ok.0 c y b in
+    let params : have_types c [ vx, vy ] (compact ty).parameters ≡ true = rw (xt, yt) refl in
+    let run = ordered-returns c ty [] vx vy (val ty z) (val ty (band x z)) xt (ok.0 c z small) result
+        (op x y a b) (ok.1 x z a small).0 in
+    let original-run = returns c ty unused vx vy (val ty z) (val ty (band x z)) xt (ok.0 c z small) result
+        (op x y a b) (ok.1 x z a small).0 in
+    pure-function c (compact ty) [ vx, vy ] (val ty (band x z)) params run result ∙
+        sym (pure-function c (original ty unused) [ vx, vy ] (val ty (band x z)) params original-run result)
+
+-- The object uses the existing 48-byte local frame after saving FP/LR.
+-- Include the overflow branch, normal guard decision and complete exit.
+abbrev pub Exit : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Exit jump transfer stack pop last =
+    (jump ≡ 0x14000001) × (transfer ≡ 0xaa0003e6) × (stack ≡ 0x910003bf) ×
+    (pop ≡ 0xa8c17bfd) × (last ≡ 0xd65f03c0)
+
+abbrev pub Complete : IntTy → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ →
+    ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Complete ty entry handler push fp sub cmp branch error install trap code jump transfer stack pop last =
+    let w = cond (eqb (code / 2147483648) 1) 64 32 in
+    Prefix entry handler push fp sub cmp branch error install trap ×
+    Paths entry handler branch error × Fields code w × Exit jump transfer stack pop last ×
+    ((c : Context) (regs : Regs) (m : Bytes) (slide sp : ℕ) →
+        SafeStart entry handler slide sp (regs 27) →
+        regs 29 < 2 ^ 64 → regs 30 < 2 ^ 64 → regs 27 + 64 ≤ sp →
+        let args = [ val ty (regs 0 % 2 ^ w), val ty (regs 1 % 2 ^ w) ] in
+        let pc = entry + slide + 28 in
+        let answer = bic code (entered regs sp) in
+        let at-jump = control answer (pc + 4) in
+        let exit = move answer transfer in
+        let out = restore exit (saved m (sp - 16) (regs 29) (regs 30)) in
+        (execute at-jump jump ≡ some (at at-jump (pc + 8) at-jump.lr)) ×
+        (run_function c (original ty unused) args ≡ pure (val ty (out 6))) ×
+        (run_function c (compact ty) args ≡ pure (val ty (out 6))) ×
+        (out 6 < 2 ^ w) × (out 0 ≡ out 6) ×
+        (out 29 ≡ regs 29) × (out 30 ≡ regs 30) × (exit 29 + 16 ≡ sp) ×
+        (resume (control out (pc + 20)) last ≡ some (control out (regs 30))) ×
+        ((i : ℕ) → 1 ≤ i → eqb i 6 ≡ false → i < 29 → out i ≡ regs i))
+
+pub bridge : (ty : IntTy) (entry handler push fp sub cmp branch error install trap
+                           code jump transfer stack pop last : ℕ) →
+    let w = cond (eqb (code / 2147483648) 1) 64 32 in
+    valid ty w → Xor ty w → Correct code ty →
+    Prefix entry handler push fp sub cmp branch error install trap →
+    Fields code w → Exit jump transfer stack pop last →
+    Complete ty entry handler push fp sub cmp branch error install trap code jump transfer stack pop last
+bridge ty entry handler push fp sub cmp branch error install trap code jump transfer stack pop last ok op mir prefix fields ending =
+    let route = paths entry handler push fp sub cmp branch error install trap prefix in
+    let w = cond (eqb (code / 2147483648) 1) 64 32 in
+    (prefix, route, fields, ending, λ c regs m slide sp start-ok frame link room.
+        let pc = entry + slide + 28 in
+        let after = entered regs sp in
+        let answer = bic code after in
+        let exit = move answer transfer in
+        let out = restore exit (saved m (sp - 16) (regs 29) (regs 30)) in
+        let check = route regs m slide sp start-ok frame link in
+        let passed = check.2 room in
+        let step = mir c after in
+        let width : (w ≡ 32) ⊎ (w ≡ 64) = grind in
+        let bounded : answer 0 < 2 ^ 64 = grind (step.1) in
+        let target : target26 (pc + 4) 0x14000001 ≡ pc + 8 = omega (passed.5.1) in
+        let base : exit 29 ≡ sp - 16 = grind (step.2 29 omega, ending.1) in
+        let lr : out 30 ≡ regs 30 = rw base check.1 in
+        let value : out 6 ≡ answer 0 = grind (ending.1) in
+        let x = regs 0 % 2 ^ w in
+        let y = regs 1 % 2 ^ w in
+        let compact-ok = ordered ty w ok op c x y (grind) (grind) in
+        let result : run_function c (original ty unused) [ val ty x, val ty y ] ≡ pure (val ty (out 6)) =
+            rw value step.0 in
+        (rw (ending.0, target) refl, result, compact-ok ∙ result, rw value step.1,
+         grind (ending.1), rw base check.0, lr, omega (start-ok.4), rw (ending.4, lr) refl,
+         λ i lo other hi. grind (ending.1, step.2 i omega)))

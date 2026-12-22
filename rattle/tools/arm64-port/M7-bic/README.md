@@ -30,8 +30,28 @@ on the low input lanes. A W write clears the upper bits. All other general
 registers are preserved by the modeled BIC. Fourteen changes per width
 must fail, covering the packed function, typed expression and both words.
 
-Python extracts and decodes the fixture, checking the packed round trip.
-Its mapping to the typed tree and the BIC instruction semantics remain
-trusted. This checks a pure leaf at the C register boundary. It does not
-cover Rattle's internal X6 return adapter, surrounding control flow, other
-expressions with side effects, or insertion into the production compiler.
+## Rattle entry and return
+
+Pass `--object /path/to/native.o` to check the 13 words at each of
+`app::changed32` and `app::changed` plus the trap at `_overflow` in a
+thin ARM64 Mach-O object with zero-based text and resolved local branches.
+Without this argument the adapter uses explicit reference words.
+
+The `bridge` theorem reuses the [stack guard](../M7-absorb/src/Entry.antt)
+and checks both paths under a common slide. The prologue saves FP and LR
+before checking for 64 bytes of room above X27. The failure path targets
+the overflow trap. On success, BIC feeds a branch to the X0-to-X6 move.
+X6 equals the return value of both the original function and the compact
+two-local MIR with temporaries assigned in the opposite order. The proof
+restores SP, FP and LR, returns to the incoming LR and preserves X1–X28
+except X6. Eleven adapter changes per width and two compact MIR changes
+bring the negative tests to 52.
+
+The model assumes aligned, nonwrapping code, an aligned low-half SP,
+a low-half stack limit, writable space for the initial 16-byte save and
+readable saved bytes. Python selects symbols, extracts words and maps the
+round-tripped packed fixture to a typed tree. These steps and the modeled
+instruction semantics remain trusted. The compact form is a typed model,
+not an extraction from the optimizer. The proof does not validate linking,
+loading, return-target executability, NZCV preservation or selector behavior
+on other functions.
