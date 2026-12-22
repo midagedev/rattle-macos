@@ -31,10 +31,10 @@ from Rattle.x64_refinement.specs.Internal.Prologue use
 from Rattle.x64_refinement.specs.Internal.Statement use EntryCode, FunctionCode
 from RattleIntegers.Integer use negsuc, pos, ℤ
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Syntax use Function, Ty, copy, int, skip, strict, u8, ◌⨾◌
+from RattleLanguage.Syntax use Function, FunctionId, Ty, copy, int, skip, strict, u8, ◌⨾◌
 from RattleLanguage.Bytes use range
 from RattleTables.Requests use Needs
-from RattleTables.Table use function_item
+from RattleTables.Table use Item, function_item
 from native.Bool use ltb
 from native.List use get_or, length
 from std.Bool use Bool, false, true, ◌&&◌
@@ -316,8 +316,9 @@ no_shapes = record {
   untagged = λ _. none;
 }
 
-abbrev pub add_checked_plan : Plan
-add_checked_plan = record {
+-- Its code is the same wherever a program lists it.
+abbrev pub add_checked_plan_at : Item → Plan
+add_checked_plan_at item = record {
   f = add_checked;
   coroutine = none;
   spare = [];
@@ -330,79 +331,88 @@ add_checked_plan = record {
   instantiates = false;
   needs = no_needs;
   is_plain = true;
-  nest = record { item = function_item 0; scopes = λ _. none };
+  nest = record { item = item; scopes = λ _. none };
 }
+
+abbrev pub add_checked_plan : Plan
+add_checked_plan = add_checked_plan_at (function_item 0)
 
 frame : Unit {0}
 unfolding is_placed is_lent local_repr is_kept depth_after pool_of members rank pool_size
 frame = tt
 
-may_start : MayStart add_checked_plan
-unfolding frame
-may_start = record {
-  unless_instantiated = λ _. starts;
-  unless_generic = λ _. starts;
-  has_reprs = λ local. (each local).1;
-  has_room = omega only;
-  spares_are_closed = λ local _ is. absurd (closed local is);
-}
-  where
-    each : (local : ℕ) → IsAlwaysLaidOut add_checked_plan (type_repr add_checked_plan local)
-    each zero = (tt, λ never. cc only never)
-    each (suc zero) = (tt, λ never. cc only never)
-    each (suc (suc zero)) = (tt, λ never. cc only never)
-    each (suc (suc (suc _))) = (tt, λ never. cc only never)
+mod _ (item : Item) where
+  may_start : MayStart (add_checked_plan_at item)
+  unfolding frame
+  may_start = record {
+    unless_instantiated = λ _. starts;
+    unless_generic = λ _. starts;
+    has_reprs = λ local. (each local).1;
+    has_room = omega only;
+    spares_are_closed = λ local _ is. absurd (closed local is);
+  }
+    where
+      each : (local : ℕ) → IsAlwaysLaidOut (add_checked_plan_at item) (type_repr (add_checked_plan_at item) local)
+      each zero = (tt, λ never. cc only never)
+      each (suc zero) = (tt, λ never. cc only never)
+      each (suc (suc zero)) = (tt, λ never. cc only never)
+      each (suc (suc (suc _))) = (tt, λ never. cc only never)
 
-    closed : (local : ℕ) {term : ℕ} → ¬ (local_repr add_checked_plan local ≡ open_repr term)
-    closed zero = λ never. cc only never
-    closed (suc zero) = λ never. cc only never
-    closed (suc (suc zero)) = λ never. cc only never
-    closed (suc (suc (suc _))) = λ never. cc only never
+      closed : (local : ℕ) {term : ℕ} → ¬ (local_repr (add_checked_plan_at item) local ≡ open_repr term)
+      closed zero = λ never. cc only never
+      closed (suc zero) = λ never. cc only never
+      closed (suc (suc zero)) = λ never. cc only never
+      closed (suc (suc (suc _))) = λ never. cc only never
 
-    starts : AlwaysStarts add_checked_plan
-    starts = record { has_values = refl; result = (tt, λ never. cc only never); locals = each }
+      starts : AlwaysStarts (add_checked_plan_at item)
+      starts = record { has_values = refl; result = (tt, λ never. cc only never); locals = each }
 
-abbrev receive : {first second third : Instruction} → Coded (Is first ▹ Is second ▹ Is third)
-receive = both emit (both emit emit)
+  abbrev receive : {first second third : Instruction} → Coded (Is first ▹ Is second ▹ Is third)
+  receive = both emit (both emit emit)
 
-abbrev no_set_up : Coded ((Nothing ▹ Nothing ▹ Nothing) ▹ Nothing)
-no_set_up = both (both nothing (both nothing nothing)) nothing
+  abbrev no_set_up : Coded ((Nothing ▹ Nothing ▹ Nothing) ▹ Nothing)
+  no_set_up = both (both nothing (both nothing nothing)) nothing
 
-prologue : Coded (PrologueCode add_checked_plan 0)
-unfolding frame
-prologue =
-    given may_start (
-      both
-        (given (omega only, omega only)
-          (both emit (both emit (both emit (both emit (both refer emit))))))
-        (both (both nothing (both (both nothing receive) receive))
-          (both nothing (both (both (both nothing no_set_up) no_set_up) no_set_up))))
-
-body : Coded (EntryCode add_checked_plan none ▹ Is Ud2)
-unfolding frame
-body =
-    both
-      (plainly (
+  prologue : (id : FunctionId) → Coded (PrologueCode (add_checked_plan_at item) id)
+  unfolding frame
+  prologue _ =
+      given may_start (
         both
-          (both
-            (given refl
-              (both (given (refl, refl) emit)
-                (given tt (both (given (refl, refl) nothing) (both emit nothing)))))
-            (given refl emit))
-          (plainly (both (both (given (refl, refl) emit) (both emit (both emit emit))) nothing))))
-      emit
+          (given (omega only, omega only)
+            (both emit (both emit (both emit (both emit (both refer emit))))))
+          (both (both nothing (both (both nothing receive) receive))
+            (both nothing (both (both (both nothing no_set_up) no_set_up) no_set_up))))
+
+  body : Coded (EntryCode (add_checked_plan_at item) none ▹ Is Ud2)
+  unfolding frame
+  body =
+      both
+        (plainly (
+          both
+            (both
+              (given refl
+                (both (given (refl, refl) emit)
+                  (given tt (both (given (refl, refl) nothing) (both emit nothing)))))
+              (given refl emit))
+            (plainly (both (both (given (refl, refl) emit) (both emit (both emit emit))) nothing))))
+        emit
 
 steps : List Step
 unfolding prologue body
-steps = prologue.before (body.before [])
+steps = (prologue (function_item 0) 0).before ((body (function_item 0)).before [])
 
 pub add_checked_code : Code
 add_checked_code = code_for steps
 
+pub is_compiled_at : (item : Item) (id : FunctionId)
+    → FitsSlot add_checked_code
+      × Meets add_checked_code (FunctionCode (add_checked_plan_at item) id)
+unfolding steps add_checked_code prologue body encode relative_opcode code_bytes little_endian
+is_compiled_at item id = has_code (prologue item id) (body item) refl refl
+
 pub is_compiled :
     FitsSlot add_checked_code × Meets add_checked_code (FunctionCode add_checked_plan 0)
-unfolding steps add_checked_code prologue body encode relative_opcode code_bytes little_endian
-is_compiled = has_code prologue body refl refl
+is_compiled = is_compiled_at (function_item 0) 0
 
 -- These are the bytes that the compiler wrote, where the linker has still to fill in the one distance.
 pub is_what_the_compiler_wrote :

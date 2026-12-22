@@ -10,6 +10,7 @@ pub mod Entering
 pub mod Main
 pub mod Starts
 pub mod Sum
+pub mod SumCode
 pub mod System
 pub mod Witness
 pub mod Word
@@ -23,6 +24,7 @@ pub mod Complete
 pub mod Example
 pub mod Fixups
 pub mod Image
+pub mod Labelled
 pub mod Linked
 pub mod Loading
 pub mod Loads

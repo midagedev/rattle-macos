@@ -24,7 +24,7 @@ from RattleGuarantees.Guarantee use IsCorrect, main_call
 from RattleIntegers.Integer use pos
 from RattleLanguage.Options use only_if
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Syntax use Function, FunctionId, copy, constant, int, skip, strict, u8, ◌⨾◌
+from RattleLanguage.Syntax use Body, Function, FunctionId, copy, constant, int, skip, strict, u8, ◌⨾◌
 use RattleLanguage.Value
 from RattleMachine.Statics use Placement
 from RattleMachine.Thread use new_thread
@@ -39,6 +39,16 @@ abbrev pub sum : ℕ
 sum = 55
 
 -- Local 0 is the sum, 1 is what is left to add, and 2 whether that is something.
+abbrev pub loop_body : Body
+loop_body =
+    Mir.assign 2 (Mir.binary Mir.ne (int u8) (copy 1) (constant (int u8) 0))
+    ⨾ (Mir.cond (copy 2)
+      (Mir.call 0 (Mir.function 1 []) [ copy 0, copy 1 ]
+        ⨾ (Mir.assign 1 (Mir.binary (Mir.sub strict) (int u8) (copy 1) (constant (int u8) 1))
+          ⨾ skip))
+      (Mir.return (copy 0) ⨾ skip)
+      ⨾ skip)
+
 abbrev pub main : Function
 main = record {
   generics = record { parameter_count = 0; terms = [] };
@@ -48,14 +58,7 @@ main = record {
   body =
       Mir.assign 0 (Mir.operand (constant (int u8) 0))
       ⨾ (Mir.assign 1 (Mir.operand (constant (int u8) 10))
-      ⨾ (Mir.loop
-        (Mir.assign 2 (Mir.binary Mir.ne (int u8) (copy 1) (constant (int u8) 0))
-        ⨾ (Mir.cond (copy 2)
-          (Mir.call 0 (Mir.function 1 []) [ copy 0, copy 1 ]
-          ⨾ (Mir.assign 1 (Mir.binary (Mir.sub strict) (int u8) (copy 1) (constant (int u8) 1))
-          ⨾ skip))
-          (Mir.return (copy 0) ⨾ skip)
-        ⨾ skip))
+      ⨾ (Mir.loop loop_body
       ⨾ skip));
 }
 
