@@ -314,6 +314,27 @@ mod _ (host : Host) where
             })
             (record { words = are_words registers; bytes = are_bytes; flags = agrees }))
 
+  -- `Follows` lets a processor take several steps for an instruction. This one takes one.
+  pub x86_executes_at_once : HasExtensions host
+      → (image : Image) (at : Placement) (rights : Rights) (i : Instruction) (from to : ℕ)
+        (registers : Registers) (s : Core)
+      → HasCode image at.image
+      → Is i at from to
+      → Shows (x86_chip host) registers from s
+      → ((address : ℕ) → s.bytes address < 256)
+      → ((address n : ℕ) → image.bytes address ≡ some n → n < 256)
+      → CanExecute i to s
+      → Allows rights (access_of i s)
+      → Suits rights i
+      → MayRun host image rights (with_bytes registers s.bytes)
+        × ((after : Cpu Registers)
+            → Step host image rights (with_bytes registers s.bytes) after
+            → (result : ℕ) × MayGive i s result
+              × Shows (x86_chip host) after.registers (destination i to s) (execute i to result s)
+              × (after.bytes ≡ (execute i to result s).bytes))
+  x86_executes_at_once extended image at rights i from to registers s has_code is shows are_bytes =
+      runs extended image at rights i from to registers s has_code is shows are_bytes
+
   pub x86_follows : HasExtensions host → Follows (x86_chip host)
   x86_follows extended = record {
     are_words = are_words;
@@ -323,8 +344,8 @@ mod _ (host : Host) where
     executes = λ image at rights i from to registers s has_code is shows are_bytes has_bytes can allows
         suited.
           let (may_run, steps) =
-            runs extended image at rights i from to registers s has_code is shows are_bytes has_bytes
-              can allows suited in
+            x86_executes_at_once extended image at rights i from to registers s has_code is shows
+              are_bytes has_bytes can allows suited in
           (may_run, λ after step.
             settles_at_once (x86_chip host) image rights i (steps after step));
   }

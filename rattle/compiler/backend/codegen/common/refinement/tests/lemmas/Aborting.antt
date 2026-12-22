@@ -88,9 +88,9 @@ mod _ (own : Scene) (callee : Symbol) (parameters : List Place) (end : ℕ) wher
                 (aborting.act 0 (memory_of (space frame) held bytes)))
           same_cpu
           (λ same readable writable _ _.
-            (run_jump_out scene readable writable _ jumps (symbol_is_low own.linked _) λ _ _.
+            (run_jump_out scene readable writable _ {count = 0} jumps (symbol_is_low own.linked _) λ _ _.
                 record {
-                  reaches = λ registers shows.
+                  reaches = λ registers shows _ made.
                       let rsp = ap (λ (it : Register → ℕ). it Rsp) shows.register in
                       arrives (
                         inr ((λ address _. sym (ap (λ (it : Bytes). it address) same),
@@ -104,11 +104,11 @@ mod _ (own : Scene) (callee : Symbol) (parameters : List Place) (end : ℕ) wher
                               has_words = refl;
                               is_below = (omega only rsp, λ never. absurd (omega only never));
                             }),
-                          λ _. omega, λ _ _ _ _ _ _ _. arrives (λ _. 0, 0, inl omega, refl)));
+                          λ _. omega only made, λ _ _ _ _ _ _ _. arrives (λ _. 0, 0, inl omega, refl)));
                 }).reaches
               start.registers
               (subst (λ at. ShowsCore own.host.chip start.registers at (core scene start))
-                entry.is_at (shows_itself scene start)))
+                entry.is_at (shows_itself scene start)) _ omega)
           same_bytes
 
     shows : (rank s : ℕ) (bytes : Bytes) (cpu : CpuOf scene)
