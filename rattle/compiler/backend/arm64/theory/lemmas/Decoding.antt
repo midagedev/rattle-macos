@@ -9,8 +9,9 @@ from Arm64.Decode use
     Instr, Logic, ShiftBy, Size, Sum, adcs, add, adds, adr, ands, asrv, bfm, bits16, bits32, bits64,
     bits8, br, branch, branch_if, casal, cfinv, clz, cmeq_2d, csel, csinc, decode, decode_more, dup_2d, eor,
     extr, fmov_from_d, fmov_from_s, fmov_to_d, hint, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv,
-    madd, movk, movz, msub, orr, post, pre, rbit, rorv, sbcs, sbfm, sdiv, shift_by, str, stur_q, subs,
+    madd, movk, movz, msub, orr, post, pre, rbit, richer, rorv, sbcs, sbfm, sdiv, shift_by, str, stur_q, subs,
     sum, swpal, ubfm, umov_d, umulh, unscaled
+from Arm64.Richer use decode_richer, load_acquire, store_release
 from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Machine use format_of
 from RattleIeee.Float use binary32, binary64
@@ -461,3 +462,36 @@ mod _ (t : ℕ) (is_number : t < 32) where
   pub is_wide_store_there : (decode (wide_place 0x3C800000 t 0) ≡ some (stur_q t 16 0))
       × (decode (wide_place 0x3C800000 t 16) ≡ some (stur_q t 16 16))
   is_wide_store_there = (grind_qf only is_number, grind_qf only is_number)
+
+-- The logarithm of a width's bytes.
+abbrev pub log_of : Width → ℕ
+log_of Bits8 = 0
+log_of Bits16 = 1
+log_of Bits32 = 2
+log_of Bits64 = 3
+
+-- By register, as `decode` first refuses every other form of a word with all of these bits.
+mod _ where
+  unfolding decode decode_more decode_richer
+
+  pub is_load_acquire : (w : Width) (r : Register)
+      → decode (place_word 0x08DFFC00 w (number r)) ≡ some (richer (load_acquire (log_of w) (number r) 16))
+  is_load_acquire Bits8 Rax = refl
+  is_load_acquire Bits8 _ = refl
+  is_load_acquire Bits16 Rax = refl
+  is_load_acquire Bits16 _ = refl
+  is_load_acquire Bits32 Rax = refl
+  is_load_acquire Bits32 _ = refl
+  is_load_acquire Bits64 Rax = refl
+  is_load_acquire Bits64 _ = refl
+
+  pub is_store_release : (w : Width) (r : Register)
+      → decode (place_word 0x089FFC00 w (number r)) ≡ some (richer (store_release (log_of w) (number r) 16))
+  is_store_release Bits8 Rax = refl
+  is_store_release Bits8 _ = refl
+  is_store_release Bits16 Rax = refl
+  is_store_release Bits16 _ = refl
+  is_store_release Bits32 Rax = refl
+  is_store_release Bits32 _ = refl
+  is_store_release Bits64 Rax = refl
+  is_store_release Bits64 _ = refl

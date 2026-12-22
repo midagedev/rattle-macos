@@ -310,6 +310,8 @@ WRONG_WORDS = [
     ("CSEL with its sources swapped", "[ three_registers 0x9A800000 (number r) (number from) (number r)",
      "[ three_registers 0x9A800000 (number r) (number r) (number from)", "Registers"),
     ("LDURSB for LDURB", "words_of (Load r w a) = access_words 0x38400000", "words_of (Load r w a) = access_words 0x38800000", "Memory"),
+    ("LDR for LDAR", "words_of (LoadAcquire r w a) = ordered_words 0x08DFFC00", "words_of (LoadAcquire r w a) = ordered_words 0x39400000", "Decoding"),
+    ("STR for STLR", "words_of (StoreRelease w a r) = ordered_words 0x089FFC00", "words_of (StoreRelease w a r) = ordered_words 0x39000000", "Decoding"),
 ]
 # The lemma about lengths names this opcode too. Changed along with it, the refusal comes from the lemma about loads.
 ALONG = {"LDURSB for LDURB": (ENCODING.replace("specs/Encoding", "lemmas/Words"),
