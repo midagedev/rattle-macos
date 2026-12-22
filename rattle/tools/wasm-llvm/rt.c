@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #define PAGE 4096ull
-#define MAP_ALIGN 0x200000ull
+#define SEGMENT 0x200000ull
 #define WASM_PAGE 65536ull
 #define EXPORT(name) __attribute__((export_name(name), used))
 #define IMPORT(name) __attribute__((import_module("rattle"), import_name(name)))
@@ -84,14 +84,16 @@ static void give_back(u64 start, u64 end) {
     }
 }
 
-// Zeroed memory, aligned to 2 MiB, which is what the library's heap wants for its segments; or null.
+// Zeroed memory, or null. The library's heap wants its segments of 2 MiB aligned to their size, and maps again if one
+// isn't. Its large blocks are multiples of 512 KiB and need no alignment, which would leave gaps between them.
 void *rattle_rt_mappages1(u64 size) {
     if (size == 0 || size > 1ull << 32) return 0;
     size = up(size, PAGE);
+    u64 align = size % SEGMENT ? PAGE : SEGMENT;
     if (!mapped_end) mapped_end = touched_end = up((u64)&__heap_base, PAGE);
     for (struct block **at = &free_blocks; *at; at = &(*at)->next) {
         struct block *it = *at;
-        u64 start = up((u64)it, MAP_ALIGN), first = (u64)it, end = it->end;
+        u64 start = up((u64)it, align), first = (u64)it, end = it->end;
         if (start >= end || end - start < size) continue;
         *at = it->next;
         // Neither piece is the last block, or touches another free one.
@@ -100,7 +102,7 @@ void *rattle_rt_mappages1(u64 size) {
         __builtin_memset((void *)start, 0, size);
         return (void *)start;
     }
-    u64 start = up(mapped_end, MAP_ALIGN), end = start + size, now = (u64)__builtin_wasm_memory_size(0) * WASM_PAGE;
+    u64 start = up(mapped_end, align), end = start + size, now = (u64)__builtin_wasm_memory_size(0) * WASM_PAGE;
     if (end > now && __builtin_wasm_memory_grow(0, up(end - now, WASM_PAGE) / WASM_PAGE) == (__SIZE_TYPE__)-1) return 0;
     if (start < touched_end) __builtin_memset((void *)start, 0, (end < touched_end ? end : touched_end) - start);
     u64 gap = mapped_end;
