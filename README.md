@@ -184,6 +184,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
 
 - [ ] **Upstream tests**. Run the [original suites](rattle/tests) on Apple Silicon.
   Publish pass, fail and skip counts by suite. Explain each Linux-only exclusion.
+  So far 1,859 rows pass, 35 fail and 92 are skipped, each with a
+  [count and reason by suite](rattle/tools/arm64-port/upstream-tests/COUNTS.md).
+  One failure is a bug in the port. Another 1,312 rows have not run,
+  mostly in the interpreter and native O3.
 - [x] **Everyday development**. [60 local checks](rattle/tests/rattle-mac/development/)
   covered clean, incremental and watch builds, dependency and contract edits,
   compiler changes, diagnostics and rejected proofs.
