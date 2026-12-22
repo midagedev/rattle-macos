@@ -213,3 +213,43 @@ The standalone check compares the process exit code after verifying the
 signature. Neither the process bootstrap nor exception handling is proved.
 Matching the lists to a consistent executable image and to verdict MIR
 remains the role of [M7-validate](../M7-validate/).
+
+## Little-endian memory and SP alignment
+
+[ValidateLeaf.Bytes](src/Bytes.antt) specializes the word-cell proof to
+the [little-endian byte model](../M7-memory/). External projects using
+this module must mount DarwinMemory from M7-memory and DarwinFrame from
+M7-frame-preservation. The other modules do not import these libraries.
+
+`validateMemory arg pc dst caller sub c leaf ok child target ins mainSite leafSite`
+takes the same caller, leaf and two trap certificates. It yields
+`CallMemory` with three projections. Each starts with arbitrary valid byte
+memory, 16-byte aligned SP and 64-bit FP and LR, plus the corresponding
+stack premises above. Only the return case requires arithmetic safety.
+
+- `returning` follows the caller through BL, both frame records, both
+  argument and result loads in the child, the caller result load and both
+  LDP restores. It checks SP on entry to all 30 executed instructions
+  and after return. It relates the final machine memory to the seven
+  little-endian writes at every aligned 64-bit address.
+- `outerFailure` checks SP through the caller guard, B and BRK. Only
+  the caller FP and LR are saved.
+- `innerFailure` checks the caller through BL and the child through its
+  guard, B and BRK. Both frame records are saved, including the BL link.
+
+Each `Snapshot` proves that all bytes remain in range, every aligned load
+equals the corresponding word and every byte outside the affected interval
+is unchanged. Relative to the original SP, the intervals are
+[−16, 0) after the caller save, [−112, 0) after the callee save,
+[−136, 0) after the argument spill and [−144, 0) after the result
+spills. The model leaves stale stack bytes in these intervals after
+return. It assumes private, valid memory and sequential execution with
+no faults or interfering writes. It does not assume an initial byte
+layout for the saved register values.
+
+The same `call.py` run instantiates the memory theorem for all three
+layouts. It also reads distinct low and high saved bytes, both frame
+records, spills and adjacent sentinel bytes. The combined test admitted
+38 declarations without holes and rejected 35 mutations, including the
+23 machine controls above, eleven altered byte claims and an SP aligned
+only to eight bytes.

@@ -1,0 +1,440 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Nat use add-zero, add-suc
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff, ltb
+from std.Bool use Bool, true, false
+from std.List use List
+from native.List use get_or
+from std.Path use refl, sym, ap, subst⁻¹, ◌≡◌, ◌∙◌
+from DarwinMemory use Valid, load, store, load_before, load_after, roundtrip, store_valid, before, after
+from ValidateLeaf use Store, same, Cpu, cpu, arithmeticOp, templateOp, write, saved, Safe, result, AcceptedOp, validateOp, TrapAt, dispatch, event, run
+from ValidateLeaf.Caller use AcceptedCaller, validateCall, runCall, validateCallerTrap, validateChildTrap,
+    callerMap, childMap, advance, enter, sent, entered, afterCall, exact, callerTemplate, replacePC, loadArg
+
+abbrev pub initial : Store → Store
+initial raw i = load 8 raw i
+
+-- A snapshot witnesses all aligned 64-bit reads and unchanged individual
+-- bytes outside [lo,hi). The old memory is fixed throughout a sequence.
+pub record Snapshot (old : Store) (lo hi : ℕ) (raw words : Store) : Type 0 where
+    pub valid : Valid raw
+    pub reads : (i : ℕ) → i % 8 ≡ 0 → load 8 raw i ≡ words i
+    pub below : (i : ℕ) → i < lo → raw i ≡ old i
+    pub above : (i : ℕ) → hi ≤ i → raw i ≡ old i
+
+pub start : (raw : Store) (lo hi : ℕ) → Valid raw → Snapshot raw lo hi raw (initial raw)
+start raw lo hi ok = record { valid = ok; reads = λ i h. refl; below = λ i h. refl; above = λ i h. refl }
+
+pub store64 : {old : Store} {lo hi : ℕ} {raw words : Store} → Snapshot old lo hi raw words →
+    (a v : ℕ) → lo ≤ a → a + 8 ≤ hi → a % 8 ≡ 0 → v < 2 ^ 64 →
+    Snapshot old lo hi (store 8 raw a v) (write words a v)
+store64 {old} {lo} {hi} {raw} {words} prev a v low high aligned fit =
+    let reads : (i : ℕ) → i % 8 ≡ 0 → load 8 (store 8 raw a v) i ≡ write words a v i =
+        λ i at.
+        let below : i < a → load 8 (store 8 raw a v) i ≡ write words a v i =
+            λ h. rw ((eqb-eq-false_iff a i).1 (omega h)) (load_before 8 8 raw a v i omega ∙ prev.reads i at) in
+        let above : a < i → load 8 (store 8 raw a v) i ≡ write words a v i =
+            λ h. rw ((eqb-eq-false_iff a i).1 (omega h)) (load_after 8 8 raw a v i omega ∙ prev.reads i at) in
+        let same : i ≡ a → load 8 (store 8 raw a v) i ≡ write words a v i =
+            λ h. rw (h, (eqb-eq-true_iff a a).1 refl) (roundtrip 8 raw a v fit) in
+        grind (below, above, same) in
+    record {
+        valid = store_valid 8 raw a v prev.valid;
+        reads = reads;
+        below = λ i h. before 8 raw a v i omega ∙ prev.below i h;
+        above = λ i h. after 8 raw a v i omega ∙ prev.above i h
+    }
+
+abbrev pub save : ℕ → ℕ → ℕ → Store → Store
+save s f l raw = store 8 (store 8 raw (s - 16) f) (s - 8) l
+
+pub save64 : {old : Store} {lo hi : ℕ} {raw words : Store} → Snapshot old lo hi raw words →
+    (s f l : ℕ) → lo + 16 ≤ s → s ≤ hi → s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 →
+    Snapshot old lo hi (save s f l raw) (saved s f l words)
+save64 prev s f l low high aligned fp lr =
+    let first = store64 prev (s - 16) f omega omega omega fp in
+    store64 first (s - 8) l omega omega omega lr
+
+abbrev pub nested : ℕ → ℕ → ℕ → ℕ → Store → Store
+nested pc s f l raw = save (s - 96) (s - 16) (pc + 36) (save s f l raw)
+
+abbrev pub nestedCells : ℕ → ℕ → ℕ → ℕ → Store → Store
+nestedCells pc s f l m = saved (s - 96) (s - 16) (pc + 36) (saved s f l m)
+
+abbrev pub argument : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+argument arg pc s f l raw = store 8 (nested pc s f l raw) (s - 136) arg
+
+abbrev pub inner : ℕ → ℕ → Bool → ℕ → ℕ → ℕ → ℕ → Store → Store
+inner arg pc sub c s f l raw = store 8 (argument arg pc s f l raw) (s - 144) (result sub arg c)
+
+abbrev pub outer : ℕ → ℕ → Bool → ℕ → ℕ → ℕ → ℕ → Store → Store
+outer arg pc sub c s f l raw = store 8 (inner arg pc sub c s f l raw) (s - 40) (result sub arg c)
+
+-- Check SP at every instruction entry in a block. The succeeding block
+-- (or final state) checks the last instruction's outgoing SP.
+abbrev pub Aligned : ℕ → (Cpu → Cpu) → Cpu → Type 0
+Aligned zero one t = true ≡ true
+Aligned (suc n) one t = (t.sp % 16 ≡ 0) × Aligned n one (one t)
+
+abbrev pub walk : ℕ → (Cpu → Cpu) → Cpu → Cpu
+walk zero one t = t
+walk (suc n) one t = walk n one (one t)
+
+pub join : (n m : ℕ) (one : Cpu → Cpu) (t : Cpu) →
+    Aligned n one t → Aligned m one (walk n one t) → Aligned (m + n) one t
+join zero m one t left right = rw (add-zero m) right
+join (suc n) m one t left right = rw (add-suc m n) (left.0, join n m one (one t) left.1 right)
+
+pub alignMain : (arg pc dst : ℕ) (caller : List ℕ) → AcceptedCaller arg pc dst caller →
+    (s k f l x b : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 96 ≤ s → s % 16 ≡ 0 →
+    Aligned 8 (advance 1 pc caller k) (cpu 0 s f l x b g m)
+alignMain arg pc dst caller ok s k f l x b g m low room aligned =
+    let u = s - 16 in
+    let xs = callerTemplate arg (get_or caller 5 0 % 67108864) (get_or caller 8 0 % 67108864) in
+    let one = advance 1 pc xs k in
+    let entry = cpu 0 s f l x b g m in
+    let start = cpu 16 u u l x (u - 80) true (saved s f l m) in
+    let yes : ltb ((u - 80 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let reach : walk 4 one entry ≡ start = rw yes refl in
+    let head : Aligned 4 one entry = (aligned, (omega, (omega, (omega, refl)))) in
+    let tail : Aligned 4 one start =
+        (omega, (omega, (omega, (
+         (rw (loadArg pc k (u - 80) u l x (u - 80) arg (saved s f l m) (grind (ok.0))) omega), refl)))) in
+    rw ok.2 (join 4 4 one entry head (subst⁻¹ (Aligned 4 one) reach tail))
+
+pub alignChild : (sub : Bool) (c : ℕ) (leaf : List ℕ) → AcceptedOp sub c leaf →
+    (s k f l x b : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 112 ≤ s →
+    s % 16 ≡ 0 → Safe sub x c → Aligned 16 (run 1 leaf k) (cpu 0 s f l x b g m)
+alignChild sub c leaf ok s k f l x b g m low room aligned safe =
+    let u = s - 16 in
+    let v = x % 256 in
+    let xs = templateOp sub c (get_or leaf 5 0 % 67108864) in
+    let one = run 1 xs k in
+    let entry = cpu 0 s f l x b g m in
+    let start = cpu 16 u u l x (u - 96) true (saved s f l m) in
+    let first = write (saved s f l m) (s - 40) v in
+    let afterOp = cpu 48 (u - 96) u l x (result sub v c) true first in
+    let yes : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let reach : walk 4 one entry ≡ start = rw yes refl in
+    let arg : u + 488 - 512 ≡ s - 40 = omega in
+    let toOp : walk 6 one start ≡ cpu 44 (u - 96) u l x v true first =
+        rw (arg, same (saved s f l m) (s - 40) v) refl in
+    let toAfter : walk 7 one start ≡ afterOp =
+        ap one toOp ∙ arithmeticOp sub c k (u - 96) u l x first safe in
+    let head : Aligned 4 one entry = (aligned, (omega, (omega, (omega, refl)))) in
+    let mid : Aligned 7 one start = (omega, (omega, (omega, (omega, (omega, (omega, (omega, refl))))))) in
+    let end : Aligned 5 one afterOp = (omega, (omega, (omega, (omega, (omega, refl))))) in
+    let rest = join 7 5 one start mid (subst⁻¹ (Aligned 5 one) toAfter end) in
+    rw ok.1 (join 4 12 one entry head (subst⁻¹ (Aligned 12 one) reach rest))
+
+pub alignExit : (arg pc dst : ℕ) (caller : List ℕ) (sub : Bool) (c : ℕ) →
+    AcceptedCaller arg pc dst caller → (s k f l : ℕ) (m : Store) → s % 16 ≡ 0 →
+    Aligned 6 (run 1 caller k) (replacePC 36 (afterCall arg pc sub c s f l m))
+alignExit arg pc dst caller sub c ok s k f l m aligned =
+    rw ok.2 (omega, (omega, (omega, (omega, (omega, (omega, refl))))))
+
+-- The child checkpoints end immediately after each LDUR or LDP.
+abbrev pub InChild : ℕ → ℕ → Bool → ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → Store → Type 0
+InChild arg pc sub c leaf s k f l m =
+    let start = sent pc 0 s f l arg m in
+    let savedBoth = nestedCells pc s f l m in
+    let tmp = write savedBoth (s - 136) arg in
+    let value = result sub arg c in
+    let end = childMap arg pc sub c s f l m in
+    let sp = s - 208 in
+    let fp = s - 112 in
+    let lr = pc + 36 in
+    ((run 1 leaf k start).mem ≡ savedBoth) ×
+    (run 10 leaf k start ≡ cpu 44 sp fp lr arg arg true tmp) ×
+    (run 13 leaf k start ≡ cpu 56 sp fp lr arg value true end) ×
+    (run 15 leaf k start ≡ cpu 64 (s - 96) (s - 16) lr arg value true end)
+
+pub checkpoints : (arg pc : ℕ) (sub : Bool) (c : ℕ) (leaf : List ℕ) →
+    arg < 256 → AcceptedOp sub c leaf → (s k f l : ℕ) (m : Store) →
+    s < 2 ^ 63 → k + 208 ≤ s → Safe sub arg c → InChild arg pc sub c leaf s k f l m
+checkpoints arg pc sub c leaf small ok s k f l m low room safe =
+    let xs = templateOp sub c (get_or leaf 5 0 % 67108864) in
+    let a = s - 96 in
+    let u = s - 112 in
+    let v = s - 208 in
+    let lr = pc + 36 in
+    let start = sent pc 0 s f l arg m in
+    let save = nestedCells pc s f l m in
+    let tmp = write save (s - 136) arg in
+    let end = childMap arg pc sub c s f l m in
+    let r = result sub arg c in
+    let yes : ltb ((a - 16 - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let top : a - 16 ≡ u = omega in
+    let sp : u - 96 ≡ v = omega in
+    let entry = cpu 16 u u lr arg v true save in
+    let head : run 4 xs k start ≡ entry = rw (yes, top, sp) refl in
+    let slot : u + 488 - 512 ≡ s - 136 = omega in
+    let out : u + 480 - 512 ≡ s - 144 = omega in
+    let norm : arg % 256 ≡ arg = omega in
+    let loaded : run 10 xs k start ≡ cpu 44 v u lr arg arg true tmp =
+        ap (run 6 xs k) head ∙ (rw (slot, norm, same save (s - 136) arg) refl) in
+    let computed : run 11 xs k start ≡ cpu 48 v u lr arg r true tmp =
+        ap (run 1 xs k) loaded ∙
+        ap (λ z. run 1 xs k (cpu 44 v u lr arg z true tmp)) (sym norm) ∙
+        arithmeticOp sub c k v u lr arg tmp safe ∙
+        ap (λ z. cpu 48 v u lr arg (result sub z c) true tmp) norm in
+    let spilled : write tmp (s - 144) r ≡ end =
+        let first : a - 40 ≡ s - 136 = omega in
+        let second : a - 48 ≡ s - 144 = omega in
+        rw (first, second, norm) refl in
+    let ready : run 13 xs k start ≡ cpu 56 v u lr arg r true end =
+        ap (run 2 xs k) computed ∙ (rw (out, same tmp (s - 144) r, spilled) refl) in
+    let fp : end u ≡ s - 16 = grind in
+    let ret : end (u + 8) ≡ lr = grind in
+    let back : u + 16 ≡ a = omega in
+    let done : run 15 xs k start ≡ cpu 64 a (s - 16) lr arg r true end =
+        ap (run 2 xs k) ready ∙ (rw (fp, ret, back) refl) in
+    rw ok.1 (refl, loaded, ready, done)
+
+abbrev pub InMain : ℕ → ℕ → ℕ → Bool → ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → Type 0
+InMain arg pc dst sub c caller leaf s k f l x b g m =
+    let start = cpu 0 s f l x b g m in
+    let child = sent pc 0 s f l arg m in
+    let out = afterCall arg pc sub c s f l m in
+    let back = replacePC 36 out in
+    let r = result sub arg c in
+    let last = callerMap arg pc sub c s f l m in
+    ((advance 1 pc caller k start).mem ≡ saved s f l m) ×
+    (enter pc dst caller k start ≡ child) ×
+    (run 16 leaf k child ≡ out) ×
+    (run 3 caller k back ≡ cpu 48 (s - 96) (s - 16) (pc + 36) arg r true last) ×
+    (run 5 caller k back ≡ cpu 56 s f l arg r true last) ×
+    (runCall pc dst caller leaf k s f l x b g m ≡ cpu l s f l arg r true last)
+
+pub mainPoints : (arg pc dst : ℕ) (sub : Bool) (c : ℕ) (caller leaf : List ℕ) →
+    AcceptedCaller arg pc dst caller → AcceptedOp sub c leaf →
+    (s k f l x b : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 208 ≤ s → Safe sub arg c →
+    InMain arg pc dst sub c caller leaf s k f l x b g m
+mainPoints arg pc dst sub c caller leaf ok child s k f l x b g m low room safe =
+    let u = s - 16 in
+    let save = saved s f l m in
+    let m1 = childMap arg pc sub c s f l m in
+    let last = callerMap arg pc sub c s f l m in
+    let entry = cpu 0 s f l x b g m in
+    let back = replacePC 36 (afterCall arg pc sub c s f l m) in
+    let r = result sub arg c in
+    let small : arg < 256 = grind (ok.0) in
+    let norm : arg % 256 ≡ arg = omega in
+    let value : run 16 leaf k (sent pc 0 s f l arg m) ≡ afterCall arg pc sub c s f l m =
+        validateOp sub c leaf child (s - 96) k u (pc + 36) arg (s - 96) true save omega omega safe ∙
+        ap (λ z. cpu (pc + 36) (s - 96) u (pc + 36) arg (result sub z c) true m1) norm in
+    let out : u + 488 - 512 ≡ s - 40 = omega in
+    let ready : run 3 caller k back ≡ cpu 48 (s - 96) u (pc + 36) arg r true last =
+        ap (λ ws. run 3 ws k back) ok.2 ∙
+        (rw (out, exact arg sub c small safe, same m1 (s - 40) r) refl) in
+    let fp : last u ≡ f = grind in
+    let lr : last (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let restore : run 5 caller k back ≡ cpu 56 s f l arg r true last =
+        ap (λ ws. run 5 ws k back) ok.2 ∙
+        (rw (out, exact arg sub c small safe, same m1 (s - 40) r, fp, lr, sp) refl) in
+    (ap (λ ws. (advance 1 pc ws k entry).mem) ok.2, entered arg pc dst caller ok s k f l x b g m low omega, value, ready, restore,
+      validateCall arg pc dst caller sub c leaf ok child s k f l x b g m low room safe)
+
+pub record Layout (arg pc : ℕ) (sub : Bool) (c s f l : ℕ) (raw : Store) : Type 0 where
+    pub parent : Snapshot raw (s - 16) s (save s f l raw) (saved s f l (initial raw))
+    pub child : Snapshot raw (s - 112) s (nested pc s f l raw) (nestedCells pc s f l (initial raw))
+    pub first : Snapshot raw (s - 136) s (argument arg pc s f l raw)
+        (write (nestedCells pc s f l (initial raw)) (s - 136) arg)
+    pub second : Snapshot raw (s - 144) s (inner arg pc sub c s f l raw)
+        (childMap arg pc sub c s f l (initial raw))
+    pub last : Snapshot raw (s - 144) s (outer arg pc sub c s f l raw)
+        (callerMap arg pc sub c s f l (initial raw))
+
+pub extend : {old : Store} {lo hi : ℕ} {raw words : Store} → Snapshot old lo hi raw words →
+    (base : ℕ) → base ≤ lo → Snapshot old base hi raw words
+extend view base fits = record {
+    valid = view.valid; reads = view.reads; below = λ i h. view.below i omega; above = view.above
+}
+
+pub fitsResult : (arg : ℕ) (sub : Bool) (c : ℕ) → arg < 256 → Safe sub arg c →
+    result sub arg c < 2 ^ 64
+fitsResult arg true c small safe = omega
+fitsResult arg false c small safe = omega
+
+pub makeLayout : (arg pc : ℕ) (sub : Bool) (c s f l : ℕ) (raw : Store) →
+    arg < 256 → pc + 60 ≤ 2 ^ 64 → Safe sub arg c →
+    208 ≤ s → s < 2 ^ 63 → s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw →
+    Layout arg pc sub c s f l raw
+makeLayout arg pc sub c s f l raw small space safe room low aligned fp lr valid =
+    let plain = initial raw in
+    let a = save64 (start raw (s - 16) s valid) s f l omega omega aligned fp lr in
+    let b = save64 (extend a (s - 112) omega) (s - 96) (s - 16) (pc + 36) omega omega omega omega omega in
+    let d = store64 (extend b (s - 136) omega) (s - 136) arg omega omega omega omega in
+    let r = result sub arg c in
+    let fit = fitsResult arg sub c small safe in
+    let h = store64 (extend d (s - 144) omega) (s - 144) r omega omega omega fit in
+    let reflected : Snapshot raw (s - 144) s (inner arg pc sub c s f l raw)
+        (childMap arg pc sub c s f l plain) =
+        let argAt : s - 96 - 40 ≡ s - 136 = omega in
+        let resultAt : s - 96 - 48 ≡ s - 144 = omega in
+        let norm : arg % 256 ≡ arg = omega in
+        rw (argAt, resultAt, norm) h in
+    let i = store64 reflected (s - 40) r omega omega omega fit in
+    record { parent = a; child = b; first = d; second = reflected; last = i }
+
+-- Read the seven transferred values in the actual stage in which each
+-- LDUR/LDP occurs. Saved pairs are reloaded after all intervening spills.
+abbrev pub Reloads : ℕ → ℕ → Bool → ℕ → ℕ → ℕ → ℕ → Store → Type 0
+Reloads arg pc sub c s f l raw =
+    let a = argument arg pc s f l raw in
+    let b = inner arg pc sub c s f l raw in
+    let d = outer arg pc sub c s f l raw in
+    let r = result sub arg c in
+    (load 8 a (s - 136) ≡ arg) × (load 8 b (s - 144) ≡ r) ×
+    (load 8 b (s - 112) ≡ s - 16) × (load 8 b (s - 104) ≡ pc + 36) ×
+    (load 8 d (s - 40) ≡ r) × (load 8 d (s - 16) ≡ f) × (load 8 d (s - 8) ≡ l)
+
+pub reloads : (arg pc : ℕ) (sub : Bool) (c s f l : ℕ) (raw : Store) →
+    Layout arg pc sub c s f l raw → 208 ≤ s → s % 16 ≡ 0 → arg < 256 →
+    Reloads arg pc sub c s f l raw
+reloads arg pc sub c s f l raw view room aligned small =
+    let norm : arg % 256 ≡ arg = omega in
+    (view.first.reads (s - 136) omega ∙ grind,
+     view.second.reads (s - 144) omega ∙ grind (norm),
+     view.second.reads (s - 112) omega ∙ grind,
+     view.second.reads (s - 104) omega ∙ grind,
+     view.last.reads (s - 40) omega ∙ grind,
+     view.last.reads (s - 16) omega ∙ grind,
+     view.last.reads (s - 8) omega ∙ grind)
+
+pub record Success (arg pc dst : ℕ) (sub : Bool) (c : ℕ) (caller leaf : List ℕ)
+        (s k f l x b : ℕ) (g : Bool) (raw : Store) : Type 0 where
+    pub snapshots : Layout arg pc sub c s f l raw
+    pub values : Reloads arg pc sub c s f l raw
+    pub outerSteps : InMain arg pc dst sub c caller leaf s k f l x b g (initial raw)
+    pub innerSteps : InChild arg pc sub c leaf s k f l (initial raw)
+    pub entryAligned : Aligned 8 (advance 1 pc caller k) (cpu 0 s f l x b g (initial raw))
+    pub bodyAligned : Aligned 16 (run 1 leaf k) (sent pc 0 s f l arg (initial raw))
+    pub exitAligned : Aligned 6 (run 1 caller k) (replacePC 36 (afterCall arg pc sub c s f l (initial raw)))
+    pub finalAligned : (runCall pc dst caller leaf k s f l x b g (initial raw)).sp % 16 ≡ 0
+    pub correspondence : Snapshot raw (s - 144) s (outer arg pc sub c s f l raw)
+        (runCall pc dst caller leaf k s f l x b g (initial raw)).mem
+
+abbrev pub Returning : ℕ → ℕ → ℕ → Bool → ℕ → List ℕ → List ℕ → Type 0
+Returning arg pc dst sub c caller leaf =
+    (s k f l x b : ℕ) (g : Bool) (raw : Store) → s < 2 ^ 63 → k + 208 ≤ s →
+    s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw → Safe sub arg c →
+    Success arg pc dst sub c caller leaf s k f l x b g raw
+
+pub success : (arg pc dst : ℕ) (sub : Bool) (c : ℕ) (caller leaf : List ℕ) →
+    AcceptedCaller arg pc dst caller → AcceptedOp sub c leaf → Returning arg pc dst sub c caller leaf
+success arg pc dst sub c caller leaf ok child s k f l x b g raw low room aligned fp lr valid safe =
+    let small : arg < 256 = grind (ok.0) in
+    let space : pc + 60 ≤ 2 ^ 64 = grind (ok.1) in
+    let m = initial raw in
+    let outerSteps = mainPoints arg pc dst sub c caller leaf ok child s k f l x b g m low room safe in
+    let view = makeLayout arg pc sub c s f l raw small space safe omega low aligned fp lr valid in
+    let done = validateCall arg pc dst caller sub c leaf ok child s k f l x b g m low room safe in
+    record {
+        snapshots = view;
+        values = reloads arg pc sub c s f l raw view omega aligned small;
+        outerSteps = outerSteps;
+        innerSteps = checkpoints arg pc sub c leaf small child s k f l m low room safe;
+        entryAligned = alignMain arg pc dst caller ok s k f l x b g m low omega aligned;
+        bodyAligned = alignChild sub c leaf child (s - 96) k (s - 16) (pc + 36) arg (s - 96)
+            true (saved s f l m) omega omega omega safe;
+        exitAligned = alignExit arg pc dst caller sub c ok s k f l m aligned;
+        finalAligned = ap (λ t. t.sp % 16) done ∙ aligned;
+        correspondence = subst⁻¹ (λ t. Snapshot raw (s - 144) s (outer arg pc sub c s f l raw) t.mem)
+            done view.last
+    }
+
+-- A breakpoint does not execute a Darwin handler in this model.
+-- Link the actual stopped CPU, before the B, to the byte-level state.
+pub record Halt (old : Store) (lo hi : ℕ) (raw : Store) (t : Cpu)
+        (words : List ℕ) (base target ins : ℕ) : Type 0 where
+    pub aligned : t.sp % 16 ≡ 0
+    pub snapshot : Snapshot old lo hi raw t.mem
+    pub breakpoint : (dispatch words base target ins t).breakpoint ≡ true
+    pub atTarget : (dispatch words base target ins t).state.pc ≡ target
+    pub trapAligned : (dispatch words base target ins t).state.sp % 16 ≡ 0
+
+pub halt : (old : Store) (lo hi : ℕ) (raw : Store) (t expected : Cpu)
+        (words : List ℕ) (base target ins : ℕ) →
+    dispatch words base target ins t ≡ event true target expected →
+    Snapshot old lo hi raw expected.mem → expected.sp % 16 ≡ 0 →
+    Halt old lo hi raw t words base target ins
+halt old lo hi raw t expected words base target ins hit view aligned =
+    let sp : t.sp % 16 ≡ 0 = ap (λ e. e.state.sp % 16) hit ∙ aligned in
+    let mem : t.mem ≡ expected.mem = ap (λ e. e.state.mem) hit in
+    record { aligned = sp; snapshot = subst⁻¹ (Snapshot old lo hi raw) mem view;
+             breakpoint = ap (λ e. e.breakpoint) hit; atTarget = ap (λ e. e.state.pc) hit;
+             trapAligned = sp }
+
+abbrev pub MainStop : ℕ → List ℕ → ℕ → ℕ → Type 0
+MainStop pc caller target ins =
+    (s k f l x b : ℕ) (g : Bool) (raw : Store) →
+    96 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 96 →
+    s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw →
+    let t = cpu 0 s f l x b g (initial raw) in
+    Aligned 5 (advance 1 pc caller k) t ×
+    Halt raw (s - 16) s (save s f l raw) (advance 5 pc caller k t) caller pc target ins
+
+pub mainStop : (arg pc dst : ℕ) (caller : List ℕ) → AcceptedCaller arg pc dst caller →
+    (target ins : ℕ) → TrapAt caller pc target ins → MainStop pc caller target ins
+mainStop arg pc dst caller ok target ins site s k f l x b g raw room low top short aligned fp lr valid =
+    let m = initial raw in
+    let t = cpu 0 s f l x b g m in
+    let stop = advance 5 pc caller k t in
+    let view = save64 (start raw (s - 16) s valid) s f l omega omega aligned fp lr in
+    let hit = validateCallerTrap arg pc dst caller ok target ins site s k f l x b g m room low top short in
+    let expected = cpu 20 (s - 16) (s - 16) l x (s - 96) false (saved s f l m) in
+    ((rw ok.2 (aligned, (omega, (omega, (omega, (omega, refl)))))),
+     halt raw (s - 16) s (save s f l raw) stop expected caller pc target ins hit view omega)
+
+abbrev pub LeafStop : ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → Type 0
+LeafStop arg pc dst caller leaf target ins =
+    (s k f l x b : ℕ) (g : Bool) (raw : Store) →
+    208 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 208 →
+    s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw →
+    let t = cpu 0 s f l x b g (initial raw) in
+    let child = enter pc dst caller k t in
+    Aligned 8 (advance 1 pc caller k) t ×
+    Aligned 5 (run 1 leaf k) child ×
+    Snapshot raw (s - 16) s (save s f l raw) child.mem ×
+    Halt raw (s - 112) s (nested pc s f l raw) (run 5 leaf k child) leaf dst target ins
+
+pub leafStop : (arg pc dst : ℕ) (caller : List ℕ) (sub : Bool) (c : ℕ) (leaf : List ℕ) →
+    AcceptedCaller arg pc dst caller → AcceptedOp sub c leaf →
+    (target ins : ℕ) → TrapAt leaf dst target ins → LeafStop arg pc dst caller leaf target ins
+leafStop arg pc dst caller sub c leaf ok child target ins site s k f l x b g raw room low top short aligned fp lr valid =
+    let m = initial raw in
+    let space : pc + 60 ≤ 2 ^ 64 = grind (ok.1) in
+    let t = cpu 0 s f l x b g m in
+    let reached = entered arg pc dst caller ok s k f l x b g m low top in
+    let parent = save64 (start raw (s - 16) s valid) s f l omega omega aligned fp lr in
+    let view = save64 (extend parent (s - 112) omega) (s - 96) (s - 16) (pc + 36) omega omega omega omega omega in
+    let hit = validateChildTrap arg pc dst caller sub c leaf ok child target ins site
+        s k f l x b g m room low top short in
+    let u = s - 96 - 16 in
+    let stop = run 5 leaf k (enter pc dst caller k t) in
+    let expected = cpu 20 u u (pc + 36) arg (u - 96) false (nestedCells pc s f l m) in
+    let five : Aligned 5 (run 1 leaf k) (sent pc 0 s f l arg m) =
+        rw child.1 (omega, (omega, (omega, (omega, (omega, refl))))) in
+    (alignMain arg pc dst caller ok s k f l x b g m low top aligned,
+     subst⁻¹ (Aligned 5 (run 1 leaf k)) reached five,
+     subst⁻¹ (λ state. Snapshot raw (s - 16) s (save s f l raw) state.mem) reached parent,
+     halt raw (s - 112) s (nested pc s f l raw) stop expected leaf dst target ins hit view omega)
+
+pub record CallMemory (arg pc dst : ℕ) (caller : List ℕ) (sub : Bool) (c : ℕ) (leaf : List ℕ)
+        (target ins : ℕ) : Type 0 where
+    pub returning : Returning arg pc dst sub c caller leaf
+    pub outerFailure : MainStop pc caller target ins
+    pub innerFailure : LeafStop arg pc dst caller leaf target ins
+
+pub validateMemory : (arg pc dst : ℕ) (caller : List ℕ) (sub : Bool) (c : ℕ) (leaf : List ℕ) →
+    AcceptedCaller arg pc dst caller → AcceptedOp sub c leaf → (target ins : ℕ) →
+    TrapAt caller pc target ins → TrapAt leaf dst target ins →
+    CallMemory arg pc dst caller sub c leaf target ins
+validateMemory arg pc dst caller sub c leaf ok child target ins mainSite leafSite =
+    record {
+        returning = success arg pc dst sub c caller leaf ok child;
+        outerFailure = mainStop arg pc dst caller ok target ins mainSite;
+        innerFailure = leafStop arg pc dst caller sub c leaf ok child target ins leafSite
+    }

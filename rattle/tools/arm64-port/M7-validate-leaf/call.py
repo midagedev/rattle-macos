@@ -13,7 +13,10 @@ from validate import Image, literal
 IMPORTS = """
 from std.Bool use true, false
 from std.Path use ◌≡◌
-from ValidateLeaf use AcceptedOp, TrapAt
+from DarwinMemory use store, load
+from ValidateLeaf use AcceptedOp, TrapAt, cpu
+from ValidateLeaf.Bytes use CallMemory, validateMemory, outer, Aligned
+from ValidateLeaf.Caller use advance
 from ValidateLeaf.Caller use AcceptedCaller, CallReturns, validateCall, runCall, CallerTraps,
     validateCallerTrap, ChildTraps, validateChildTrap
 """
@@ -47,6 +50,9 @@ pub {name}-trap : CallerTraps {name}-caller {pc} {target} {ins}
 
 pub {name}-inner : ChildTraps {arg} {pc} {dst} {name}-caller {name}-leaf {target} {ins}
 {name}-inner = validateChildTrap {pair} {name}-a {name}-b {target} {ins} (refl, refl)
+
+pub {name}-memory : CallMemory {pair} {target} {ins}
+{name}-memory = validateMemory {pair} {name}-a {name}-b {target} {ins} (refl, refl) (refl, refl)
 
 pub {name}-result : (runCall {pc} {dst} {name}-caller {name}-leaf
     3888 4096 1234 5678 9012 3456 false (λ _. 13)).acc ≡ {value}
@@ -102,6 +108,32 @@ def tests(exe, arg, sub, c, callee):
         key = "bad-trap-"+label
         bad[key] = (f"pub {key} : TrapAt {literal(ws)} {base} {target+4} {ins}\n"
                     f"{key} = (refl, refl)\n")
+    # Read the byte model after the call with a nonzero sentinel and
+    # distinct bytes in every lane of the saved register pair.
+    fp = 0x1122334455667788
+    lr = 0x99aabbccddeeff00
+    value = arg-c if sub else arg+c
+    end = f"(outer {arg} {pc} {str(sub).lower()} {c} 4096 {fp} {lr} (λ _. 165))"
+    probes = [
+        ("fp-first", f"{end} 4080", 0x88), ("fp-last", f"{end} 4087", 0x11),
+        ("caller-link", f"load 8 {end} 4088", lr),
+        ("callee-fp", f"load 8 {end} 3984", 4080),
+        ("callee-link", f"load 8 {end} 3992", pc+36),
+        ("in", f"load 8 {end} 3960", arg), ("out", f"load 8 {end} 3952", value),
+        ("returned", f"load 8 {end} 4056", value),
+        ("below", f"{end} 3951", 165), ("above", f"{end} 4096", 165),
+        ("gap", f"{end} 3968", 165),
+    ]
+    for label, expr, expected in probes:
+        for prefix, val in [("byte", expected), ("bad-byte", expected ^ 1)]:
+            key = f"{prefix}-{label}"
+            claim = f"pub {key} : {expr} ≡ {val}\nunfolding store load\n{key} = refl\n"
+            if prefix == "byte":
+                good.append(claim)
+            else:
+                bad[key] = claim
+    bad["bad-align"] = (f"pub bad-align : Aligned 1 (advance 1 {pc} {literal(caller)} 3888) "
+                        "(cpu 0 4088 0 0 0 0 true (λ _. 0))\nbad-align = (refl, refl)\n")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root/"src").mkdir()

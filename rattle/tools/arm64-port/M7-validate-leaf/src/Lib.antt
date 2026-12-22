@@ -2,6 +2,7 @@
 pub mod Wide
 pub mod Pair
 pub mod Caller
+pub mod Bytes
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, ltb
 from native.List use get_or
