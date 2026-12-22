@@ -60,7 +60,7 @@ MAX_TYPE_DEPTH = 128
 # Every function is specialized, so one that calls itself with a deeper type each time has no end.
 MAX_NESTING = 512
 # A with_witness has a copy of its body for each witness, so many inside each other have no end either.
-MAX_LINES = 2000000
+MAX_BODIES = 20000
 ABORTS = ["UserAbort", "StackOverflow", "HeapOverflow", "TypeOverflow", "TableOverflow"]
 
 
@@ -844,6 +844,7 @@ class Fn:
         self.terminated = False
         self.proved = mod.args.proved
         self.names = set()
+        self.bodies = 0   # of with_witness
         self.lanes = {}   # while a vector operation runs lane by lane: local -> (lane type, lane pointer)
 
     def tmp(self):
@@ -860,8 +861,6 @@ class Fn:
             self.lines.append("%s:" % self.label("dead"))
             self.terminated = False
         self.lines.append("  " + s)
-        if len(self.lines) > MAX_LINES:
-            raise Unsupported("a function of more than %d lines, as of a dyn opened in another again and again" % MAX_LINES)
 
     def term(self, s):
         self.emit_line(s)
@@ -1368,6 +1367,9 @@ class Fn:
         self.term("switch i64 %s, label %%%s [%s]" % (
             number, other, " ".join("i64 %d, label %%%s" % (i, lab) for lab, i, _ in arms)))
         for lab, _, c in arms:
+            self.bodies += 1
+            if self.bodies > MAX_BODIES:
+                raise Unsupported("a dyn opened in another again and again, for more than %d bodies" % MAX_BODIES)
             self.lines.append("%s:" % lab)
             self.terminated = False
             env, types, slots = self.env, self.local_types, dict(self.slots)
