@@ -1,0 +1,256 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use get_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from ValidateLeaf use Store, cpu, saved, write, same, dispatch, TrapAt, event
+from ValidateLeaf.Pair use PairCpu, pair, supportedPair, byWidth, mask, fuelPair, inputs, input, inputEq, addPc
+
+from ValidateLeaf.Compare use cset, ge, advance, step, select, compareResult, result
+
+abbrev pub tag : Bool → ℕ
+tag greatest = cond greatest 4 2
+
+abbrev pub choose : Bool → ℕ → ℕ → ℕ
+choose greatest x y = cond (compareResult (tag greatest) x y) x y
+
+abbrev pub size : ℕ → ℕ
+size bits = fuelPair bits + 13
+
+-- Shortest path skips the two extra instructions of the true arm.
+-- Stop at the first RET so the unused budget never fetches through LR.
+abbrev pub fuel : ℕ → ℕ
+fuel bits = size bits - 3
+
+abbrev pub body : ℕ → Bool → ℕ → List ℕ
+body bits op trap = [
+    0xa9bf7bfd, 0x910003fd, 0xd101c3a6, 0xeb1b00df, 0x5400004a,
+    0x14000000 + trap, 0x910000df, 0xaa0003e6 ] ++ mask bits ++
+    [ 0xf81e83a6, 0xaa0103e6 ] ++ mask bits ++
+    [ 0xf81e03a6, 0xf85e83a6, 0xf85e03b1, 0xeb1100df, cset (tag op), 0xb3401e26, 0xd3401cc6 ] ++
+    [ 0xf81d03a6, 0xf85d03a6, 0xf10000df, 0x540000a0,
+      0xd503201f, 0xf85e83a6, 0xf81d83a6, 0x14000003, 0xf85e03a6,
+      0xf81d83a6, 0xf85d83a6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub AcceptedSelect : ℕ → Bool → List ℕ → Type 0
+AcceptedSelect bits op words =
+    (supportedPair bits ≡ true) ×
+    (words ≡ body bits op (get_or words 5 0 % 67108864))
+
+-- Positive branch displacements are relative to the branch PC.
+-- The guard's B to the external trap is handled separately by dispatch.
+abbrev pub execute : ℕ → PairCpu → Bool → Bool → ℕ → PairCpu
+execute k t c z w =
+    let m = t.base in
+    let next = m.pc + 4 in
+    let go : ℕ → Store → PairCpu = λ pc mem.
+        pair (cpu pc m.sp m.fp m.lr m.arg m.acc m.ge mem) t.second t.temp in
+    let addr = m.fp + (w / 4096 % 512) - 512 in
+    cond (eqb w 0xd101c3a6) (advance t (m.fp - 112) t.temp m.ge)
+    (cond (eqb w 0xf81d03a6) (go next (write m.mem addr m.acc))
+    (cond (eqb w 0xf85d03a6) (advance t (m.mem addr) t.temp m.ge)
+    (cond (eqb w 0xf10000df) (advance t m.acc t.temp (ltb m.acc (2 ^ 63)))
+    (cond (eqb w 0x540000a0) (go (cond z (m.pc + 4 * (w / 32 % 524288)) next) m.mem)
+    (cond (eqb w 0xd503201f) (go next m.mem)
+    (cond (eqb w 0x14000003) (go (m.pc + 4 * (w % 67108864)) m.mem)
+    (step k t c z w)))))))
+
+abbrev pub pending : ℕ → List ℕ → ℕ → PairCpu → Bool → Bool → PairCpu
+pending zero words k t c z = t
+pending (suc n) words k t c z =
+    let w = get_or words (t.base.pc / 4) 0 in
+    let cmp = eqb w 0xeb1100df in
+    let next = execute k t c z w in
+    let zeroFlag = cond (eqb w 0xf10000df) (eqb t.base.acc 0) (cmp && eqb t.base.acc t.temp) in
+    cond (eqb w 0xd65f03c0) next (pending n words k next (cmp && leb t.temp t.base.acc) zeroFlag)
+
+abbrev pub runSelect : ℕ → List ℕ → ℕ → PairCpu → PairCpu
+runSelect n words k t = pending n words k t false false
+
+abbrev pub finalSelect : ℕ → Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+finalSelect bits op s f l x y m =
+    let a = x % (2 ^ bits) in
+    let b = y % (2 ^ bits) in
+    write (write (inputs s a b (saved s f l m)) (s - 64) (result (tag op) a b)) (s - 56) (choose op a b)
+
+abbrev pub ReturnsSelect : ℕ → Bool → List ℕ → Type 0
+ReturnsSelect bits op words =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 128 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = result (tag op) v z in
+    runSelect (fuel bits) words k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu l s f l x (choose op v z) true (finalSelect bits op s f l x y m)) y r
+
+abbrev pub Stage : ℕ → Bool → Type 0
+Stage bits op =
+    (trap k u l x y t : ℕ) (m : Store) →
+    let xs = body bits op trap in
+    let left = u + 488 - 512 in
+    let right = u + 480 - 512 in
+    let mem = write (write m left (input bits x)) right (input bits y) in
+    let start = pair (cpu 16 u u l x (u - 112) true m) y t in
+    let a = mem left in
+    let b = mem right in
+    let ready = pair (cpu (addPc bits + 4) (u - 112) u l x a (ge a b) mem) y b in
+    runSelect (fuel bits - 4) xs k start ≡
+    runSelect 14 xs k (step k ready (leb b a) (eqb a b) (cset (tag op)))
+
+pub stage : (bits : ℕ) → supportedPair bits ≡ true → (op : Bool) → Stage bits op
+stage bits good false = byWidth (λ b. Stage b false)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl) bits good
+stage bits good true = byWidth (λ b. Stage b true)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl) bits good
+
+abbrev pub Spill : ℕ → Type 0
+Spill bits =
+    (op : Bool) (trap k u l x y a r : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits op trap in
+    let addr = u + 464 - 512 in
+    let stored = (a / 256 * 256 + r % 256) % 256 in
+    let mem = write m addr stored in
+    let after = pair (cpu (addPc bits + 4 + 4) (u - 112) u l x a g m) y r in
+    let check = pair (cpu (addPc bits + 24) (u - 112) u l x (mem addr) g mem) y r in
+    runSelect 14 xs k after ≡ runSelect 10 xs k check
+
+pub spill : (bits : ℕ) → supportedPair bits ≡ true → Spill bits
+spill = byWidth Spill
+    (λ op trap k u l x y a r g m. refl) (λ op trap k u l x y a r g m. refl)
+    (λ op trap k u l x y a r g m. refl) (λ op trap k u l x y a r g m. refl)
+
+abbrev pub Tail : ℕ → Bool → Type 0
+Tail bits take =
+    (op : Bool) (trap k u l x y : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits op trap in
+    let addr = u + 472 - 512 in
+    let r = cond take 1 0 in
+    let mem = write m addr (cond take (m (u + 488 - 512)) (m (u + 480 - 512))) in
+    let check = pair (cpu (addPc bits + 24) (u - 112) u l x r g m) y r in
+    runSelect 10 xs k check ≡ pair (cpu (mem (u + 8)) (u + 16) (mem u) (mem (u + 8)) x (mem addr) true mem) y r
+
+pub tail : (bits : ℕ) → supportedPair bits ≡ true → (take : Bool) → Tail bits take
+tail bits good true = byWidth (λ b. Tail b true)
+    (λ op trap k u l x y g m. refl) (λ op trap k u l x y g m. refl)
+    (λ op trap k u l x y g m. refl) (λ op trap k u l x y g m. refl) bits good
+tail bits good false = byWidth (λ b. Tail b false)
+    (λ op trap k u l x y g m. refl) (λ op trap k u l x y g m. refl)
+    (λ op trap k u l x y g m. refl) (λ op trap k u l x y g m. refl) bits good
+
+abbrev pub Prefix : ℕ → Type 0
+Prefix bits = (op : Bool) (trap s k f l x y b t : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits op trap in
+    let entry = pair (cpu 0 s f l x b g m) y t in
+    runSelect (fuel bits) xs k entry ≡ runSelect (fuel bits - 4) xs k (runSelect 4 xs k entry)
+
+pub prefix : (bits : ℕ) → supportedPair bits ≡ true → Prefix bits
+prefix = byWidth Prefix
+    (λ op trap s k f l x y b t g m. refl) (λ op trap s k f l x y b t g m. refl)
+    (λ op trap s k f l x y b t g m. refl) (λ op trap s k f l x y b t g m. refl)
+
+pub traceSelect : (bits : ℕ) (op : Bool) (trap : ℕ) →
+    supportedPair bits ≡ true → ReturnsSelect bits op (body bits op trap)
+traceSelect bits op trap good s k f l x y b t g m low room fitsX fitsY =
+    let xs = body bits op trap in
+    let u = s - 16 in
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = result (tag op) v z in
+    let value = choose op v z in
+    let q = ge v z in
+    let save = saved s f l m in
+    let first = inputs s v z save in
+    let second = write first (s - 64) r in
+    let last = finalSelect bits op s f l x y m in
+    let yes : ltb ((u - 112 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let arg : u + 488 - 512 ≡ s - 40 = omega in
+    let other : u + 480 - 512 ≡ s - 48 = omega in
+    let out : u + 472 - 512 ≡ s - 56 = omega in
+    let left : first (s - 40) ≡ v = grind in
+    let right : first (s - 48) ≡ z = grind in
+    let slot : u + 464 - 512 ≡ s - 64 = omega in
+    let a : second (s - 40) ≡ v = grind in
+    let d : second (s - 48) ≡ z = grind in
+    let fp : last u ≡ f = grind in
+    let lr : last (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let entry = pair (cpu 0 s f l x b g m) y t in
+    let start = pair (cpu 16 u u l x (u - 112) true save) y t in
+    let ready = pair (cpu (addPc bits + 4) (u - 112) u l x v q first) y z in
+    let after = advance ready v r q in
+    let choice = select (tag op) k ready in
+    let stored : (v / 256 * 256 + r % 256) % 256 ≡ r = grind in
+    let head : runSelect 4 xs k entry ≡ start = rw yes refl in
+    let middle : runSelect (fuel bits - 4) xs k start ≡ runSelect 14 xs k after =
+        stage bits good op trap k u l x y t save ∙
+        (rw (inputEq bits x good fitsX, inputEq bits y good fitsY, arg, other, left, right, choice.0) refl) in
+    let check = pair (cpu (addPc bits + 24) (u - 112) u l x r q second) y r in
+    let spilled : runSelect 14 xs k after ≡ runSelect 10 xs k check =
+        spill bits good op trap k u l x y v r q first ∙
+        (rw (stored, slot, same first (s - 64) r) refl) in
+    let done : runSelect 10 xs k check ≡ pair (cpu l s f l x value true last) y r =
+        tail bits good (compareResult (tag op) v z) op trap k u l x y q second ∙
+        (rw (out, arg, other, a, d, same second (s - 56) value, fp, lr, sp) refl) in
+    prefix bits good op trap s k f l x y b t g m ∙ ap (runSelect (fuel bits - 4) xs k) head ∙ middle ∙ spilled ∙ done
+
+pub validateSelect : (bits : ℕ) (op : Bool) (words : List ℕ) →
+    AcceptedSelect bits op words → ReturnsSelect bits op words
+validateSelect bits op words ok s k f l x y b t g m low room fitsX fitsY =
+    ap (λ ws. runSelect (fuel bits) ws k (pair (cpu 0 s f l x b g m) y t)) ok.1 ∙
+    traceSelect bits op (get_or words 5 0 % 67108864) ok.0 s k f l x y b t g m low room fitsX fitsY
+
+pub frameSelect : (bits : ℕ) (op : Bool) (words : List ℕ) →
+    AcceptedSelect bits op words →
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 128 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+    (i : ℕ) → s ≤ i →
+    (runSelect (fuel bits) words k (pair (cpu 0 s f l x b g m) y t)).base.mem i ≡ m i
+frameSelect bits op words ok s k f l x y b t g m low room fitsX fitsY i caller =
+    ap (λ state. state.base.mem i)
+       (validateSelect bits op words ok s k f l x y b t g m low room fitsX fitsY) ∙ grind
+
+abbrev pub TrapsSelect : List ℕ → ℕ → ℕ → ℕ → Type 0
+TrapsSelect words base target ins =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    128 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 128 →
+    let u = s - 16 in
+    let stopped = runSelect 5 words k (pair (cpu 0 s f l x b g m) y t) in
+    let guarded = cpu 20 u u l x (u - 112) false (saved s f l m) in
+    (stopped ≡ pair guarded y t) × (dispatch words base target ins stopped.base ≡ event true target guarded)
+
+pub guardSelect : (bits : ℕ) (op : Bool) (trap s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    128 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 128 →
+    let u = s - 16 in
+    runSelect 5 (body bits op trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu 20 u u l x (u - 112) false (saved s f l m)) y t
+guardSelect bits op trap s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let no : ltb ((u - 112 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ false = grind in
+    let head : runSelect 4 (body bits op trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+        pair (cpu 16 u u l x (u - 112) false (saved s f l m)) y t = rw no refl in
+    ap (runSelect 1 (body bits op trap) k) head
+
+pub isSelectBranch : (bits : ℕ) (op : Bool) (words : List ℕ) → AcceptedSelect bits op words →
+    get_or words 5 0 / 67108864 ≡ 5
+isSelectBranch bits op words ok =
+    let field = get_or words 5 0 % 67108864 in
+    let kind : (0x14000000 + field) / 67108864 ≡ 5 = omega in
+    ap (λ ws. get_or ws 5 0 / 67108864) ok.1 ∙ kind
+
+pub validateTrapSelect : (bits : ℕ) (op : Bool) (words : List ℕ) → AcceptedSelect bits op words →
+    (base target ins : ℕ) → TrapAt words base target ins → TrapsSelect words base target ins
+validateTrapSelect bits op words ok base target ins site s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let guarded = cpu 20 u u l x (u - 112) false (saved s f l m) in
+    let start = pair (cpu 0 s f l x b g m) y t in
+    let failed : runSelect 5 words k start ≡ pair guarded y t =
+        ap (λ ws. runSelect 5 ws k start) ok.1 ∙
+        guardSelect bits op (get_or words 5 0 % 67108864) s k f l x y b t g m room low top short in
+    let samePC : eqb target target ≡ true = grind in
+    let hit : dispatch words base target ins guarded ≡ event true target guarded =
+        rw (isSelectBranch bits op words ok, site.0, samePC, site.1) refl in
+    (failed, ap (λ state. dispatch words base target ins state.base) failed ∙ hit)
