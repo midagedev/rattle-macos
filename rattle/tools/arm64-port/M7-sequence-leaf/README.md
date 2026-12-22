@@ -32,3 +32,14 @@ and VSequenceEnter. The generated enterable theorem rewrites each decoded
 function with parsed-i.1, then discharges the table, context, continuation
 and result checks by reduction. Resolving the function ID in the program
 is a distinct obligation.
+
+Mapped.antt is an optional Validate.OracleMapped module after Oracle and
+FetchSlide. For any 4-byte aligned slide that keeps the mapped image
+within the address space, mapped gives a checked RX fetch for every word
+of the certified leaf and the same Frame for execution at the slid
+target. The interpreter uses a local instruction index and an absolute
+return address supplied in LR. This result covers the normal return with
+sufficient stack, leaving fault dispatch and loader behavior separate.
+The standalone check instantiates this theorem at a 16 KiB slide for
+each call. Three more controls reject a misaligned slide, an overflowing
+image and an attempt to use the stack theorem with only 127 bytes free.

@@ -80,7 +80,7 @@ def _call(j, i, f, x, y, v, typed):
 pub allowed-{j} : Allowed {op} {x} {y}
 allowed-{j} = {safe}
 
-pub machine-{j} : Returns {target} {x} {y} {result}
+abbrev pub machine-{j} : Returns {target} {x} {y} {result}
 machine-{j} = certify-leaf groups {op} {path} {offset} {target} {trap} {x} {y} {result}
     evidence-{i} agreement-{i}.1 allowed-{j} refl
 """
@@ -138,8 +138,11 @@ Returns = ReturnsAt groups
         machines = f"(machine-{j}, {machines})"
         meanings = f"(meaning-{j}, {meanings})"
     return header + "".join(_call(*args, True) for args in calls) + f"""
-pub machines : MachineAll (test-returns Returns) tests
+abbrev pub machines : MachineAll (test-returns Returns) tests
 machines = {machines}
+
+pub certified-machines : MachineAll (test-returns Returns) tests
+certified-machines = machines
 
 pub meanings : All (Meaning decoded) tests
 meanings = {meanings}

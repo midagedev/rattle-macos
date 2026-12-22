@@ -27,6 +27,7 @@ from std.Bool use Bool
 from RattleLanguage.Syntax use Function
 from RattleDenotation.Context use Context
 from Prim.Native.Nat use ◌^◌, ◌+◌, ◌≤◌, ◌<◌, ◌%◌
+from Validate.OracleMapped use Mapped, mapped, shifted-run
 from Validate.Bridge use fetch
 from ValidateLeaf use Store, run, cpu, Safe
 from ValidateLeaf.Wide use runWide, fuelWide, SafeWide
@@ -80,10 +81,18 @@ def verify(work, verdict, proposal, negative):
         shutil.copyfile(work / "portable/antt-project.json", root / "antt-project.json")
         shutil.copytree(work / "portable/src", src)
         shutil.copyfile(leaf.HERE / "Oracle.antt", src / "Oracle.antt")
+        shutil.copyfile(PORT / "M7-validate-leaf/FetchSlide.antt", src / "FetchSlide.antt")
+        shutil.copyfile(leaf.HERE / "Mapped.antt", src / "OracleMapped.antt")
         (src / "SequenceMir.antt").write_text(tests)
         (src / "SequenceARM.antt").write_text(ARM_HEADER + predicates)
         lib = src / "Lib.antt"
         modules = "pub mod Oracle\npub mod SequenceMir\npub mod SequenceARM\n"
+        modules += "pub mod FetchSlide\npub mod OracleMapped\n"
+        for j, _, _, x, y, v in leaf._calls(report, proposal):
+            claims += f"""
+pub slid-{j} : Mapped machine-{j}.op test-{j}.pc {x} {y} {v} 16384
+slid-{j} = mapped groups test-{j}.pc {x} {y} {v} machine-{j} 16384 refl omega
+"""
         text = lib.read_text().replace("abbrev pub groups :", modules + header + "\nabbrev pub groups :")
         lib.write_text(text + "\n" + claims + "\n" + cases)
         expected = set(re.findall(r"^pub (bad-[a-z0-9-]+) :", cases, re.M))

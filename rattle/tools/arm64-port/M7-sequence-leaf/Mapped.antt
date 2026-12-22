@@ -1,0 +1,76 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌, refl
+from std.List use List
+from std.Bool use Bool
+from Validate.Directory use Groups
+from Validate.Machine use address, text-size, vm, vm-size
+from Validate.Bridge use fetch
+from Validate.FetchSlide use Span, span, sameFetch, shiftedFetch
+from Validate.Wide use bits, size as wide-size
+from Validate.Pair use size as pair-size
+from Validate.Logical use size as logical-size
+from Validate.Compare use size as compare-size
+from Validate.Oracle use Op, imm8, imm, arith, logic, compare, pick, Link, ReturnsAt, Frame, invoke
+from ValidateLeaf use Store, Cpu, cpu, run
+from ValidateLeaf.Wide use runWide, fuelWide
+from ValidateLeaf.Pair use pair, runPair, fuelPair
+from ValidateLeaf.Logical use runLogical, fuel as logic-fuel
+from ValidateLeaf.Compare use runCompare, fuel as cmp-fuel
+from ValidateLeaf.Select use runSelect, fuel as pick-fuel, size as pick-size
+
+abbrev pub count : Op → ℕ
+count (imm8 sub c) = 17
+count (imm n sub c) = wide-size n
+count (arith n sub) = pair-size n
+count (logic n op) = logical-size n op
+count (compare n op) = compare-size n
+count (pick n op) = pick-size (bits n)
+
+pub interval : (op : Op) (gs : Groups) (path : List (List ℕ)) (at pc trap : ℕ) →
+    Link op gs path at pc trap → (address ≤ pc) × (pc + 4 * count op ≤ address + text-size) × (pc % 4 ≡ 0)
+interval (imm8 sub c) gs path at pc trap e = (e.6, e.7, e.8)
+interval (imm n sub c) gs path at pc trap e = (e.6, e.7, e.8)
+interval (arith n sub) gs path at pc trap e = (e.6, e.7, e.8)
+interval (logic n op) gs path at pc trap e = (e.6, e.7, e.8)
+interval (compare n op) gs path at pc trap e = (e.6, e.7, e.8)
+interval (pick n op) gs path at pc trap e = (e.6, e.7, e.8)
+
+abbrev pub execute : Op → List ℕ → ℕ → Cpu → ℕ → ℕ → Cpu
+execute (imm8 sub c) body k r y t = run 16 body k r
+execute (imm n sub c) body k r y t = runWide (fuelWide (bits n)) body k r
+execute (arith n sub) body k r y t = (runPair (fuelPair (bits n)) body k (pair r y t)).base
+execute (logic n op) body k r y t = (runLogical (logic-fuel (bits n) op) body k (pair r y t)).base
+execute (compare n op) body k r y t = (runCompare (cmp-fuel (bits n)) body k (pair r y t)).base
+execute (pick n op) body k r y t = (runSelect (pick-fuel (bits n)) body k (pair r y t)).base
+
+pub exact : (op : Op) (pc k : ℕ) (r : Cpu) (y t : ℕ) →
+    execute op (fetch pc (count op)) k r y t ≡ invoke op pc k r y t
+exact (imm8 sub c) pc k r y t = refl
+exact (imm n sub c) pc k r y t = refl
+exact (arith n sub) pc k r y t = refl
+exact (logic n op) pc k r y t = refl
+exact (compare n op) pc k r y t = refl
+exact (pick n op) pc k r y t = refl
+
+abbrev pub shifted-run : Op → ℕ → ℕ → ℕ → Cpu → ℕ → ℕ → Cpu
+shifted-run op z target = execute op (shiftedFetch z target (count op))
+
+pub same-run : (op : Op) (pc z k : ℕ) (r : Cpu) (y t : ℕ) → z % 4 ≡ 0 →
+    shifted-run op z (pc + z) k r y t ≡ invoke op pc k r y t
+same-run op pc z k r y t aligned =
+    rw (sameFetch pc (count op) z aligned) (exact op pc k r y t)
+
+abbrev pub Mapped : Op → ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Mapped op pc x y v z = Span pc (count op) z ×
+    ((s k f l b t : ℕ) → (g : Bool) → (m : Store) → s < 2 ^ 63 → k + 128 ≤ s →
+    Frame s f l m v (shifted-run op z (pc + z) k (cpu 0 s f l x b g m) y t))
+
+pub mapped : (gs : Groups) (pc x y v : ℕ) (e : ReturnsAt gs pc x y v) (z : ℕ) →
+    z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → Mapped e.op pc x y v z
+mapped gs pc x y v e z even fits =
+    let i = interval e.op gs e.path e.pos pc e.trap e.linked in
+    (span pc (count e.op) z i.0 i.1 i.2 even fits,
+     λ s k f l b t g m small room.
+        rw (same-run e.op pc z k (cpu 0 s f l x b g m) y t even)
+            (e.returns s k f l b t g m small room))

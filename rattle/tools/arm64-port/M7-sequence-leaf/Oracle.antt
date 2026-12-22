@@ -164,7 +164,7 @@ pub record ReturnsAt (gs : Groups) (pc x y v : ℕ) : Type 0 where
     pub expected : answer op x y ≡ v
     pub returns : Preserves op pc x y v
 
-pub certify-leaf : (gs : Groups) (op : Op) (name : List (List ℕ)) (pos pc trap x y v : ℕ) →
+abbrev pub certify-leaf : (gs : Groups) (op : Op) (name : List (List ℕ)) (pos pc trap x y v : ℕ) →
     Link op gs name pos pc trap → Agrees op pos pc trap → Allowed op x y → answer op x y ≡ v →
     ReturnsAt gs pc x y v
 certify-leaf gs op name pos pc trap x y v linked agrees safe expected = record {
