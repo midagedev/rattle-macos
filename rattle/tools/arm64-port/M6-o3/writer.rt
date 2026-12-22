@@ -28,10 +28,10 @@ pub fn finish(mut defs: Vec<Definition>) {
     let pool = Pool::new(1);
     let bytes = link::link_macho_object(&[obj], &pool).unwrap().to_vec();
     fs::write("leaves.o", bytes.as_slice()).unwrap();
-    let inputs = [
+    let inputs = vec![
         MachInput { name: String::from("leaves.o"), bytes },
         MachInput { name: String::from("oracle.o"), bytes: fs::read("oracle.o").unwrap() },
     ];
-    let exe = link::link_macho_executable(&inputs, b"m6-o3", b"_main", &pool).unwrap();
+    let exe = link::link_macho_executable(inputs, b"m6-o3", b"_main", &pool).unwrap();
     fs::write("self-linked", exe.bytes.as_slice()).unwrap();
 }

@@ -111,7 +111,7 @@ pub fn link_macho_object(objects: &[Object], pool: &Pool) -> Result<Rope, Error>
 /// warning.
 #[partial]
 pub fn link_macho_executable(
-    inputs: &[MachInput],
+    inputs: Vec<MachInput>,
     identifier: &[u8],
     entry: &[u8],
     pool: &Pool,

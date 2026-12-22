@@ -674,17 +674,21 @@ if [ $self_link = 0 ]; then
   "${ccline[@]}" > "$work/cc.log" 2>&1 || { cat "$work/cc.log" >&2; die "cc failed"; }
   how=cc
 else
+  # The releases before `link --entry` also refuse the bitcode in rustc's objects.
+  is_new=0
+  { "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1 | grep -q -- '--entry' && is_new=1
   # P5.1's writer reads relocatable Mach-O objects only, so the staticlib's members are handed over one by one.
   natives=("$mac/shim.o" "$mac/threads.o" ${c_objects[@]+"${c_objects[@]}"})
   if [ -n "$foreign_a" ]; then
     rm -rf "$work/members"
     python3 "$here/crates.py" unar "$foreign_a" "$work/members" > "$work/members.txt" || die "could not read $foreign_a"
-    # rustc's objects (the prebuilt std's too) carry LLVM bitcode in an `__LLVM` segment, which the writer
-    # refuses and ld ignores. It is removed from each member; the code is not touched.
-    OBJCOPY=${OBJCOPY:-$( [ -x /opt/homebrew/opt/llvm/bin/llvm-objcopy ] && echo /opt/homebrew/opt/llvm/bin/llvm-objcopy || command -v llvm-objcopy)}
-    [ -n "$OBJCOPY" ] || die "--self-link with Rust needs llvm-objcopy (brew install llvm, or set OBJCOPY)"
+    # rustc's objects (the prebuilt std's too) carry LLVM bitcode in an `__LLVM` segment, which ld ignores. For
+    # an old writer it is removed from each member; the code is not touched.
+    [ $is_new = 1 ] || OBJCOPY=${OBJCOPY:-$( [ -x /opt/homebrew/opt/llvm/bin/llvm-objcopy ] && echo /opt/homebrew/opt/llvm/bin/llvm-objcopy || command -v llvm-objcopy)}
+    [ $is_new = 1 ] || [ -n "$OBJCOPY" ] || die "--self-link with Rust needs llvm-objcopy (brew install llvm, or set OBJCOPY)"
     while IFS= read -r m; do
-      "$OBJCOPY" --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__cmdline "$m" "$m.tmp" && mv "$m.tmp" "$m" ||
+      [ $is_new = 1 ] ||
+        { "$OBJCOPY" --remove-section=__LLVM,__bitcode --remove-section=__LLVM,__cmdline "$m" "$m.tmp" && mv "$m.tmp" "$m"; } ||
         die "llvm-objcopy failed on $m"
       natives+=("$m")
     done < "$work/members.txt"
@@ -693,7 +697,7 @@ else
      "$RATTLE_BIN" --help 2>&1 | grep -q -- '--executable'; then
     nat=(); for f in "${natives[@]}"; do nat+=(--native-object "$f"); done
     if [ -n "$entry" ]; then
-      if { "$RATTLE_BIN" link --help; "$RATTLE_BIN" --help; } 2>&1 | grep -q -- '--entry'; then
+      if [ $is_new = 1 ]; then
         nat+=(--native-object "$entry" --entry _rattle_darwin_main)
       else
         echo "warning: this rattle has no \`link --entry\`, so main won't see what a C or Rust constructor does to the environment" >&2

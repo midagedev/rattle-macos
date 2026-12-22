@@ -4,14 +4,15 @@
 //! Links Mach-O relocatable objects into one signed arm64 macOS executable (`MH_EXECUTE`), with no
 //! `ld` and no `codesign`: Rattle's own object (from [`super::object`]) and any others, such as the
 //! objects that clang made of the runtime's C half and the shim. Each symbol that no object defines
-//! is imported from libSystem, but `__mh_execute_header`, which is the image's header.
+//! is imported from libSystem, but `__mh_execute_header`, which is the image's header. C's common
+//! symbols become one variable each, in `__common` (see [`super::commons`]).
 //!
 //! | Segment        | Holds, in this order                                                          |
 //! |----------------|-------------------------------------------------------------------------------|
 //! | `__PAGEZERO`   | the first 4 GiB, with no access                                               |
 //! | `__TEXT`       | the header and load commands, `__text`, `__stubs`, `__const`, `__cstring`, the literals, the rest |
 //! | `__DATA_CONST` | `__got`, then the objects' `__DATA,__const`; read-only after dyld's fixups     |
-//! | `__DATA`       | the variables, `__thread_vars`, `__thread_data`, then the zeros: `__thread_bss`, `__bss`, Rattle's tables and thread locals |
+//! | `__DATA`       | the variables, `__thread_vars`, `__thread_data`, then the zeros: `__thread_bss`, `__bss`, `__common`, Rattle's tables and thread locals |
 //! | `__LINKEDIT`   | rebases, binds, exports, symbols, indirect symbols, names, the signature      |
 //!
 //! Segments are aligned to 16 KiB pages. Sections of the same segment and name are joined, in the
@@ -30,10 +31,11 @@
 //! `ld` defines, or an image over `MAX_IMAGE_BYTES`.
 //!
 //! Nothing depends on the time or the paths: the UUID is a hash of the file's page hashes, and the
-//! signature's identifier is given. Unwind tables (`__LD,__compact_unwind`, `__eh_frame`) and debug
-//! sections are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
+//! signature's identifier is given. Unwind tables (`__LD,__compact_unwind`, `__eh_frame`), debug
+//! sections and the LLVM bitcode in rustc's objects are left out, so no `catch` or destructor runs when a panic or an exception unwinds. An
 //! object that has such functions gives a warning.
 
+use super::commons;
 use super::exports::{Export, put_sleb, put_uleb, trie};
 use super::format::{
     ARM64_RELOC_ADDEND, ARM64_RELOC_BRANCH26, ARM64_RELOC_GOT_LOAD_PAGE21,
@@ -282,14 +284,14 @@ struct Fixups {
 /// Links `inputs` into an executable that starts at the symbol `entry` and is signed as `identifier`.
 #[partial]
 pub fn write(
-    inputs: &[MachInput],
+    mut inputs: Vec<MachInput>,
     identifier: &[u8],
     entry: &[u8],
     pool: &Pool,
 ) -> Result<MachExecutable, String> {
     let mut parsed: Vec<Parsed> = Vec::with_capacity(inputs.len());
     let mut warnings = Vec::new();
-    for input in inputs {
+    for input in inputs.iter() {
         let bytes = input.bytes.as_slice();
         match reader::read(bytes) {
             Ok(it) => {
@@ -305,8 +307,14 @@ pub fn write(
             Err(error) => return Err(format!("{} {}", input.name, error)),
         }
     }
+    let mut defined = definitions(inputs.as_slice(), parsed.as_slice())?;
+    if let Some(object) = commons::object_of(inputs.as_slice(), parsed.as_slice(), &defined)? {
+        parsed.push(reader::read(object.bytes.as_slice())?);
+        inputs.push(object);
+        defined = definitions(inputs.as_slice(), parsed.as_slice())?;
+    }
+    let inputs = inputs.as_slice();
     let (mut outputs, places) = gather(inputs, parsed.as_slice())?;
-    let defined = definitions(inputs, parsed.as_slice())?;
     let (imports, is_weak) = imports_of(inputs, parsed.as_slice(), &defined)?;
     let mut import_index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(imports.len());
     for index in 0..imports.len() {
@@ -993,9 +1001,6 @@ fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8
             }
             let kind = symbol.type_bits();
             let name = reader::symbol_name(bytes, &symbol);
-            if kind == N_UNDF && symbol.value != 0 {
-                return Err(format!("{} has a common symbol `{}`", inputs[number].name, text(name)));
-            }
             if kind == N_SECT || kind == N_ABS {
                 let key = name.to_vec();
                 if defined.contains_key(&key) {

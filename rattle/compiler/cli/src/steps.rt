@@ -310,7 +310,7 @@ fn write_mach_executable(arguments: &Arguments<'_>, object: Rope, pool: &Pool) -
         });
     }
     let (name, entry) = (arguments.crate_name.as_bytes(), arguments.entry.unwrap_or("_main").as_bytes());
-    let linked = link::link_macho_executable(inputs.as_slice(), name, entry, pool)
+    let linked = link::link_macho_executable(inputs, name, entry, pool)
         .map_err(|error| format!("error: {error}"))?;
     for warning in linked.warnings.iter() {
         disk::warn(warning.as_str())?;
