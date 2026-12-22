@@ -32,9 +32,20 @@ abbrev pub is_scaled : (width : Width) → ℤ → Bool
 is_scaled width (pos n) = eqb (n % 2 ^ size_of width) 0 && ltb (n / 2 ^ size_of width) 4096
 is_scaled _ (negsuc _) = false
 
-abbrev pub IsNear : (width : Width) → ℤ → Type 0
-IsNear width (pos n) = (is_scaled width (pos n) ≡ true) ⊎ (n < 256)
-IsNear width (negsuc n) = n < 256
+-- An offset that fits in the word of a load or a store.
+abbrev pub is_near : (width : Width) → ℤ → Bool
+is_near width (pos n) = is_scaled width (pos n) || ltb n 256
+is_near width (negsuc n) = ltb n 256
+
+-- An `i32`.
+abbrev pub IsShort : ℤ → Type 0
+IsShort (pos n) = n < 2 ^ 31
+IsShort (negsuc n) = n < 2 ^ 31
+
+abbrev pub IsOperand : Source → Type 0
+IsOperand (Reg _) = Unit
+IsOperand (Mem a) = IsShort a.offset
+IsOperand (Imm n) = IsShort n
 
 abbrev pub IsWord : ℤ → Type 0
 IsWord (pos n) = n < 2 ^ 64
@@ -48,25 +59,72 @@ abbrev pub whole : ℤ → ℕ
 whole (pos n) = n
 whole (negsuc _) = 0
 
+-- LDP and STP take a multiple of 16 from -1024 to 1008.
+abbrev pub IsPaired : ℤ → Type 0
+IsPaired (pos n) = (n % 16 ≡ 0) × (n < 1024)
+IsPaired (negsuc n) = ((n + 1) % 16 ≡ 0) × (n < 1024)
+
+abbrev pub pair_field : ℤ → ℕ
+pair_field (pos n) = n / 16
+pair_field (negsuc n) = 128 - (n + 1) / 16
+
 -- Only these forms are covered so far.
 abbrev pub InRange : Instruction → Type 0
-InRange (Mov r (Reg from)) = (is_plain r ≡ true) × (is_plain from ≡ true)
+InRange (Mov _ (Reg _)) = Unit
+InRange (Mov _ (Mem a)) = IsShort a.offset
 -- The distance is from the end of the instruction. B reaches 128 MiB either way.
 InRange (Relative Jump distance) = (distance < 2 ^ 32) × (distance % 4 ≡ 0) × ((distance + 4 + 2 ^ 27) % 2 ^ 32 < 2 ^ 28)
 InRange (Mov r (Imm n)) = (is_plain r ≡ true) × IsWord n
 InRange (MovAbs r n) = (is_plain r ≡ true) × (n < 2 ^ 64)
--- An access by SP needs SP to be a multiple of 16, which isn't covered.
-InRange (Load r width a) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × IsNear width a.offset
-InRange (Store width a r) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × IsNear width a.offset
+InRange (Load _ _ a) = IsShort a.offset
+InRange (Store _ a _) = IsShort a.offset
+InRange (Lea _ a) = IsShort a.offset
+InRange (LeaWide r n) = (is_plain r ≡ true) × (n < 2 ^ 32)
+-- SP is an operand only where the baseline compiler uses it.
+InRange (Alu Add _ from) = IsOperand from
+InRange (Alu Sub _ from) = IsOperand from
+InRange (Alu Cmp _ from) = IsOperand from
+InRange (Alu _ r from) = (is_plain r ≡ true) × IsOperand from
+InRange (Imul r from) = (is_plain r ≡ true) × IsOperand from
+InRange (ZeroExtend r _) = is_plain r ≡ true
+InRange (SignExtend r _) = is_plain r ≡ true
+InRange (Set _ r) = is_plain r ≡ true
+InRange Cqo = Unit
+InRange (Shift _ r) = is_plain r ≡ true
+InRange (ShiftImm _ r count) = (is_plain r ≡ true) × (count < 256)
+InRange (Rorx r count) = (is_plain r ≡ true) × (count < 256)
+InRange (Bits _ r from) = (is_plain r ≡ true) × (is_plain from ≡ true)
+InRange (Div r) = is_plain r ≡ true
+InRange (Idiv r) = is_plain r ≡ true
 InRange (Mul r) = is_plain r ≡ true
-InRange (Alu Cmp r (Reg from)) = (is_plain r ≡ true) × (is_plain from ≡ true)
-InRange (Alu Sub r (Reg from)) = (is_plain r ≡ true) × (is_plain from ≡ true)
-InRange (Alu Add r (Reg from)) = (is_plain r ≡ true) × (is_plain from ≡ true)
 InRange (Cmov _ r from) = (is_plain r ≡ true) × (is_plain from ≡ true)
 -- B.cond reaches 1 MiB either way.
 InRange (Relative (JumpIf _) distance) =
     (distance < 2 ^ 32) × (distance % 4 ≡ 0) × ((distance + 4 + 2 ^ 20) % 2 ^ 32 < 2 ^ 21)
 InRange (Relative Call distance) = (distance < 2 ^ 32) × (distance % 4 ≡ 0) × ((distance + 4 + 2 ^ 27) % 2 ^ 32 < 2 ^ 28)
 InRange (CallIndirect r) = is_plain r ≡ true
+-- ADR reaches 1 MiB either way.
+InRange (Relative (LoadAddress r) distance) =
+    (is_plain r ≡ true) × (distance < 2 ^ 32) × ((distance + 4 + 2 ^ 20) % 2 ^ 32 < 2 ^ 21)
+InRange (JumpIndirect r) = is_plain r ≡ true
 InRange Ret = Unit
+-- With an offset they take a second word, so the access isn't the only step.
+InRange (LoadAcquire r _ a) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × (a.offset ≡ pos 0)
+InRange (StoreRelease _ a r) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × (a.offset ≡ pos 0)
+InRange Ud2 = Unit
+InRange Pause = Unit
+InRange (ToXmm _ r) = is_plain r ≡ true
+InRange (FromXmm _ r _) = is_plain r ≡ true
+InRange (Float _ _ _ _) = Unit
+InRange (MulAdd _ _ _ _) = Unit
+InRange (FloatToFloat _ _ _) = Unit
+InRange (Ucomis _ _ _) = Unit
+InRange (IntToFloat _ _ r) = is_plain r ≡ true
+InRange (FloatToInt _ r _) = is_plain r ≡ true
+InRange (LoadWide a) = (is_plain a.base ≡ true) × IsPaired a.offset
+InRange (StoreWide a) = (is_plain a.base ≡ true) × IsPaired a.offset
+InRange (EqualWide a) = (is_plain a.base ≡ true) × IsPaired a.offset
+InRange (SignsWide r) = is_plain r ≡ true
+InRange (SpreadWide _) = Unit
+InRange ClearHighHalves = Unit
 InRange _ = ⊥

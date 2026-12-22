@@ -1,0 +1,155 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- NZCV, and what the integer words that `Arm64.antt` leaves to this file do, by the fields of the
+-- Arm manual. X31 is SP or zero, as each word reads it.
+from Prim.Native.Nat use ℕ, zero, suc, bit_and, bit_or, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌
+from RattleLemmas.Bits use count_leading_zeros, count_low_ones
+pub from Rattle.assembler.specs.State use Nzcv, put
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, cond, false, not, ◌&&◌, ◌||◌
+from std.Option use Option, some, none
+
+abbrev pub top : ℕ → Bool
+top a = leb (2 ^ 63) a
+
+abbrev pub differ : Bool → Bool → Bool
+differ a b = cond a (not b) b
+
+-- a + b + c, where a subtraction gives the inverse of b.
+abbrev pub summed : (a b c : ℕ) → Nzcv
+summed a b c =
+    let sum = (a + b + c) % 2 ^ 64 in
+    record { n = top sum; z = eqb sum 0; c = leb (2 ^ 64) (a + b + c);
+      o = not (differ (top a) (top b)) && differ (top sum) (top a) }
+
+abbrev pub inverse_of : ℕ → ℕ
+inverse_of a = 2 ^ 64 - 1 - a
+
+-- `bits` of v, copied up from the highest of them.
+abbrev pub signed_part : (bits v : ℕ) → ℕ
+signed_part bits v = cond (ltb v (2 ^ (bits - 1))) v (v + 2 ^ 64 - 2 ^ bits)
+
+abbrev pub magnitude_of : ℕ → ℕ
+magnitude_of a = cond (top a) (2 ^ 64 - a) a
+
+unfoldable pub reversed : (count v : ℕ) → ℕ
+reversed zero v = 0
+reversed (suc count) v = v % 2 * 2 ^ count + reversed count (v / 2)
+
+-- The ones in each byte, in that byte.
+unfoldable pub ones_by_byte : (bytes v : ℕ) → ℕ
+ones_by_byte zero v = 0
+ones_by_byte (suc bytes) v = count_low_ones 8 (v % 256) + 256 * ones_by_byte bytes (v / 256)
+
+unfoldable pub byte_sum : (bytes v : ℕ) → ℕ
+byte_sum zero v = 0
+byte_sum (suc bytes) v = v % 256 + byte_sum bytes (v / 256)
+
+-- The integer registers and NZCV after a word.
+pub record Outcome : Type 0 where
+  pub x : ℕ → ℕ
+  pub flags : Nzcv
+
+abbrev pub or_zero : (ℕ → ℕ) → ℕ → ℕ
+or_zero x n = cond (eqb n 31) 0 (x n % 2 ^ 64)
+
+abbrev pub but_zero : (ℕ → ℕ) → (d v : ℕ) → ℕ → ℕ
+but_zero x d v = cond (eqb d 31) x (put x d v)
+
+abbrev pub gives : (ℕ → ℕ) → Nzcv → Option Outcome
+gives x f = some (record { x = x; flags = f })
+
+-- ADD, ADDS, SUB and SUBS, whose S form writes no SP. `kind` is 0 to 3 in that order.
+abbrev pub arithmetic : (kind d a b : ℕ) → (ℕ → ℕ) → Nzcv → Option Outcome
+arithmetic kind d a b x f =
+    cond (eqb kind 0) (gives (put x d ((a + b) % 2 ^ 64)) f)
+    (cond (eqb kind 1) (gives (but_zero x d ((a + b) % 2 ^ 64)) (summed a b 0))
+    (cond (eqb kind 2) (gives (put x d ((a + 2 ^ 64 - b) % 2 ^ 64)) f)
+      (gives (but_zero x d ((a + 2 ^ 64 - b) % 2 ^ 64)) (summed a (inverse_of b) 1))))
+
+-- Rm as UXTX, SXTX or SXTW, which `middle` says.
+abbrev pub widening : (middle v : ℕ) → (ℕ → Option Outcome) → Option Outcome
+widening middle v use_it =
+    cond (eqb middle 24 || eqb middle 56) (use_it v)
+      (cond (eqb middle 48) (use_it (signed_part 32 (v % 2 ^ 32))) none)
+
+-- A bitfield that starts at `from` and ends at `last`, or moves up when it would end before it starts.
+abbrev pub field_width : (from last : ℕ) → ℕ
+field_width from last = cond (leb from last) (last - from + 1) (last + 1)
+
+abbrev pub field_place : (from last : ℕ) → ℕ
+field_place from last = cond (leb from last) 0 (64 - from)
+
+abbrev pub field_of : (from last v : ℕ) → ℕ
+field_of from last v = cond (leb from last) (v / 2 ^ from % 2 ^ (last - from + 1)) (v % 2 ^ (last + 1))
+
+-- The fields of a word with three registers: bits 31 to 21, Rm, bits 15 to 10, Rn and Rd.
+abbrev pub operate : (high m middle n d : ℕ) → (ℕ → ℕ) → Nzcv → (holds : ℕ → Bool) → Option Outcome
+operate high m middle n d x f holds =
+    let group = high / 4 in
+    let half = high / 2 in
+    let from = 32 * (high % 2) + m in
+    let k = (2048 * (high % 2) + 64 * m + middle) * cond (eqb (half % 2) 1) 4096 1 in
+    let a = or_zero x n in
+    let b = or_zero x m in
+    let carry = cond f.c 1 0 in
+    let write = λ (v : ℕ). gives (but_zero x d v) f in
+    -- ADD, ADDS, SUB and SUBS with an immediate. Rn is SP here.
+    cond (eqb group 0x122) (arithmetic 0 d (x n % 2 ^ 64) k x f)
+    (cond (eqb group 0x162) (arithmetic 1 d (x n % 2 ^ 64) k x f)
+    (cond (eqb group 0x1A2) (arithmetic 2 d (x n % 2 ^ 64) k x f)
+    (cond (eqb group 0x1E2) (arithmetic 3 d (x n % 2 ^ 64) k x f)
+    -- SBFM, BFM and UBFM.
+    (cond (eqb half 0x24D)
+      (write (signed_part (field_width from middle) (field_of from middle a) * 2 ^ field_place from middle % 2 ^ 64))
+    (cond (eqb half 0x2CD)
+      (let place = 2 ^ field_place from middle in
+        let size = 2 ^ field_width from middle in
+        let old = or_zero x d in
+        write (old - old / place % size * place + field_of from middle a * place))
+    (cond (eqb half 0x34D) (write (field_of from middle a * 2 ^ field_place from middle))
+    -- AND, ORR, EOR and ANDS with registers that aren't shifted.
+    (cond (eqb high 0x450 && eqb middle 0) (write (bit_and a b))
+    (cond (eqb high 0x550 && eqb middle 0) (write (bit_or a b))
+    (cond (eqb high 0x650 && eqb middle 0) (write (bit_xor a b))
+    (cond (eqb high 0x750 && eqb middle 0)
+      (gives (but_zero x d (bit_and a b))
+        (record { n = top (bit_and a b); z = eqb (bit_and a b) 0; c = false; o = false }))
+    -- ADD, ADDS, SUB and SUBS with an extended register. Rn is SP here.
+    (cond (eqb high 0x459) (widening middle b (λ v. arithmetic 0 d (x n % 2 ^ 64) v x f))
+    (cond (eqb high 0x559) (widening middle b (λ v. arithmetic 1 d (x n % 2 ^ 64) v x f))
+    (cond (eqb high 0x659) (widening middle b (λ v. arithmetic 2 d (x n % 2 ^ 64) v x f))
+    (cond (eqb high 0x759) (widening middle b (λ v. arithmetic 3 d (x n % 2 ^ 64) v x f))
+    -- ADCS and SBCS.
+    (cond (eqb high 0x5D0 && eqb middle 0)
+      (gives (but_zero x d ((a + b + carry) % 2 ^ 64)) (summed a b carry))
+    (cond (eqb high 0x7D0 && eqb middle 0)
+      (gives (but_zero x d ((a + inverse_of b + carry) % 2 ^ 64)) (summed a (inverse_of b) carry))
+    -- CCMP. The flags are Rd's field if the condition fails.
+    (cond (eqb high 0x7D2 && eqb (middle % 4) 0 && ltb d 16)
+      (gives x (cond (holds (middle / 4)) (summed a (inverse_of b) 1)
+        (record { n = eqb (d / 8 % 2) 1; z = eqb (d / 4 % 2) 1; c = eqb (d / 2 % 2) 1; o = eqb (d % 2) 1 })))
+    -- CSINC of 32 bits.
+    (cond (eqb high 0xD4 && eqb (middle % 4) 1)
+      (write (cond (holds (middle / 4)) (a % 2 ^ 32) ((b + 1) % 2 ^ 32)))
+    -- EXTR.
+    (cond (eqb high 0x49E) (write ((a * 2 ^ 64 + b) / 2 ^ middle % 2 ^ 64))
+    -- MADD and MSUB.
+    (cond (eqb high 0x4D8 && ltb middle 32) (write ((or_zero x middle + a * b) % 2 ^ 64))
+    (cond (eqb high 0x4D8) (write ((or_zero x (middle - 32) + 2 ^ 64 - a * b % 2 ^ 64) % 2 ^ 64))
+    -- UDIV, SDIV, LSLV, LSRV and ASRV. A division by zero gives 0.
+    (cond (eqb high 0x4D6 && eqb middle 2) (write (a / b))
+    (cond (eqb high 0x4D6 && eqb middle 3)
+      (let size = magnitude_of a / magnitude_of b in
+        write (cond (differ (top a) (top b)) ((2 ^ 64 - size) % 2 ^ 64) size))
+    (cond (eqb high 0x4D6 && eqb middle 8) (write (a * 2 ^ (b % 64) % 2 ^ 64))
+    (cond (eqb high 0x4D6 && eqb middle 9) (write (a / 2 ^ (b % 64)))
+    (cond (eqb high 0x4D6 && eqb middle 10) (write (signed_part (64 - b % 64) (a / 2 ^ (b % 64))))
+    -- RBIT and CLZ.
+    (cond (eqb high 0x6D6 && eqb m 0 && eqb middle 0) (write (reversed 64 a))
+    (cond (eqb high 0x6D6 && eqb m 0 && eqb middle 4) (write (count_leading_zeros 64 a))
+    -- ISB SY.
+    (cond (eqb high 0x6A8 && eqb m 3 && eqb middle 15 && eqb n 30 && eqb d 31) (gives x f)
+    none)))))))))))))))))))))))))))))
+
+abbrev pub integer : (word : ℕ) → (ℕ → ℕ) → Nzcv → (holds : ℕ → Bool) → Option Outcome
+integer word = operate (word / 2 ^ 21) (word / 65536 % 32) (word / 1024 % 64) (word / 32 % 32) (word % 32)

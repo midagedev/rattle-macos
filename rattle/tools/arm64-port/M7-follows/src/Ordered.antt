@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The fields of LDAR and STLR. Neither has an offset.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, ap
+
+abbrev pub acquires : ℕ → Bool
+acquires word = eqb (word / 1024 % 2 ^ 20) 0x237FF
+
+abbrev pub releases : ℕ → Bool
+releases word = eqb (word / 1024 % 2 ^ 20) 0x227FF
+
+-- X31 and SP aren't covered.
+abbrev pub is_ordered : ℕ → Bool
+is_ordered word = (acquires word || releases word) && ltb (word % 32) 31 && ltb (word / 32 % 32) 31
+
+-- What the other words' tests see in these.
+pub record Fields (word op size t n : ℕ) : Type 0 where
+  pub fits : word < 2 ^ 32
+  pub is_it : is_ordered word ≡ true
+  pub acquires_is : acquires word ≡ eqb op 1
+  pub size_is : 2 ^ (word / 2 ^ 30 % 4) ≡ 2 ^ size
+  pub t_is : word % 32 ≡ t
+  pub n_is : word / 32 % 32 ≡ n
+  pub class : word / 2 ^ 24 % 64 ≡ 8
+  pub half : word / 2 ^ 22 % 256 ≡ 34 + op
+
+pub fields : (op size t n : ℕ) → op < 2 → size < 4 → t < 31 → n < 31 →
+    Fields (2 ^ 30 * size + (0x089FFC00 + 2 ^ 22 * op) + 32 * n + t) op size t n
+fields op size t n a b c d =
+    let w = 2 ^ 30 * size + (0x089FFC00 + 2 ^ 22 * op) + 32 * n + t in
+    let middle : w / 1024 % 2 ^ 20 ≡ 0x227FF + 4096 * op = omega in
+    let low : w % 32 ≡ t = omega in
+    let base : w / 32 % 32 ≡ n = omega in
+    let s : w / 2 ^ 30 % 4 ≡ size = omega in
+    record { fits = omega; is_it = grind only (middle, low, base, a, c, d); acquires_is = grind only (middle, a);
+      size_is = ap (λ i. 2 ^ i) s; t_is = low; n_is = base; class = omega; half = omega }
