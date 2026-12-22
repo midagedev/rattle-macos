@@ -23,10 +23,20 @@ follows them. An atomic access is still one step.
 - CSEL and B.cond for every condition that the small machine knows
 - B
 - constants of 64 bits, with MOVZ, MOVN and MOVK. One of 16 bits takes one word.
+- calls and returns
 - LDR, STR, LDUR and STUR of 1, 2, 4 and 8 bytes, where the offset fits in the word
 
 `InRange` is false for every other instruction, so the theorem says nothing about
 them yet. It is also false for a branch or an offset out of reach.
+
+**Calls.** The small machine pushes the return address, and BL puts it in X30. So a
+call pushes it first and then does BL, and a return pops it into X30 and does RET.
+BL and RET still pair. That is 8 more instructions for a call and its return than the
+compiler emits now. SP is 8 below a multiple of 16 in between, where an ARM64
+processor refuses a load or store through SP, so these go through X16.
+
+The chip doesn't fault at a code address that isn't a multiple of 4, and a real one
+does. Nothing in `Follows` says that code addresses are aligned.
 
 **Flags.** The assembler in the compiler remembers whether C is x86's carry or its
 inverse, so its bytes depend on earlier instructions. A theorem about one
@@ -47,8 +57,6 @@ What is left before the original's theorems can be used:
 - LDAR and STLR for those three places. The compiler has both instructions already.
 - `Div` divides 128 bits on x86. Our words divide only RAX, so they need RDX to be
   zero. The small machine doesn't ask for that.
-- BL puts the return address in X30, and the small machine pushes it. Calls,
-  returns and frames need a change there.
 - The compiler's assembler has to emit the same bytes. It writes some constants in
   fewer words, such as those that ORR can hold.
 - Flags after a float comparison.

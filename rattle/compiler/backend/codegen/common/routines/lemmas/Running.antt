@@ -7,12 +7,13 @@ from Prim use cc, grind_qf, omega, rw
 from Prim.Native.Nat use suc, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Placement
 use Rattle.assembler.specs.Encoding
-from Rattle.assembler.specs.Follows use AllPass, Chip, Follows, Shows, core_of
+from Rattle.assembler.specs.Follows use
+    AllPass, Chip, Finishes, Follows, Shows, core_of, finished, goes_on, settles_by_running
 from Rattle.assembler.specs.Lemmas.Running use after_a_step, after_an_instruction
 from Rattle.assembler.specs.Loaded use Linked
 use Rattle.assembler.specs.Machine
 from Rattle.assembler.specs.Machine use Core
-from Rattle.assembler.specs.Running use Goal, Runner, World, may_read, state_of, the_processor
+from Rattle.assembler.specs.Running use Goal, Runner, World, may_read, rights_of, state_of, the_processor
 from Rattle.x64_refinement.specs.Convention use Holds, Signature, arguments_end, direct_signature
 from Rattle.x64_refinement.specs.Host use Host, StartsCall, runner_of
 from Rattle.x64_refinement.specs.Instructions use
@@ -41,7 +42,7 @@ from RattleFunction.Agreement use Agree, Encodes, IsWellFormed, has_byte, is_pri
 from RattleFunction.Cache use no_updates
 from RattleFunction.Function use BothMoved, CallSite, CallsThen, IsExit
 from RattleFunction.Operations use is_writable
-from RattleFunction.Processor use Cpu, Image, Setting, plain
+from RattleFunction.Processor use Cpu, Image, Rights, Setting, plain
 from RattleFunction.Proofs.Blocks use any_at, by_test
 from RattleFunction.Proofs.Frame use byte_is_in_range, private_unless_owned, stack_is_low
 from RattleFunction.Proofs.Moves use lies_on_cases
@@ -181,6 +182,45 @@ in_areas entry address keep (in_memory it ∷ rest) words floats passed found =
         | inr is_stack ↦ inr is_stack
       ]
 
+-- A return may take several steps.
+abbrev Ends : (chip : Chip)
+    → Image
+    → (readable writable : ℕ → Bool) → Cpu chip.Registers
+    → (Then : chip.Registers → Type 0) → Asm.Memory
+    → Type 0
+Ends chip image readable writable cpu Then m =
+    chip.MayRun image (plain readable writable) cpu
+    × ((after : Cpu chip.Registers)
+        → chip.Step image (plain readable writable) cpu after
+        → Finishes chip image (plain readable writable)
+            (λ last. Then last.registers × (last.bytes ≡ m))
+            after)
+
+-- What holds after the last step holds after all of them.
+once_done : (chip : Chip) (image : Image) (rights : Rights) (Done Then : Cpu chip.Registers → Type 0)
+    {now : Cpu chip.Registers}
+    → ((last : Cpu chip.Registers) → Done last → Then last)
+    → Finishes chip image rights Done now
+    → Finishes chip image rights Then now
+once_done _ _ _ _ _ {now} done (finished it) = finished (done now it)
+once_done chip image rights Done Then done (goes_on may_run next) =
+    goes_on may_run λ after went. once_done chip image rights Done Then done (next after went)
+
+ends_at_last : {linked : Linked} {runner : Runner linked} (goal : Goal runner) (w : World runner)
+    (Done : Cpu runner.chip.Registers → Type 0) (steps : ℕ)
+    → ((last : Cpu runner.chip.Registers) (count : ℕ)
+        → Done last
+        → Reaches (the_processor runner) runner.setting goal.Holds
+            (state_of w last.registers last.bytes steps count))
+    → (count : ℕ) (now : Cpu runner.chip.Registers)
+    → Finishes runner.chip runner.setting.image (rights_of w) Done now
+    → Reaches (the_processor runner) runner.setting goal.Holds
+        (state_of w now.registers now.bytes steps count)
+ends_at_last _ _ _ _ rest count now (finished it) = rest now count it
+ends_at_last goal w Done steps rest count now (goes_on may_run next) =
+    by_instruction may_run λ later went.
+      ends_at_last goal w Done steps rest (suc count) later (next later went)
+
 runs_ret : (chip : Chip) (image : Image) (readable writable : ℕ → Bool) (cpu : Cpu chip.Registers)
     → Follows chip
     → HasReturn image (chip.program_counter cpu.registers)
@@ -189,7 +229,7 @@ runs_ret : (chip : Chip) (image : Image) (readable writable : ℕ → Bool) (cpu
     → let rsp = chip.register cpu.registers Rsp in
       Machine.load 8 rsp cpu.bytes < 2 ^ 47
       → AllPass readable (range rsp 8)
-      → Leads chip image readable writable cpu
+      → Ends chip image readable writable cpu
           (λ real.
             Shows chip real
               (Machine.load 8 rsp cpu.bytes)
@@ -238,7 +278,9 @@ runs_ret chip image readable writable cpu follows has_ret are_bytes has_bytes ca
           flags = follows.has_unknown_flags _;
         })
         has_bytes are_bytes can_return reads tt in
-    (may_run, λ after went. let it = goes after went in (it.2, it.3))
+    (may_run, λ after went.
+      once_done chip image (plain readable writable) _ _ (λ _ it. (it.2, it.3))
+        (settles_by_running chip image readable writable Ret (goes after went)))
 
 abbrev pub direct_site : FunctionId → List Value → Concrete → List Caller → CallSite
 direct_site id arguments result callers = record {
@@ -553,8 +595,9 @@ mod _ {linked : Linked} {host : Host linked} (this : Called host) (code : List I
                       }) in
                   record {
                     reaches = λ steps instructions _. by_instruction leads.0 λ after went.
-                        let registers = after.registers in
-                        let (shows, has_bytes) = leads.1 after went in
+                      ends_at_last goal w _ steps (λ last_cpu count done.
+                        let registers = last_cpu.registers in
+                        let (shows, has_bytes) = done in
                         let last =
                           core_of host.chip (record { registers = registers; bytes = cpu.bytes }) in
                         let now =
@@ -562,7 +605,7 @@ mod _ {linked : Linked} {host : Host linked} (this : Called host) (code : List I
                         arrives (
                           subst⁻¹
                             (λ bytes.
-                              goal.Holds (state_of w registers bytes steps (suc instructions)))
+                              goal.Holds (state_of w registers bytes steps count))
                             has_bytes
                             (inl (record {
                               result = value;
@@ -596,7 +639,8 @@ mod _ {linked : Linked} {host : Host linked} (this : Called host) (code : List I
                                       (now R15 ∙ kept R15 each.6) i ];
                                 };
                               };
-                            })));
+                            }))))
+                        (suc instructions) after (leads.1 after went);
                   }
 
     next_round : (goal : Goal (runner_of host)) (cpu : Cpu host.chip.Registers) (next : Running)
