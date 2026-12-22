@@ -146,6 +146,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   the same byte without emitting events. The [startup proof](rattle/tools/arm64-port/M7-validate/Final.antt)
   connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
   Stack exhaustion remains possible.
+  A [proved ARM64 baseline](rattle/compiler/backend/arm64/README.md), adapted from
+  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover every
+  function that generator accepts, but **it isn't the generator that the compiler uses**, and they assume
+  that threads see memory as on x86. The work now is to make the two one.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -156,8 +160,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
     preserves values, observable effects and traps when lowered to ARM64.
+    `arm64_implements` proves it for [the adapted baseline](rattle/compiler/backend/arm64/README.md#what-is-proved),
+    with an example program that meets every premise. Our own generator isn't covered yet.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
+    The adapted baseline's theorem includes calls and its fixed registers. O3's register allocation isn't covered.
     [Two linked calls](rattle/tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
   - [ ] **M7.4 — Memory and concurrency.** Prove loads, stores and bounds checks.

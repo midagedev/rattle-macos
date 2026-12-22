@@ -20,7 +20,7 @@ Source builds can include features absent from downloadable releases.
 | Native ARM64 `-O3` | [Opt-in, integer and scalar floating-point functions](../tools/arm64-port/M6-native/) with baseline fallback | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
 | Mac library output | [Static for C and Rust, dynamic for C](../tools/rattle-mac/README.md#dynamic-library) | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
 | MIR verification | ✓ | ✓ | ✓ | ✓ |
-| Baseline ARM64 correctness | Partial, [selected functions in signed images](../tools/arm64-port/M7-validate/) and [one typed call](../tools/arm64-port/M7-grammar/) | — | General under model and layout assumptions | — |
+| Baseline ARM64 correctness | Partial, [selected functions in signed images](../tools/arm64-port/M7-validate/) and [one typed call](../tools/arm64-port/M7-grammar/). [Roscopeco's generator](../compiler/backend/arm64/README.md), checked by our compiler, isn't in use yet | — | General under model and layout assumptions | — |
 | Full proof through macOS execution | Open | — | — | — |
 
 ## Evidence by project
