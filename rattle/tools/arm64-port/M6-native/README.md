@@ -15,12 +15,38 @@ python3 -B "$port/M6-mir/check.py"
 ```
 
 Run `python3 -B "$port/M6-native/regression.py" "$work" --assembler`
-to check the archive, compiler modes, selection reports, integer results,
-C callbacks, constants and signed assembler. Omit `--assembler` for the
+to check the archive, compiler modes, selection reports, integer and scalar
+floating-point results, C callbacks, constants and the signed assembler.
+The longer run also exercises live and unused imports with the standard library. Omit `--assembler` for the
 smaller programs. The tests need rustc and Xcode Command Line Tools.
 Add `--proofs` with `ANTT` and the generated mounts available to check
 the native population counts, Mid objects and indexing rules.
 Set `M6_NATIVE_OBJECT` to a new file to keep the tested native object.
+
+## Regression checkpoint
+
+On 22 December 2026 the archived compiler with source ID
+`e7863489b0fc0753` passed the complete native regression command on
+Apple Silicon. This is the experimental compiler with 212 crates.
+
+```sh
+python3 -B "$port/M6-native/regression.py" "$work" --assembler --proofs
+```
+
+The run checked 74 command combinations for that compiler, 22 signed
+executions and 32 refusals with real inputs. It compared 37 selected
+functions and four fallbacks with Rust in 241 cases. The direct signed
+assembler matched the Apple-linked version and baseline. Three whole
+functions were selected and 84 more had local rewrites. O3 emitted
+713,776 bytes of text against 354,288 for baseline.
+
+This completes the M6 comparison. O3 is still an opt-in, unproved build
+mode. The [execution and size results](../M6/OPTIMIZING.md#execution-and-size-comparison)
+give no reason to change the default. The [remaining release checks](../../../docs/ARM64-MACOS.md#when-is-the-mac-port-complete)
+include broader error, trap, compiler rebuild and proof regression tests
+before promoting a candidate.
+
+## How selection works
 
 The flag implies [M6-mir](../M6-mir/) and stages two additional crate
 roots in the archive before source ID generation. The same graph drives

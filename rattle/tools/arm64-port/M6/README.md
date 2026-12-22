@@ -1,5 +1,12 @@
 # M6 on Apple Silicon
 
+The [native O3 regression](../M6-native/#regression-checkpoint) compares
+whole-program optimization and ARM64 emission with baseline. It uses a
+different build flag from the original Quick experiment below. Both
+routes remain opt-in.
+
+## Quick product optimization
+
 Build a separate compiler with `tools/release/build-native.sh --m6-arm64`
 and its usual `--compiler` and `--work` arguments. This opts into the ARM64
 Quick path and the product optimization. `BUILDINFO` records both switches.

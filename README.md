@@ -81,8 +81,9 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   with `library.sh`, test external C and Rust consumers and document foreign-call assumptions.
   The wrapper supports [multiple Rattle crates](rattle/tests/rattle-mac/library/multi/library.crates)
   in one archive. Direct library output from `rattle link` remains open.
-- [ ] **M6**. Extend optimized ARM64 code generation and compare results with
-  baseline before enabling it by default.
+- [x] **M6**. Extend optimized ARM64 code generation and compare results with
+  baseline before enabling it by default. The [native regression suite](rattle/tools/arm64-port/M6-native/#regression-checkpoint)
+  passed on 22 December. Baseline remains the default.
   - [x] Test [660 wrapping products](rattle/tools/arm64-port/M6-boundary/README.md) and
     [prove the arithmetic](rattle/tools/arm64-port/M6-proof/README.md) of the opt-in optimization.
   - [x] Reject unsupported native `-O3` output for `build`, `object` and `verdict`
@@ -108,6 +109,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
       when the stride is a power of two. Check [the arithmetic and NZCV flags](rattle/tools/arm64-port/M7-stride-power/).
     - [x] Select [integer leaves with one to six register arguments](rattle/tools/arm64-port/M7-arguments/#mid-integer-argument-registers).
       Check 241 results against Rust and retain baseline for a seventh argument.
+    - [x] Check [field packing with BFI](rattle/tools/arm64-port/M7-field-pack/).
+      Three extracted assembler functions shrank from 27 to 17 instructions.
   - [x] Extend native selection beyond integer and stack patterns with
     [scalar floating-point arithmetic](rattle/tools/arm64-port/M6-scalar/).
     Eight leaves and two fallbacks matched baseline in 1,440 calls.
