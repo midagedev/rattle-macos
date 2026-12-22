@@ -1,0 +1,358 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The blocks between the input allocation and stack mapping of the
+-- Darwin helper. BL destinations require external service contracts.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use get_or
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ◌∙◌, ap
+from Validate.FetchSlide use sameFetch, span, shifted
+from Validate.Startup use Bank, Fits, adr, arguments, head, block, resumed
+from Validate.StartupHelper use helper, sizing, mov, clamp, Block, SizeOK, Stack, stack, Mapping, result, top, limit, failure
+from Validate.StartupPrefix use Inputs, imm, count, strings, required, at,
+    measured, measured-ok, InputOK, PrefixCode, image, region, HelperFrame, Returns, frame, closing, suffix-return, back
+from Validate.Machine use vm, slice, file-bytes
+from ValidateLeaf use branch
+
+abbrev pub copy-args : List ℕ
+copy-args = [
+    0x3400063a, 0xf90003fc, 0x2a1a03f4, 0xaa1503f9, 0xf840871a, 0xaa1a03e0,
+    0x9400039b, 0x9100041c, 0xaa1b03e0, 0xaa1a03e1, 0xaa1c03e2, 0x940002e5,
+    0xf800873b, 0x8b1c037b, 0xf1000694, 0x54fffea1, 0xf94003fc, 0x14000021 ]
+
+abbrev pub middle : List ℕ
+middle = [
+    0xaa1503f9, 0xf800873f, 0xf90006db, 0xb40001d3, 0xaa1303f4, 0xf84086f8,
+    0xaa1803e0, 0x94000369, 0x9100041a, 0xaa1b03e0, 0xaa1803e1, 0xaa1a03e2,
+    0x940002b3, 0xf800873b, 0x8b1a037b, 0xf1000694, 0x54fffea1, 0xf900033f,
+    0xa90156db, 0xf9400be8, 0x8b080ea8, 0x8b130d09, 0x91002129, 0xa90226c8,
+    0x528001a0, 0x52800021, 0x94000347, 0xb100041f, 0x54000800, 0x52800108,
+    0xa9037fe8, 0x90000020, 0x91251400, 0x9100e3e1, 0x9100c3e2, 0xd2800003,
+    0xd2800004, 0x94000363, 0xf9401fe8, 0xf100011f, 0x7a401800, 0xd2c02013,
+    0x9a930114, 0x910083e1, 0x52800060, 0x94000256, 0xa941a3eb, 0x92f00009,
+    0xeb09011f, 0x7a401800, 0xda9f0108, 0x92c02009, 0xb2585fea, 0x8b090169,
+    0xeb0a013f, 0x52a01009, 0x9a8b3129, 0xeb13029f, 0x9a93328a, 0xeb14011f,
+    0x9a8a9115, 0x9a899114, 0x90000020, 0x9123ec00, 0x9400021c, 0xb40004a0,
+    0xaa0003f6, 0x39400008, 0xf94007f7, 0x34000448, 0x9400018c, 0xb900001f,
+    0x9100e3e1, 0xaa1603e0, 0x52800002, 0x9400032e, 0xf9401fe8, 0x39400108,
+    0x35000088, 0x394002c8, 0x7100b51f, 0x540008e1, 0xf0000001, 0x912fa021,
+    0x52800040, 0x528001c2, 0x94000353, 0x90000021, 0x91243821, 0x52800040,
+    0x528006c2, 0x17ffff95, 0xf0000001, 0x912fa021, 0x52800040, 0x528001c2,
+    0x94000349, 0x90000021, 0x91221021, 0x52800040, 0x528002a2, 0x17ffff8b,
+    0xf94007f7 ]
+
+abbrev pub reserve-error : List ℕ
+reserve-error = [
+    0xf0000001, 0x912fa021, 0x52800040, 0x528001c2, 0x94000338, 0x90000021,
+    0x91226821, 0x52800040, 0x52800302, 0x17ffff7a ]
+
+abbrev pub tail : List ℕ
+tail = [
+    0xaa0003f5, 0x94000139, 0xb9400008, 0x35fff6e8, 0xd2c02008, 0xeb0802bf,
+    0x54fff929, 0x17ffffb3 ]
+
+abbrev pub FullCode : ℕ → Type 0
+FullCode z = PrefixCode z × Block z 0xf0 18 copy-args × Block z 0x1b4 103 middle ×
+    Block z 0x368 10 reserve-error × Block z 0x414 8 tail
+
+pub linked : (z : ℕ) → Fits z → FullCode z
+linked z fit =
+    let even : z % 4 ≡ 0 = omega (fit.0) in
+    (image z fit,
+     (span (helper + 0xf0) 18 z omega omega refl even fit.1, sameFetch (helper + 0xf0) 18 z even ∙ refl),
+     (span (helper + 0x1b4) 103 z omega omega refl even fit.1, sameFetch (helper + 0x1b4) 103 z even ∙ refl),
+     (span (helper + 0x368) 10 z omega omega refl even fit.1, sameFetch (helper + 0x368) 10 z even ∙ refl),
+     (span (helper + 0x414) 8 z omega omega refl even fit.1, sameFetch (helper + 0x414) 8 z even ∙ refl))
+
+-- Byte offsets below are relative to helper entry.
+abbrev pub word : ℕ → ℕ
+word off =
+    cond (ltb off 0x138) (get_or copy-args ((off - 0xf0) / 4) 0)
+    (cond (ltb off 0x350) (get_or middle ((off - 0x1b4) / 4) 0)
+    (cond (ltb off 0x368) (get_or sizing ((off - 0x350) / 4) 0)
+    (cond (ltb off 0x390) (get_or reserve-error ((off - 0x368) / 4) 0)
+        (get_or tail ((off - 0x414) / 4) 0))))
+
+abbrev pub jump : ℕ → ℕ
+jump off = (off + word off / 32 % 524288 * 4) % 2097152
+
+pub control :
+    (jump 0xf0 ≡ 0x1b4) × (jump 0x12c ≡ 0x100) × (branch 0 0x134 (word 0x134) ≡ 0x1b8) ×
+    (jump 0x1c0 ≡ 0x1f8) × (jump 0x1f4 ≡ 0x1c8) × (jump 0x224 ≡ 0x324) ×
+    (jump 0x2b8 ≡ 0x34c) × (jump 0x2c8 ≡ 0x350) × (jump 0x2ec ≡ 0x2fc) ×
+    (jump 0x2f8 ≡ 0x414) × (jump 0x420 ≡ 0x2fc) × (jump 0x42c ≡ 0x350) ×
+    (branch 0 0x430 (word 0x430) ≡ 0x2fc) × (jump 0x364 ≡ 0x390) ×
+    (branch 0 0x320 (word 0x320) ≡ 0x174) × (branch 0 0x348 (word 0x348) ≡ 0x174) ×
+    (branch 0 0x38c (word 0x38c) ≡ 0x174)
+control = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub calls : (z : ℕ) →
+    let pc = helper + z in
+    (branch pc 0x108 (word 0x108) ≡ branch pc 0x5c (at 23)) ×
+    (branch pc 0x1d0 (word 0x1d0) ≡ branch pc 0x5c (at 23)) ×
+    (branch pc 0x11c (word 0x11c) ≡ branch pc 0x1e4 (word 0x1e4)) ×
+    (branch pc 0x2cc (word 0x2cc) ≡ branch pc 0x418 (word 0x418))
+calls z = (omega, omega, omega, omega)
+
+-- The two count-down loops differ only in register allocation.
+-- Each event gives the source, destination, memcpy length, and the
+-- pointer slot written immediately after returning from memcpy.
+pub record Copy : Type 0 where
+    pub src : ℕ
+    pub dst : ℕ
+    pub len : ℕ
+    pub slot : ℕ
+
+abbrev pub first : Bool → ℕ
+first env = cond env 0x1c8 0x100
+
+abbrev pub inc : ℕ → ℕ
+inc off = word off / 1024 % 4096
+
+abbrev pub step : Bool → ℕ
+step env = word (first env + 32) / 4096 % 512
+
+abbrev pub trace : Bool → Inputs → ℕ → ℕ → ℕ → List Copy
+trace env [] n p d = []
+trace env (a ∷ xs) n p d =
+    let size = (a.1 + inc (first env + 12)) % (2 ^ 64) in
+    let event : Copy = record { src = a.0; dst = d; len = size; slot = p } in
+    cond (eqb n 0) [] (event ∷ trace env xs (n - inc (first env + 40))
+        ((p + step env) % (2 ^ 64)) ((d + size) % (2 ^ 64)))
+
+abbrev pub Exact : Inputs → ℕ → ℕ → ℕ → ℕ → List Copy → Type 0
+Exact [] p d last end [] = (p ≡ last) × (d ≡ end)
+Exact (a ∷ xs) p d last end (e ∷ es) =
+    (e.src ≡ a.0) × (e.dst ≡ d) × (e.len ≡ a.1 + 1) × (e.slot ≡ p) ×
+    (p + 8 ≤ last) × (d + e.len ≤ end) ×
+    Exact xs (p + 8) (d + e.len) last end es
+Exact _ _ _ _ _ _ = true ≡ false
+
+pub fields : (env : Bool) →
+    (inc (first env + 12) ≡ 1) × (step env ≡ 8) × (inc (first env + 40) ≡ 1)
+fields true = (refl, refl, refl)
+fields false = (refl, refl, refl)
+
+pub loop : (env : Bool) (xs : Inputs) (p d last end : ℕ) →
+    p + 8 * count xs ≡ last → d + strings xs ≡ end → last < 2 ^ 64 → end < 2 ^ 64 →
+    Exact xs p d last end (trace env xs (count xs) p d)
+loop env [] p d last end slots bytes lp ld = (omega, omega)
+loop env (a ∷ xs) p d last end slots bytes lp ld =
+    let known = fields env in
+    let size : (a.1 + inc (first env + 12)) % (2 ^ 64) ≡ a.1 + 1 = omega (known.0) in
+    let slot : (p + step env) % (2 ^ 64) ≡ p + 8 = omega (known.1) in
+    let next : (d + (a.1 + 1)) % (2 ^ 64) ≡ d + (a.1 + 1) = omega in
+    let more : eqb (count (a ∷ xs)) 0 ≡ false = grind in
+    let dec : count (a ∷ xs) - inc (first env + 40) ≡ count xs = omega (known.2) in
+    let tail = loop env xs (p + 8) (d + (a.1 + 1)) last end omega omega lp ld in
+    rw (more, size, slot, next, dec) (refl, refl, refl, refl, omega, omega, tail)
+
+-- The terminators occupy the final slots of the two pointer arrays.
+-- LDR [SP,#16] recovers W25 from +0xa8, spilled at +0xe0.
+abbrev pub env-start : ℕ → Inputs → ℕ
+env-start base args =
+    let x25 = (count args + imm 42) % (2 ^ 32) in
+    (base + x25 * 2 ^ (word 0x204 / 1024 % 64)) % (2 ^ 64)
+
+abbrev pub data-start : ℕ → Inputs → ℕ
+data-start env-p env =
+    let x9 = (env-p + count env * 2 ^ (word 0x208 / 1024 % 64)) % (2 ^ 64) in
+    (x9 + inc 0x20c) % (2 ^ 64)
+
+pub offsets :
+    (at 59 / 1024 % 4096 * 8 ≡ 0) × (inc 0x1bc * 8 ≡ 8) ×
+    (word 0x1fc / 32768 % 128 * 8 ≡ 16) × (word 0x210 / 32768 % 128 * 8 ≡ 32) ×
+    (word 0x1b8 / 4096 % 512 ≡ 8) × (inc 0x1f8 ≡ 0) ×
+    (at 56 / 32768 % 128 * 8 + 8 ≡ inc 0x200 * 8) ×
+    (at 56 / 32768 % 128 * 8 ≡ inc 0x2c4 * 8) × (inc 0x2c4 ≡ inc 0x34c) ×
+    (imm 15 * 8 ≡ word 0x26c / 32768 % 128 * 8) × (inc 0xf4 ≡ inc 0x130)
+offsets = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+abbrev pub Copies : Bank → Inputs → Inputs → ℕ → Type 0
+Copies r args env base =
+    let fields = measured (r 0) (r 2) args env in
+    let d = ((base + fields.0) % (2 ^ 64) + imm 58) % (2 ^ 64) in
+    let p = env-start base args in
+    let mid = d + strings args in
+    let end = mid + strings env in
+    Exact args base d (p - 8) mid (trace false args (count args) base d) ×
+    Exact env p mid (d - 8) end (trace true env (count env) p mid) ×
+    (base + 8 * (count args + 1) ≡ p) × (p + 8 * (count env + 1) ≡ d) ×
+    (data-start p env ≡ d) × (end + 1 ≡ base + fields.1)
+
+pub copies : (r : Bank) (args env : Inputs) (base : ℕ) → InputOK r args env →
+    base + required args env ≤ 2 ^ 64 → Copies r args env base
+copies r args env base ok fits =
+    let fields = measured (r 0) (r 2) args env in
+    let d = ((base + fields.0) % (2 ^ 64) + imm 58) % (2 ^ 64) in
+    let p = env-start base args in
+    let mid = d + strings args in
+    let end = mid + strings env in
+    let start = (region r args env base ok fits).1 in
+    let total = (measured-ok r args env ok).1 in
+    let ep : base + 8 * (count args + 1) ≡ p = omega (ok.signed) in
+    let dp : p + 8 * (count env + 1) ≡ d = omega in
+    (loop false args base d (p - 8) mid omega refl omega omega,
+     loop true env p mid (d - 8) end omega refl omega omega, ep, dp, omega, omega)
+
+abbrev pub literal : ℕ → ℕ → ℕ
+literal z off = adr (helper + z + off) (word off) + inc (off + 4)
+
+pub names : (z : ℕ) → Fits z →
+    let mem = literal 0 0x230 - vm in
+    let key = literal 0 0x2ac - vm in
+    (literal z 0x230 ≡ vm + mem + z) × (literal z 0x2ac ≡ vm + key + z) ×
+    (mem + 11 ≤ file-bytes) × (key + 19 ≤ file-bytes) ×
+    (slice mem 11 ≡ [ 104, 119, 46, 109, 101, 109, 115, 105, 122, 101, 0 ]) ×
+    (slice key 19 ≡ [ 82, 65, 84, 84, 76, 69, 95, 83, 84, 65, 67, 75, 95, 66, 89, 84, 69, 83, 0 ])
+names z fit = (omega (fit.0), omega (fit.0), omega, omega, refl, refl)
+
+abbrev pub wide-imm : ℕ → ℕ
+wide-imm off = mov (word off) * 2 ^ (16 * (word off / 2097152 % 4))
+
+-- CCMP W0,#0,#0,NE: if the preceding comparison matched, clear Z.
+abbrev pub service : ℕ → ℕ → ℕ → Bool
+service rc x sentinel = cond (eqb x sentinel) false (eqb (rc % (2 ^ 32)) 0)
+
+abbrev pub memory : ℕ → ℕ → ℕ
+memory rc x = cond (service rc x (inc 0x250)) x (wide-imm 0x258)
+
+abbrev pub soft : ℕ → ℕ → ℕ
+soft rc x = cond (service rc x (2 ^ 64 - 1 - wide-imm 0x270)) x (2 ^ 64 - 1)
+
+abbrev pub fallback : ℕ → ℕ
+fallback x =
+    let x9 = (x + (2 ^ 64 - 1 - wide-imm 0x280)) % (2 ^ 64) in
+    cond (ltb x9 (2 ^ 64 - 2 ^ 40)) (wide-imm 0x290) x
+
+abbrev pub sizes : ℕ → ℕ → ℕ × ℕ
+sizes mem cur =
+    let x10 = cond (ltb mem (wide-imm 0x258)) mem (wide-imm 0x258) in
+    (cond (leb cur mem) cur x10, cond (leb cur mem) cur (fallback 8388608))
+
+pub constants : (z : ℕ) (r : Bank) → Fits z →
+    (mov (word 0x214) ≡ 13) × (mov (word 0x218) ≡ 1) ×
+    (inc 0x220 ≡ 1) × (mov (word 0x264) ≡ 3) × (inc 0x2f4 ≡ 45) ×
+    (2 ^ 64 - 1 - wide-imm 0x270 ≡ 2 ^ 63 - 1) ×
+    (wide-imm 0x258 ≡ 2 ^ 40) × (wide-imm 0x424 ≡ 2 ^ 40) ×
+    (fallback ((head z r).regs 5) ≡ 8388608) × ((head z r).regs 6 ≤ wide-imm 0x258) ×
+    (inc 0x35c * 8 ≡ 16)
+constants z r fit =
+    let inputs = arguments z r fit.0 (omega (fit.2)) in
+    (refl, refl, refl, refl, refl, refl, refl, refl, ap fallback inputs.9 ∙ refl, omega (inputs.10), refl)
+
+pub memory-bound : (rc x : ℕ) → x < 2 ^ 63 → memory rc x < 2 ^ 63
+memory-bound rc x small = grind
+
+pub size-bounds : (mem cur : ℕ) → mem < 2 ^ 63 →
+    ((sizes mem cur).0 < 2 ^ 63) × ((sizes mem cur).1 < 2 ^ 63)
+size-bounds mem cur small = (grind, grind)
+
+-- A null getenv result and a zero first byte both skip strtoull.
+-- Other inputs describe the actual libc observations (not a parser).
+pub record Services : Type 0 where
+    pub signal : ℕ
+    pub sysctl : ℕ
+    pub ram : ℕ
+    pub getrlimit : ℕ
+    pub cur : ℕ
+    pub ptr : ℕ
+    pub initial : ℕ
+    pub end-byte : ℕ
+    pub err : ℕ
+    pub value : ℕ
+
+abbrev pub choose : Services → ℕ → Option ℕ
+choose s x =
+    cond (eqb ((s.signal + inc 0x220) % (2 ^ 64)) 0) none
+    (cond (eqb s.ptr 0) (some x)
+    (cond (eqb s.initial 0) (some x)
+    (cond (eqb s.initial (inc 0x2f4)) none
+    (cond (eqb s.end-byte 0 && eqb s.err 0 && leb s.value (wide-imm 0x424)) (some s.value) none))))
+
+abbrev pub original : Services → ℕ × ℕ
+original s = sizes (memory s.sysctl s.ram) (soft s.getrlimit s.cur)
+
+abbrev pub request : Services → Option ℕ
+request s = choose s (original s).0
+
+abbrev pub threads : Services → ℕ
+threads s = clamp sizing (original s).1
+
+pub checked : (s : Services) (x y : ℕ) → x < 2 ^ 63 → choose s x ≡ some y → y < 2 ^ 63
+checked s x y safe picked = grind
+
+pub accepted : (s : Services) (x : ℕ) → s.ram < 2 ^ 63 → request s ≡ some x →
+    SizeOK x × (16384 ≤ threads s) × (threads s < 2 ^ 63)
+accepted s x small picked =
+    let bounds = size-bounds (memory s.sysctl s.ram) (soft s.getrlimit s.cur)
+        (memory-bound s.sysctl s.ram small) in
+    let ok = checked s (original s).0 x bounds.0 picked in
+    (omega, grind, grind (bounds.1))
+
+pub mapped : (s : Services) (x base : ℕ) → s.ram < 2 ^ 63 → request s ≡ some x →
+    Mapping x base → Stack x base
+mapped s x base small picked map = stack x base (accepted s x small picked).0 map
+
+pub sources : (r : Bank) (args env : Inputs) → InputOK r args env →
+    ((i : ℕ) → i < count args →
+        let a = (r 1 + i * (word 0x100 / 4096 % 512)) % (2 ^ 64) in
+        (0 < a) × (a ≡ r 1 + 8 * i) × (a + 8 ≤ 2 ^ 64)) ×
+    ((i : ℕ) → i < count env →
+        let a = (r 2 + i * (word 0x1c8 / 4096 % 512)) % (2 ^ 64) in
+        (0 < a) × (a ≡ r 2 + 8 * i) × (a + 8 ≤ 2 ^ 64))
+sources r args env ok =
+    let arg : (i : ℕ) → i < count args → 0 < r 1 = λ i bound. grind (ok.argv-live) in
+    let empty : r 2 ≡ 0 → count env ≡ 0 = λ nil. rw (ok.env-live nil) refl in
+    let live : (i : ℕ) → i < count env → 0 < r 2 = λ i bound. grind (empty) in
+    (λ i bound. (omega (ok.argv-space, arg i bound), omega (ok.argv-space), omega (ok.argv-space)),
+     λ i bound. (omega (ok.env-space, live i bound), omega (ok.env-space), omega (ok.env-space)))
+
+-- Success joins the copy and selection results to guarded mapping and
+-- restoration. The two mapped bases are supplied by separate OS calls.
+pub policy-return : (z : ℕ) (r other slots : Bank) (args env : Inputs) (inputs : ℕ)
+    (s : Services) (x base rc : ℕ) →
+    Fits z → HelperFrame z r slots → InputOK r args env →
+    inputs + required args env ≤ 2 ^ 64 → s.ram < 2 ^ 63 → request s ≡ some x →
+    Mapping x base → rc % (2 ^ 32) ≡ 0 →
+    let pair = result x base rc in
+    let exit = closing (frame z r) other slots pair.0 pair.1 in
+    FullCode z × Copies r args env inputs × SizeOK x × (16384 ≤ threads s) ×
+    Stack x base × Returns z r exit (top x base) (limit base)
+policy-return z r other slots args env inputs s x base rc fit safe ok fits small picked map status =
+    let size = accepted s x small picked in
+    let done = suffix-return z r other slots x base rc fit safe size.0 map status in
+    (linked z fit, copies r args env inputs ok fits, size.0, size.1, done.1, done.2)
+
+-- After signal failure or a rejected override both diagnostics join
+-- the prefix at +0x174. Assume diagnostic calls return normally.
+abbrev pub diagnostic : Services → ℕ
+diagnostic s = cond (eqb ((s.signal + inc 0x220) % (2 ^ 64)) 0) (jump 0x224) 0x2fc
+
+abbrev pub Invalid : Services → Type 0
+Invalid s =
+    cond (eqb (diagnostic s) 0x324)
+       ((s.signal + 1) % (2 ^ 64) ≡ 0)
+       ((diagnostic s ≡ 0x2fc) × (0 < s.ptr) × (0 < s.initial) ×
+        (eqb s.end-byte 0 && eqb s.err 0 && leb s.value (2 ^ 40) ≡ true → s.initial ≡ 45))
+
+pub reason : (s : Services) → request s ≡ none → Invalid s
+reason s bad = grind
+
+pub policy-error : (z : ℕ) (r other slots : Bank) (s : Services) →
+    Fits z → HelperFrame z r slots → request s ≡ none →
+    let exit = closing (frame z r) other slots 0 0 in
+    let halt = block z 84 2 (resumed z r exit.regs (exit.regs 0) (exit.regs 1)) in
+    FullCode z × Invalid s × (branch 0 (diagnostic s + 36) (word (diagnostic s + 36)) ≡ 0x174) ×
+    Returns z r exit 0 0 × (shifted z halt.pc ≡ some 0xd4200000)
+policy-error z r other slots s fit safe bad =
+    let exit = closing (frame z r) other slots 0 0 in
+    let done = back z r other slots 0 0 fit safe in
+    let trap = (failure z r exit.regs fit).3 in
+    let at-trap : ℕ → ℕ → Option ℕ = λ a b. shifted z (block z 84 2 (resumed z r exit.regs a b)).pc in
+    let target : (b : Bool) → let off = cond b (jump 0x224) 0x2fc + 36 in
+          branch 0 off (word off) ≡ 0x174 = λ b. grind in
+    (linked z fit, reason s bad, target (eqb ((s.signal + inc 0x220) % (2 ^ 64)) 0), done,
+     ap (λ a. at-trap a (exit.regs 1)) done.3 ∙ ap (at-trap 0) done.4 ∙ trap)
