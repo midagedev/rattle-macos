@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Check the original `Follows` for an ARM64 chip, then break the encoding."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+here = Path(__file__).resolve().parent
+mount = here.parents[2] / "build/mounts/assembler"
+
+
+def between(text, start, end, new):
+    i = text.index(start)
+    return text[:i] + new + (text[text.index(end, i):] if end else "")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    shutil.copytree(mount / "src", root / "src")
+    config = json.loads((mount / "antt-project.json").read_text())
+    config["mounts"] = {k: "." if v == "." else str((mount / v).resolve()) for k, v in config["mounts"].items()}
+    (root / "antt-project.json").write_text(json.dumps(config))
+    specs = root / "src/specs"
+    # Only the bytes and the covered forms change here.
+    text = (specs / "Encoding.antt").read_text()
+    text = between(text, "abbrev pub InRange", "abbrev pub xmm_number", (here / "src/Forms.txt").read_text() + "\n")
+    text = between(text, "unfoldable pub encode", None, (here / "src/Words.txt").read_text())
+    for old, new in [("Integer use ℤ", "Integer use ℤ, negsuc, pos"), ("std.Bool use Bool, not,", "std.Bool use Bool, false, true, not,"),
+                     ("from std.List use []", "from std.Path use ◌≡◌\nfrom std.List use List, []")]:
+        if text.count(old) != 1:
+            raise ValueError(old)
+        text = text.replace(old, new)
+    encoding = specs / "Encoding.antt"
+    encoding.write_text(text)
+    shutil.copy(here / "src/Arm64.antt", specs)
+    index = root / "src/specs.antt"
+    index.write_text(index.read_text() + "pub mod Arm64\n")
+
+    def check(name):
+        run = subprocess.run([os.environ["ANTT"], "check", "--no-cache", "-j", "1", f"src/specs/{name}.antt"],
+                             cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return run.returncode, run.stdout
+
+    for name in ("Lemmas/Running", "Arm64"):
+        code, output = check(name)
+        if code or " 0 rejected, 0 with holes" not in output:
+            raise SystemExit(output[:2000])
+        print(f"Accepted {name}", flush=True)
+    for old, new in [("65536 * home from + home r", "65536 * home r + home from"), ("0xAA0003E0", "0xAA2003E0"),
+                     ("(distance + 4) % 2 ^ 28", "distance % 2 ^ 28"), ("home Rax = 6", "home Rax = 7"),
+                     ("0x9BC07CD0", "0x9B407CD0"), ("0xAA1003E2", "0xAA1003E6"),
+                     ("code_of Below = 3", "code_of Below = 2"), (", 0xD500401F ]", " ]"),
+                     ("65537 * home r + 4096 * code_of c + 32 * home from", "65536 * home from + 4096 * code_of c + 33 * home r"),
+                     ("% 2 ^ 21 / 4 * 32", "% 2 ^ 20 / 4 * 32")]:
+        if text.count(old) != 1:
+            raise ValueError(old)
+        encoding.write_text(text.replace(old, new))
+        code, output = check("Arm64")
+        if code != 1 or "rejected" not in output:
+            raise SystemExit(f"accepted {new}")
+        print(f"Rejected {new}", flush=True)

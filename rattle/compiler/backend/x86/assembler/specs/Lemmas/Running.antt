@@ -7,7 +7,9 @@ from Prim.Native.Nat use suc, ℕ, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use
     Is, JumpsFar, Label, LoadsFar, Placement, RefersTo, RefersToAddress, from_far, from_near,
     label_address
-from Rattle.assembler.specs.Follows use AllPass, Allows, core_of
+from Rattle.assembler.specs.Follows use
+    AllPass, Allows, Finishes, Shows, core_of, finished, goes_on,
+    settles_by_running
 from Rattle.assembler.specs.Instructions use
     Call, Condition, Instruction, Jump, JumpIf, LoadAddress, R10, R11, R12, R13, R14, R15, R8, R9,
     Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, RelativeOp, Rsi, Rsp, Xmm
@@ -24,7 +26,7 @@ from RattleFunction.Frames use frames_after
 from RattleFunction.Operations use
     HasFaulted, IsLocal, IsOverflowing, IsPanicking, at_builtin, is_writable, perform_local,
     resumed, touched_after
-from RattleFunction.Processor use overflow, panic, program_in
+from RattleFunction.Processor use Cpu, overflow, panic, program_in
 from RattleFunction.Simulation use
     Reaches, State, aborts, assumes, by_instruction, by_memory, by_step, faults, panics
 from RattleInstances.Thread use ThreadStep, chooses, reserves
@@ -233,15 +235,33 @@ mod _ {at : Placement} {runner : Runner at.image} {goal : Goal runner} {w : Worl
                 (valid.0.has_bytes address))
             can_execute is_allowed tt in
         by_instruction may_run λ cpu went.
-          let (result, may_give, now_shows, has_bytes) = goes cpu went in
+          finish registers steps (suc count) cpu (omega only counts)
+            (settles_by_running runner.chip runner.setting.image (may_read w)
+              (is_writable runner.setting w.memory w.touched) i
+              (goes cpu went));
+  }
+    where
+      Done : Cpu runner.chip.Registers → Type 0
+      Done cpu =
+          (result : ℕ) × MayGive i s result
+          × Shows runner.chip cpu.registers (destination i to s) (execute i to result s)
+          × (cpu.bytes ≡ (execute i to result s).bytes)
+
+      finish : (registers : runner.chip.Registers) (steps count : ℕ) (cpu : Cpu runner.chip.Registers)
+          → (goal.steps ≤ steps) × (suc goal.instructions ≤ count)
+          → Finishes runner.chip runner.setting.image (rights_of w) Done cpu
+          → Reaches (the_processor runner) runner.setting goal.Holds
+              (state_of w cpu.registers cpu.bytes steps count)
+      finish registers steps count cpu counts (finished (result, may_give, now_shows, has_bytes)) =
           subst⁻¹
             (λ bytes.
               Reaches (the_processor runner) runner.setting goal.Holds
-                (state_of w cpu.registers bytes steps (suc count)))
+                (state_of w cpu.registers bytes steps count))
             has_bytes
-            ((rest result may_give).reaches cpu.registers steps (suc count) now_shows
-              (omega only counts));
-  }
+            ((rest result may_give).reaches cpu.registers steps count now_shows counts)
+      finish registers steps count cpu counts (goes_on may_run next) =
+          by_instruction may_run λ later went.
+            finish registers steps (suc count) later (omega only counts) (next later went)
 
   pub run_any : {i : Instruction}
       → Is i at from to

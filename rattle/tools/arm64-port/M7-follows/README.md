@@ -1,0 +1,47 @@
+# The original backend's processor interface on ARM64
+
+The original proves its code generators on a
+[small machine](../../../compiler/backend/x86/assembler/specs/Machine.antt).
+[`Follows`](../../../compiler/backend/x86/assembler/specs/Follows.antt) says what
+a processor owes that machine. This experiment proves `Follows` for a chip that
+fetches and decodes ARM64 words. `check.py` replaces the instruction bytes in a
+private copy of the original specs. `Assembler`, `Machine` and `Running` stay as
+they are.
+
+An x86 instruction is one step, but on ARM64 it can be several words. So
+[`Follows`](../../../compiler/backend/x86/assembler/specs/Follows.antt) now lets an
+instruction take as many steps as it needs, and
+[`run_counted`](../../../compiler/backend/x86/assembler/specs/Lemmas/Running.antt)
+follows them. An atomic access is still one step.
+
+    ANTT=... python3 -B check.py
+
+**Covered, between registers other than SP:**
+
+- MOV and the 128-bit multiplication (UMULH, MUL, MOV)
+- CMP, SUBS and ADDS with their flags
+- CSEL and B.cond for every condition that the small machine knows
+- B
+
+`InRange` is false for every other instruction, so the theorem says nothing about
+them yet. It is also false for a branch out of reach.
+
+**Flags.** The assembler in the compiler remembers whether C is x86's carry or its
+inverse, so its bytes depend on earlier instructions. A theorem about one
+instruction can't see those. Here C always means that nothing was borrowed, and
+ADDS is followed by CFINV. The compiler's assembler doesn't do this yet, so these
+are not all its bytes.
+
+What is left before the original's theorems can be used:
+
+- The other instruction forms.
+- `Div` divides 128 bits on x86. Our words divide only RAX, so they need RDX to be
+  zero. The small machine doesn't ask for that.
+- BL puts the return address in X30, and the small machine pushes it. Calls,
+  returns and frames need a change there.
+- The compiler's assembler has to emit the same bytes.
+- Flags after a float comparison.
+- The x86 proofs of the baseline code generator accept the new `Follows`, apart from
+  two layout modules that we did not check. They have
+  not been checked against these bytes.
+- Native O3 selects its own instructions and doesn't use this assembler.

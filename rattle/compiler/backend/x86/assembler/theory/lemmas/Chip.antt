@@ -6,7 +6,7 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Is, Placement
 from Rattle.assembler.specs.Encoding use number, xmm_number
-from Rattle.assembler.specs.Follows use Allows, Follows, HasCode, Shows, Suits
+from Rattle.assembler.specs.Follows use Allows, Follows, HasCode, Shows, Suits, settles_at_once
 from Rattle.assembler.specs.Machine use
     CanExecute, Core, Flags, MayGive, access_of, destination, execute
 from Rattle.assembler.types use
@@ -320,5 +320,11 @@ mod _ (host : Host) where
     are_halves = λ _ _. omega;
     has_unknown_flags =
         λ registers. (known registers.flags, Known-known registers.flags, agrees_unknown);
-    executes = runs extended;
+    executes = λ image at rights i from to registers s has_code is shows are_bytes has_bytes can allows
+        suited.
+          let (may_run, steps) =
+            runs extended image at rights i from to registers s has_code is shows are_bytes has_bytes
+              can allows suited in
+          (may_run, λ after step.
+            settles_at_once (x86_chip host) image rights i (steps after step));
   }

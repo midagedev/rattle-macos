@@ -4,7 +4,8 @@
 -- From the small machine to the processor.
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌<◌, ◌≤◌
-from Rattle.assembler.specs.Follows use AllPass, Allows, Chip, Follows, Shows, core_of
+from Rattle.assembler.specs.Follows use
+    AllPass, Allows, Chip, Finishes, Follows, Shows, core_of, finished, settles_by_running
 from Rattle.assembler.specs.Machine use Core, access_of, execute, load, stored
 from Rattle.assembler.types use
     Add, Alu, Call, CallIndirect, Locked, Relative, Shift, ShiftImm, Shl, Store, StoreWide,
@@ -139,13 +140,24 @@ mod _ {chip : Chip} (follows : Follows chip) where
             follows.executes image at (plain may_read may_write) i pc to registers s has_code is
               shows are_bytes has_bytes can (allows_more (access_of i s) allowed) tt in
           before_step _ may_run λ after step.
-            let (result, _, shows_next, same_bytes) = steps after step in
-            let first = execute_changes readable writable i to result s allowed in
-            subst⁻¹ (λ bytes. Safe (record { registers = after.registers; bytes = bytes }))
-              same_bytes
-              (before_run (rest result) (still_bytes writable s.bytes _ first are_bytes)
-                (λ end last done second. afterwards end last done λ address. elim (second address) [
-                  | inl same ↦ rw same (first address)
-                  | inr new ↦ inr new
-                ])
-                after.registers shows_next)
+            after_all _
+              (λ last (result, _, shows_next, same_bytes).
+                let first = execute_changes readable writable i to result s allowed in
+                subst⁻¹ (λ bytes. Safe (record { registers = last.registers; bytes = bytes }))
+                  same_bytes
+                  (before_run (rest result) (still_bytes writable s.bytes _ first are_bytes)
+                    (λ end final done second. afterwards end final done λ address.
+                      elim (second address) [
+                        | inl same ↦ rw same (first address)
+                        | inr new ↦ inr new
+                      ])
+                    last.registers shows_next))
+              (settles_by_running chip image may_read may_write i (steps after step))
+      where
+        after_all : {Done : Cpu chip.Registers → Type 0} (now : Cpu chip.Registers)
+            → ((last : Cpu chip.Registers) → Done last → Safe last)
+            → Finishes chip image (plain may_read may_write) Done now
+            → Safe now
+        after_all now safe (finished done) = safe now done
+        after_all now safe (Finishes.goes_on may_run next) =
+            before_step now may_run λ after step. after_all after safe (next after step)
