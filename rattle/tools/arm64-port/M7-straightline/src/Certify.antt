@@ -1,0 +1,116 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- From accepted words to run_function, for every straight-line leaf.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use ltb
+from native.List use get_elem?
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, fun_ext
+from RattleLanguage.Syntax use Ty, Function, Generics
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context, have_types
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure
+from A64Absorb use val, pure-function
+from A64Straight.Decode use decode-all
+from A64Straight.Mir use
+    Step, Holds, Safe, Typed, body, int-type, meanings, ready, run-steps, typed
+from A64Straight.Term use
+    Assign, Regs, Term, input, low, modulo, run, run-symbolic, size, symbolic, value
+from A64Straight.Validate use accepts, validate
+
+abbrev pub parameters : Bool → ℕ → List Ty
+parameters wide zero = []
+parameters wide (suc n) = Ty.int (int-type wide) ∷ parameters wide n
+
+abbrev pub leaf : Bool → ℕ → Generics → List Ty → List Step → ℕ → Function
+leaf wide n g vars steps r = record {
+    generics = g; parameters = parameters wide n; result = Ty.int (int-type wide);
+    variables = vars; body = body wide steps r }
+
+-- The first n argument registers, truncated to the type.
+abbrev pub arguments : Bool → Regs → ℕ → ℕ → List Value
+arguments wide regs k zero = []
+arguments wide regs k (suc n) =
+    val (int-type wide) (regs k % 2 ^ size wide) ∷ arguments wide regs (k + 1) n
+
+pub argument-types : (wide : Bool) (c : Context) (regs : Regs) (k n : ℕ) →
+    have_types c (arguments wide regs k n) (parameters wide n) ≡ true
+argument-types wide c regs k zero = refl
+argument-types wide c regs k (suc n) =
+    rw (typed wide c (regs k % 2 ^ size wide) (modulo wide (regs k)),
+        argument-types wide c regs (k + 1) n) refl
+
+pub argument-at : (wide : Bool) (regs : Regs) (n k j : ℕ) → j < n →
+    get_elem? (arguments wide regs k n) j ≡ some (val (int-type wide) (regs (k + j) % 2 ^ size wide))
+argument-at wide regs zero k j h = absurd omega
+argument-at wide regs (suc n) k zero h =
+    ap (λ i. some (val (int-type wide) (regs i % 2 ^ size wide))) omega
+argument-at wide regs (suc n) k (suc j) h =
+    argument-at wide regs n (k + 1) j omega ∙
+    ap (λ i. some (val (int-type wide) (regs i % 2 ^ size wide))) omega
+
+abbrev pub arrive : Bool → ℕ → Term
+arrive wide j = cond wide (input j) (low (input j))
+
+abbrev pub specification : (lift wide : Bool) → List Step → ℕ → Term
+specification lift wide steps r = symbolic (meanings lift wide steps) (arrive wide) r
+
+pub arrived : (wide : Bool) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
+    ◌≡◌ {A = Regs} (λ j. value regs (arrive wide j)) (λ j. regs j % 2 ^ size wide)
+arrived true regs ok = fun_ext λ j. sym (mod-eq_of_lt (ok j))
+arrived false regs ok = refl
+
+-- Everything a checker has to supply about the function is computed.
+abbrev pub Shape : Bool → ℕ → List Ty → List Step → ℕ → Type 0
+Shape wide n vars steps r =
+    (ready wide (λ j. ltb j n) steps r ≡ true) × Typed wide (parameters wide n ++ vars) steps
+
+pub mir-result : (lift wide : Bool) (n : ℕ) (vars : List Ty) (steps : List Step) (r : ℕ) →
+    Shape wide n vars steps r →
+    (c : Context) (g : Generics) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
+    Safe lift wide steps (λ j. regs j % 2 ^ size wide) →
+    let out = value regs (specification lift wide steps r) in
+    (run_function c (leaf wide n g vars steps r) (arguments wide regs 0 n)
+        ≡ pure (val (int-type wide) out))
+    × (out < 2 ^ size wide)
+mir-result lift wide n vars steps r shape c g regs ok safe =
+    let args = arguments wide regs 0 n in
+    let vals = λ (j : ℕ). regs j % 2 ^ size wide in
+    let holds : Holds wide (λ j. ltb j n) vals (get_elem? args) = λ j known.
+        (argument-at wide regs n 0 j grind ∙
+            ap (λ i. some (val (int-type wide) (regs i % 2 ^ size wide))) omega,
+         modulo wide (regs j)) in
+    let done = run-steps lift wide c (parameters wide n ++ vars) steps r (λ j. ltb j n) vals
+        (get_elem? args) shape.0 shape.1 safe holds in
+    let same : run (meanings lift wide steps) vals r ≡ value regs (specification lift wide steps r) =
+        ap (λ start. run (meanings lift wide steps) start r) (sym (arrived wide regs ok)) ∙
+        run-symbolic (meanings lift wide steps) regs (arrive wide) r in
+    let answer = run (meanings lift wide steps) vals r in
+    rw (sym same)
+        (pure-function c (leaf wide n g vars steps r) args (val (int-type wide) answer)
+            (argument-types wide c regs 0 n) done.0 (typed wide c answer done.1),
+         done.1)
+
+-- The body words between the stack guard and the frame exit.
+abbrev pub Certified : (lift wide : Bool) → ℕ → List Ty → List Step → ℕ → List ℕ → Type 0
+Certified lift wide n vars steps r words =
+    (code : List Assign) × (decode-all words ≡ some code) ×
+    ((c : Context) (g : Generics) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
+        Safe lift wide steps (λ j. regs j % 2 ^ size wide) →
+        (run_function c (leaf wide n g vars steps r) (arguments wide regs 0 n)
+            ≡ pure (val (int-type wide) (run code regs 6)))
+        × (run code regs 6 < 2 ^ size wide)
+        × ((j : ℕ) → ltb j 18 ≡ false → run code regs j ≡ regs j))
+
+pub certify : (lift wide : Bool) (n : ℕ) (vars : List Ty) (steps : List Step) (r : ℕ) (words : List ℕ) →
+    Shape wide n vars steps r → accepts n 6 (specification lift wide steps r) words ≡ true →
+    Certified lift wide n vars steps r words
+certify lift wide n vars steps r words shape good =
+    let machine = validate n 6 (specification lift wide steps r) words good in
+    (machine.0, machine.1, λ c g regs ok safe.
+        let here = machine.2 regs ok in
+        let mir = mir-result lift wide n vars steps r shape c g regs ok safe in
+        (rw here.0 mir.0, rw here.0 mir.1, here.1))

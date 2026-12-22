@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One theorem for every accepted list of words.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌
+from native.Bool use ltb
+from std.Bool use Bool, true, false, ◌&&◌
+from std.List use List
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ◌∙◌
+from A64Straight.Term use Term, input, Regs, Assign, value, run, symbolic, run-symbolic, below, preserved
+from A64Straight.Agree use check, check-sound, both
+from A64Straight.Decode use decode-all
+
+abbrev pub accepts-code : ℕ → ℕ → Term → Option (List Assign) → Bool
+accepts-code n out spec (some code) = below 18 code && check n (symbolic code input out) spec
+accepts-code n out spec none = false
+
+-- The words leave the value of `spec` in register `out`. The term's
+-- inputs 0 to n - 1 are the registers on entry.
+abbrev pub accepts : ℕ → ℕ → Term → List ℕ → Bool
+accepts n out spec words = accepts-code n out spec (decode-all words)
+
+abbrev pub Computes : ℕ → Term → Option (List Assign) → Type 0
+Computes out spec decoded =
+    (code : List Assign) × (decoded ≡ some code) ×
+    ((regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
+        (run code regs out ≡ value regs spec)
+        × ((j : ℕ) → ltb j 18 ≡ false → run code regs j ≡ regs j))
+
+pub validate-code : (n out : ℕ) (spec : Term) (decoded : Option (List Assign)) →
+    accepts-code n out spec decoded ≡ true → Computes out spec decoded
+validate-code n out spec none h = absurd grind
+validate-code n out spec (some code) h =
+    let parts = both _ _ h in
+    (code, refl, λ regs ok.
+        (run-symbolic code regs input out ∙
+            check-sound n (symbolic code input out) spec parts.1 regs ok,
+         λ j high. preserved 18 code regs j parts.0 high))
+
+pub validate : (n out : ℕ) (spec : Term) (words : List ℕ) →
+    accepts n out spec words ≡ true → Computes out spec (decode-all words)
+validate n out spec words h = validate-code n out spec (decode-all words) h
