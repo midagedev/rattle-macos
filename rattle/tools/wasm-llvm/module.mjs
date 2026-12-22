@@ -5,9 +5,11 @@
 //
 //   const { exports, memory } = await load(bytesOrModuleOrResponse, options);
 //
-// `exports` has each `#[unsafe(no_mangle)] pub extern "C" fn`. An address or a size is a number, a smaller
-// integer too, a bool is 0 or 1, and a u64 or i64 is a BigInt. `memory.buffer` is a new one after any call
-// that grew the memory, so make views when they are needed.
+// `exports` has each `#[unsafe(no_mangle)] pub extern "C" fn`. An address, a size and any integer of up to 32 bits
+// is a number, a bool is 0 or 1, and a u64 or i64 is a BigInt. As WebAssembly has no unsigned integers, a u32 or
+// u64 comes out signed: `it >>> 0` and `BigInt.asUintN(64, it)` give what it was.
+// `memory.buffer` is a new one after any call that grew the memory, so make a view after the last call before its
+// use. `new Uint8Array(memory.buffer, exports.f())` is wrong: it reads `buffer` first.
 //
 // options:
 //   env      the functions that the library declares in `unsafe extern "C"`

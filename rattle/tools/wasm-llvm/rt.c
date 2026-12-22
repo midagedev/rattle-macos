@@ -162,3 +162,11 @@ EXPORT("_start") int32_t start(void) { return rattle_main(); }
 EXPORT("rattle_map") void *map(u64 size) { return rattle_rt_mappages1(size); }
 EXPORT("rattle_inputs_at") int32_t inputs_at(void) { return (int32_t)(u64)rattle_input_bounds; }
 #endif
+
+// A size or an address on its way to JavaScript. usize::MAX and small negative numbers arrive as they would from a
+// 32-bit usize; anything else outside 32 bits would be another number there, so it traps.
+uint32_t rattle_rt_narrow(u64 value) {
+    if (value + 0x80000000u >= 0x180000000u) __builtin_trap();
+    return (uint32_t)value;
+}
+uint32_t rattle_rt_narrow_address(void *at) { return rattle_rt_narrow((u64)at); }
