@@ -1,0 +1,152 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A program with a function's words in it, after the original's four routines, and a processor that starts the
+-- function. All that the theorems assume is true of these, so they are about something.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from A64Words.Host use A64
+from A64Words.Listing use are_bytes, are_tidy, all_joined, assembled, few, is_byte, split_text
+from A64Words.Loaded use code_from
+from A64Words.Routines use
+    compare_is_tidy, compare_lines, copy_is_tidy, copy_lines, fill_is_tidy, fill_lines, has_compare, has_copy, has_fill,
+    has_remainder, remainder_is_tidy, remainder_lines
+from A64Words.Tableless use cache_address, has_table_runtime, is_linked, linking, setting
+from Rattle.assembler.specs.Encoding use in_memory
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Text
+from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
+from native.Bool use ltb
+from native.List use get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, length, length-append
+from std.Bool use Bool, cond, false, true
+from std.List use List, ◌++◌
+from std.Option use none, some
+from std.Path use ◌≡◌, refl
+
+abbrev pub first_address : ℕ
+first_address = 65536
+
+mod _ (words : List ℕ) where
+  abbrev copy : List ℕ
+  copy = assembled copy_lines
+
+  abbrev fill : List ℕ
+  fill = assembled fill_lines
+
+  abbrev compare : List ℕ
+  compare = assembled compare_lines
+
+  abbrev remainder : List ℕ
+  remainder = assembled remainder_lines
+
+  abbrev own : List ℕ
+  own = in_memory words
+
+
+  abbrev all_code : List ℕ
+  all_code = copy ++ (fill ++ (compare ++ (remainder ++ own)))
+
+  abbrev at_fill : ℕ
+  at_fill = first_address + length copy
+
+  abbrev at_compare : ℕ
+  at_compare = at_fill + length fill
+
+  abbrev at_remainder : ℕ
+  at_remainder = at_compare + length compare
+
+  abbrev pub entry : ℕ
+  entry = at_remainder + length remainder
+
+  unfoldable pub text : Text
+  text address = cond (ltb address first_address) none (get_elem? all_code (address - first_address))
+
+  mod _ (tidy : are_tidy own ≡ true) where
+    pub sizes : (length copy < 2 ^ 20) × (length fill < 2 ^ 20) × (length compare < 2 ^ 20) × (length remainder < 2 ^ 20)
+        × (length own < 2 ^ 20)
+        × (length all_code ≡ length copy + (length fill + (length compare + (length remainder + length own))))
+    sizes = (few _ copy_is_tidy, few _ fill_is_tidy, few _ compare_is_tidy, few _ remainder_is_tidy, few _ tidy,
+      omega (length-append copy (fill ++ (compare ++ (remainder ++ own))), length-append fill (compare ++ (remainder ++ own)),
+        length-append compare (remainder ++ own), length-append remainder own))
+
+    abbrev address_of : Symbol → ℕ
+    address_of (Symbol.Function _) = entry
+    address_of (Symbol.Runtime Runtime.Fill) = at_fill
+    address_of (Symbol.Runtime Runtime.Compare) = at_compare
+    address_of (Symbol.Runtime Runtime.Remainder) = at_remainder
+    address_of _ = first_address
+
+    pub placed : (symbol : Symbol) → (first_address ≤ address_of symbol) × (address_of symbol ≤ 2 ^ 28)
+    placed (Symbol.Function _) = omega (sizes)
+    placed (Symbol.Runtime Runtime.Fill) = omega (sizes)
+    placed (Symbol.Runtime Runtime.Compare) = omega (sizes)
+    placed (Symbol.Runtime Runtime.Remainder) = omega (sizes)
+    placed _ = omega
+
+    abbrev pub linked : Linked
+    linked = record {
+      text = text;
+      address = address_of;
+      start = first_address;
+      end = 2 ^ 28;
+      has_symbol = placed;
+      in_user_space = omega;
+    }
+
+    pub is_low : (address n : ℕ) → text address ≡ some n → (4096 ≤ address) × (address < cache_address) × (n < 256)
+    unfolding text
+    is_low address n = by (ltb address first_address) refl
+      where
+        by : (k : Bool) → ltb address first_address ≡ k → cond k none (get_elem? all_code (address - first_address)) ≡ some n
+            → (4096 ≤ address) × (address < cache_address) × (n < 256)
+        by true _ never = absurd (cc only never)
+        by false late found =
+            let inside : address - first_address < length all_code =
+              grind (found, get_elem?-eq-none all_code {n = address - first_address}) in
+            let after : first_address ≤ address = grind (late) in
+            (omega (after), omega (inside, sizes),
+              is_byte all_code (address - first_address) n
+                (all_joined copy _ (are_bytes copy copy_is_tidy)
+                  (all_joined fill _ (are_bytes fill fill_is_tidy)
+                    (all_joined compare _ (are_bytes compare compare_is_tidy)
+                      (all_joined remainder _ (are_bytes remainder remainder_is_tidy) (are_bytes own tidy)))))
+                found)
+
+    pub has_all : HasText text first_address all_code
+    unfolding text
+    has_all = record {
+      in_user_space = omega (sizes);
+      byte = λ i inside.
+          let late : ltb (first_address + i) first_address ≡ false = grind in
+          let same : first_address + i - first_address ≡ i = omega in
+          rw (late, same) (get_elem?-eq-get_or all_code 0 inside);
+    }
+
+    pub after_copy : HasText text at_fill (fill ++ (compare ++ (remainder ++ own)))
+    after_copy = (split_text copy (fill ++ (compare ++ (remainder ++ own))) has_all).1
+
+    pub after_fill : HasText text at_compare (compare ++ (remainder ++ own))
+    after_fill = (split_text fill (compare ++ (remainder ++ own)) after_copy).1
+
+    pub after_compare : HasText text at_remainder (remainder ++ own)
+    after_compare = (split_text compare (remainder ++ own) after_fill).1
+
+    has_own : HasText text entry own
+    has_own = (split_text remainder own after_compare).1
+
+    pub loaded : IsLoaded linked entry (code_from words)
+    loaded = record {
+      detours = λ _. none;
+      is_inside = (omega (sizes), omega (sizes));
+      has_text = has_own;
+      reaches = λ _ _ never. absurd (omega never);
+    }
+
+    abbrev pub host : A64 linked
+    host = record {
+      linking = linking linked;
+      setting = setting linked;
+      is_linked = is_linked linked is_low omega;
+      has_copy_routine = has_copy linked first_address omega (omega (sizes)) (split_text copy _ has_all).0;
+      has_fill_routine = has_fill linked at_fill (omega (sizes)) (omega (sizes)) (split_text fill _ after_copy).0;
+      has_compare_routine = has_compare linked at_compare (omega (sizes)) (omega (sizes)) (split_text compare _ after_fill).0;
+      has_remainder_routine =
+          has_remainder linked at_remainder (omega (sizes)) (omega (sizes)) (split_text remainder own after_compare).0;
+      has_table_runtime = has_table_runtime linked is_low omega;
+    }

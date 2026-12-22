@@ -1,0 +1,213 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The theorems at a program and a processor that exist. Nothing is assumed here.
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+use A64Words.Difference
+use A64Words.SumDown
+from A64Words.Host use scene_of
+from A64Words.Linked use EmittedByLink, x30
+from A64Words.Listing use are_tidy
+from A64Words.Program use entry, host, is_low, linked, loaded, text
+from A64Words.Tableless use setting, stack_address, stack_bytes
+from A64Words.Theorem use
+    difference_is_emitted, difference_is_emitted_by_link, link_return, names, places,
+    stack_return, sum_down_is_emitted, sum_down_is_emitted_by_link
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.assembler.specs.Arm64 use Registers
+from Rattle.assembler.specs.Encoding use in_memory
+from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong
+from Rattle.assembler.specs.Machine use load, stored
+from Rattle.o3_interface.specs.Boundary use IsAtEntry
+from Rattle.o3_interface.specs.Emitted use Emitted
+from Rattle.o3_interface.specs.Frame use AreMapped, CpuOf, Frame, GrantsFrame, GrantsSpills, IsSane, IsWithin, Scene, frame_at, space
+from Rattle.o3_interface.specs.Held use memory_of
+from Rattle.object.specs.Code use little_endian
+from Rattle.wide_low.specs.Graph use Graph
+from Rattle.wide_low.specs.Meaning use meaning
+from Rattle.wide_run.specs.Run use Floats, ok
+from RattleFunction.Processor use Cpu
+from RattleLanguage.Bytes use in_range
+from RattleLanguage.Options use is_some
+from RattleLemmas.Memory use can_read, can_write, readable, unmapped
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List, ◌++◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, refl, ◌∙◌
+
+abbrev pub floats : Floats
+floats = record { nan = λ _ _ _. 0; nan3 = λ _ _ _ _. 0; above = λ _ _ _. 0 }
+
+abbrev or_else : Option ℕ → ℕ → ℕ
+or_else (some n) _ = n
+or_else none n = n
+
+abbrev top : ℕ
+top = stack_address + stack_bytes - 8
+
+-- It returns to the program's first instruction, whether it looks on the stack or in X30.
+abbrev pub back : ℕ
+back = 65536
+
+abbrev pub cpu_at : (words : List ℕ) (first second : ℕ) → Cpu Registers
+cpu_at words first second = record {
+  registers = record {
+    x = λ n. cond (eqb n 31) top (cond (eqb n 30) back (cond (eqb n 27) (stack_address + 4112)
+        (cond (eqb n 0) first (cond (eqb n 1) second 0))));
+    pc = entry words;
+    v = λ _. 0;
+    wide = 0;
+    flags = record { n = false; z = false; c = false; o = false };
+  };
+  bytes = λ address. or_else (text words address) (stored 8 top back (λ _. 0) address);
+}
+
+is_stored : (count at word other : ℕ) → stored count at word (λ _. 0) other < 256
+unfolding stored
+is_stored zero _ _ _ = omega
+is_stored (suc count) at word other = grind (is_stored count (at + 1) (word / 256) other)
+
+mod _ (words : List ℕ) (tidy : are_tidy (in_memory words) ≡ true) (graph : Graph a64) (first second : ℕ) where
+  abbrev pub scene : Scene
+  scene = scene_of (host words tidy) names floats (entry words) 0 graph
+
+  abbrev pub start : CpuOf scene
+  start = cpu_at words first second
+
+  -- The stack is above the program, so its bytes are those that were stored.
+  above : (address : ℕ) → stack_address ≤ address → start.bytes address ≡ stored 8 top back (λ _. 0) address
+  above address high = by (text words address) refl
+    where
+      by : (found : Option ℕ) → text words address ≡ found
+          → or_else found (stored 8 top back (λ _. 0) address) ≡ stored 8 top back (λ _. 0) address
+      by none _ = refl
+      by (some n) is = absurd (omega (is_low words tidy address n is, high))
+
+  returns_to : load 8 top start.bytes ≡ back
+  returns_to =
+      load_cong 8 top top (stored 8 top back (λ _. 0)) start.bytes (λ i _. ap (λ n. n % 256) (above (top + i) omega))
+      ∙ load-stored 8 top back (λ _. 0)
+
+  returns_low : load 8 top start.bytes < 2 ^ 47
+  returns_low = omega (returns_to)
+
+  -- The part of `IsWellFormed` that has nothing of MIR in it.
+  pub is_sane : IsSane (setting (linked words tidy)) start.bytes
+  is_sane = record {
+    has_bytes = λ address. bounded (text words address) address refl;
+    has_image = λ address n found. rw found refl;
+    image_is_apart = λ address found. apart (text words address) address refl found;
+    stack_is_mapped = λ address inside. grind (inside);
+  }
+    where
+      bounded : (found : Option ℕ) (address : ℕ) → text words address ≡ found
+          → or_else found (stored 8 top back (λ _. 0) address) < 256
+      bounded none address _ = is_stored 8 top back address
+      bounded (some n) address is = (is_low words tidy address n is).2
+      apart : (found : Option ℕ) (address : ℕ) → text words address ≡ found → is_some found ≡ true
+          → (in_range (setting (linked words tidy)).stack address ≡ false) × (address < 2 ^ 47)
+      apart none _ _ never = absurd (cc only never)
+      apart (some n) address is _ = let low = is_low words tidy address n is in (grind (low), omega (low))
+
+  -- The function is called as the original's interface wants it.
+  pub is_at_entry : IsAtEntry (frame_at scene start top)
+  is_at_entry = record {
+    is_at = refl;
+    is_called = record {
+      can_return = returns_low;
+      is_aligned = refl;
+      has_thread_pointer = refl;
+      has_limit = refl;
+      is_above_limit = omega;
+    };
+    is_on_stack = omega;
+  }
+
+-- ## Rights that the theorems may be used with
+
+mod _ (words : List ℕ) (tidy : are_tidy (in_memory words) ≡ true) (graph : Graph a64) (first second base : ℕ) where
+  abbrev frame : Frame (scene words tidy graph first second)
+  frame = frame_at (scene words tidy graph first second) (start words tidy graph first second) base
+
+  abbrev on_stack : ℕ → Bool
+  on_stack address = in_range (setting (linked words tidy)).stack address
+
+  abbrev may_read : ℕ → Bool
+  may_read address = on_stack address || is_some (text words address)
+
+  pub are_mapped : AreMapped may_read on_stack
+  are_mapped address = by (text words address) refl
+    where
+      by : (found : Option ℕ) → text words address ≡ found → (on_stack address || is_some found) || on_stack address ≡ true
+          → (4096 ≤ address) × (address + 4096 < 2 ^ 47)
+      by none _ inside = grind (inside)
+      by (some n) is _ = omega (is_low words tidy address n is)
+
+  pub grants_frame : GrantsFrame frame may_read on_stack
+  grants_frame address inside = grind (inside)
+
+  pub grants_spills : GrantsSpills frame may_read on_stack
+  grants_spills address inside = grind (inside)
+
+  -- The rest of memory belongs to nobody that the function knows.
+  pub is_within : IsWithin frame (λ _. unmapped) may_read on_stack
+  is_within address = by (ok (memory_of (space frame) (λ _. unmapped) λ _. 0) address) (is_some (text words address))
+    where
+      by : (known rom : Bool)
+          → let permission = cond known (cond rom readable unmapped) unmapped in
+            (can_read permission ≡ true → on_stack address || rom ≡ true) × (can_write permission ≡ true → on_stack address ≡ true)
+      by true true = (λ _. grind, λ never. absurd (cc only never))
+      by true false = (λ never. absurd (cc only never), λ never. absurd (cc only never))
+      by false _ = (λ never. absurd (cc only never), λ never. absurd (cc only never))
+
+-- ## The theorems here
+
+abbrev pub Holds : (code : List ℕ) (tidy : are_tidy (in_memory code) ≡ true) (graph : Graph a64) → Type 1
+Holds code tidy graph =
+    (first second : ℕ) → (base : ℕ) × Emitted (frame_at (scene code tidy graph first second) (start code tidy graph first second) base)
+      (meaning places graph)
+
+abbrev pub HoldsByLink : (code : List ℕ) (tidy : are_tidy (in_memory code) ≡ true) (graph : Graph a64) → Type 1
+HoldsByLink code tidy graph =
+    (first second : ℕ)
+    → (base : ℕ) × EmittedByLink (frame_at (scene code tidy graph first second) (start code tidy graph first second) base)
+        (meaning places graph) x30
+
+pub difference_is_tidy : are_tidy (in_memory (Difference.body ++ stack_return)) ≡ true
+unfolding little_endian
+difference_is_tidy = refl
+
+pub difference_holds : Holds (Difference.body ++ stack_return) difference_is_tidy Difference.low
+difference_holds first second =
+    let code = Difference.body ++ stack_return in
+    difference_is_emitted floats (linked code difference_is_tidy) (host code difference_is_tidy) (entry code) 0
+      (loaded code difference_is_tidy) (start code difference_is_tidy Difference.low first second)
+
+pub difference_by_link_is_tidy : are_tidy (in_memory (Difference.body ++ link_return)) ≡ true
+unfolding little_endian
+difference_by_link_is_tidy = refl
+
+pub difference_holds_by_link : HoldsByLink (Difference.body ++ link_return) difference_by_link_is_tidy Difference.low
+difference_holds_by_link first second =
+    let code = Difference.body ++ link_return in
+    difference_is_emitted_by_link floats (linked code difference_by_link_is_tidy) (host code difference_by_link_is_tidy) (entry code) 0
+      (loaded code difference_by_link_is_tidy) (start code difference_by_link_is_tidy Difference.low first second)
+
+pub sum_down_is_tidy : are_tidy (in_memory (SumDown.body ++ stack_return)) ≡ true
+unfolding little_endian
+sum_down_is_tidy = refl
+
+pub sum_down_holds : Holds (SumDown.body ++ stack_return) sum_down_is_tidy SumDown.low
+sum_down_holds first second =
+    let code = SumDown.body ++ stack_return in
+    sum_down_is_emitted floats (linked code sum_down_is_tidy) (host code sum_down_is_tidy) (entry code) 0
+      (loaded code sum_down_is_tidy) (start code sum_down_is_tidy SumDown.low first second)
+
+pub sum_down_by_link_is_tidy : are_tidy (in_memory (SumDown.body ++ link_return)) ≡ true
+unfolding little_endian
+sum_down_by_link_is_tidy = refl
+
+pub sum_down_holds_by_link : HoldsByLink (SumDown.body ++ link_return) sum_down_by_link_is_tidy SumDown.low
+sum_down_holds_by_link first second =
+    let code = SumDown.body ++ link_return in
+    sum_down_is_emitted_by_link floats (linked code sum_down_by_link_is_tidy) (host code sum_down_by_link_is_tidy) (entry code) 0
+      (loaded code sum_down_by_link_is_tidy) (start code sum_down_by_link_is_tidy SumDown.low first second)

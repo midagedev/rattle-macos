@@ -1,0 +1,70 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The decoder alone, word by word from the witness's start: no theorem about code is used. It gets back to the caller
+-- with the answers that `Answers` has from Low.
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌-◌, ◌^◌
+use A64Words.Difference
+use A64Words.SumDown
+from A64Words.Program use text
+from A64Words.Listing use assembled
+from A64Words.Routines use compare_lines, copy_lines, fill_lines, remainder_lines
+from A64Words.Theorem use link_return, stack_return
+from A64Words.Witness use back, cpu_at
+from Rattle.assembler.specs.Arm64 use Registers, act
+from Rattle.assembler.specs.Encoding use encode
+from Rattle.object.specs.Code use little_endian
+from Rattle.assembler.specs.Machine use load, stored
+from RattleFunction.Processor use Cpu
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl
+
+-- X6 and SP once PC is the caller's. Each word is read from memory, where PC is.
+run : (fuel : ℕ) → Cpu Registers → Option (List ℕ)
+run zero _ = none
+run (suc fuel) cpu = cond (eqb cpu.registers.pc back)
+    (some [ cpu.registers.x 6, cpu.registers.x 31 ])
+    (elim (act (load 4 cpu.registers.pc cpu.bytes) cpu) [
+      | none ↦ none
+      | some next ↦ run fuel next
+    ])
+
+-- The stack is 2^24 bytes from 2^40, and the return address is in its last word.
+abbrev above : ℕ
+above = 2 ^ 40 + 2 ^ 24
+
+ends_at : List ℕ → (first second : ℕ) → Option (List ℕ)
+ends_at words first second = run 99 (cpu_at words first second)
+
+difference_up : ends_at (Difference.body ++ stack_return) 3 10 ≡ some [ 7, above ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+difference_up = refl
+
+difference_up_by_link : ends_at (Difference.body ++ link_return) 3 10 ≡ some [ 7, above - 8 ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+difference_up_by_link = refl
+
+difference_down : ends_at (Difference.body ++ stack_return) 10 3 ≡ some [ 7, above ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+difference_down = refl
+
+difference_down_by_link : ends_at (Difference.body ++ link_return) 10 3 ≡ some [ 7, above - 8 ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+difference_down_by_link = refl
+
+sums_down : ends_at (SumDown.body ++ stack_return) 4 2 ≡ some [ 2, above ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+sums_down = refl
+
+sums_down_by_link : ends_at (SumDown.body ++ link_return) 4 2 ≡ some [ 2, above - 8 ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+sums_down_by_link = refl
+
+sums_nothing : ends_at (SumDown.body ++ stack_return) 0 2 ≡ some [ 0, above ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+sums_nothing = refl
+
+sums_nothing_by_link : ends_at (SumDown.body ++ link_return) 0 2 ≡ some [ 0, above - 8 ]
+unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
+sums_nothing_by_link = refl

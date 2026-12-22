@@ -45,6 +45,21 @@ CRATES = [
      ["Names", "Held", "Frame", "Boundary", "Emitted"], None, None, None),
 ]
 # types.awk writes no type with two parameters, so this one is by hand.
+ROUTINES = "".join(f"""
+{name}_encodes : passes {name}_lines ≡ true
+unfolding assembled passes encode {name}_lines little_endian
+{name}_encodes = refl
+
+pub {name}_is_tidy : are_tidy (assembled {name}_lines) ≡ true
+unfolding assembled encode {name}_lines little_endian
+{name}_is_tidy = refl
+
+pub has_{name} : (image : Linked) (base : ℕ) → base + 2 ^ 30 < 2 ^ 47 → base + length (assembled {name}_lines) ≤ image.end
+    → HasText image.text base (assembled {name}_lines) → HasFragment image base {fragment}
+unfolding {name}_lines
+has_{name} image base low ends text = has_fragment {name}_routine (has_listing image {name}_lines base {name}_encodes low ends text)
+""" for name, fragment in [("copy", "CopyRoutine"), ("fill", "FillRoutine"), ("compare", "CompareRoutine"),
+                           ("remainder", "RemainderRoutine")])
 ROWS = """
 pub record Rows (I K : Type 0) : Type 0 where
 """ + "".join(f"  pub {name} : {kind}\n" for name, kind in [
@@ -64,6 +79,22 @@ def types(path, wanted, uses):
         body, gap, tail = rest.partition("\n\n")
         out = head + f"pub data {name} ({parameter} : Type 0)" + re.sub(rf"(→|:) {name}$", rf"\1 {name} {parameter}", body, flags=re.M) + gap + tail
     return OPEN + uses + re.sub(r"(\w+)<(\w+)>", r"\1 \2", out)
+
+
+def routines():
+    """The original's lines of the four routines, over `Listing.antt` in place of its own."""
+    text = (TREE / "compiler/backend/codegen/common/witness/lemmas/Linking/Routines.antt").read_text()
+    head, _, rest = text.partition("-- ## Lines that are a fragment\n")
+    body = rest.partition("-- ## The slots\n")[0].replace(" sample_limits (λ name. name)", "")
+    body = body.replace("AreListed sample_limits λ name. name", "AreListed")
+    imports = "".join(re.findall(r"^from [^\n]*(?:\n    [^\n]*)*\n", head, re.M))
+    imports = re.sub(r"^from (Rattle\.(o3_witness|table\w*|assembler\.specs\.Encoding|object)|RattleTable)[^\n]*(\n    [^\n]*)*\n",
+                     "", imports, flags=re.M)
+    imports = imports.replace("Loaded use Linked", "Loaded use HasText, Linked").replace("◌<◌, ◌^◌", "◌<◌, ◌^◌, ◌≤◌", 1)
+    body = re.sub(r"^pub (\w+_lines : List Line)", r"unfoldable pub \1", body, flags=re.M)
+    return imports + ("from A64Words.Listing use AreListed, Bind, Emit, Goto, IsListed, Line, are_tidy, assembled, has_listing, passes\n"
+                      "from Rattle.assembler.specs.Encoding use encode\n"
+                      "from Rattle.object.specs.Code use little_endian\n") + body + ROUTINES
 
 
 def make(work):
@@ -96,6 +127,7 @@ def make(work):
         (src / "Lib.antt").write_text("pub mod specs\n" + ("pub mod types\n" if source else ""))
     for path in sorted((HERE / "src").glob("*.antt")):
         (root / "src" / path.name).symlink_to(path)
+    (root / "src/Routines.antt").write_text(routines())
     own = ["assembler", "x64_refinement", *(crate[0] for crate in CRATES)]
     places = {name: TREE / path for name, path in LOGIC.items()}
     places |= {f"Rattle.{c}": MOUNTS / c for c in ("base", "layout", "machine", "object")}

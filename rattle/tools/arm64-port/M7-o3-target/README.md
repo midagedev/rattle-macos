@@ -36,11 +36,9 @@ to its X register, as the port's baseline compiler does, and 16 to 22 are X9 to 
 
 ## Two functions down to their bytes
 
-**These theorems are vacuous as they stand.** Their premise `A64 linked` can't be true: it
-has the original's copy, fill, compare and remainder routines, which use vector and float
-forms that this version of the decoder has as `InRange _ = ⊥`. The check that was meant to
-show it, a target without RBX among the saved registers, was not refused. So the theorems say nothing about
-the bytes until a program that meets the premise is given.
+They were vacuous at first: the premise `A64 linked` holds the original's copy, fill, compare
+and remainder routines, and the decoder then had `InRange _ = ⊥` for the vector and float
+forms that they use. It has these forms now, and `Witness.antt` proves that the premises can be met.
 
     ANTT=... python3 -B words/check.py --fresh --mutations [--demo WORK/demo] [WORK]
 
@@ -55,6 +53,19 @@ Low does. The Low and the words are those that `run.py` prints, and `--demo` com
   ends with four words, as the baseline's do.
 - `IsEmittedByLink` is ours. The return address stays in X30 and the end is one `RET`.
 - `Answers.antt` runs the Low on four inputs, since `Emitted` asks nothing of Low that is stuck.
+- `Program.antt` is a program with a function's bytes after those of the four routines, and proves
+  `A64` and `IsLoaded` of it. `Witness.antt` has a processor that starts the function there,
+  proves `IsAtEntry`, `IsSane` and that the rights can be granted, and states the four theorems
+  for it with nothing left to assume. `Routines.antt` is made from the original's `o3_witness`.
+- The witness's program has no tables, so what `A64` assumes of the table runtime holds without a
+  routine for it (`Tableless.antt`). It shows that the premise can be met, **not** that a program
+  with tables meets it: these routines need locked instructions, which are still `⊥` in the decoder.
+- `Steps.antt` runs the decoder alone from the witness's start, on the inputs of `Answers.antt`. It gets
+  the same answers and is back at the caller.
+- `check.py` also has `grind` look for a contradiction in twelve premises. For `A64`, `Leaf`,
+  `IsAtEntry` and `IsSane` the search is given up before its end. It is an alarm, and the witness is the proof.
+- 24 changed copies are refused, each in the declaration that `check.py` names. The two without some or
+  all of the saved registers are among them. Before the witness the first of these was **not** refused.
 - `Leaf.antt`, `Stacked.antt` and `Linked.antt` hold for any function without calls, area or
   arguments on the stack, if each of its lines is one that `Operations.antt` has.
 

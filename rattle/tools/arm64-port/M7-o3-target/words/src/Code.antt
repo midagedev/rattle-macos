@@ -10,6 +10,7 @@ from Rattle.assembler.specs.Arm64 use Fetches, act, branch_if_to, branch_to, hol
 use Rattle.assembler.specs.Integers as Chip
 from Rattle.assembler.specs.Integers use Nzcv
 from Rattle.assembler.specs.Steps use now, unordered
+from Rattle.assembler.specs.FloatWords use is_pair
 from Rattle.assembler.specs.Ordered use is_ordered
 from Rattle.wide_low.specs.Graph use End, Graph, jcc, jmp, ret
 from Rattle.wide_low.types use Inst
@@ -79,13 +80,13 @@ small Cond.Le = omega
 
 pub record Goes (word : ℕ) (f : Nzcv) (pc to : ℕ) : Type 0 where
   pub is_calm : is_transfer word ≡ false
-  pub is_free : is_ordered word ≡ false
+  pub is_free : (is_ordered word ≡ false) × (is_pair word ≡ false)
   pub goes : (r : Registers) (x : ℕ → ℕ) (bytes : ℕ → ℕ) → act word (now r x f pc bytes) ≡ some (now r x f to bytes)
 
 pub goes_always : (word pc : ℕ) (f : Nzcv) → word / 2 ^ 26 ≡ 5 → Goes word f pc (branch_to pc word)
 goes_always word pc f high =
     let calm = is_calm word omega omega omega in
-    record { is_calm = calm.0; is_free = unordered word omega; goes = λ r x bytes. rw (calm.0, calm.1, high) refl }
+    record { is_calm = calm.0; is_free = unordered word omega omega; goes = λ r x bytes. rw (calm.0, calm.1, high) refl }
 
 pub goes_if : (word pc c : ℕ) (f : Nzcv) → word / 2 ^ 24 ≡ 0x54 → word % 32 ≡ c → c < 16
     → Goes word f pc (cond (holds c f) (branch_if_to pc word) ((pc + 4) % 2 ^ 64))
@@ -94,7 +95,7 @@ goes_if word pc c f high low small =
     let no : eqb (word / 2 ^ 26) 5 ≡ false = grind in
     let not_inverting : eqb word 0xD500401F ≡ false = grind in
     let is_code : ltb c 16 ≡ true = grind in
-    record { is_calm = calm.0; is_free = unordered word omega;
+    record { is_calm = calm.0; is_free = unordered word omega omega;
       goes = λ r x bytes. rw (calm.0, calm.1, no, not_inverting, high, low, is_code) refl }
 
 -- `home` has the address of each block's first word. Where Low takes a step and the processor none, `rank` falls.
