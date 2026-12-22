@@ -688,6 +688,8 @@ static void test_control(void) {
     int ready = -1;
     EQ(L(ioctl, fds[0], 0x541b /* FIONREAD */, A(&ready)), 0);
     EQ(ready, 5);
+    EQ(L(ioctl, fds[0], 0x5411 /* TIOCOUTQ */, A(&ready)), -25);
+    EQ(L(ioctl, 999, 0x5411, A(&ready)), -9);
     struct { int fd; short events, revents; } p = {fds[0], 1 /* POLLIN */, 0};
     EQ(L(poll, A(&p), 1, 0), 1);
     EQ(p.revents & 1, 1);
@@ -841,6 +843,20 @@ static void test_sockets(void) {
     EQ(received, 4);
     CHECK(!memcmp(got, "ping", 4), "recvfrom read %s", got);
     EQ(L(recvfrom, accepted, A(got), sizeof got, 0x40 /* MSG_DONTWAIT */, 0, 0), -11);
+
+    int unsent = -1;
+    EQ(L(ioctl, client, 0x5411 /* TIOCOUTQ */, A(&unsent)), 0);
+    EQ(unsent, 0);
+    // The peer reads nothing, but its buffer may still grow after a write is refused.
+    static char block[4096];
+    for (int tries = 0; tries < 1000 && unsent <= 0; tries++) {
+        long written;
+        do written = L(write, accepted, A(block), sizeof block); while (written > 0);
+        EQ(written, -11);
+        EQ(L(ioctl, accepted, 0x5411, A(&unsent)), 0);
+    }
+    CHECK(unsent > 0, "TIOCOUTQ gave %d on a full socket", unsent);
+    EQ(L(ioctl, accepted, 0x5411, 8), -14);
     EQ(L(shutdown, client, 1 /* SHUT_WR */), 0);
     L(close, accepted);
     L(close, client);
