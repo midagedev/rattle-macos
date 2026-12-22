@@ -6,6 +6,7 @@
 # Writes OUT.ll, OUT.sys.c, OUT.report.json, OUT.o, and OUT (the executable, macOS only).
 # MIR2LL_FLAGS adds flags to mir2ll.py (such as --proved). Pass --verdict
 # and the program's verified MIR in place of the per-crate MIR files.
+# LINK_OBJECTS adds objects to the macOS link, such as compiled C (paths without spaces).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=$1 target=$2 opt=$3; shift 3
@@ -41,5 +42,6 @@ if [ "$target" = macos-arm64 ]; then
     mkdir -p "$(dirname "$cache")"; mv "$tmp" "$cache" 2>/dev/null || rm -rf "$tmp"
   fi
   clang -arch arm64 -mmacosx-version-min=13.0 -O2 -c "$out.sys.c" -o "$out.wrap.o"
-  clang -arch arm64 -mmacosx-version-min=13.0 "$out.o" "$cache/rt.o" "$cache/sys.o" "$out.wrap.o" "$cache/shim.o" -o "$out"
+  clang -arch arm64 -mmacosx-version-min=13.0 "$out.o" "$cache/rt.o" "$cache/sys.o" "$out.wrap.o" "$cache/shim.o" \
+    ${LINK_OBJECTS:-} -o "$out"
 fi

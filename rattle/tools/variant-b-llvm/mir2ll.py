@@ -108,12 +108,15 @@ class Program:
                 elif kind == "ThreadLocal":
                     self.tls[item_id] = d[1]
         self.layouts = {}
-        self.imports, self.exports = {}, []
+        self.imports, self.exports, self.entries, self.wrappers = {}, [], set(), {}
+        self.pointer_calls = set()
         self.read_foreign()
 
     def read_foreign(self):
         """extern "C" items, from the records that lowering leaves in `generated_*` statics: an 8-byte id,
-        the item's path, a kind (0 an import, 3 an export), a byte, and the C name (counted by one byte).
+        the item's path, a kind (0 an import, 2 a call of an `extern "C" fn` pointer, 3 an `extern "C" fn` of
+        ours), and an optional C name (a byte that is 1 if there is one, then the name, counted by one
+        byte). Ours has one only if it's exported.
         A call to an import goes to its adapter, `PATH::adapter`, which the link would write; here it is
         a direct C call, which LLVM lowers by the target's C ABI."""
         def fnv(h, b):
@@ -133,12 +136,20 @@ class Program:
                 n = b[8]
                 path = b[9:9 + n].decode()
                 kind = b[9 + n]
+                if kind == 3 and path in by_name:
+                    self.entries.add(by_name[path])
+                if kind == 2:
+                    self.pointer_calls.add(fnv(ext, (path + "::adapter").encode()))
+                if b[10 + n] != 1:
+                    continue
                 m = b[11 + n]
                 cname = b[12 + n:12 + n + m].decode()
             except (IndexError, UnicodeDecodeError):
                 continue
             if kind == 0:
                 self.imports[fnv(ext, (path + "::adapter").encode())] = cname
+                if path in by_name:
+                    self.wrappers[by_name[path]] = cname
             elif kind == 3 and path in by_name:
                 self.exports.append((by_name[path], cname))
 
@@ -298,6 +309,14 @@ def llty(c):
     return "ptr"
 
 
+def extension(c):
+    """How a value narrower than 32 bits crosses the C ABI: on Apple's ARM64 the caller extends an
+    argument and the callee extends a result, and clang relies on both."""
+    if llty(c) not in ("i1", "i8", "i16"):
+        return ""
+    return "signext" if c[1] in SIGNED else "zeroext"
+
+
 def memty(c):
     """The LLVM type a scalar has in memory (bool is a byte)."""
     t = llty(c)
@@ -333,10 +352,60 @@ class Module:
     def function(self, fid, args):
         key = (fid, tuple(args))
         if key not in self.done:
+            if fid in self.p.entries:
+                self.check_c_signature(fid)
             name = mangle(self.p.names.get(fid, "fn%d" % fid), key)
             self.done[key] = name
             self.queue.append(key)
         return self.done[key]
+
+    def check_c_signature(self, fid):
+        """For a function of ours that C calls."""
+        f = self.p.functions[fid]
+        env = self.p.environment(f["generics"], [])
+        for t in list(f["parameters"]) + [f["result"]]:
+            self.check_c_type(self.p.concrete_type(env, t), self.p.names.get(fid, "?"))
+
+    def check_c_type(self, c, name):
+        if llty(c) is None and self.p.layout(c)["size"]:
+            raise Unsupported('a struct or slice by value in the extern "C" signature of %s' % name)
+
+    def c_scalar(self, c, name):
+        """The scalar that crosses the C ABI for a value of this type. A type around one scalar, such as a
+        function pointer, crosses as that scalar. Other structs, and slices, which are two of C's
+        arguments, need the C ABI's rules for aggregates, which this prototype doesn't have."""
+        while llty(c) is None and c[0] == "inst":
+            variants = self.p.variants_of(c)
+            fields = [f for f in variants[0] if self.p.layout(f)["size"]] if len(variants) == 1 else []
+            if len(fields) != 1 or self.p.layout(fields[0])["size"] != self.p.layout(c)["size"]:
+                break
+            c = fields[0]
+        self.check_c_type(c, name)
+        return c
+
+    def c_pointer(self, sid):
+        """The code that a pointer to this static means, if it is an `extern "C" fn` pointer. In MIR one is
+        the address of a constant that has an ordinary pointer to the function, and the link puts the
+        code's address in its place (compiler/backend/abi/ffi/adapters/src/pointers.rt)."""
+        st = self.p.statics.get(sid)
+        pointers, rest = [], [st["initial"]] if st and not st["writable"] else []
+        while rest:
+            k = rest.pop()
+            if k[0] in ("Function", "Static"):
+                pointers.append(k)
+            elif k[0] == "Aggregate" and k[3][0] == "List":
+                rest.extend(k[3][1])
+            elif k[0] == "Repeat":
+                rest.append(k[3])
+        if len(pointers) != 1 or pointers[0][0] != "Function":
+            return None
+        _, fid, args = pointers[0]
+        if fid not in self.p.entries and fid not in self.p.wrappers:
+            return None
+        env = self.p.environment({"parameter_count": 0, "terms": st["terms"]}, [])
+        name = self.function(fid, [self.p.look(env, i) for i in args])
+        # The wrapper of an import calls it, which declares it.
+        return "@" + self.p.wrappers.get(fid, name)
 
     def static(self, sid):
         if sid == 2001 and sid not in self.p.statics:
@@ -344,6 +413,10 @@ class Module:
             self.declare("@rattle_input_bounds = external global [6 x i64], align 8")
             return "@rattle_input_bounds"
         if sid not in self.statics:
+            code = self.c_pointer(sid)
+            if code is not None:
+                self.statics[sid] = code
+                return code
             name = mangle(self.p.names.get(sid, "static%d" % sid), ("static", sid))
             self.statics[sid] = "@" + name
             st = self.p.statics.get(sid)
@@ -473,6 +546,7 @@ class Module:
         # convention and C's are both LLVM's ccc).
         self.exported = set()
         for fid, cname in self.p.exports:
+            self.check_c_signature(fid)
             self.done[(fid, ())] = cname
             self.queue.append((fid, ()))
             self.exported.add(cname)
@@ -616,7 +690,8 @@ class Fn:
             self.trap("UserAbort" if False else None)
         attrs = '"probe-stack"="inline-asm" "frame-pointer"="non-leaf" nounwind'
         link = "" if (self.m.args.export_all or self.name in self.m.exported) else "internal "
-        text = ["define %s%s @%s(%s) #0 {" % (link, rt, self.name, ", ".join(incoming)), "entry:"]
+        # C may call it, and then expects a narrow result to be extended.
+        text = ["define %s%s @%s(%s) #0 {" % (link, " ".join(x for x in (extension(result), rt) if x), self.name, ", ".join(incoming)), "entry:"]
         text += self.entry_lines
         text.append("  br label %body")
         text.append("body:")
@@ -1167,11 +1242,24 @@ class Fn:
         raise Unsupported("call " + k)
 
     def call(self, dest, fref, operands):
-        callee, _ = self.resolve(fref)
+        by_pointer = fref[0] == "Function" and fref[1] in self.p.pointer_calls
+        if by_pointer:
+            # The adapter that the link would write calls its first argument, with the others.
+            c = self.operand_type(operands[0])
+            callee = self.load_scalar(self.m.c_scalar(c, "a call of a pointer"), self.operand_ptr(operands[0], c),
+                                      self.p.layout(c)["align"])
+            operands = operands[1:]
+        else:
+            callee, _ = self.resolve(fref)
         rc = self.local_types[dest]
         args = []
         rt = llty(rc)
         rlay = self.p.layout(rc)
+        is_import = fref[0] == "Function" and fref[1] in self.p.imports and fref[1] not in self.p.functions
+        is_c = is_import or by_pointer or fref[0] == "IndirectC"
+        c_result = self.m.c_scalar(rc, callee) if is_c else rc
+        if c_result != rc:
+            rt = llty(c_result)
         if rt is None:
             if rlay["size"]:
                 args.append("ptr " + self.slot(dest))
@@ -1180,7 +1268,11 @@ class Fn:
             c = self.operand_type(op)
             t = llty(c)
             lay = self.p.layout(c)
-            if t is None:
+            inner = self.m.c_scalar(c, callee) if is_c else c
+            if inner != c:
+                v = self.load_scalar(inner, self.operand_ptr(op, c), lay["align"])
+                args.append(" ".join(x for x in (llty(inner), extension(inner), v) if x))
+            elif t is None:
                 if lay["size"]:
                     # A fresh copy, which the callee owns.
                     tmp = "%%a%d" % self.n
@@ -1190,16 +1282,19 @@ class Fn:
                     args.append("ptr " + tmp)
             elif t != "void":
                 _, v = self.scalar(op)
-                args.append("%s %s" % (t, v))
+                args.append(" ".join(x for x in (t, extension(c) if is_c else "", v) if x))
         cc = ""
-        if fref[0] == "Function" and fref[1] in self.p.imports and fref[1] not in self.p.functions:
+        if is_import:
             self.m.imported[callee] = "declare %s %s(%s)" % (rt, callee, ", ".join(a.split(" ")[0] for a in args))
         if rt == "void":
             self.emit_line("call %svoid %s(%s)" % (cc, callee, ", ".join(args)))
         else:
             v = self.tmp()
             self.emit_line("%s = call %s%s %s(%s)" % (v, cc, rt, callee, ", ".join(args)))
-            self.set_local(dest, rc, v)
+            if c_result != rc:
+                self.store_scalar(c_result, v, self.slot(dest), rlay["align"])
+            else:
+                self.set_local(dest, rc, v)
 
     # ---- bulk operations and constants of witnesses
 

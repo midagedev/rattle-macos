@@ -1,0 +1,2 @@
+native c:native.c
+app main.rs std
