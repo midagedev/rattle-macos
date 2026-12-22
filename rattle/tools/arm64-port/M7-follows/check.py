@@ -27,7 +27,8 @@ with tempfile.TemporaryDirectory() as tmp:
     text = (specs / "Encoding.antt").read_text()
     text = between(text, "abbrev pub InRange", "abbrev pub xmm_number", (here / "src/Forms.txt").read_text() + "\n")
     text = between(text, "unfoldable pub encode", None, (here / "src/Words.txt").read_text())
-    for old, new in [("Integer use ℤ", "Integer use ℤ, negsuc, pos"), ("std.Bool use Bool, not,", "std.Bool use Bool, cond, false, true, not,"),
+    for old, new in [("Integer use ℤ", "Integer use ℤ, negsuc, pos"), ("from Prim.Native.Nat use ℕ,", "from Prim.Native.Nat use suc, zero, ℕ,"),
+                     ("std.Bool use Bool, not,", "std.Bool use Bool, cond, false, true, not,"),
                      ("from std.List use []", "from std.Logic use ◌⊎◌\nfrom std.Path use ◌≡◌\nfrom std.List use List, []")]:
         if text.count(old) != 1:
             raise ValueError(old)
@@ -65,7 +66,10 @@ with tempfile.TemporaryDirectory() as tmp:
                      ("% 2 ^ 21 / 4 * 32", "% 2 ^ 20 / 4 * 32"),
                      ("transfer 1 width r a", "transfer 0 width r a"), ("transfer 0 width r a", "transfer 1 width r a"),
                      ("size_of Bits32 = 2", "size_of Bits32 = 3"), ("= 511 - n", "= 512 - n"),
-                     ("/ 2 ^ size_of width) 4096", "/ 2 ^ size_of width) 8192"), ("0x38000000", "0x38200000")]:
+                     ("/ 2 ^ size_of width) 4096", "/ 2 ^ size_of width) 8192"), ("0x38000000", "0x38200000"),
+                     ("0xF2800000", "0xD2800000"), ("0x92800000", "0xD2800000"),
+                     ("2 ^ 64 - (n + 1)", "2 ^ 64 - n"), ("(kept d v 1 2)", "(kept d v 1 1)"),
+                     ("0xD2800000 + 32 * (v", "0x92800000 + 32 * (v")]:
         if text.count(old) != 1:
             raise ValueError(old)
         encoding.write_text(text.replace(old, new))

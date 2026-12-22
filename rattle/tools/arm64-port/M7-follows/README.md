@@ -22,6 +22,7 @@ follows them. An atomic access is still one step.
 - CMP, SUBS and ADDS with their flags
 - CSEL and B.cond for every condition that the small machine knows
 - B
+- constants of 64 bits, with MOVZ, MOVN and MOVK. One of 16 bits takes one word.
 - LDR, STR, LDUR and STUR of 1, 2, 4 and 8 bytes, where the offset fits in the word
 
 `InRange` is false for every other instruction, so the theorem says nothing about
@@ -48,7 +49,8 @@ What is left before the original's theorems can be used:
   zero. The small machine doesn't ask for that.
 - BL puts the return address in X30, and the small machine pushes it. Calls,
   returns and frames need a change there.
-- The compiler's assembler has to emit the same bytes.
+- The compiler's assembler has to emit the same bytes. It writes some constants in
+  fewer words, such as those that ORR can hold.
 - Flags after a float comparison.
 - The x86 proofs of the baseline code generator accept the new `Follows`, apart from
   two layout modules that we did not check. They have

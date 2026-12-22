@@ -36,6 +36,10 @@ abbrev pub IsNear : (width : Width) → ℤ → Type 0
 IsNear width (pos n) = (is_scaled width (pos n) ≡ true) ⊎ (n < 256)
 IsNear width (negsuc n) = n < 256
 
+abbrev pub IsWord : ℤ → Type 0
+IsWord (pos n) = n < 2 ^ 64
+IsWord (negsuc n) = n < 2 ^ 64
+
 abbrev pub near_field : ℤ → ℕ
 near_field (pos n) = n
 near_field (negsuc n) = 511 - n
@@ -49,6 +53,8 @@ abbrev pub InRange : Instruction → Type 0
 InRange (Mov r (Reg from)) = (is_plain r ≡ true) × (is_plain from ≡ true)
 -- The distance is from the end of the instruction. B reaches 128 MiB either way.
 InRange (Relative Jump distance) = (distance < 2 ^ 32) × (distance % 4 ≡ 0) × ((distance + 4 + 2 ^ 27) % 2 ^ 32 < 2 ^ 28)
+InRange (Mov r (Imm n)) = (is_plain r ≡ true) × IsWord n
+InRange (MovAbs r n) = (is_plain r ≡ true) × (n < 2 ^ 64)
 -- An access by SP needs SP to be a multiple of 16, which isn't covered.
 InRange (Load r width a) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × IsNear width a.offset
 InRange (Store width a r) = (is_plain r ≡ true) × (is_plain a.base ≡ true) × IsNear width a.offset
