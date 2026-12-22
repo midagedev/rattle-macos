@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w64
+from Validate.Pages use pages
+from native.List use length
+from Validate.Directory use page-sizes, count, chain, past, Groups, ids, stream-ids, distinct-ids, absent-id, slice,
+    member, contains, complete, body
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, true, false, false≢true, ◌&&◌, and-eq-true_iff
+from std.List use List, [], ◌∷◌, ◌++◌, append_assoc
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, subst, ap, ◌∙◌, sym
+
+abbrev pub key : ℕ → ℕ
+key pos = read_le w64 (slice pos 8) 0
+
+-- Only a function can satisfy an invocation. The directory checks IDs of
+-- declarations too, so a declaration cannot shadow a function.
+abbrev pub scan : ℕ → List ℕ → Option ℕ → Option ℕ
+scan id [] tail = tail
+scan id (at ∷ rest) tail = cond (eqb (key at) id) (some at) (scan id rest tail)
+
+abbrev pub find : ℕ → Groups → Option ℕ
+find id [] = none
+find id ((fs, ds) ∷ more) = scan id fs.2 (find id more)
+
+abbrev pub Found : ℕ → List ℕ → Option ℕ → Type 0
+Found pos keys result =
+    ((q : ℕ) → absent-id q keys ≡ true → eqb q (key pos) ≡ false)
+    × (distinct-ids keys ≡ true → result ≡ some pos)
+
+pub parts : (b rest : Bool) → cond b false rest ≡ true → (b ≡ false) × (rest ≡ true)
+parts true rest h = absurd (false≢true h)
+parts false rest h = (refl, h)
+
+pub hit : (pos : ℕ) (keys : List ℕ) (tail : Option ℕ) →
+    Found pos (key pos ∷ keys) (cond (eqb (key pos) (key pos)) (some pos) tail)
+hit pos keys tail =
+    (λ q absent. (parts (eqb q (key pos)) (absent-id q keys) absent).0,
+     λ _. rw ((eqb-eq-true_iff (key pos) (key pos)).1 refl) refl)
+
+pub extend : (pos id : ℕ) (keys : List ℕ) (tail : Option ℕ) →
+    Found pos keys tail → Found pos (id ∷ keys) tail
+extend pos id keys tail later =
+    (λ q absent. later.0 q (parts (eqb q id) (absent-id q keys) absent).1,
+     λ unique. later.1 ((and-eq-true_iff (absent-id id keys) (distinct-ids keys)).0 unique).1)
+
+pub skip-function : (pos at : ℕ) (keys : List ℕ) (tail : Option ℕ) →
+    Found pos keys tail →
+    Found pos (key at ∷ keys) (cond (eqb (key at) (key pos)) (some at) tail)
+skip-function pos at keys tail later =
+    let extra = extend pos (key at) keys tail later in
+    (extra.0, λ unique.
+        let split = (and-eq-true_iff (absent-id (key at) keys) (distinct-ids keys)).0 unique in
+        rw (later.0 (key at) split.0) (later.1 split.1))
+
+pub skip-declarations : (pos : ℕ) (rows keys : List ℕ) (tail : Option ℕ) →
+    Found pos keys tail → Found pos (stream-ids rows ++ keys) tail
+skip-declarations pos [] keys tail later = later
+skip-declarations pos (at ∷ rest) keys tail later =
+    extend pos (key at) (stream-ids rest ++ keys) tail (skip-declarations pos rest keys tail later)
+
+pub split : {A : Type 0} (b r t : Bool) →
+    (b ≡ true → A) → (cond r true t ≡ true → A) →
+    cond (cond b true r) true t ≡ true → A
+split true r t here elsewhere h = here refl
+split false r t here elsewhere h = elsewhere h
+
+pub scan-found : (pos : ℕ) (rows keys : List ℕ) (tail : Option ℕ) (later : Bool) →
+    (later ≡ true → Found pos keys tail) → cond (contains pos rows) true later ≡ true →
+    Found pos (stream-ids rows ++ keys) (scan (key pos) rows tail)
+scan-found pos [] keys tail later rest h = rest h
+scan-found pos (at ∷ rows) keys tail later rest h =
+    let suffix = stream-ids rows ++ keys in
+    let pending = scan (key pos) rows tail in
+    split (eqb pos at) (contains pos rows) later
+        (λ here. subst (λ p. Found pos (key p ∷ suffix)
+            (cond (eqb (key p) (key pos)) (some p) pending))
+            ((eqb-eq-true_iff pos at).0 here) (hit pos suffix pending))
+        (λ elsewhere. skip-function pos at suffix pending (scan-found pos rows keys tail later rest elsewhere)) h
+
+pub indexed : (pos : ℕ) (groups : Groups) → member pos groups ≡ true →
+    Found pos (ids groups) (find (key pos) groups)
+indexed pos [] h = absurd (false≢true h)
+indexed pos ((fs, ds) ∷ more) h =
+    let pending = find (key pos) more in
+    subst (λ keys. Found pos keys (scan (key pos) fs.2 pending))
+      (sym (append_assoc (stream-ids fs.2) (stream-ids ds.2) (ids more)))
+      (scan-found pos fs.2 (stream-ids ds.2 ++ ids more) pending (member pos more)
+        (λ later. skip-declarations pos ds.2 (ids more) pending (indexed pos more later)) h)
+
+pub locate : (groups : Groups) (pos : ℕ) → complete groups ≡ true → member pos groups ≡ true →
+    find (key pos) groups ≡ some pos
+locate groups pos valid mem =
+    let layout = page-sizes pages && count 12 (length groups) && chain (past 12) groups in
+    (indexed pos groups mem).1 ((and-eq-true_iff layout (distinct-ids (ids groups))).0 valid).1
+
+abbrev pub load : (List ℕ → Function) → Option ℕ → Option Function
+load decode none = none
+load decode (some pos) = some (decode (body pos))
+
+abbrev pub bundle : (List ℕ → Function) → Program → Groups → Program
+bundle decode base groups = record base { functions = λ id. load decode (find id groups) }
+
+pub lookup : (decode : List ℕ → Function) (base : Program) (groups : Groups) (pos : ℕ) →
+    complete groups ≡ true → member pos groups ≡ true →
+    (bundle decode base groups).functions (key pos) ≡ some (decode (body pos))
+lookup decode base groups pos valid mem = ap (load decode) (locate groups pos valid mem)
+
+-- Link an entry or callee ID to the corresponding native grammar equality.
+pub resolved : (decode : List ℕ → Function) (base : Program) (groups : Groups)
+    (id pos : ℕ) (f : Function) → complete groups ≡ true → member pos groups ≡ true →
+    id ≡ key pos → decode (body pos) ≡ f → (bundle decode base groups).functions id ≡ some f
+resolved decode base groups id pos f valid mem matches parsed =
+    let p = bundle decode base groups in
+    ap p.functions matches ∙ lookup decode base groups pos valid mem ∙ ap some parsed

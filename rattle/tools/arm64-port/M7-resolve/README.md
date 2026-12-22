@@ -43,8 +43,38 @@ with the ordinary result or arithmetic fault. The machine leaves the exact
 stack budget to the backend. An arithmetic fault in this semantics does
 not prescribe a particular CPU trap.
 
-This project does not decode an executable or prove the complete program's
-function map. To apply the generic theorem to an artifact, tie its checked
-MIR functions to the two lookups, supply valid initial memory, and
-establish the machine-code correspondence separately. The example has
-no static objects and uses only the two selected functions.
+## Lookup in the full MIR bundle
+
+Run `ANTT=/path/to/antt python3 -B check_lookup.py --mir /path/to/p.mir`
+on a proof driver's whole-program file with a 58-byte direct u8 caller.
+Without `--mir`, the checker uses the two-record test fixture. It uses
+the same [directory](../M7-validate/Directory.antt) and byte pages as the
+translation validator.
+
+[Lookup.antt](Lookup.antt) defines `bundle decode base groups`. This
+replaces the program's function map with a scan of *all* function streams.
+It preserves the base declarations, statics, foreign implementation and
+system calls. A missing ID yields no function. Only the matching function
+is decoded. The declaration streams participate in the global ID check,
+but never supply a function body.
+
+The `indexed` induction proves that any function member of a directory
+with distinct IDs is found at its own position. A later match excludes
+an earlier match because the earlier ID must be absent from the remaining
+records. The `resolved` lemma combines this with directory completeness,
+the caller or callee ID, and a grammar equality for that body. Neither
+the number of units nor either byte position is fixed by the theorem.
+
+The standalone check instantiates the lookup with the entry ID at
+offset 4 and the direct target read at offset 30 of the caller. It
+keeps the decoder symbolic and checks the two exact bodies selected.
+Negative controls change the entry ID and direct target, duplicate a
+function ID and, when present, use that ID for a declaration. AnTT sees
+the edited bytes with the original directory proposal.
+
+Parsing each selected body, checking checksums and linking the result
+to a particular image are separate obligations. In the native validator,
+instantiate `decode` with the [native grammar](../M7-denotation/Decoded.antt)
+and supply the corresponding parser equalities. The checker does not
+assume that a host-language ID map proves either lookup. It still assumes
+that Python read the intended input file and supplied its bytes faithfully.
