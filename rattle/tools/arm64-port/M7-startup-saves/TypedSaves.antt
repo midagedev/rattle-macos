@@ -1,0 +1,23 @@
+
+-- SPDX-License-Identifier: Apache-2.0
+-- Reuse the checked verdict at the physically reloaded registers.
+abbrev pub CheckedSaves : InputPlan → Bank → (ℕ → Bank) → Bool → Store → Type 0
+CheckedSaves p other values g bytes =
+    let q = push-frame p in
+    let c = save-returned p other bytes in
+    Checked p.z (status p.z p.r c.regs values (c.regs 0) (c.regs 1) g (input-raw q)) ×
+    SavedResult p other values g bytes
+
+pub checked-saves : (p : InputPlan) (other : Bank) (values : ℕ → Bank) (g : Bool) (bytes : Store) →
+    InputWorld p → ClearInputs p → SaveFrame p bytes →
+    CheckedSaves p other values g bytes
+checked-saves p other values g bytes w clear foreign =
+    let q = push-frame p in
+    let actual = through-saves p other values g bytes w clear foreign in
+    let run = checked-live q other values g (save-entered p w clear) in
+    (subst (λ c. Checked p.z (status p.z p.r c values (c 0) (c 1) g (input-raw q))) (sym actual.1) run.0, actual)
+
+pub checked-concrete-saves : CheckedSaves input-sample input-sample.r (λ _. input-sample.r) false
+    (input-raw (push-frame input-sample))
+checked-concrete-saves = checked-saves input-sample input-sample.r (λ _. input-sample.r) false
+    (input-raw (push-frame input-sample)) input-witness save-clear (save-exact input-sample)

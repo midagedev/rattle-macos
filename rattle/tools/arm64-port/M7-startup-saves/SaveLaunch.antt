@@ -1,0 +1,61 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The wrapper save area begins where the helper's pairs end. The
+-- application stack lies below the helper save area in this ordering.
+pub saved-image : (p : InputPlan) (other : Bank) → InputWorld p → ClearInputs p →
+    SaveFrame p (live-image (push-frame p) other)
+saved-image p other w clear =
+    let q = push-frame p in
+    let world = save-entered p w clear in
+    let env = launch-env q world in
+    let z = q.z in
+    let r = q.r in
+    let c = input-regs q other in
+    let t = helper-top q.x q.base in
+    let k = helper-limit q.base in
+    let raw = input-raw q in
+    let m = installed z r c t k raw in
+    let setup = startup.mappedStack z r c t k w.fit.0 env.nonzero in
+    let proof = through-wrapper z r c (λ _. other) t k false m w.fit.0 env.nonzero
+        (laid-out z r c t k raw env) env.low env.room in
+    let stack = (input-advance q other world).stack in
+    let area = layout p.z w.fit.0 in
+    let last = (area.configuration.3 15 omega).2 in
+    let a = settings + z in
+    λ i lo hi.
+        proof.5.above i (omega (stack.end, setup.entered.3, w.before-caller)) ∙
+        untouched 12 (r 31 - 96) (delivered z r c t k).slots (stores z raw) i
+            (inl (omega (w.before-caller))) ∙
+        past-store 8 (store 8 raw a (a + 128)) (a + 8) 268435456 i
+            (omega (w.fresh, w.before-stack, w.before-caller)) ∙
+        past-store 8 raw a (a + 128) i (omega (w.fresh, w.before-stack, w.before-caller))
+
+abbrev pub SavedResult : InputPlan → Bank → (ℕ → Bank) → Bool → Store → Type 0
+SavedResult p other values g bytes =
+    let q = push-frame p in
+    let exit = save-returned p other bytes in
+    (exit.pc ≡ startup-entry + p.z + 84) × (exit.regs ≡ input-regs q other) ×
+    (status q.z q.r exit.regs values (exit.regs 0) (exit.regs 1) g (input-raw q) ≡ RETURN_BYTE) ×
+    LiveResult q other values g × SaveFrame p (live-image q other)
+
+pub through-saves : (p : InputPlan) (other : Bank) (values : ℕ → Bank) (g : Bool) (bytes : Store) →
+    InputWorld p → ClearInputs p → SaveFrame p bytes →
+    SavedResult p other values g bytes
+through-saves p other values g bytes w clear kept =
+    let q = push-frame p in
+    let done = through-live q other values g (save-entered p w clear) in
+    let restored = save-restored p other bytes w clear kept in
+    let t = helper-top q.x q.base in
+    let k = helper-limit q.base in
+    let c = input-regs q other in
+    let at-top = save-subst (λ n. status q.z q.r c values n k g (input-raw q) ≡ RETURN_BYTE)
+        (save-sym done.3.return.3) done.0 in
+    let at-limit = save-subst (λ n. status q.z q.r c values (c 0) n g (input-raw q) ≡ RETURN_BYTE)
+        (save-sym done.3.return.4) at-top in
+    let exit = save-subst (λ r. status q.z q.r r values (r 0) (r 1) g (input-raw q) ≡ RETURN_BYTE)
+        (save-sym restored.1) at-limit in
+    (restored.0, restored.1, exit, done, saved-image p other w clear)
+
+pub concrete-saves : SavedResult input-sample input-sample.r (λ _. input-sample.r) false
+    (input-raw (push-frame input-sample))
+concrete-saves = through-saves input-sample input-sample.r (λ _. input-sample.r) false
+    (input-raw (push-frame input-sample)) input-witness save-clear (save-exact input-sample)
