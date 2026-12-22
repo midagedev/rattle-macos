@@ -167,3 +167,49 @@ concrete declarations and rejected 96 altered instruction lists. These
 standalone tests use nm and otool to select words and exercise the ABI.
 The separate [symbol proof](../M7-symbols/) and MIR binding are required
 to associate that evidence with a particular verdict.
+
+## Compose a zero-argument entry and a strict u8 leaf
+
+From this directory, run `python3 -B call.py /path/to/trace/p` on the
+retained signed [M7-path](../M7-path/) example. The defaults check
+`app::main.thunk` calling `mylib::next.thunk` with argument 41 and adding
+one. Pass `--argument`, `--constant`, `--subtract` or `--callee` to check a
+different build with this shape.
+
+[ValidateLeaf.Caller](src/Caller.antt) checks the entire 15-word caller.
+`AcceptedCaller arg pc dst caller` requires an unsigned byte literal,
+room for the code in the address space, exact instruction template and
+a signed BL displacement from pc + 32 to dst. The concrete proof is
+`(refl, refl, refl, refl)`. `slideCaller` transports this predicate under
+a common nonwrapping slide.
+
+`validateCall arg pc dst caller sub c leaf ok child` composes caller
+acceptance and the 17-word strict leaf's `AcceptedOp` certificate. It
+follows eight caller instructions through MOVZ and BL, then reuses
+`validateOp` for 16 child steps, then executes the six remaining caller
+instructions. The machine uses relative PCs inside each function and
+absolute PCs across calls. BL saves pc + 36 in LR. The caller resumes
+only at that address. The resulting X6 is the strict unsigned byte sum
+or difference. X0 contains the literal. LR, FP and SP are restored and
+the final PC equals the original LR. `callFrame` protects caller cells.
+
+The caller needs 96 bytes and its child another 112. The return theorem
+assumes 208 bytes available and `Safe sub arg c`. The failure theorems
+use the respective `TrapAt` certificates and require no arithmetic safety.
+
+- `validateCallerTrap` covers less than 96 bytes available.
+- `validateChildTrap` covers 96 through 207 bytes available and retains
+  the actual BL link in the saved child frame.
+
+On shortage, entry SP must still be numerically at least 96 or 208,
+respectively, and the initial frame record of each entered function
+must be writable. The other frame and exception assumptions above apply.
+
+The retained example went from 0x100004070 to 0x100004010, returned 42
+and had both guard branches pointing to 0x1000041a0. The test also checks
+two synthetic layouts using forward and backward calls, giving 24 concrete
+declarations in all. All 23 changed claims and instruction lists failed.
+The standalone check compares the process exit code after verifying the
+signature. Neither the process bootstrap nor exception handling is proved.
+Matching the lists to a consistent executable image and to verdict MIR
+remains the role of [M7-validate](../M7-validate/).
