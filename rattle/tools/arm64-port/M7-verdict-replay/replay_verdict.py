@@ -18,6 +18,9 @@ sys.path.insert(0, str(HERE.parent / 'M7-verdict-link'))
 from verdict_link import load, read_program, selected
 from verdict_dependencies import need, read_modules
 sys.path.pop(0)
+sys.path.insert(0, str(HERE))
+from verdict_inventory import audit
+sys.path.pop(0)
 
 
 def logic_flags(logic, work):
@@ -68,12 +71,21 @@ class Evidence:
     modules: dict
 
 
-def snapshot(verdict, units, checker):
+def snapshot(verdict, units, checker, inventory=False):
     cache = verdict.with_name(verdict.name + '.cache')
-    tags = {}
-    selected(verdict, checker, units, tags=tags)
+    need(verdict.is_file() and not verdict.is_symlink() and verdict.stat().st_size,
+         'missing or empty verdict MIR')
+    need(cache.is_dir() and not cache.is_symlink() and (cache / 'Program.oantt').is_file(),
+         'missing verdict Program module')
     paths = sorted(cache.glob('*.oantt'))
+    need(all(p.is_file() and not p.is_symlink() and p.stat().st_size for p in paths),
+         'missing or empty generated module')
     modules = read_modules(paths, checker)
+    if inventory:
+        tags = audit(verdict, units, checker, modules)
+    else:
+        tags = {}
+        selected(verdict, checker, units, tags=tags)
     seals = {name: obj['seal'] for name, obj in modules.items()}
     need('Program' in seals and all(re.fullmatch('[a-f0-9]{64}', s) for s in seals.values()),
          'expected a sealed Program and dependency modules')
@@ -144,6 +156,16 @@ def inputs(compiler, logic, units, expected):
 
 
 def verify(verdict, compiler, logic, checker, work, *, units=None, other=None):
+    """Require the selected entry, leaf, and contract bindings."""
+    return _verify(verdict, compiler, logic, checker, work, units, other, False)
+
+
+def verify_inventory(verdict, compiler, logic, checker, work, *, units=None, other=None):
+    """Require a full module replay, independent of the selected MIR call shape."""
+    return _verify(verdict, compiler, logic, checker, work, units, other, True)
+
+
+def _verify(verdict, compiler, logic, checker, work, units, other, inventory):
     """Run one fresh verdict under work and return a compact JSON-safe report."""
     verdict = Path(verdict).resolve(strict=True)
     compiler = Path(compiler).resolve(strict=True)
@@ -152,15 +174,15 @@ def verify(verdict, compiler, logic, checker, work, *, units=None, other=None):
     if units is not None:
         need(retained == units, 'supplied proof units differ from retained inputs')
     units = retained
-    expected = snapshot(verdict, units, checker)
+    expected = snapshot(verdict, units, checker, inventory)
     report = inputs(compiler, logic, units, expected)
     with tempfile.TemporaryDirectory(prefix='rattle-verdict-', dir=work) as folder:
         output = run(verdict, compiler, logic, Path(folder).resolve(), units)
-        actual = snapshot(output, units, checker)
+        actual = snapshot(output, units, checker, inventory)
         compare(expected, actual)
         need(load(verdict.parent) == units, 'retained proof units changed during replay')
         need(inputs(compiler, logic, units, expected) == report, 'replay inputs changed')
-        compare(expected, snapshot(verdict, units, checker))
+        compare(expected, snapshot(verdict, units, checker, inventory))
         if other:
             negative(expected, actual, other, checker)
     report.update(
@@ -170,11 +192,25 @@ def verify(verdict, compiler, logic, checker, work, *, units=None, other=None):
         module_count=len(actual.modules),
         inventory_sha256=digest_inventory({k: hashlib.sha256(v).hexdigest()
                                            for k, v in actual.modules.items()}),
-        selected_tags={name: read for name, (read, _) in actual.tags.items()},
     )
-    print(f'Confirmed {len(actual.mir)} MIR bytes, {len(actual.modules)} byte-identical modules '
-          f'and seals and {len(actual.tags)} selected body tags', flush=True)
+    tags = {name: read for name, (read, _) in actual.tags.items()}
+    if inventory:
+        report.update(mode='inventory', dependency_tags_sha256=digest_inventory(tags),
+                      checked_body_tags=len(tags),
+                      quoted_functions=sum(k.startswith('Quoted-') and '.function-' in k for k in tags),
+                      contract_bodies=sorted(k for k in tags if k.endswith('-contract')))
+    else:
+        report.update(mode='entry', selected_tags=tags)
     return report
+
+
+def publish(path, report):
+    # A failed write must not leave a partial report or clobber an earlier one.
+    with tempfile.NamedTemporaryFile('w', dir=path.parent) as tmp:
+        json.dump(report, tmp, indent=2)
+        tmp.write('\n')
+        tmp.flush()
+        os.link(tmp.name, path)
 
 
 def main():
@@ -184,9 +220,14 @@ def main():
     parser.add_argument('--logic', type=Path,
                         help='existing checked logic, otherwise use the sole validation-inputs file')
     parser.add_argument('--checker', default=os.environ.get('ANTT', 'antt'))
+    parser.add_argument('--inventory', action='store_true',
+                        help='replay all modules without requiring a supported direct entry')
     parser.add_argument('--report', type=Path, help='write the digest report to a new JSON file')
     parser.add_argument('--other', type=Path, help='another build with the same main for controls')
     args = parser.parse_args()
+    if args.report:
+        need(args.report.parent.is_dir() and not os.path.lexists(args.report),
+             'report path must be new and inside an existing directory')
     verdict = args.verdict.resolve(strict=True)
     logic = args.logic
     if not logic:
@@ -194,12 +235,12 @@ def main():
         need(len(metadata) == 1, 'pass --logic for the retained checked logic directory')
         logic = Path(metadata[0].read_text().splitlines()[0])
     compiler = args.compiler.resolve(strict=True)
-    report = verify(verdict, compiler, logic, args.checker, None, other=args.other)
-    print('Program seal', report['program_seal'])
+    check = verify_inventory if args.inventory else verify
+    report = check(verdict, compiler, logic, args.checker, None, other=args.other)
     if args.report:
-        with args.report.open('x') as handle:
-            json.dump(report, handle, indent=2)
-            handle.write('\n')
+        publish(args.report, report)
+    print('Confirmed', report['mode'], 'replay of', report['module_count'], 'generated modules')
+    print('Program seal', report['program_seal'])
 
 
 if __name__ == '__main__':
