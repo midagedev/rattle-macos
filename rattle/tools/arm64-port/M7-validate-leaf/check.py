@@ -9,13 +9,15 @@ import re
 import subprocess
 import tempfile
 
-from validate import certificate, linked_words, literal
+from validate import Image, certificate, literal
 
 HERE = Path(__file__).resolve().parent
 IMPORTS = """
 from Prim.Native.Nat use ℕ
 from std.List use List, [], ◌∷◌
 from std.Path use refl
+from std.Bool use true, false
+from ValidateLeaf use TrapAt, Traps, validateTrap
 from ValidateLeaf use Accepted, Returns, validate, AcceptedSub, ReturnsSub, validateSub
 """
 
@@ -70,13 +72,34 @@ def main():
     values = {"one": 1, "seven": 7, "large": 130, "edge": 255}
     sub = {"down": 1, "less": 7, "minus": 130, "bottom": 255}
     values.update(sub)
-    leaves = {name: linked_words(args.executable, f"mylib::{name}") for name in values}
+    image = Image(args.executable)
+    leaves = {name: image.words(f"mylib::{name}") for name in values}
+    traps = {name: image.trap(f"mylib::{name}") for name in values}
     if args.proved:
-        leaves["proved"] = linked_words(args.proved, "mylib::next.thunk")
+        proved = Image(args.proved)
+        leaves["proved"] = proved.words("mylib::next.thunk")
+        traps["proved"] = proved.trap("mylib::next.thunk")
         values["proved"] = 1
-    good = [certificate(name, words, values[name], subtract=name in sub) for name, words in leaves.items()]
+    good = [certificate(name, words, values[name], subtract=name in sub, trap=traps[name])
+            for name, words in leaves.items()]
     bad = negatives(leaves["seven"])
     bad.update(negatives(leaves["less"], subtract=True))
+    for name in ("seven", "less"):
+        words = leaves[name]
+        base, target, ins = traps[name]
+        for label, index, mask in [("entry", 0, 4), ("target", 1, 4), ("brk", 2, 32),
+                                   ("distance", 3, 1), ("backward", 3, 1 << 25)]:
+            changed = [base, target, ins, words[5]]
+            changed[index] ^= mask
+            start, end, op, branch = changed
+            ws = words[:5] + [branch] + words[6:]
+            key = f"bad-{name}-{label}"
+            bad[key] = (f"pub {key} : TrapAt {literal(ws)} {start} {end} {op}\n"
+                        f"{key} = (refl, refl)\n")
+    # Synthetic negative displacement from base + 20 to base - 4.
+    back = leaves["seven"].copy()
+    back[5] = 0x17fffffa
+    good.append(certificate("backward", back, 7, trap=(4096, 4092, 0xd4200000)))
     project = json.loads((HERE/"antt-project.json").read_text())
     project["name"] = "LeafCertificates"
     for key, path in project["mounts"].items():
@@ -88,7 +111,7 @@ def main():
         (root/"antt-project.json").write_text(json.dumps(project))
         check(root, "\n".join(good))
         check(root, "\n".join(bad.values()), bad)
-    print(f"proved {len(good)} linked leaves and rejected {len(bad)} mutants")
+    print(f"proved {len(leaves)} linked leaves, a backward trap and rejected {len(bad)} mutants")
 
 
 if __name__ == "__main__":

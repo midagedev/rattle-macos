@@ -223,3 +223,96 @@ pub frame : (c : ℕ) (words : List ℕ) → Accepted c words →
     s < 2 ^ 63 → k + 112 ≤ s → x % 256 + c < 256 →
     (i : ℕ) → s ≤ i → (run 16 words k (cpu 0 s f l x b g m)).mem i ≡ m i
 frame = frameOp false
+
+-- Optional failure path. At this point PC is still relative to the
+-- entry. B uses a signed 26-bit displacement in units of four bytes.
+abbrev pub branch : ℕ → ℕ → ℕ → ℕ
+branch base offset w =
+    let field = w % 67108864 in
+    let bias = cond (ltb field 33554432) 0 268435456 in
+    (base + offset + field * 4 + 2 ^ 64 - bias) % (2 ^ 64)
+
+abbrev pub TrapAt : List ℕ → ℕ → ℕ → ℕ → Type 0
+TrapAt words base target ins =
+    (branch base 20 (get_or words 5 0) ≡ target) × (ins ≡ 0xd4200000)
+
+pub record Event : Type 0 where
+    pub breakpoint : Bool
+    pub state : Cpu
+
+abbrev pub event : Bool → ℕ → Cpu → Event
+event hit p t = record {
+    breakpoint = hit;
+    state = cpu p t.sp t.fp t.lr t.arg t.acc t.ge t.mem
+}
+
+-- The only external instruction in this image is at target. Fetch it
+-- after the B. A missing instruction or wrong opcode cannot signal BRK.
+abbrev pub dispatch : List ℕ → ℕ → ℕ → ℕ → Cpu → Event
+dispatch words base target ins t =
+    let w = get_or words (t.pc / 4) 0 in
+    let p = branch base t.pc w in
+    let fetched = cond (eqb p target) ins 0 in
+    event (eqb (w / 67108864) 5 && eqb fetched 0xd4200000) p t
+
+abbrev pub Traps : List ℕ → ℕ → ℕ → ℕ → Type 0
+Traps words base target ins =
+    (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    dispatch words base target ins (run 5 words k (cpu 0 s f l x b g m)) ≡
+    event true target (cpu 20 u u l x (u - 96) false (saved s f l m))
+
+pub guardFailed : (sub : Bool) (c trap s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    run 5 (templateOp sub c trap) k (cpu 0 s f l x b g m) ≡
+    cpu 20 u u l x (u - 96) false (saved s f l m)
+guardFailed sub c trap s k f l x b g m room low top short =
+    let u = s - 16 in
+    let no : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ false = grind in
+    let prefix : run 4 (templateOp sub c trap) k (cpu 0 s f l x b g m) ≡
+        cpu 16 u u l x (u - 96) false (saved s f l m) = rw no refl in
+    ap (run 1 (templateOp sub c trap) k) prefix
+
+pub isBranch : (sub : Bool) (c : ℕ) (words : List ℕ) → AcceptedOp sub c words →
+    get_or words 5 0 / 67108864 ≡ 5
+isBranch sub c words ok =
+    let field = get_or words 5 0 % 67108864 in
+    let opcode : (0x14000000 + field) / 67108864 ≡ 5 = omega in
+    ap (λ ws. get_or ws 5 0 / 67108864) ok.1 ∙ opcode
+
+pub validateTrap : (sub : Bool) (c : ℕ) (words : List ℕ) → AcceptedOp sub c words →
+    (base target ins : ℕ) → TrapAt words base target ins → Traps words base target ins
+validateTrap sub c words ok base target ins site s k f l x b g m room low top short =
+    let u = s - 16 in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    let start = cpu 0 s f l x b g m in
+    let failed : run 5 words k start ≡ guarded =
+        ap (λ ws. run 5 ws k start) ok.1 ∙
+        guardFailed sub c (get_or words 5 0 % 67108864) s k f l x b g m room low top short in
+    let samePC : eqb target target ≡ true = grind in
+    let hit : dispatch words base target ins guarded ≡ event true target guarded =
+        rw (isBranch sub c words ok, site.0, samePC, site.1) refl in
+    ap (dispatch words base target ins) failed ∙ hit
+
+pub trapFrame : (s f l i : ℕ) → (m : Store) → 112 ≤ s →
+    (i < s - 16 → saved s f l m i ≡ m i) × (s ≤ i → saved s f l m i ≡ m i)
+trapFrame s f l i m room = (λ h. grind, λ h. grind)
+
+-- Sliding both addresses preserves the relative B, including imm26 < 0.
+pub slideBranch : (base offset w z : ℕ) → branch base offset w + z < 2 ^ 64 →
+    branch (base + z) offset w ≡ branch base offset w + z
+slideBranch base offset w z fits =
+    let field = w % 67108864 in
+    let bias = cond (ltb field 33554432) 0 268435456 in
+    let bound : bias ≤ 268435456 = grind in
+    omega
+
+pub slideTrap : (words : List ℕ) (base target ins z : ℕ) →
+    TrapAt words base target ins → target + z < 2 ^ 64 →
+    TrapAt words (base + z) (target + z) ins
+slideTrap words base target ins z site fits =
+    let next = branch base 20 (get_or words 5 0) in
+    let space : next + z < 2 ^ 64 = omega (site.0) in
+    (slideBranch base 20 (get_or words 5 0) z space ∙ ap (λ pc. pc + z) site.0, site.1)

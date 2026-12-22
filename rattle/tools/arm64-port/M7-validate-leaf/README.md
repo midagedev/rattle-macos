@@ -33,8 +33,7 @@ For entry SP `s`, X27 stack floor `k` and argument `x`, the premises are
 The result has X6 equal to the sum or difference, X0 unchanged, GE true and SP, FP and
 LR restored. Its memory is exactly the four word-cell updates in `final`.
 The `frame` corollary proves all caller cells at or above entry SP unchanged.
-This is a strict arithmetic result. No wrapping or stack-shortage behavior
-is claimed.
+This is a strict arithmetic result. Wrapping is excluded.
 
 ## Interface
 
@@ -61,13 +60,37 @@ interface remains available. The subtraction aliases are `AcceptedSub`,
 `ReturnsSub` and `validateSub`. Use `subtract=True` with `certificate`.
 The shared `frameOp` theorem preserves caller memory for both operations.
 
+## Stack shortage
+
+The optional `TrapAt words base target ins` predicate checks the signed
+B displacement at offset 20 against the address of `_overflow` and requires
+BRK #0 there. The leaf entry is `base`. Use `Image(path).trap(symbol)` as
+the `trap=` argument of `certificate`. The theorem
+`validateTrap sub c words ok base target ins site` proves `Traps` from
+the ordinary acceptance proof and this extra predicate. `slideTrap`
+transports the predicate across a common nonwrapping slide.
+
+For 112 ≤ SP < 2⁶³, floor ≤ SP and SP < floor + 112, five steps reach
+the B. The dispatcher fetches it at the current PC and fetches the
+external instruction at the decoded target. The event records the
+breakpoint and pre-exception state. SP and FP equal entry SP − 16, LR
+is unchanged and X6 holds entry SP − 112. Only saved FP and LR cells
+have been written. The `trapFrame` theorem preserves the other frame
+regions. This assumes that the initial 16 bytes below SP are writable
+even when the floor check fails, and that the supplied handler is a
+distinct, aligned, executable word in the same immutable image. The
+test reads its linked bytes without triggering an operating system
+exception. Darwin's handling of BRK is outside the model.
+
 ## Evidence and assumptions
 
 The fixture executed both operations for constants 1, 7, 130 and 255.
 All eight linked leaves and the retained `mylib::next.thunk` from M7-path
 passed. The latter still needs the same independent source and symbol
-binding. Thirty-two negative tests changed opcode, flags, immediate, shift,
-registers, guard, branch class, frame, restore, return, extent or MIR data.
+binding. A synthetic
+backward B additionally exercises signed displacement. Forty-two negative tests changed opcode, flags, immediate, shift,
+registers, guard, branch class, frame, restore, return, extent, MIR data,
+handler, entry or branch target.
 
 The model assumes ordinary aligned 64-bit stack cells, a writable private
 frame, immutable executable code, valid return address and ABI register
