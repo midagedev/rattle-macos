@@ -23,6 +23,7 @@ python3 -B M7-denotation/test_dispatch.py
 echo "::endgroup::"
 echo "::group::M7-resolve"
 python3 -B M7-resolve/check.py
+python3 -B M7-resolve/check_lookup.py
 echo "::endgroup::"
 echo "::group::M7-validate-leaf"
 (cd M7-validate-leaf; "$ANTT" check -j 1 --no-cache src)

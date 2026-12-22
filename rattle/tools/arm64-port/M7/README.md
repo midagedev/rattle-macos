@@ -38,7 +38,9 @@ See the [model of linked functions](../M7-validate-leaf/) and the
 The [call semantics](../M7-denotation/) describe a single request and its
 continuation. The [program witness](../M7-resolve/) follows both function
 lookups through thread steps to a possible return or stack exhaustion.
-It assumes the two lookups and successful initial memory placement.
+The [entry validator](../M7-validate/Program.antt) resolves both IDs in the
+complete verdict directory given a matching decoder. It assumes successful
+initial memory placement.
 The [text slide proof](../M7-validate-leaf/FetchSlide.antt) checks both
 function bodies and the trap on the ARM64 side.
 

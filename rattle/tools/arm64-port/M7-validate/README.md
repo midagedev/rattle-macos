@@ -143,6 +143,15 @@ also named explicitly.
    nonnegative 4-byte-aligned slide that keeps the whole `__TEXT` segment
    within 64 bits. The branches, return value and stack checks still agree.
 
+6. [Program.antt](Program.antt) uses the [verdict directory](../M7-resolve/Lookup.antt)
+   for both function lookups. Given a decoder that reads the two selected
+   bodies as specified and a successful initial memory placement,
+   `entry-outcomes` constructs a possible execution in Rattle's
+   [thread model](../M7-resolve/). Its return value equals the ARM64
+   result. It also constructs the model's stack-exhaustion alternative.
+   These are `MayEnd` witnesses. They do not prove that every execution
+   terminates or that Darwin allocates the required stack.
+
 ## Trust and limits
 
 The constant must fit in the result type and be encoded directly as a
@@ -157,7 +166,10 @@ stages the AnTT project. The proof matches exact supported MIR byte
 templates to the corresponding semantic functions. The separate
 [native decoder check](../M7-denotation/) uses the generated MIR grammar. The checker uses the native linker's current command order
 and section layout. File authenticity and signature enforcement depend
-on the host.
+on the host. The function table comes from the verdict. The program's
+declarations, statics, system calls and foreign code are parameters.
+The examples link heap statics, so successful initial memory placement
+is an explicit precondition.
 
 The ARM64 model uses logical stack cells, an entry-relative PC, a stack
 limit in X27 and file addresses before relocation. Only the direct entry

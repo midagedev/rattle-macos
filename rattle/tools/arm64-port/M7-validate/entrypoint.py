@@ -35,6 +35,8 @@ def stage_call(src, lib, top, selected):
     i, child = next((i, s) for i, s in enumerate(selected) if s["name"] == top["callee"])
     if child["bits"] != 8 or child["literal"] is None:
         raise ValueError("expected an immediate u8 leaf as the entry target")
+    (src / "Lookup.antt").write_bytes((HERE.parent / "M7-resolve/Lookup.antt").read_bytes())
+    (src / "Program.antt").write_bytes((HERE / "Program.antt").read_bytes())
     slide = HERE.parent / "M7-validate-leaf/FetchSlide.antt"
     (src / "FetchSlide.antt").write_bytes(slide.read_bytes())
     packed = (HERE.parent / "M7-denotation/CallerPacked.antt").read_text()
@@ -42,6 +44,16 @@ def stage_call(src, lib, top, selected):
     lib = lib.replace("pub mod Bridge", """pub mod Bridge
 pub mod FetchSlide
 pub mod Call
+pub mod Lookup
+pub mod Program
+from Validate.Program use Outcomes, execute
+from Validate.Directory use body
+from Validate.Call use identifier
+from A64Dispatch.Call use caller
+from A64Dispatch.Leaves use fn
+from RattleLanguage.Syntax use Function
+from std.List use List
+from Prim.Native.Nat use ℕ
 from Validate.Call use EntryEvidence, EntryAgreement, entry-sound""")
     paths = f'{path_expr(top["name"])} {path_expr(child["name"])}'
     args = (f'{top["pos"]} {child["pos"]} {top["pc"]} {child["pc"]} {child["trap"]} '
@@ -55,4 +67,10 @@ entry-evidence = (evidence-{i}, refl, refl, refl, refl, omega, refl,
 
 pub entry-agreement : (checksum-ok ≡ true) × EntryAgreement {args}
 entry-agreement = (verified-sum, entry-sound groups {paths} {args} entry-evidence)
+
+pub entry-outcomes : (decode : List ℕ → Function) →
+    decode (body {top["pos"]}) ≡ caller (identifier {child["pos"]}) {top["argument"]} →
+    decode (body {child["pos"]}) ≡ fn {str(child["minus"]).lower()} {child["literal"]} →
+    Outcomes decode groups {top["pc"]} {child["pc"]}
+entry-outcomes decode = execute decode groups {paths} {args} entry-evidence entry-agreement.1
 """

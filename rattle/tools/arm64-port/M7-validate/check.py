@@ -153,6 +153,9 @@ def stage(work, data, binary, groups, selected, top=None):
     config["name"] = "Validate"
     config["mounts"]["Rattle.base"] = str(work/"base")
     config["mounts"]["RattleLemmas"] = "../../../compiler/lemmas"
+    if top is not None:
+        config["mounts"].update(A64Resolve="../M7-resolve", RattleMachine="../../../logic/semantics/machine",
+                                RattleMemory="../../../logic/semantics/memory")
     config["mounts"]["A64Dispatch"] = "../M7-denotation"
     config["mounts"]["ValidateLeaf"] = "../M7-validate-leaf"
     config["mounts"]["DarwinMemory"] = "../M7-memory"
