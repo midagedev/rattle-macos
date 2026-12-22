@@ -23,9 +23,9 @@ from Rattle.runtime.specs.Object use ignore_action
 from Rattle.runtime_theory.specs.Lemmas.Runs use passes
 from Rattle.runtime_theory.specs.Lemmas.Words use sign_of
 from Rattle.runtime_theory.specs.Linux use
-    HasClock, IsAt, IsLinux, IsSystem, Means, survives_call, to_advise, to_claim_stack, to_clone,
-    to_discard, to_end_thread, to_exit, to_map, to_map_stack, to_read_limit, to_read_memory,
-    to_remap, to_transfer, to_unmap, to_use_list, to_wait, to_wake, to_yield
+    HasClock, IsAt, IsCall, IsLinux, IsSystem, Means, survives_call, to_advise, to_claim_stack,
+    to_clone, to_discard, to_end_thread, to_exit, to_map, to_map_stack, to_read_limit,
+    to_read_memory, to_remap, to_transfer, to_unmap, to_use_list, to_wait, to_wake, to_yield
 use Rattle.x86_processor.specs.Instruction as Processor
 from RattleFunction.Processor use Cpu, Image, Rights
 from RattleIntegers.Integer use pos, ℤ
@@ -62,6 +62,9 @@ linux_kernel _ _ clock image = record {
   Resumes = ResumesIn clock image;
   Forks = Services.Forks;
 }
+
+at_syscall : {image : Image} {pc : ℕ} → IsCall image pc → IsAt image Syscall pc
+at_syscall it = record { at = it.at; has_code = it.has_code; next = it.next; is = it.is }
 
 has_two_bytes : {image : Image} {i : Instruction} {pc : ℕ} (it : IsAt image i pc) (second : ℕ)
     → encode i ≡ [ 0x0F, second ]
@@ -299,13 +302,13 @@ plain_is_linux host _ image = record {
       let second = has_code _ _ (text.byte 1 omega) in
       with_any_call image registers λ _. rw (is_at, first.1, first.0, second.1, second.0);
   serves = λ registers _ _ _ call is_at names means.
-      let (first, second, _) = has_two_bytes call 0x05 encode-Syscall in
+      let (first, second, _) = has_two_bytes (at_syscall call) 0x05 encode-Syscall in
       let is_call : IsAtCall image registers = λ _. rw (is_at, first, second.1, second.0) in
       is_call (Services.checked_call image registers)
       ∙ (is_checked image registers (is_service (Services.register registers) means names)
           (needs_no_settings image means));
   ignores = λ registers _ action _ call is_at names is_above has_code text.
-      let (first, second, _) = has_two_bytes call 0x05 encode-Syscall in
+      let (first, second, _) = has_two_bytes (at_syscall call) 0x05 encode-Syscall in
       let is_call : IsAtCall image registers = λ _. rw (is_at, first, second.1, second.0) in
       is_call (Services.checked_call image registers)
       ∙ (is_checked image registers
@@ -313,10 +316,10 @@ plain_is_linux host _ image = record {
           (has_front image action [ 1, 0, 0, 0, 0, 0, 0, 0 ] (drop 8 ignore_action.bytes)
             λ i inside. has_code _ _ (text.byte i inside)));
   resumes = λ _ _ _ _ call is_at resumes.
-      (omega only (is_at, resumes.is_next, (has_two_bytes call 0x05 encode-Syscall).2),
+      (omega only (is_at, resumes.is_next, (has_two_bytes (at_syscall call) 0x05 encode-Syscall).2),
         resumes.has_result, keeps_register host resumes);
   forks = λ _ child _ call is_at forks.
-      (omega only (is_at, forks.is_next, (has_two_bytes call 0x05 encode-Syscall).2),
+      (omega only (is_at, forks.is_next, (has_two_bytes (at_syscall call) 0x05 encode-Syscall).2),
         (sign_of _ (BitVec.toNat_lt (Table.get child.gpr Regs.rax)) (pos 0) forks.has_result).0,
         (keeps_register host forks Rdx refl ∙ rw Table.get_set,
         keeps_register host forks R8 refl ∙ rw Table.get_set,
@@ -389,9 +392,10 @@ mod _ (host : Processor.Host) (abi : Running.Abi (x86_chip host)) (clock : Clock
   model_is_linux =
       let it = plain_is_linux host abi image in
       let at_call =
-        λ (registers : Processor.Registers) (pc : ℕ) (call : IsAt image Syscall pc)
+        λ (registers : Processor.Registers) (pc : ℕ) (call : IsCall image pc)
             (is_at : toNat registers.rip ≡ pc).
-          is_in_code registers is_at {byte = 0x0F} (has_two_bytes call 0x05 encode-Syscall).0 in
+          is_in_code registers is_at {byte = 0x0F}
+            (has_two_bytes (at_syscall call) 0x05 encode-Syscall).0 in
       record {
         is_not_run = λ rights cpu may_run.
             rw (runs_elsewhere host clock image rights cpu may_run)

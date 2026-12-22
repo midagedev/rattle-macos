@@ -25,8 +25,12 @@ from std.List use List, [], ◌∷◌
 
 -- ## Calling Linux
 
+-- What asks the system for a service, once the registers say which.
+abbrev pub AsksSystem : Fragment
+AsksSystem = Is Syscall
+
 abbrev pub Calls : (number : ℕ) → Fragment
-Calls number = Is (Mov Rax (Imm (pos number))) ▹ Is Syscall
+Calls number = Is (Mov Rax (Imm (pos number))) ▹ AsksSystem
 
 abbrev pub JumpsIfFailed : Label → Fragment
 JumpsIfFailed label = Is (Alu Cmp Rax (Imm (pos 0))) ▹ RefersToLabel (JumpIf Less) label
