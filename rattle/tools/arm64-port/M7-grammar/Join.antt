@@ -24,3 +24,6 @@ machine-return =
 
 pub verdict-agreement : checked-evaluation selected ≡ image-result
 verdict-agreement = ap checked-evaluation selected-bodies ∙ typed-agreement.6 ∙ sym machine-return
+
+pub named-agreement : NamedSites × (checked-evaluation selected ≡ image-result)
+named-agreement = (named-sites, verdict-agreement)

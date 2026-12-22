@@ -8,11 +8,12 @@ import subprocess
 here = Path(__file__).resolve().parent
 
 
-def trace_words(exe):
+def trace_words(exe, locations=None):
     # Match the instruction layout in M7-compose, independently of file offsets.
-    symbols = subprocess.check_output(["nm", exe], text=True)
-    if "mylib::next.thunk" not in symbols:
-        return {}, None
+    if locations is None:
+        symbols = subprocess.check_output(["nm", exe], text=True)
+        if "mylib::next.thunk" not in symbols:
+            return {}, None
     model = (here.parent/"M7-compose/Trace.antt").read_text()
     fields = {k: int(v, 16) for k, v in re.findall(r"^([a-z-]+) = (0x[0-9A-F]+)$", model, re.M)}
     def words(text):
@@ -29,8 +30,12 @@ def trace_words(exe):
     for name, pc, sequence in [("app::main.thunk", fields["call-pc"] - 32, caller),
                                ("mylib::next.thunk", fields["entry"], callee),
                                ("_overflow", fields["handler"], [fields["trap-word"]])]:
-        address, = re.findall(r"^([0-9a-f]+) [tT] " + re.escape(name) + "$", symbols, re.M)
-        if int(address, 16) != pc:
+        if locations is None:
+            address, = re.findall(r"^([0-9a-f]+) [tT] " + re.escape(name) + "$", symbols, re.M)
+            actual = int(address, 16)
+        else:
+            actual = locations[name][0]
+        if actual != pc:
             raise ValueError(name)
         expected.update((pc + 4*i, w) for i, w in enumerate(sequence))
     if len(expected) != 33:

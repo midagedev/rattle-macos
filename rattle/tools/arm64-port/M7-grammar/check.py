@@ -48,6 +48,7 @@ def probe(path):
         imports = 'from Rattle.mir.specs.Verdict use caller, callee\n'
         imports += 'from Rattle.mir.specs.Certified use backed-selection as selected, backed-bodies as selected-bodies\n'
         imports += 'from Rattle.mir.specs.Machine use child, parent, overflow, checked, image-ok, valid-image\n'
+        imports += 'from Rattle.mir.specs.Names use NamedSites, named-sites\n'
         text = imports + text[:text.index('abbrev pub caller :')] + text[text.index('abbrev pub body-of :'):]
         return text.replace('EXECUTION', program(path)) + '\n' + (HERE / 'Join.antt').read_text()
     from test_boundary import APP, LIB
@@ -64,11 +65,21 @@ def stage_modules(path, work, root, args):
         stage_verdict(path, work)
         stage_image(work, path)
         source_records.stage(path, work)
-        for name in ('Pages', 'Coverage', 'Replay', 'Verdict', 'Image', 'Machine', *source_records.modules()):
+        for name in ('Pages', 'Coverage', 'Replay', 'Verdict', 'Image', 'Machine', 'Symbols', 'Names', *source_records.modules()):
             args.extend(['--antt', f'{name}.antt={work}/{name}.antt'])
             modules += f'pub mod {name}\n'
     (work / 'Lib.antt').write_text(root.read_text() + '\n' + modules + 'pub mod Probe\n')
     args.extend(['--antt', f'Probe.antt={work}/Probe.antt'])
+
+
+def symbol_changes(work):
+    # Change n_value in each nlist_64 without changing the text bytes or expected trace.
+    for start, value, proof in [(66, 0x100004070, 'caller-site'), (14, 0x100004010, 'callee-site'),
+                                (109, 0x1000041A0, 'trap-site')]:
+        def row(pc):
+            data = start.to_bytes(4, 'little') + bytes([14, 1, 0, 0]) + pc.to_bytes(8, 'little')
+            return ', '.join(map(str, data))
+        yield work / 'Image.antt', row(value), row(value + 4), (proof + ' =', 'Names.antt:')
 
 
 def reject_changes(work, command):
@@ -78,6 +89,7 @@ def reject_changes(work, command):
               ('call = refl', '`42` (expected)', '`41` (found)'))]
     if envelope.exists():
         import source_records
+        cases.extend(symbol_changes(work))
         cases.extend(source_records.negative_cases(work))
         cases.extend([
             (envelope, 'lease-position = length envelope + 2',
@@ -176,7 +188,8 @@ def main():
     if a.artifacts:
         import source_records
         modules.extend('specs.' + name for name in source_records.modules())
-        modules.extend(['specs.Pages', 'specs.Coverage', 'specs.Replay', 'specs.Verdict', 'specs.Image', 'specs.Machine'])
+        modules.extend(['specs.Pages', 'specs.Coverage', 'specs.Replay', 'specs.Verdict', 'specs.Image', 'specs.Machine',
+                        'specs.Symbols', 'specs.Names'])
     for module in modules:
         path = work / 'mir.contracts.cache' / f'Rattle-mir-{module}.oantt'
         if path.stat().st_size == 0:

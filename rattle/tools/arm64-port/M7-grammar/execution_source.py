@@ -12,6 +12,16 @@ def excerpt(path, start, end):
     return text[begin:text.index(end, begin)]
 
 
+def trace_symbols(binary):
+    sys.path.insert(0, str(PORT / 'M7-symbols'))
+    from symbols import symbols
+    table = symbols(binary)
+    for name in ('app::main.thunk', 'mylib::next.thunk', '_overflow'):
+        if name not in table:
+            raise ValueError(f'expected unique code symbol {name}')
+    return table
+
+
 def stage_image(work, path):
     from coverage_pages import pages_source
     binary = (path / 'p').read_bytes()
@@ -19,6 +29,14 @@ def stage_image(work, path):
         raise ValueError('executable differs from proved driver output')
     (work / 'Image.antt').write_text(pages_source(binary))
     (work / 'Machine.antt').write_text(machine_source())
+    symbol_source = (PORT / 'M7-symbols/Symbols.antt').read_text()
+    (work / 'Symbols.antt').write_text(symbol_source.replace('Validate.Machine', 'Rattle.mir.specs.Machine'))
+    names = (PORT / 'M7-grammar/Names.antt').read_text()
+    table = trace_symbols(binary)
+    for token, name in [('CALLER_ROW', 'app::main.thunk'), ('CALLEE_ROW', 'mylib::next.thunk'),
+                        ('TRAP_ROW', '_overflow')]:
+        names = names.replace(token, str(table[name][1]))
+    (work / 'Names.antt').write_text(names)
 
 
 def machine_source():
@@ -37,7 +55,7 @@ def program(path):
     sys.path.insert(0, str(PORT / 'M7-layout'))
     from macho_facts import trace_words
     from checked_layout import PCS
-    expected, _ = trace_words(path / 'p')
+    expected, _ = trace_words(path / 'p', trace_symbols((path / 'p').read_bytes()))
     if tuple(sorted(expected)) != PCS:
         raise ValueError('unexpected execution addresses')
     out = []

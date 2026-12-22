@@ -1,0 +1,36 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The two MIR labels are taken from the bytes used to select the call.
+-- The symbol-table row numbers are hints. Each one must be the unique
+-- match for the requested name and carry the exact PC used by the CPU.
+from Prim.Native.Nat use ℕ
+from native.List use take, drop
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+from Rattle.mir.specs.Verdict use envelope, first-unit, eighth-unit, name-size
+from Rattle.mir.specs.Symbols use Named, certify, thunkName, overflowName
+
+abbrev pub entry-name : List ℕ → List ℕ
+entry-name unit =
+    let item = drop 1 unit in
+    thunkName [ take (name-size item) (drop 9 item) ]
+
+abbrev pub caller-name : List ℕ
+caller-name = entry-name (first-unit envelope)
+
+abbrev pub callee-name : List ℕ
+callee-name = entry-name (eighth-unit envelope)
+
+abbrev pub NamedSites : Type 0
+NamedSites = Named caller-name 0x100004070 × Named callee-name 0x100004010 × Named overflowName 0x1000041A0
+
+pub caller-site : Named caller-name 0x100004070
+caller-site = certify caller-name 0x100004070 CALLER_ROW refl
+
+pub callee-site : Named callee-name 0x100004010
+callee-site = certify callee-name 0x100004010 CALLEE_ROW refl
+
+pub trap-site : Named overflowName 0x1000041A0
+trap-site = certify overflowName 0x1000041A0 TRAP_ROW refl
+
+pub named-sites : NamedSites
+named-sites = (caller-site, callee-site, trap-site)

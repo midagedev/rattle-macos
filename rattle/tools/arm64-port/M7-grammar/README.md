@@ -93,7 +93,15 @@ offset. The CPU and fetch definitions come from
 renamed to avoid a collision with the trap bytes. `checked-sites` compares
 all 33 expected instruction words to both the CPU fetch and an independent
 RX-checked segment read at zero slide. The expected words come from the
-shared trace model. Python also checks symbol addresses via `nm`.
+shared trace model.
+
+[Names.antt](Names.antt) takes the caller and callee names directly from
+the two verdict records and appends the linker's `.thunk` suffix. The
+[symbol-table proof](../M7-symbols/) reads the executable's load commands,
+symbol table and string table. It requires exactly one match for each
+function and for `_overflow`, with the correct code section and PC.
+Python proposes row numbers. AnTT checks each one against the names and
+addresses used by the trace. This path does not invoke `nm`.
 
 The `typed-agreement` theorem rewrites with both typed parser results.
 It checks that their literals equal the [Payload.antt](../M7-mir-step/Payload.antt)
@@ -101,13 +109,15 @@ projections and that strict MIR evaluation agrees with X6 after 30
 instructions at the fixed initial state. It checks the return PC and
 restored SP, FP and LR. [Join.antt](Join.antt) combines this result with
 `selected-bodies` and `machine-return`. A failed image or instruction check
-would make the machine result empty.
+would make the machine result empty. The `named-agreement` theorem also
+requires all three symbol certificates.
 
 ### Scope and negative checks
 
 Omitting `--artifacts` selects recorded MIR fixtures and skips the machine
 proof. Use `--mutation` to require rejection of a wrong literal. With
-artifacts this also tests a missing lookup key, a hidden duplicate in alloc,
+artifacts it changes each of the three symbol addresses by four bytes
+while leaving the code intact. It also tests a missing lookup key, a hidden duplicate in alloc,
 a changed heap body, a one-byte Lease offset error, substitution of a
 replay declaration stream for functions and swapped wire records. The last
 three mutations alter the executable pages directly, changing the initial
