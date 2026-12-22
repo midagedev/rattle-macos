@@ -17,8 +17,9 @@ from Rattle.assembler.specs.Assembler use
     Appends, Binds, Draft, Fragment, Given, Is, Nothing, RefersToLabel, RefersToSymbol, When,
     WithLabel, ◌▹◌
 from Rattle.assembler.specs.Instructions use
-    Add, Address, Alu, Bits16, Bits32, Bits8, Imm, Imul, Jump, JumpIndirect, Lea, Load, LoadAddress,
-    Locked, LockedOp, Mem, Mov, Rax, Rbp, Rcx, Rdi, Reg, Register, Ret, Rsi, Rsp, Store, Width
+    Adc, Add, Address, Alu, Below, Bits16, Bits32, Bits64, Bits8, Cmp, Div, Imm, Imul, Jump, JumpIf,
+    JumpIndirect, Lea, Load, LoadAddress, Locked, LockedOp, Mem, Mov, NotEqual, Or, Rax, Rbp, Rcx,
+    Rdi, Rdx, Reg, Register, Ret, Rsi, Rsp, Store, Sub, Width
 from Rattle.assembler.specs.Lemmas.Appends use weaken
 from Rattle.assembler.specs.Targets use
     Pair, close_frame, fence, load_acquire, open_frame, pair_then, store_release, writes_a64
@@ -105,6 +106,30 @@ CompareRoutineOn = WithLabel λ blocks. WithLabel λ words. WithLabel λ differ.
     ▹ IfBlockFits blocks
     ▹ RefersToLabel Jump words
 
+-- `long/division.rt`'s `divide_wide` on A64, which has no division of 128 bits: 64 turns that give
+-- a bit each. `rcx` waits below `rsp`.
+abbrev pub DivideWideA64 : Register → Fragment
+DivideWideA64 divisor = WithLabel λ take. WithLabel λ next.
+    Is (Store Bits64 (below Rsp 8) Rcx)
+    ▹ Is (Mov Rcx (small 64))
+    ▹ WithLabel λ turn.
+        Binds turn
+        ▹ Is (Alu Add Rax (Reg Rax))
+        ▹ Is (Alu Adc Rdx (Reg Rdx))
+        ▹ RefersToLabel (JumpIf Below) take
+        ▹ Is (Alu Cmp Rdx (Reg divisor))
+        ▹ RefersToLabel (JumpIf Below) next
+        ▹ Binds take
+        ▹ Is (Alu Sub Rdx (Reg divisor))
+        ▹ Is (Alu Or Rax (small 1))
+        ▹ Binds next
+        ▹ Is (Alu Sub Rcx (small 1))
+        ▹ RefersToLabel (JumpIf NotEqual) turn
+        ▹ Is (Mov Rcx (Mem (below Rsp 8)))
+
+abbrev pub DivideWideOn : Register → Fragment
+DivideWideOn divisor = cond writes_a64 (DivideWideA64 divisor) (Is (Div divisor))
+
 -- `intrinsic.rt`: an atomic load, a release store and a fence, at the width `w`.
 abbrev pub AtomicLoadOn : Width → Fragment
 AtomicLoadOn w = Is (load_acquire Rax w (above Rdi 0))
@@ -150,6 +175,9 @@ startup_x86 _ _ = refl
 
 pub jump_to_entry_x86 : JumpToEntryOn ≡ JumpToEntry
 jump_to_entry_x86 = refl
+
+pub divide_wide_x86 : (divisor : Register) → DivideWideOn divisor ≡ Is (Div divisor)
+divide_wide_x86 _ = refl
 
 pub align_x86 : (way : Way) → AlignOn way ≡ Align way
 align_x86 _ = refl
