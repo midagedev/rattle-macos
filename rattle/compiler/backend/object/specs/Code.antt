@@ -3,16 +3,20 @@
 
 -- Machine code before and after linking.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use bit_and, bit_or, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌, ◌≤◌
 from Rattle.base.specs.Text use Bytes
 from Rattle.object.types use
-    Address, AddressOrStub, FarHigh, FarLow, Near, NearOrStub, WordHigh, WordLow,
+    Abs64, Address, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub,
+    FarHigh, FarLow, MovWide, Near, NearOrStub, WordHigh, WordLow,
     relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from RattleLemmas.Digits use read_le
 from RattleLemmas.Quantifiers use All
-from native.Bool use leb, ltb
+from RattleLemmas.Widths use w32
+from native.Bool use eqb, leb, ltb
 from native.List use drop, take
 from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
 
 pub record Code : Type 0 where
   pub bytes : Bytes
@@ -38,25 +42,87 @@ is_close from to = ltb ((long_distance from to + (2 ^ 31 - 1)) % 2 ^ 64) (2 ^ 32
 abbrev pub width : Field → ℕ
 width (Address _) = 7
 width (AddressOrStub _) = 7
+width AdrpAdd = 8
+width AdrpLdr = 8
+width Abs64 = 8
+width MovWide = 16
 width _ = 4
 
+-- From the 4 KiB page of `place` to that of `target`, in pages, as an `adrp`'s 21 bits.
+abbrev pub pages : (place target : ℕ) → ℕ
+pages place target = (target / 2 ^ 12 + 2 ^ 21 - place / 2 ^ 12 % 2 ^ 21) % 2 ^ 21
+
 -- What the last four bytes of the field at `place` hold, unless it goes to a stub. A high part starts
--- 14 or 4 bytes after the start of its low part, and counts from the same address.
+-- 14 or 4 bytes after the start of its low part, and counts from the same address. For arm64, it is
+-- what the first instruction holds, before it is moved into place, or an address's low half.
 abbrev pub field_value : Field → (place target : ℕ) → ℕ
 field_value FarLow place target = distance (place + 4) target % 2 ^ 31
 field_value FarHigh place target = long_distance place (target + 10) / 2 ^ 31 % 2 ^ 32
 field_value WordLow place target = distance place target
 field_value WordHigh place target = long_distance place (target + 4) / 2 ^ 32
+field_value Branch26 place target = long_distance place target / 4 % 2 ^ 26
+field_value (Branch26OrStub _) place target = long_distance place target / 4 % 2 ^ 26
+field_value Cond19 place target = long_distance place target / 4 % 2 ^ 19
+field_value (Cond19OrStub _) place target = long_distance place target / 4 % 2 ^ 19
+field_value AdrpAdd place target = pages place target
+field_value AdrpLdr place target = pages place target
+field_value MovWide place target = target % 2 ^ 16
+field_value Abs64 place target = target % 2 ^ 32
 field_value field place target = distance (place + width field) target
 
 -- It only reaches a target that is close.
 abbrev pub is_near : Field → Bool
 is_near Near = true
 is_near (Address _) = true
+is_near Branch26 = true
+is_near Cond19 = true
 is_near _ = false
 
 unfoldable pub overwrite : (offset word : ℕ) (bytes : Bytes) → Bytes
 overwrite offset word bytes = take offset bytes ++ little_endian 4 word ++ drop (offset + 4) bytes
+
+-- ## Fields of arm64 instructions
+
+unfoldable pub word_at : (offset : ℕ) (bytes : Bytes) → ℕ
+word_at offset bytes = read_le w32 bytes offset
+
+-- Sets the bits of the instruction there, but not those in `keep`.
+unfoldable pub set_bits : (offset keep bits : ℕ) (bytes : Bytes) → Bytes
+set_bits offset keep bits bytes =
+    overwrite offset (
+        bit_or (bit_and (word_at offset bytes) keep) (bit_and bits (2 ^ 32 - 1 - keep)))
+      bytes
+
+abbrev pub set_branch : (offset distance : ℕ) (bytes : Bytes) → Bytes
+set_branch offset distance = set_bits offset 0xFC000000 (distance / 4 % 2 ^ 26)
+
+abbrev pub set_condition : (offset distance : ℕ) (bytes : Bytes) → Bytes
+set_condition offset distance = set_bits offset 0xFF00001F (distance / 4 % 2 ^ 19 * 32)
+
+-- An `adrp` holds the low two bits in bits 29 and 30, and the rest from bit 5.
+abbrev pub set_pages : (offset pages : ℕ) (bytes : Bytes) → Bytes
+set_pages offset pages =
+    set_bits offset 0x9F00001F (pages % 4 * 2 ^ 29 + pages / 4 % 2 ^ 19 * 32)
+
+abbrev pub set_low : (offset low : ℕ) (bytes : Bytes) → Bytes
+set_low offset low = set_bits offset 0xFFC003FF (low * 2 ^ 10)
+
+abbrev pub set_move : (offset part : ℕ) (bytes : Bytes) → Bytes
+set_move offset part = set_bits offset 0xFFE0001F (part * 32)
+
+-- How many bytes a load or store with an unsigned offset moves, which is the unit of that offset.
+abbrev pub access_size : (word : ℕ) → ℕ
+access_size word =
+    let size = word / 2 ^ 30 in
+    cond (eqb size 0)
+      (cond (eqb (word / 2 ^ 26 % 2) 1 && eqb (word / 2 ^ 23 % 2) 1) 16 1)
+      (cond (eqb size 1) 2 (cond (eqb size 2) 4 8))
+
+-- The distance to the target if a branch reaches it within `half` either way, and otherwise `gap`.
+abbrev pub close_or : (half place target gap : ℕ) → ℕ
+close_or half place target gap =
+    let far = long_distance place target in
+    cond (ltb ((far + half) % 2 ^ 64) (2 * half)) far gap
 
 -- Fills in the field at this offset, which is loaded at `place`.
 abbrev pub fill : Field → (offset place target : ℕ) → Bytes → Bytes
@@ -67,9 +133,36 @@ fill (NearOrStub gap) offset place target bytes =
 fill (AddressOrStub gap) offset place target bytes =
     cond (is_close (place + 7) target) (overwrite (offset + 3) (distance (place + 7) target) bytes)
       (overwrite (offset + 1) gap (overwrite offset 0xE9 bytes))
+fill Branch26 offset place target bytes = set_branch offset (long_distance place target) bytes
+fill (Branch26OrStub gap) offset place target bytes =
+    set_branch offset (close_or (2 ^ 27) place target gap) bytes
+fill Cond19 offset place target bytes = set_condition offset (long_distance place target) bytes
+fill (Cond19OrStub gap) offset place target bytes =
+    set_condition offset (close_or (2 ^ 20) place target gap) bytes
+fill AdrpAdd offset place target bytes =
+    set_low (offset + 4) (target % 2 ^ 12) (set_pages offset (pages place target) bytes)
+fill AdrpLdr offset place target bytes =
+    let opened = set_pages offset (pages place target) bytes in
+    set_low (offset + 4) (target % 2 ^ 12 / access_size (word_at (offset + 4) opened)) opened
+fill MovWide offset place target bytes =
+    set_move (offset + 12) (target / 2 ^ 48)
+      (set_move (offset + 8) (target / 2 ^ 32 % 2 ^ 16)
+        (set_move (offset + 4) (target / 2 ^ 16 % 2 ^ 16)
+          (set_move offset (target % 2 ^ 16) bytes)))
+fill Abs64 offset place target bytes =
+    take offset bytes ++ little_endian 8 target ++ drop (offset + 8) bytes
 fill field offset place target bytes = overwrite offset (field_value field place target) bytes
 
+-- It holds the same in an image that moves by whole pages. The others hold an address, not a distance.
+abbrev pub slides : Field → Bool
+slides MovWide = false
+slides Abs64 = false
+slides _ = true
+
 mod _ {Target : Type 0} where
+  abbrev pub AllSlide : List (Relocation Target) → Type 0
+  AllSlide relocations = All (λ r. slides r.field ≡ true) relocations
+
   abbrev pub AreInside : List (Relocation Target) → (size : ℕ) → Type 0
   AreInside relocations size = All (λ r. r.offset + width r.field ≤ size) relocations
 

@@ -7,10 +7,10 @@ from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌, ◌^◌, ◌
 from Rattle.object.specs.Code use AreInside, Code, has_near, is_near, little_endian, width
 from Rattle.object.specs.Lemmas.Relocate use has_near-append, inside_both, inside_larger
 from Rattle.object.specs.Stubs use
-    extended, in_stub, in_stubs, jump_end, or_stub, stub, stub_size, stubs, suit_stubs, suits_stub,
-    takes_stubs, to_stub, to_stubs, way_back, with_stubs
+    extended, far_branch, in_stub, in_stubs, jump_end, or_stub, stub, stub_size, stubs, suit_stubs,
+    suits_stub, takes_stubs, to_stub, to_stubs, way_back, with_stubs
 from Rattle.object.types use
-    Address, Near, relocation-Field as Field, relocation-Relocation as Relocation,
+    Address, Branch26, Cond19, Near, relocation-Field as Field, relocation-Relocation as Relocation,
     symbol-Symbol as Symbol
 from native.List use length, length-append
 from std.Bool use Bool, cond, false, true
@@ -24,13 +24,15 @@ length-stub Near _ _ _ = refl
 length-stub _ _ _ _ = refl
 
 pub sizes :
-    (field : Field) → (stub_size field ≤ 32) × (0 < jump_end field) × (jump_end field ≤ width field)
+    (field : Field) → (stub_size field ≤ 32) × (0 < width field) × (jump_end field ≤ width field)
 sizes Near = omega
 sizes _ = omega
 
 or_stub_is : (gap : ℕ) (field : Field)
     → (width (or_stub gap field) ≡ width field) × (is_near (or_stub gap field) ≡ false)
 or_stub_is _ Near = (refl, refl)
+or_stub_is _ Branch26 = (refl, refl)
+or_stub_is _ Cond19 = (refl, refl)
 or_stub_is _ _ = (refl, refl)
 
 pub are_in_order : (from : ℕ) (relocations : List (Relocation Symbol)) (to : ℕ)
@@ -65,6 +67,8 @@ inside_in_stub _ record { field = Near; .. } zero _ _ = omega
 inside_in_stub _ record { field = Near; .. } (suc zero) _ _ = omega
 inside_in_stub _ record { field = Address _; .. } zero _ _ = omega
 inside_in_stub _ record { field = Address _; .. } (suc zero) _ _ = omega
+inside_in_stub _ record { field = Branch26; .. } zero _ _ = omega
+inside_in_stub _ record { field = Cond19; .. } zero _ _ = omega
 inside_in_stub _ _ _ _ is_index = absurd omega
 
 inside_in_stubs : (start : ℕ) (relocations : List (Relocation Symbol))
@@ -99,6 +103,8 @@ to_stubs_reach start (r ∷ rest) =
 
 in_stub_reaches : (start : ℕ) (r : Relocation Symbol) → has_near (in_stub start r) ≡ false
 in_stub_reaches _ record { field = Near; .. } = refl
+in_stub_reaches _ record { field = Branch26; .. } = refl
+in_stub_reaches _ record { field = Cond19; .. } = refl
 in_stub_reaches _ _ = refl
 
 in_stubs_reach : (start : ℕ) (relocations : List (Relocation Symbol))
@@ -192,3 +198,21 @@ mod _ {code : Code} {bytes : List ℕ} {ways parts : List (Relocation Symbol)} w
       → (bytes ≡ (extended code).bytes) × (ways ++ parts ≡ (extended code).relocations)
   all_added was = (sym (append-nil bytes) ∙ was.has_bytes,
       rw (← was.has_ways, ← was.has_parts, append-nil ways, append-nil parts))
+
+-- ## The words of an arm64 stub
+
+abbrev pub words : List ℕ → List ℕ
+words [] = []
+words (word ∷ rest) = little_endian 4 word ++ words rest
+
+pub far_branch_words : words [ 0x90000010, 0x91000210, 0xD61F0200 ] ≡ far_branch
+unfolding little_endian
+far_branch_words = refl
+
+-- A loop that has pushed some of the words pushes the next.
+pub word_pushed : {out more goal : List ℕ} (word : ℕ) (rest : List ℕ)
+    → more ≡ out ++ little_endian 4 word
+    → out ++ words (word ∷ rest) ≡ goal
+    → more ++ words rest ≡ goal
+word_pushed {out} word rest pushed whole =
+    rw (pushed, append_assoc out (little_endian 4 word) (words rest)) whole

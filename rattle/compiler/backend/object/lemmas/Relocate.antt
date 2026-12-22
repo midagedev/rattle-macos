@@ -3,13 +3,22 @@
 
 -- Relocating code, and how it carries over as the code grows.
 
-from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.object.specs.Code use
-    AreInside, are_inside, distance, field_value, fill, has_near, is_close, little_endian,
-    overwrite, relocate, width
+    AllSlide, AreInside, access_size, are_inside, distance, field_value, fill, has_near, is_close,
+    little_endian, long_distance, overwrite, pages, relocate, set_branch, set_condition, set_low,
+    set_pages, slides, width, word_at
+from Rattle.object.specs.Lemmas.Fields use
+    address_is_local, adrp_add_is_local, adrp_ldr_is_local, branch_is_local, branch_or_stub_is_local,
+    condition_is_local, condition_or_stub_is_local, move_is_local
+pub from Rattle.object.specs.Lemmas.Overwrite use
+    length-little_endian, length-overwrite, overwrite-after, overwrite-last
+from Rattle.object.specs.Lemmas.Overwrite use overwrite-append
 from Rattle.object.types use
-    Address, AddressOrStub, Near, NearOrStub, relocation-Field as Field,
+    Abs64, Address, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Cond19, Cond19OrStub,
+    MovWide, Near, NearOrStub, relocation-Field as Field,
     relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from native.Bool use ltb
 from native.List use
     drop, drop-append_of_le, get_or, length, length-append, length-drop, length-take, take,
     take-append_of_le, take_left
@@ -17,48 +26,6 @@ from native.Nat use add-zero, add_assoc, suc-add, zero-add
 from std.Bool use Bool, cond, false, true, ◌||◌
 from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
 from std.Path use ap, refl, subst⁻¹, sym, ◌∙◌, ◌≡◌
-
-pub length-little_endian : (count n : ℕ) → length (little_endian count n) ≡ count
-unfolding little_endian
-length-little_endian zero n = refl
-length-little_endian (suc count) n = ap suc (length-little_endian count (n / 256))
-
-drop-all : (n : ℕ) (xs : List ℕ) → length xs ≤ n → drop n xs ≡ []
-drop-all zero [] fits = refl
-drop-all zero (x ∷ xs) fits = absurd omega
-drop-all (suc n) [] fits = refl
-drop-all (suc n) (x ∷ xs) fits = drop-all n xs omega
-
-mod _ (offset word : ℕ) (bytes : List ℕ) where
-  unfolding overwrite
-
-  pub length-overwrite :
-      offset + 4 ≤ length bytes → length (overwrite offset word bytes) ≡ length bytes
-  length-overwrite fits = simp (length-append, length-take, length-drop, length-little_endian) omega
-
-  overwrite-append : (more : List ℕ)
-      → offset + 4 ≤ length bytes
-      → overwrite offset word (bytes ++ more) ≡ overwrite offset word bytes ++ more
-  overwrite-append more fits =
-      rw (take-append_of_le offset bytes more omega, drop-append_of_le (offset + 4) bytes more fits)
-        (simp append_assoc)
-
-  pub overwrite-last : (old : ℕ)
-      → offset ≡ length bytes
-      → overwrite offset word (bytes ++ little_endian 4 old) ≡ bytes ++ little_endian 4 word
-  overwrite-last old is_last =
-      rw
-        (drop-all (offset + 4) (bytes ++ little_endian 4 old)
-            (simp (length-append, length-little_endian) omega),
-          is_last, take_left, append-nil)
-
-pub overwrite-after : (front back : List ℕ) (offset word : ℕ)
-    → overwrite (length front + offset) word (front ++ back) ≡ front ++ overwrite offset word back
-unfolding overwrite
-overwrite-after [] back offset word = ap (λ at. overwrite at word back) (zero-add offset)
-overwrite-after (x ∷ front) back offset word =
-    rw (suc-add (length front) offset, suc-add (length front + offset) 4)
-      (ap (x ∷◌) (overwrite-after front back offset word))
 
 either_way : (P : List ℕ → List ℕ → Type 0) (test : Bool) {a b c d : List ℕ}
     → P a c
@@ -77,6 +44,16 @@ mod _ (offset place target : ℕ) (bytes : List ℕ) where
       either_way (λ it _. length it ≡ length bytes) (is_close (place + 7) target) {c = []} {d = []}
         (length-overwrite _ _ bytes omega)
         (length-overwrite (offset + 1) gap (overwrite offset 0xE9 bytes) omega ∙ opened)
+  length-fill Branch26 fits = (branch_is_local place target).keeps_length offset bytes fits
+  length-fill (Branch26OrStub gap) fits =
+      (branch_or_stub_is_local place target gap).keeps_length offset bytes fits
+  length-fill Cond19 fits = (condition_is_local place target).keeps_length offset bytes fits
+  length-fill (Cond19OrStub gap) fits =
+      (condition_or_stub_is_local place target gap).keeps_length offset bytes fits
+  length-fill AdrpAdd fits = (adrp_add_is_local place target).keeps_length offset bytes fits
+  length-fill AdrpLdr fits = (adrp_ldr_is_local place target).keeps_length offset bytes fits
+  length-fill MovWide fits = (move_is_local place target).keeps_length offset bytes fits
+  length-fill Abs64 fits = (address_is_local place target).keeps_length offset bytes fits
   length-fill _ fits = length-overwrite _ _ bytes fits
 
   fill-append : (field : Field) (more : List ℕ)
@@ -90,6 +67,16 @@ mod _ (offset place target : ℕ) (bytes : List ℕ) where
         (overwrite-append _ _ bytes more omega)
         (ap (overwrite (offset + 1) gap) (overwrite-append offset 0xE9 bytes more omega)
           ∙ overwrite-append (offset + 1) gap (overwrite offset 0xE9 bytes) more omega)
+  fill-append Branch26 more fits = (branch_is_local place target).append offset bytes more fits
+  fill-append (Branch26OrStub gap) more fits =
+      (branch_or_stub_is_local place target gap).append offset bytes more fits
+  fill-append Cond19 more fits = (condition_is_local place target).append offset bytes more fits
+  fill-append (Cond19OrStub gap) more fits =
+      (condition_or_stub_is_local place target gap).append offset bytes more fits
+  fill-append AdrpAdd more fits = (adrp_add_is_local place target).append offset bytes more fits
+  fill-append AdrpLdr more fits = (adrp_ldr_is_local place target).append offset bytes more fits
+  fill-append MovWide more fits = (move_is_local place target).append offset bytes more fits
+  fill-append Abs64 more fits = (address_is_local place target).append offset bytes more fits
   fill-append _ more fits = overwrite-append _ _ bytes more fits
 
   pub fill-after : (field : Field) (front : List ℕ)
@@ -102,6 +89,16 @@ mod _ (offset place target : ℕ) (bytes : List ℕ) where
         (rw (add_assoc (length front) offset 3) (overwrite-after front bytes _ _))
         (rw (add_assoc (length front) offset 1, overwrite-after front bytes offset 0xE9)
           (overwrite-after front _ _ _))
+  fill-after Branch26 front = (branch_is_local place target).after offset front bytes
+  fill-after (Branch26OrStub gap) front =
+      (branch_or_stub_is_local place target gap).after offset front bytes
+  fill-after Cond19 front = (condition_is_local place target).after offset front bytes
+  fill-after (Cond19OrStub gap) front =
+      (condition_or_stub_is_local place target gap).after offset front bytes
+  fill-after AdrpAdd front = (adrp_add_is_local place target).after offset front bytes
+  fill-after AdrpLdr front = (adrp_ldr_is_local place target).after offset front bytes
+  fill-after MovWide front = (move_is_local place target).after offset front bytes
+  fill-after Abs64 front = (address_is_local place target).after offset front bytes
   fill-after _ front = overwrite-after front bytes _ _
 
 mod _ {Target : Type 0} where
@@ -237,11 +234,31 @@ field_value-wrap : (field : Field) (place target : ℕ)
 field_value-wrap Near place target = omega
 field_value-wrap _ place target = omega
 
+pages-shift : (base at offset target : ℕ)
+    → base % 2 ^ 12 ≡ 0
+    → pages (base + at + offset) (base + target) ≡ pages (at + offset) target
+pages-shift base at offset target aligned = omega
+
 field_value-shift : (field : Field) (base at offset target : ℕ)
+    → slides field ≡ true
+    → base % 2 ^ 12 ≡ 0
     → field_value field (base + at + offset) (base + target)
       ≡ field_value field (at + offset) target
-field_value-shift Near base at offset target = omega
-field_value-shift _ base at offset target = omega
+field_value-shift MovWide base at offset target never _ = absurd (cc only never)
+field_value-shift Abs64 base at offset target never _ = absurd (cc only never)
+field_value-shift AdrpAdd base at offset target _ aligned =
+    pages-shift base at offset target aligned
+field_value-shift AdrpLdr base at offset target _ aligned =
+    pages-shift base at offset target aligned
+field_value-shift _ base at offset target _ _ = omega
+
+far-wrap : (place target : ℕ)
+    → long_distance (place % 2 ^ 64) target ≡ long_distance place target
+far-wrap place target = omega
+
+far-shift : (base at offset target : ℕ)
+    → long_distance (base + at + offset) (base + target) ≡ long_distance (at + offset) target
+far-shift base at offset target = omega
 
 is_close-wrap : (place more target : ℕ)
     → is_close (place % 2 ^ 64 + more) target ≡ is_close (place + more) target
@@ -260,6 +277,11 @@ pub close_means : (from to : ℕ)
 unfolding is_close
 close_means from to are_low close = grind_qf
 
+abbrev load_filled : (offset low pages : ℕ) → List ℕ → List ℕ
+load_filled offset low moved bytes =
+    let opened = set_pages offset moved bytes in
+    set_low (offset + 4) (low / access_size (word_at (offset + 4) opened)) opened
+
 pub fill-wrap : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
     → fill field offset (place % 2 ^ 64) target bytes ≡ fill field offset place target bytes
 fill-wrap (Address r) _ place target _ = rw (field_value-wrap (Address r) place target)
@@ -267,32 +289,83 @@ fill-wrap (NearOrStub _) _ place target _ =
     rw (is_close-wrap place 4 target, field_value-wrap Near place target)
 fill-wrap (AddressOrStub _) _ place target _ =
     rw (is_close-wrap place 7 target, field_value-wrap (Address 0) place target)
+fill-wrap Branch26 offset place target bytes =
+    ap (λ far. set_branch offset far bytes) (far-wrap place target)
+fill-wrap (Branch26OrStub gap) offset place target bytes =
+    ap
+      (λ far. set_branch offset (cond (ltb ((far + 2 ^ 27) % 2 ^ 64) (2 * 2 ^ 27)) far gap) bytes)
+      (far-wrap place target)
+fill-wrap Cond19 offset place target bytes =
+    ap (λ far. set_condition offset far bytes) (far-wrap place target)
+fill-wrap (Cond19OrStub gap) offset place target bytes =
+    ap
+      (λ far. set_condition offset (cond (ltb ((far + 2 ^ 20) % 2 ^ 64) (2 * 2 ^ 20)) far gap)
+          bytes)
+      (far-wrap place target)
+fill-wrap AdrpAdd offset place target bytes =
+    ap (λ moved. set_low (offset + 4) (target % 2 ^ 12) (set_pages offset moved bytes))
+      (field_value-wrap AdrpAdd place target)
+fill-wrap AdrpLdr offset place target bytes =
+    ap (λ moved. load_filled offset (target % 2 ^ 12) moved bytes)
+      (field_value-wrap AdrpLdr place target)
+fill-wrap MovWide offset place target bytes = refl
+fill-wrap Abs64 offset place target bytes = refl
 fill-wrap field offset place target bytes =
     ap (λ word. overwrite offset word bytes) (field_value-wrap field place target)
 
+low-shift : (base target : ℕ) → base % 2 ^ 12 ≡ 0 → (base + target) % 2 ^ 12 ≡ target % 2 ^ 12
+low-shift base target aligned = omega
+
 fill-shift : (field : Field) (base at offset target : ℕ) (bytes : List ℕ)
+    → slides field ≡ true
+    → base % 2 ^ 12 ≡ 0
     → fill field offset (base + at + offset) (base + target) bytes
       ≡ fill field offset (at + offset) target bytes
-fill-shift (Address r) base at offset target _ =
-    rw (field_value-shift (Address r) base at offset target)
-fill-shift (NearOrStub _) base at offset target _ =
-    rw (is_close-shift base at offset 4 target, field_value-shift Near base at offset target)
-fill-shift (AddressOrStub _) base at offset target _ =
-    rw (is_close-shift base at offset 7 target, field_value-shift (Address 0) base at offset target)
-fill-shift field base at offset target bytes =
-    ap (λ word. overwrite offset word bytes) (field_value-shift field base at offset target)
+fill-shift (Address r) base at offset target _ _ aligned =
+    rw (field_value-shift (Address r) base at offset target refl aligned)
+fill-shift (NearOrStub _) base at offset target _ _ aligned =
+    rw (is_close-shift base at offset 4 target,
+        field_value-shift Near base at offset target refl aligned)
+fill-shift (AddressOrStub _) base at offset target _ _ aligned =
+    rw (is_close-shift base at offset 7 target,
+        field_value-shift (Address 0) base at offset target refl aligned)
+fill-shift Branch26 base at offset target bytes _ aligned =
+    ap (λ far. set_branch offset far bytes) (far-shift base at offset target)
+fill-shift (Branch26OrStub gap) base at offset target bytes _ aligned =
+    ap
+      (λ far. set_branch offset (cond (ltb ((far + 2 ^ 27) % 2 ^ 64) (2 * 2 ^ 27)) far gap) bytes)
+      (far-shift base at offset target)
+fill-shift Cond19 base at offset target bytes _ aligned =
+    ap (λ far. set_condition offset far bytes) (far-shift base at offset target)
+fill-shift (Cond19OrStub gap) base at offset target bytes _ aligned =
+    ap
+      (λ far. set_condition offset (cond (ltb ((far + 2 ^ 20) % 2 ^ 64) (2 * 2 ^ 20)) far gap)
+          bytes)
+      (far-shift base at offset target)
+fill-shift AdrpAdd base at offset target bytes _ aligned =
+    rw (pages-shift base at offset target aligned, low-shift base target aligned) refl
+fill-shift AdrpLdr base at offset target bytes _ aligned =
+    rw (pages-shift base at offset target aligned, low-shift base target aligned) refl
+fill-shift MovWide base at offset target bytes never _ = absurd (cc only never)
+fill-shift Abs64 base at offset target bytes never _ = absurd (cc only never)
+fill-shift field base at offset target bytes moves aligned =
+    ap (λ word. overwrite offset word bytes)
+      (field_value-shift field base at offset target moves aligned)
 
--- Relocations hold distances, so the code is the same at any load address.
+-- Such relocations hold distances, so the code is the same wherever whole pages of it are loaded.
 pub relocate-shift :
     (base : ℕ) (address : Symbol → ℕ) (at : ℕ) (relocations : List (Relocation Symbol))
     (bytes : List ℕ)
+    → AllSlide relocations
+    → base % 2 ^ 12 ≡ 0
     → relocate (λ symbol. base + address symbol) (base + at) relocations bytes
       ≡ relocate address at relocations bytes
-relocate-shift base address at [] bytes = refl
-relocate-shift base address at (r ∷ rest) bytes =
+relocate-shift base address at [] bytes _ _ = refl
+relocate-shift base address at (r ∷ rest) bytes slide aligned =
     ap (relocate (λ symbol. base + address symbol) (base + at) rest)
-      (fill-shift r.field base at r.offset (address r.target) bytes)
+      (fill-shift r.field base at r.offset (address r.target) bytes (slide 0 r omega) aligned)
     ∙ relocate-shift base address at rest _
+        (λ k default inside. slide (suc k) default omega) aligned
 
 pub are_inside-true : (relocations : List (Relocation Symbol)) (size : ℕ)
     → AreInside relocations size

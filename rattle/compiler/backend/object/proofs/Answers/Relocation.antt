@@ -9,13 +9,14 @@ use Rattle.goal_lemmas.specs.Bridge {𝓁} as bridge
 from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
 use Rattle.goal_lemmas.specs.Loops as loops
 use Rattle.object.crate.needs {𝓁} as goal
-from Rattle.object.specs.Code use is_close, overwrite
-from Rattle.object.specs.Lemmas.Bytes use little_endian-4
+from Rattle.object.specs.Code use is_close, overwrite, set_bits, word_at
+from Rattle.object.specs.Lemmas.Bytes use little_endian-4, little_endian-8
 from Rattle.object.specs.Lemmas.Relocate use fill-wrap, has_near-append
 from RattleLemmas.Proofs.Lists.Parts use take_next-get_or
 from RattleLemmas.Proofs.Rules use common_steps
 from native.List use take-take
 from std.List use append_assoc, ◌∷◌
+from std.Logic use inl, inr
 from std.Path use ◌≡◌
 
 pub relocation-has_near-loop-relocation-preserved :
@@ -54,6 +55,14 @@ relocation-impl-Encode-for-Field-decode-returns-in_err-decode-3 known = grind fo
 pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-4 :
     goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-4-goal
 relocation-impl-Encode-for-Field-decode-returns-in_err-decode-4 known = grind formats
+
+pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-5 :
+    goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-5-goal
+relocation-impl-Encode-for-Field-decode-returns-in_err-decode-5 known = grind formats
+
+pub relocation-impl-Encode-for-Field-decode-returns-in_err-decode-6 :
+    goal.relocation-impl-Encode-for-Field-decode-returns-in_err-decode-6-goal
+relocation-impl-Encode-for-Field-decode-returns-in_err-decode-6 known = grind formats
 
 pub relocation-impl-Encode-for-Field-decode-returns :
     goal.relocation-impl-Encode-for-Field-decode-returns-goal
@@ -99,3 +108,29 @@ pub relocation-overwrite-returns : goal.relocation-overwrite-returns-goal
 unfolding overwrite
 relocation-overwrite-returns known = grind (take-take, append_assoc,
     little_endian-4 known.args.word, bridge.as_bytes_4 known.to_le_bytes.ensures.value)
+
+pub relocation-patch-returns : goal.relocation-patch-returns-goal
+unfolding set_bits
+relocation-patch-returns known = grind (usual, common_steps)
+
+pub relocation-read-returns : goal.relocation-read-returns-goal
+unfolding word_at
+relocation-read-returns known = grind (usual, common_steps, bridge.from_bytes_4)
+
+pub relocation-fill-returns : goal.relocation-fill-returns-goal
+relocation-fill-returns known = elim known.match-field.branch [
+  | inl way ↦ grind (usual, common_steps)
+  | inr (inl way) ↦ grind (usual, common_steps)
+  | inr (inr (inl way)) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inl way))) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inr (inl way)))) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inr (inr (inl way))))) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inr (inr (inr (inl way)))))) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inr (inr (inr (inr (inl way))))))) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way))))))))) ↦ grind (usual, common_steps)
+  | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inl way)))))))))) ↦
+      grind (usual, common_steps, little_endian-8 known.args.target,
+        bridge.as_bytes_8 way.to_le_bytes.ensures.value)
+  | inr (inr (inr (inr (inr (inr (inr (inr (inr (inr (inr way)))))))))) ↦ grind (usual, common_steps)
+]

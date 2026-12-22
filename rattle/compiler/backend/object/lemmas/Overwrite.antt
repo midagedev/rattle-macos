@@ -1,0 +1,55 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Writing four bytes over others.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌/◌, ◌≤◌
+from Rattle.object.specs.Code use little_endian, overwrite
+from native.List use
+    drop, drop-append_of_le, length, length-append, length-drop, length-take, take,
+    take-append_of_le, take_left
+from native.Nat use suc-add, zero-add
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+pub length-little_endian : (count n : ℕ) → length (little_endian count n) ≡ count
+unfolding little_endian
+length-little_endian zero n = refl
+length-little_endian (suc count) n = ap suc (length-little_endian count (n / 256))
+
+drop-all : (n : ℕ) (xs : List ℕ) → length xs ≤ n → drop n xs ≡ []
+drop-all zero [] fits = refl
+drop-all zero (x ∷ xs) fits = absurd omega
+drop-all (suc n) [] fits = refl
+drop-all (suc n) (x ∷ xs) fits = drop-all n xs omega
+
+mod _ (offset word : ℕ) (bytes : List ℕ) where
+  unfolding overwrite
+
+  pub length-overwrite :
+      offset + 4 ≤ length bytes → length (overwrite offset word bytes) ≡ length bytes
+  length-overwrite fits = simp (length-append, length-take, length-drop, length-little_endian) omega
+
+  pub overwrite-append : (more : List ℕ)
+      → offset + 4 ≤ length bytes
+      → overwrite offset word (bytes ++ more) ≡ overwrite offset word bytes ++ more
+  overwrite-append more fits =
+      rw (take-append_of_le offset bytes more omega, drop-append_of_le (offset + 4) bytes more fits)
+        (simp append_assoc)
+
+  pub overwrite-last : (old : ℕ)
+      → offset ≡ length bytes
+      → overwrite offset word (bytes ++ little_endian 4 old) ≡ bytes ++ little_endian 4 word
+  overwrite-last old is_last =
+      rw
+        (drop-all (offset + 4) (bytes ++ little_endian 4 old)
+            (simp (length-append, length-little_endian) omega),
+          is_last, take_left, append-nil)
+
+pub overwrite-after : (front back : List ℕ) (offset word : ℕ)
+    → overwrite (length front + offset) word (front ++ back) ≡ front ++ overwrite offset word back
+unfolding overwrite
+overwrite-after [] back offset word = ap (λ at. overwrite at word back) (zero-add offset)
+overwrite-after (x ∷ front) back offset word =
+    rw (suc-add (length front) offset, suc-add (length front + offset) 4)
+      (ap (x ∷◌) (overwrite-after front back offset word))
