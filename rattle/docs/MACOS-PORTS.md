@@ -1,6 +1,7 @@
 # Choosing a Rattle port for Apple Silicon
 
-Snapshot of 21 December 2026. These are independent community projects.
+We reviewed the other ports on 21 December 2026. Results for this fork
+include local checks on 22 December. These are independent community projects.
 We checked the linked sources and release notes. We ran the local tests
 for this fork only. We have no common performance benchmark for these ports.
 
@@ -16,10 +17,10 @@ Source builds can include features absent from downloadable releases.
 | [Homebrew compiler and standard library](https://github.com/punnerud/homebrew-rattle#run-your-first-program) | ✓ | — | — | — |
 | Byte-identical rebuild | [Run · Full CLI, stages 2–3](../tools/release/CHECK-FIXPOINT.md#local-result) | Reported, full compiler stages 3–4 | — | — |
 | Built-in signed Mach-O linker | ✓ | ✓ | — | — |
-| Native ARM64 `-O3` | Partial, opt-in integer functions | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
+| Native ARM64 `-O3` | [Opt-in, integer and scalar floating-point functions](../tools/arm64-port/M6-native/) with baseline fallback | MIR passes for executables, fallback allowed | Optimizing generator, partial proofs | — |
 | Mac library output | Static, C and Rust consumers | [Dynamic](https://github.com/xymoxy/rattle/releases/tag/v0.1.4-arm64-macos) | — | — |
 | MIR verification | ✓ | ✓ | ✓ | ✓ |
-| Baseline ARM64 correctness | Partial, [typed MIR to signed image](../tools/arm64-port/M7-grammar/) for one example | — | General under model and layout assumptions | — |
+| Baseline ARM64 correctness | Partial, [selected functions in signed images](../tools/arm64-port/M7-validate/) and [one typed call](../tools/arm64-port/M7-grammar/) | — | General under model and layout assumptions | — |
 | Full proof through macOS execution | Open | — | — | — |
 
 ## Evidence by project
@@ -30,6 +31,10 @@ Neither label indicates that we reproduced a build or reran another port’s pro
 
 | Reviewed | Revision | Evidence and limit |
 | --- | --- | --- |
+| 2026-12-22 | [81ec661](https://github.com/punnerud/rattle-macos/commit/81ec66151) | **Run** · Both direct entry calls passed the [instruction-fetch proof](../tools/arm64-port/M7-validate-leaf/FetchSlide.antt) for all admissible slides of `__TEXT`. This assumes the loader preserves the mapping. |
+| 2026-12-22 | [5fc72a0](https://github.com/punnerud/rattle-macos/commit/5fc72a0f7) | **Run** · A clean checkout validated selected functions in five signed programs, including eight two-argument leaves and two calls from `main`. The build wrapper rejected eleven invalid configurations. |
+| 2026-12-22 | [7c0bf1c](https://github.com/punnerud/rattle-macos/commit/7c0bf1c5c) | **Run** · The [build validator](../tools/arm64-port/M7-validate/) checked 26 functions across two signed executables. It proves strict addition or subtraction of an immediate at four unsigned widths under explicit stack and input assumptions. The wider test rejected 21 deliberate changes to the MIR and image. |
+| 2026-12-22 | [2500a04](https://github.com/punnerud/rattle-macos/commit/2500a04e5) | **Run** · AnTT checked the selection of 340 verdict items from 28,616 original records in the typed call example. This supersedes the reliance on Python's record selection in the earlier result below. |
 | 2026-12-22 | [e1e5304](https://github.com/punnerud/rattle-macos/commit/e1e530499) | **Run** · [AnTT read the full MIR and signed Mach-O](../tools/arm64-port/M7-grammar/) for one baseline example. The proof checks 33 instruction words and the result after 30 steps. Changes to execute permission, section offset and a literal each broke the proof. Python still supplies file contents, checksums and selected replay records. |
 | 2026-12-21 | [Local run started at 3c6b630](https://github.com/punnerud/rattle-macos/commit/3c6b630be) | **Run** · [Native M7 suite](../tools/arm64-port/M7/check.sh) with `--native` during development. Interpreter and signed executable returned 42. Invalid stack configuration trapped. This checks one linked example. |
 | 2026-12-21 | [eugenebokhan 09ab083](https://github.com/eugenebokhan/rattle/blob/09ab083bb67819a8f246792980554bd56ec854e5/rattle/compiler/backend/refinement/darwin/README.md#what-is-proved) | **Reported** · [Upstream PR #3](https://github.com/anthropics/rattle/pull/3) describes a Darwin process model and six checked runs of one typed program. The authors list remaining work on memory, runtime calls and scheduling. |

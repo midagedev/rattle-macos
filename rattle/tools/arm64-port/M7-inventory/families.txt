@@ -15,7 +15,7 @@ data | word | Non-wrapping bitfield extracts | bitfield ubfx sbfx | bitfield ref
 data | word | Extraction, shifts and insertion | extr lsl_imm lsr_imm asr_imm ror_imm bfi | insert refinement shift-machine
 data | word | PC-relative address | adr | pc-relative
 data | word | Page-relative address | adrp | pages pc-relative
-data | word | Register logic | logic_reg | refinement
+data | word | Register logic | logic_reg | refinement bic
 data | word | Shifted register arithmetic | arith_reg | products refinement
 data | word | Extended or carry arithmetic | arith_ext carry | refinement
 data | word | One to three source operations | two_source one_source three_source mul | shifts refinement count shift-machine
@@ -23,12 +23,12 @@ data | word | Conditional selection and comparison | select cset csetm cond_comp
 data | word | Register moves | mov_reg mov_sp | compose refinement
 data | word | Register comparison | cmp_reg | flags
 float | word | Binary scalar arithmetic | float_two | fp-arith
-float | word | Other scalar operations | float_one float_compare float_select float_three float_imm |
+float | word | Other scalar operations | float_one float_compare float_select float_three float_imm | fp-imm fp-cond fp-ops
 float | word | Conversion and bit transfer | convert | fp
 float | word | Byte operations | count_bytes add_bytes | count
 float | word | Vector XOR | vector_eor | simd
-float | word | Other vector logic | vector_orr vector_zero |
-float | word | Lane transfers | move_high insert_d extract_d |
+float | word | Other vector logic | vector_orr vector_zero | lanes
+float | word | Lane transfers | move_high insert_d extract_d | lanes
 memory | helper | Address and opcode fields | scale access_bits nine index_bits ordered |
 memory | word | Scaled memory | load_store_scaled | pages
 memory | word | Signed displacement | load_store_unscaled | compose
@@ -38,11 +38,11 @@ memory | word | Pair memory | pair | compose
 memory | word | Acquire and release | load_acquire store_release | atomic
 memory | word | Exclusive operations | load_exclusive store_exclusive | exclusive
 memory | word | Compare and swap | compare_swap | atomic cas
-memory | word | Other atomic operations | atomic |
+memory | word | Other atomic operations | atomic | lse
 imm | helper | Logical bitmasks | ones low rotate bitmask bitmask_value | refinement
 imm | helper | Immediate arithmetic | arith split_arith | offset
 imm | helper | Constant materialization | half wide_moves materialize | refinement
 imm | helper | Signed fields and branch offsets | fits_signed signed_field words branch26 branch19 branch14 adr adrp | branches addends pages
 imm | helper | Memory offsets | offset_form pair | addressing
-imm | helper | Floating point immediates | float8 float8_single |
+imm | helper | Floating point immediates | float8 float8_single | fp-imm
 lib | helper | Fields, registers and conditions | field reg sf size_bits cond_bits invert shift_bits extend_bits ftype |

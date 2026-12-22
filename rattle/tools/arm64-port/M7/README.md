@@ -10,6 +10,11 @@ absolute path if the checker is outside `build/cargo-mac/release/`.
 Run `tools/arm64-port/M7/ci.sh` for the same subset as the macOS CI job.
 It needs the generated mounts but skips the generated call table.
 The default run checks the models, mutation tests and local C harnesses.
+Run `tools/arm64-port/M7/encoders.sh` with `RATTLE_BIN` to compile just
+the [native encoder probes](../M7-inventory/). These use Rattle's own
+linker. Each probe must pass signature verification and execute successfully.
+The CI subset runs the corresponding Python and AnTT checks with Apple
+assembly fixtures. The longer native loop is included in `--native`.
 To include the extracted Rattle proofs and build a signed baseline program,
 set `RATTLE_BIN` to an absolute native compiler path and run
 
@@ -19,18 +24,44 @@ Use a trusted compiler, checkout and proof cache. The first standard library
 proof can take a while. The checks stop on failure. The trace pins a specific
 layout, so review any changed instructions before updating its expectations.
 
+## Validate code from a build
+
+The [translation validator](../M7-validate/) checks named functions in a
+signed baseline executable against the packed MIR from that build.
+Use `--validate-entry` to check a supported call from the MIR entry or
+`--validate-leaf mylib::medium` for one function. Both require an AnTT
+proof before the build publishes its output. Each requested function must match a
+supported instruction sequence and the proof must cover all allowed inputs.
+See the [model of linked functions](../M7-validate-leaf/) and the
+[symbol table lookup](../M7-symbols/) for the scope of this check.
+
+The [call semantics](../M7-denotation/) describe a single request and its
+continuation. The [program witness](../M7-resolve/) follows both function
+lookups through thread steps to a possible return or stack exhaustion.
+It assumes the two lookups and successful initial memory placement.
+The [text slide proof](../M7-validate-leaf/FetchSlide.antt) checks both
+function bodies and the trap on the ARM64 side.
+
+The [native trace](../M7-path/) also checks that 33 instruction words
+agree before and after linking. The [execution proof](../M7-execution/)
+checks the 30-step return and two trap paths. The
+[literal argument check](../M7-execution/#changing-the-literal-argument)
+uses separate builds for 0, 1, 17 and 41. The verifier rejects 42 at
+that call site. The [range proof](../M7-execution/Range.antt) covers
+every input from 0 through 41 in the same layout.
+
 ## What the checks cover
 
 | Task | Evidence | Remaining work |
 | --- | --- | --- |
-| M7.1 | [CBZ, CBNZ, TBZ and TBNZ](../M7-test-branch/), [CMP flags and ten integer conditions](../M7-flags/), [UBFX and SBFX](../M7-bitfield/), [BFI](../M7-insert/), [register refinement against upstream](../M7-refinement/), [scalar FMOV](../M7-fp/), [binary32 FMUL/FADD and binary64 FSUB/FDIV](../M7-fp-arith/), [SIMD EOR](../M7-simd/), [branch bytes](../M7-branches/), [instruction steps](../M7-steps/) and [W immediates](../M7-instruction-step/) | Decode and prove the full emitted instruction set, including flags and exceptions. |
+| M7.1 | [CBZ, CBNZ, TBZ and TBNZ](../M7-test-branch/), [CMP flags and ten integer conditions](../M7-flags/), [UBFX and SBFX](../M7-bitfield/), [BFI](../M7-insert/), [register refinement against upstream](../M7-refinement/), [scalar FMOV](../M7-fp/), [binary32 FMUL/FADD and binary64 FSUB/FDIV](../M7-fp-arith/), [SIMD EOR](../M7-simd/), [lane transfers and vector OR](../M7-lanes/), [FP immediates](../M7-fp-imm/), [FP comparison and selection](../M7-fp-cond/), [unary and fused FP](../M7-fp-ops/), [branch bytes](../M7-branches/), [instruction steps](../M7-steps/) and [W immediates](../M7-instruction-step/) | Decode and prove the full emitted instruction set, including flags and exceptions. |
 | M7.2 | [Strict byte addition](../M7-mir-step/) matched to one verdict fragment, [u32, u64 and i64 comparison edges](../M7-mir-edge/), [finite comparison paths](../M7-blocks/) and a [counted loop](../M7-loop/) | Relate every emitter input and control-flow edge to verified MIR. |
 | M7.3 | [Integer, mixed and aggregate argument calls](../M7-arguments/), [register saves](../M7-frame-preservation/) refined to [byte transfers](../M7-frame-bytes/), [variable frame slots](../M7-slots/) and [finite spill plans](../M7-spill-set/) with a [plan validator](../M7-plan-check/) and [nested frame depths, live values and three spill phases](../M7-allocation/) | Prove arbitrary allocation and spill layouts. |
-| M7.4 | [Checked array reads and writes](../M7-bounds/), [memory](../M7-memory/), [32-bit fetch-add](../M7-fetch-add/), [64-bit CAS with retries](../M7-cas/) and [atomics](../M7-atomic/) with [finite release/acquire chains](../M7-order/), [Quick thread startup and Darwin callbacks](../M7-arm-events/), [RMW visibility](../M7-rmw-sync/) and a [subset of ARM ordering rules](../M7-arm-ob/) | Justify ordering assumptions and cover arbitrary threads, bounds and faults. |
-| M7.5 | [Executable segments and instruction fetches](../M7-layout/), [Darwin rebases](../M7-fixups/), [writes](../M7-writes/), [relocations](../M7-relocations/) and [branch targets](../M7-reloc-compose/) with [signed addends](../M7-addends/), [PAGE21 and PAGEOFF12](../M7-pages/) and [indirect calls](../M7-long-call/) | Cover all relocation types and image loading. |
+| M7.4 | [Indexed memory](../M7-addressing/), [literal loads](../M7-literal/), [exclusive access](../M7-exclusive/), [LSE operations](../M7-lse/), [checked array reads and writes](../M7-bounds/), [memory](../M7-memory/), [32-bit fetch-add](../M7-fetch-add/), [64-bit CAS with retries](../M7-cas/) and [atomics](../M7-atomic/) with [finite release/acquire chains](../M7-order/), [Quick thread startup and Darwin callbacks](../M7-arm-events/), [RMW visibility](../M7-rmw-sync/) and a [subset of ARM ordering rules](../M7-arm-ob/) | Justify ordering assumptions and cover arbitrary threads, bounds and faults. |
+| M7.5 | [ADR and ADRP](../M7-pc-relative/), [executable segments and instruction fetches](../M7-layout/), [Darwin rebases](../M7-fixups/), [writes](../M7-writes/), [relocations](../M7-relocations/) and [branch targets](../M7-reloc-compose/) with [signed addends](../M7-addends/), [PAGE21 and PAGEOFF12](../M7-pages/) and [indirect calls](../M7-long-call/) | Cover all relocation types and image loading. |
 | M7.6 | [Linked C adapter](../M7-hosted/), [Darwin wrappers](../M7-darwin/), [foreign calls](../M7-ffi-contract/) and [read and write results](../M7-ffi-result/) | Discharge foreign preconditions at each call site and specify external effects. |
-| M7.7 | [Population count](../M7-count/), [byte strides](../M7-stride/), [power-of-two strides](../M7-stride-power/), [Boolean result selection](../M7-bool/), [byte packing replay](../M7-pack/), [immediate ADD and SUB selection](../M7-immediate/), [shifts from emitted O3 objects](../M7-shifts/), [signed factor selection and shifted products](../M7-products/), [offset rewrite](../M7-offset/) and [32-bit ADD and SUB instructions](../M7-instruction-step/) | Prove the complete Quick and O3 pipelines. |
-| M7.8 | [Decoded verdict prefix](../M7-execution/#from-the-verdict-to-the-call), [symbolic input range](../M7-execution/Range.antt), [Native trace](../M7-path/), [30 fetched instructions](../M7-execution/) and [decoded verdict literals and nested return](../M7-compose/) | Generalize beyond one nested trace and compose the proofs for whole programs. |
+| M7.7 | [Field packing](../M7-field-pack/), [typed absorption](../M7-absorb/), [BIC](../M7-bic/), [scalar FP](../M7-scalar/), [population count](../M7-count/), [byte strides](../M7-stride/), [power-of-two strides](../M7-stride-power/), [Boolean result selection](../M7-bool/), [byte packing replay](../M7-pack/), [immediate ADD and SUB selection](../M7-immediate/), [shifts from emitted O3 objects](../M7-shifts/), [signed factor selection and shifted products](../M7-products/), [offset rewrite](../M7-offset/) and [32-bit ADD and SUB instructions](../M7-instruction-step/) | Prove the complete Quick and O3 pipelines. |
+| M7.8 | [Translation validation](../M7-validate/), [full verdict and typed call](../M7-grammar/), [decoded verdict prefix](../M7-execution/#from-the-verdict-to-the-call), [symbolic input range](../M7-execution/Range.antt), [Native trace](../M7-path/), [30 fetched instructions](../M7-execution/) and [decoded verdict literals and nested return](../M7-compose/) | Generalize beyond one nested trace and compose the proofs for whole programs. |
 
 For separately built objects, follow the individual instructions for
 [Quick FMOV](../M7-fp/), [Quick SIMD](../M7-simd/), [Quick atomics](../M7-atomic/), [optimized offsets](../M7-instruction-step/),

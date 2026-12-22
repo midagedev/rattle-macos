@@ -32,6 +32,7 @@ if [ "$native" = yes ]; then
   python3 -B M7-arguments/check.py --mixed
   python3 -B M7-arguments/check.py --pair
   python3 -B M7-arguments/check.py --address
+  M7/encoders.sh
   python3 -B M7-path/check.py
 fi
 echo "M7 checks passed (native fixtures: $native)"
