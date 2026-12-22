@@ -1,0 +1,28 @@
+
+-- SPDX-License-Identifier: Apache-2.0
+-- VTyped composition. The same returned registers and byte memory
+-- feed the signed replay theorem and the settings / bounds result.
+abbrev pub CheckedLive : InputPlan → Bank → (ℕ → Bank) → Bool → Type 0
+CheckedLive p other values g =
+    let c = input-regs p other in
+    Checked p.z (status p.z p.r c values (c 0) (c 1) g (input-raw p)) ×
+    LiveResult p other values g
+
+pub checked-live : (p : InputPlan) (other : Bank) (values : ℕ → Bank) (g : Bool) →
+    InputWorld p → CheckedLive p other values g
+checked-live p other values g world =
+    let live = through-live p other values g world in
+    let c = input-regs p other in
+    let top = helper-top p.x p.base in
+    let limit = helper-limit p.base in
+    let run = checked-launch p.z p.r c values top limit g (input-raw p) (launch-env p world) in
+    let at-top = subst
+        (λ t. Checked p.z (status p.z p.r c values t limit g (input-raw p)))
+        (sym live.3.return.3) run in
+    let at-limit = subst
+        (λ k. Checked p.z (status p.z p.r c values (c 0) k g (input-raw p)))
+        (sym live.3.return.4) at-top in
+    (at-limit, live)
+
+pub checked-concrete-live : CheckedLive input-sample input-sample.r (λ _. input-sample.r) false
+checked-concrete-live = checked-live input-sample input-sample.r (λ _. input-sample.r) false input-witness

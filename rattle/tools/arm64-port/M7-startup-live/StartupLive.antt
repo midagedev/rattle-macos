@@ -1,0 +1,248 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Option use some
+from std.Path use ◌≡◌, refl, ◌∙◌
+from std.Bool use true, false, cond
+from std.Logic use inr
+from std.List use [], ◌∷◌
+from DarwinMemory use Bytes, store, load, Valid, store_valid
+from Validate.Machine use file-byte, vm, file-bytes
+from Validate.Startup use Bank, head
+from Validate.StartupData use settings, settings-size, bounds, stop, layout
+from Validate.StartupMemory use PageFit, initial, mapped, stores
+from Validate.StartupHelper use Stack, top, limit, length, result, Mapping
+from Validate.StartupPrefix use Inputs, InputOK, HelperFrame, Returns, frame, closing, count, required, strings
+from Validate.StartupPolicy use Services, request, threads, env-start, copies
+from Validate.StartupCopy use Regions, Sources, Separate, after-copy, Incoming, Covered, begin, verified, vectors, same-load, Ready, Four, Same
+from Validate.StartupSettings use Final, Fields, installed, list-kept, bounds-kept
+from Validate.Preserve use Bound
+
+-- Overlay the actual file-backed TEXT prefix. The remaining byte view
+-- is supplied by Darwin before the loader zeroes the DATA tail.
+abbrev pub text : ℕ → Bytes → Bytes
+text z pre i =
+    cond (ltb i (vm + z)) (pre i)
+    (cond (ltb i (vm + z + file-bytes)) (file-byte (i - (vm + z)) % 256) (pre i))
+
+abbrev pub start : ℕ → Bytes → Bytes
+start z pre = initial z (text z pre)
+
+pub text-byte : (z : ℕ) (pre : Bytes) (i : ℕ) → PageFit z → i < file-bytes →
+    start z pre (vm + z + i) ≡ file-byte i % 256
+text-byte z pre i fit small =
+    let inside = (mapped z (text z pre) fit).2 (vm + z + i) omega in
+    let neg : ltb (vm + z + i) (vm + z) ≡ false = grind in
+    let pos : ltb (vm + z + i) (vm + z + file-bytes) ≡ true = grind in
+    let off : vm + z + i - (vm + z) ≡ i = omega in
+    rw (inside, neg, pos, off) refl
+
+pub start-valid : (z : ℕ) (pre : Bytes) → Valid pre → Valid (start z pre)
+start-valid z pre valid i = grind (valid i)
+
+-- All bytes flow from pre. No free post-helper RAM, register bank
+-- at return, successful stack top or stack limit.
+pub record Plan : Type 0 where
+    pub z : ℕ
+    pub r : Bank
+    pub pre : Bytes
+    pub args : Inputs
+    pub env : Inputs
+    pub inputs : ℕ
+    pub services : Services
+    pub x : ℕ
+    pub base : ℕ
+    pub rc : ℕ
+
+abbrev pub old : Plan → Bytes
+old p = start p.z p.pre
+
+abbrev pub high : Plan → ℕ
+high p = p.inputs + required p.args p.env
+
+abbrev pub b : Plan → ℕ
+b p = (head p.z p.r).regs 3
+
+abbrev pub keep : Plan → ℕ → Type 0
+keep p = Regions (b p) p.inputs (high p - 1)
+
+abbrev pub raw : Plan → Bytes
+raw p = store 8 (after-copy p.z p.r (old p) p.args p.env p.inputs)
+    (settings + p.z + 16) (threads p.services)
+
+abbrev pub regs : Plan → Bank → Bank
+regs p other =
+    let saved = frame p.z p.r in
+    let pair = result p.x p.base p.rc in
+    (closing saved other saved.slots pair.0 pair.1).regs
+
+pub record World (p : Plan) : Type 0 where
+    pub fit : PageFit p.z
+    pub words : Bound p.r
+    pub valid : Valid p.pre
+    pub aligned : p.r 31 % 16 ≡ 0
+    pub pointers : InputOK p.r p.args p.env
+    pub argv : Sources (keep p) (old p) p.args
+    pub envp : Sources (keep p) (old p) p.env
+    pub incoming : Incoming p.r (old p) p.args p.env
+    pub args-table : Covered (keep p) (p.r 1) (8 * count p.args)
+    pub env-table : 0 < p.r 2 → Covered (keep p) (p.r 2) (8 * (count p.env + 1))
+    pub small : p.services.ram < 2 ^ 63
+    pub picked : request p.services ≡ some p.x
+    pub region : Mapping p.x p.base
+    pub protected : p.rc % (2 ^ 32) ≡ 0
+    pub fresh : stop + p.z ≤ p.inputs
+    pub page : p.inputs % 16384 ≡ 0
+    pub before-stack : high p ≤ p.base
+    pub before-caller : p.base + length p.x + 256 ≤ p.r 31
+
+abbrev pub finished : Plan → Bytes
+finished p = stores p.z (raw p)
+
+pub record Started (p : Plan) (other : Bank) : Type 0 where
+    pub valid : Valid (raw p)
+    pub stack : Stack p.x p.base
+    pub preserved : Incoming p.r (after-copy p.z p.r (old p) p.args p.env p.inputs) p.args p.env
+    pub inputs : Final p.z p.r (old p) p.args p.env p.inputs p.services
+    pub fields : Fields p.z (finished p) p.services
+    pub return :
+        let saved = frame p.z p.r in
+        let pair = result p.x p.base p.rc in
+        Returns p.z p.r (closing saved other saved.slots pair.0 pair.1) (top p.x p.base) (limit p.base)
+
+pub advance : (p : Plan) (other : Bank) → World p → Started p other
+advance p other w =
+    let t = layout p.z w.fit.0 in
+    let last = (t.inputs.3 47 omega).2 in
+    let lower : b p + 48 ≤ p.inputs = omega (last, (t.helper p.r).0, w.fresh) in
+    let sep : Separate (b p) (b p + 48) p.inputs (high p) = omega in
+    let apart : Separate (settings + p.z) (settings + p.z + settings-size) p.inputs (high p) =
+        omega (t.apart, (t.helper p.r).0) in
+    let room : high p ≤ 2 ^ 64 = omega (w.before-stack, w.region.2) in
+    let initial-ok = start-valid p.z p.pre w.valid in
+    let check = verified p.z p.r (old p) p.args p.env p.inputs w.fit.0 initial-ok w.pointers
+        room sep w.argv w.envp in
+    let saved = frame p.z p.r in
+    let safe : HelperFrame p.z p.r saved.slots =
+        (omega (w.before-caller), w.aligned, λ i lo hi. refl) in
+    let done = installed p.z p.r other saved.slots (old p) p.args p.env p.inputs p.services p.x p.base p.rc
+        w.fit safe initial-ok w.pointers room sep apart w.argv w.envp w.small w.picked w.region w.protected in
+    record {
+        valid = store_valid 8 (after-copy p.z p.r (old p) p.args p.env p.inputs)
+            (settings + p.z + 16) (threads p.services) check.3.bytes;
+        stack = done.2;
+        preserved = vectors p.z p.r (old p) p.args p.env p.inputs check w.incoming w.args-table w.env-table w.pointers;
+        inputs = done.0; fields = done.1; return = done.3
+    }
+
+-- All input and configuration bytes are below high. Later writes
+-- above that boundary may change arbitrary C and application stack slots.
+abbrev pub Output : Plan → Bytes → Type 0
+Output p out =
+    let d = begin p.r p.args p.env p.inputs in
+    let mid = d + strings p.args in
+    let e = env-start p.inputs p.args in
+    Fields p.z out p.services ×
+    Ready (old p) out p.args (bounds + p.z) p.inputs d (e - 8) ×
+    Ready (old p) out p.env (bounds + p.z + 8) e mid (d - 8) ×
+    Four out (bounds + p.z) (mid + strings p.env) p.inputs e d ×
+    ((i : ℕ) → i < file-bytes → out (vm + p.z + i) ≡ file-byte i % 256)
+
+pub output : (p : Plan) (other out : Bank) → World p → Started p other →
+    ((i : ℕ) → i < high p → out i ≡ finished p i) → Output p out
+output p other out w done same =
+    let m = finished p in
+    let t = layout p.z w.fit.0 in
+    let addr = (t.helper p.r).0 in
+    let low : bounds + p.z + 48 ≤ p.inputs = omega ((t.inputs.3 47 omega).2, w.fresh) in
+    let a = settings + p.z in
+    let payload : Same m out p.inputs (high p) = λ i lo hi. same i hi in
+    let config : (n : ℕ) → n ≤ 16 → load 8 out (a + n) ≡ load 8 m (a + n) =
+        λ n fits. same-load 8 m out (a + n) (λ i lo hi. same i (omega (t.apart))) in
+    let pool = same-load 8 m out a (λ i lo hi. same i (omega (t.apart))) in
+    let fields : Fields p.z out p.services = record {
+        pool = pool ∙ done.fields.pool; bytes = config 8 omega ∙ done.fields.bytes;
+        thread = config 16 omega ∙ done.fields.thread;
+        minimum = rw (config 16 omega) done.fields.minimum;
+        maximum = rw (config 16 omega) done.fields.maximum;
+        end = rw (pool, config 8 omega) done.fields.end
+    } in
+    let d = begin p.r p.args p.env p.inputs in
+    let mid = d + strings p.args in
+    let e = env-start p.inputs p.args in
+    let plan = copies p.r p.args p.env p.inputs w.pointers (omega (w.before-stack, w.region.2)) in
+    let dp : p.inputs + 8 * (count p.args + 1 + count p.env + 1) ≡ d = omega (plan.2, plan.3) in
+    let first = list-kept (old p) m out p.args (b p) p.inputs d (e - 8) p.inputs (high p)
+        done.inputs.argv omega (omega (plan.2)) (omega (plan.2)) omega
+        (λ i lo hi. same i omega) payload in
+    let second = list-kept (old p) m out p.env (b p + 8) e mid (d - 8) p.inputs (high p)
+        done.inputs.envp (omega (plan.2)) (omega (plan.3)) omega omega
+        (λ i lo hi. same i omega) payload in
+    let rest = bounds-kept m out (b p) (mid + strings p.env) p.inputs e d done.inputs.rest
+        (λ i lo hi. same i omega) in
+    let bytes : (i : ℕ) → i < file-bytes → out (vm + p.z + i) ≡ file-byte i % 256 =
+        λ i fits.
+        let pc = vm + p.z + i in
+        let below : pc < a = omega (t.separate, (t.configuration.3 0 omega).1) in
+        same pc (omega (t.apart)) ∙
+        done.inputs.elsewhere pc (omega (t.apart), omega (t.apart)) omega ∙
+        text-byte p.z p.pre i w.fit fits in
+    (fields, rw (← addr) first, rw (← addr) second, rw (← addr) rest, bytes)
+
+-- Nonempty joint witness. Both argv[0] and envp[0] point to "X=A".
+-- No RATTLE_STACK_BYTES key exists, hence the null getenv result.
+abbrev pub source : ℕ
+source = 2 ^ 35 + 32
+
+abbrev pub seed : Bytes
+seed =
+    let a = store 8 (λ _. 0) (2 ^ 35) source in
+    let b = store 8 a (2 ^ 35 + 16) source in
+    store 4 b source 0x413d58
+
+pub seed-valid : Valid seed
+seed-valid =
+    let a = store 8 (λ _. 0) (2 ^ 35) source in
+    let b = store 8 a (2 ^ 35 + 16) source in
+    store_valid 4 b source 0x413d58
+        (store_valid 8 a (2 ^ 35 + 16) source (store_valid 8 (λ _. 0) (2 ^ 35) source (λ i. omega)))
+
+abbrev pub registers : Bank
+registers i = cond (ltb i 1) 1 (cond (ltb i 2) (2 ^ 35) (cond (ltb i 3) (2 ^ 35 + 16) (2 ^ 46)))
+
+abbrev pub sample : Plan
+sample = record {
+    z = 16384; r = registers; pre = seed; args = [ (source, 3) ]; env = [ (source, 3) ];
+    inputs = 2 ^ 36; services = record {
+        signal = 0; sysctl = 0; ram = 2 ^ 35; getrlimit = 0; cur = 8388608;
+        ptr = 0; initial = 0; end-byte = 0; err = 0; value = 0
+    }; x = 8388608; base = 2 ^ 40; rc = 0
+}
+
+pub sample-strings : Sources (keep sample) (old sample) sample.args
+unfolding store
+sample-strings =
+    let ok : (j : ℕ) → j < 3 → 0 < old sample (source + j) =
+        λ j lo.
+        let first : j ≡ 0 → 0 < old sample (source + j) = λ h. rw h omega in
+        let second : j ≡ 1 → 0 < old sample (source + j) = λ h. rw h omega in
+        let third : j ≡ 2 → 0 < old sample (source + j) = λ h. rw h omega in
+        grind (first, second, third) in
+    (λ j lo. (omega, omega), ok, refl, tt)
+
+pub sample-world : World sample
+unfolding store load
+sample-world = record {
+    fit = ((refl, omega, omega), refl, omega); words = λ i. grind;
+    valid = seed-valid; aligned = refl;
+    pointers = record {
+        argc = refl; signed = omega; argv = (omega, omega, tt); envp = (omega, omega, tt);
+        argv-live = λ bad. omega; env-live = λ bad. absurd omega;
+        argv-space = omega; env-space = omega; space = omega
+    };
+    argv = sample-strings; envp = sample-strings;
+    incoming = ((refl, tt), (refl, tt), inr refl);
+    args-table = λ i lo hi. (omega, omega); env-table = λ h i lo hi. (omega, omega);
+    small = omega; picked = refl; region = (omega, refl, omega);
+    protected = refl; fresh = omega; page = refl; before-stack = omega; before-caller = omega
+}

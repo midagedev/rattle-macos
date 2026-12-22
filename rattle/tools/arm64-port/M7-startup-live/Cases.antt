@@ -1,0 +1,47 @@
+
+-- SPDX-License-Identifier: Apache-2.0
+pub good-settings :
+    load 8 (live-image input-sample input-sample.r) (settings + 16384 + 16) ≡ 8388608
+good-settings = concrete-live.2.0.thread
+
+pub good-bounds :
+    load 8 (live-image input-sample input-sample.r) (bounds + 16384 + 16) ≡ 2 ^ 36 + 40
+good-bounds = concrete-live.2.3.0
+
+pub good-argv : load 8 (live-image input-sample input-sample.r) (2 ^ 36) ≡ 2 ^ 36 + 32
+good-argv = concrete-live.2.1.1.0
+
+pub good-envp : load 8 (live-image input-sample input-sample.r) (2 ^ 36 + 16) ≡ 2 ^ 36 + 36
+good-envp = concrete-live.2.2.1.0
+
+pub good-string : live-image input-sample input-sample.r (2 ^ 36 + 36) ≡ 88
+unfolding store
+good-string = concrete-live.2.2.1.1 0 omega
+
+pub good-magic : live-image input-sample input-sample.r (4294967296 + 16384) ≡ 207
+good-magic = concrete-live.2.4 0 omega
+
+-- Negative controls
+pub bad-settings : load 8 (live-image input-sample input-sample.r) (settings + 16384 + 16) ≡ 0
+bad-settings = good-settings
+
+pub bad-bounds : load 8 (live-image input-sample input-sample.r) (bounds + 16384 + 16) ≡ 2 ^ 36 + 39
+bad-bounds = good-bounds
+
+pub bad-argv : load 8 (live-image input-sample input-sample.r) (2 ^ 36) ≡ 2 ^ 35 + 32
+bad-argv = good-argv
+
+pub bad-envp : load 8 (live-image input-sample input-sample.r) (2 ^ 36 + 16) ≡ 2 ^ 36 + 32
+bad-envp = good-envp
+
+pub bad-magic : live-image input-sample input-sample.r (4294967296 + 16384) ≡ 0
+bad-magic = good-magic
+
+pub bad-status :
+    status input-sample.z input-sample.r (input-regs input-sample input-sample.r)
+        (λ _. input-sample.r) (helper-top input-sample.x input-sample.base)
+        (helper-limit input-sample.base) false (input-raw input-sample) ≡ 256
+bad-status = concrete-live.0
+
+pub bad-overlap : input-high input-sample ≤ input-sample.inputs
+bad-overlap = omega

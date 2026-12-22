@@ -1,0 +1,62 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- All pre-helper bytes, input traces, service observations and stack
+-- placement live in one plan. Only the unrelated registers and flags
+-- may still vary between invocations of the same plan.
+pub launch-env : (p : InputPlan) → InputWorld p →
+    Launch p.z p.r (helper-top p.x p.base) (helper-limit p.base) (input-raw p)
+launch-env p w =
+    let checked = input-advance p p.r w in
+    let size = (input-accepted p.services p.x w.small w.picked).0 in
+    let env : HelperEnv p.z p.r p.x p.base (input-raw p) = record {
+        placed = w.fit; words = w.words; bytes = checked.valid; aligned = w.aligned;
+        caller = omega (w.fresh, w.before-stack, w.before-caller);
+        fresh = omega (w.fresh, w.before-stack); size = size; region = w.region;
+        disjoint = inr (omega (w.before-caller))
+    } in
+    helper-launch p.z p.r p.x p.base (input-raw p) env
+
+abbrev pub live-image : InputPlan → Bank → Store
+live-image p other =
+    let c = input-regs p other in
+    let t = helper-top p.x p.base in
+    let k = helper-limit p.base in
+    stack-image p.z p.r c t k (installed p.z p.r c t k (input-raw p))
+
+abbrev pub LiveResult : InputPlan → Bank → (ℕ → Bank) → Bool → Type 0
+LiveResult p other values g =
+    let c = input-regs p other in
+    let t = helper-top p.x p.base in
+    let k = helper-limit p.base in
+    let m = installed p.z p.r c t k (input-raw p) in
+    (status p.z p.r c values t k g (input-raw p) ≡ RETURN_BYTE) ×
+    Exited p.r (thunk-result p.z p.r c t k g m).acc (final-state p.z p.r c values t k g m) ×
+    InputOutput p (live-image p other) × InputStarted p other ×
+    Zeroed p.z (input-text p.z p.pre) settings settings-size ×
+    Zeroed p.z (input-text p.z p.pre) bounds bounds-size
+
+pub through-live : (p : InputPlan) (other : Bank) (values : ℕ → Bank) (g : Bool) →
+    InputWorld p → LiveResult p other values g
+through-live p other values g w =
+    let start = input-advance p other w in
+    let env = launch-env p w in
+    let z = p.z in
+    let r = p.r in
+    let c = input-regs p other in
+    let t = helper-top p.x p.base in
+    let k = helper-limit p.base in
+    let raw = input-raw p in
+    let m = installed z r c t k raw in
+    let run = through-launch z r c values t k g (input-text z p.pre) raw env in
+    let setup = startup.mappedStack z r c t k w.fit.0 env.nonzero in
+    let proof = through-wrapper z r c values t k g m w.fit.0 env.nonzero
+        (laid-out z r c t k raw env) env.low env.room in
+    let saved : (i : ℕ) → i < input-high p → live-image p other i ≡ input-finished p i =
+        λ i lo.
+            proof.5.below i (omega (w.before-stack, start.stack.guard, start.stack.reserve,
+                env.room, setup.entered.3)) ∙
+            untouched 12 (r 31 - 96) (delivered z r c t k).slots (stores z raw) i
+                (inl (omega (w.before-stack, w.before-caller))) in
+    (run.0, run.1, input-output p other (live-image p other) w start saved, start, run.2, run.3)
+
+pub concrete-live : LiveResult input-sample input-sample.r (λ _. input-sample.r) false
+concrete-live = through-live input-sample input-sample.r (λ _. input-sample.r) false input-witness
