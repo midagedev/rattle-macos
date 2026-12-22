@@ -7,8 +7,8 @@
 #[unsafe(no_mangle)]
 pub extern "C" fn clamp(value: u32, low: u32, high: u32) -> u32
     requires ordered { low ≤ high }
-    ensures above { low.now ≤ result }
-    ensures below { result ≤ high.now }
+    ensures above { low ≤ result }
+    ensures below { result ≤ high }
 {
     if value < low {
         low

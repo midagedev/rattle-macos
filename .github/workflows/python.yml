@@ -81,7 +81,7 @@ jobs:
   test:
     needs: package
     runs-on: macos-15
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'

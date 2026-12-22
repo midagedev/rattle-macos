@@ -290,12 +290,17 @@ is a whole project.
 ## What is proved
 
 ```sh
-python -m rattle_native check examples/bounds.rt --deps core
+python -m rattle_native check examples/bounds --deps core
 ```
 
 `check`, `build --verify` and `build(verify=True)` run `rattle-prove` and refuse a crate whose contracts it
 can't prove. The first run also proves the library crates that yours uses, and keeps the result in
-`~/.cache/rattle-prove`. That is slow and large: for `std`, over an hour and several GB. A crate that needs
+`~/.cache/rattle-prove`. That is slow and large: `core` alone took 71 minutes with
+2 threads on an Apple M3 Pro with other work running, and 3.4 GB. `std` takes more. After that, `examples/bounds`
+took under a minute.
+
+A crate with contracts needs a folder, with `src/lib.rt` and `proofs/Lib.antt`. That file names a tactic or
+answers the goals; see [examples/bounds](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/python/examples/bounds). A crate that needs
 only `core` says so with `--deps core` and waits less.
 
 | | |
