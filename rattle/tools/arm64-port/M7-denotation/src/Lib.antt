@@ -8,3 +8,4 @@ pub mod Logical
 pub mod Compare
 pub mod Select
 pub mod CallPair
+pub mod CallSelect

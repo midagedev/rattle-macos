@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌<◌
+from std.Bool use Bool
+from std.Path use ap, ◌∙◌
+from A64Dispatch.CallPair use caller, open-call, OneCall
+from A64Dispatch.Call use rest, resumes
+from A64Dispatch.Dispatch use continuation
+from A64Dispatch.Select use choose, fn, agree
+from A64Dispatch.Wide use lane8
+from RattleDenotation.Context use Context
+from RattleLanguage.Syntax use u8
+from RattleLanguage.Value use int
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+
+pub compose : (ctx d : Context) (id a b : ℕ) (greatest : Bool) → a < 256 → b < 256 →
+    OneCall ctx d (caller id a b) (fn u8 greatest) id a b (int u8 (pos (choose greatest a b)))
+compose ctx d id a b greatest left right =
+    let child = agree d u8 greatest a b lane8 left right in
+    let r = choose greatest a b in
+    let v = int u8 (pos r) in
+    let typed = lane8.2 ctx (pos r) (lane8.1 r grind) in
+    (open-call ctx id a b left right, child,
+        ap (λ t. t >>= continuation ctx rest) child ∙ pure-bind v (continuation ctx rest)
+        ∙ resumes ctx v typed)
