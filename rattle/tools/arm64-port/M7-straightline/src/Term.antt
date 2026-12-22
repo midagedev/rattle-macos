@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: Apache-2.0
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, bit_and, bit_or, bit_xor
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor
 from native.Bool use eqb, ltb
 from native.Bits use bit_not, bit_not-lt-two-pow, bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, two-pow-pos
 from native.Nat use mod-lt, div-le_self
@@ -9,6 +9,8 @@ from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
 
 pub data Op : Type 0 where
   and or xor bic orn add sub mul shl shr : Op
+  -- Unsigned comparisons give 0 or 1.
+  eq ne lt le : Op
 
 -- `low` keeps the low 32 bits. The flag of `node` is true for an X operation.
 pub data Term : Type 0 where
@@ -33,6 +35,10 @@ alu w sub a b = (a + 2 ^ w - b) % 2 ^ w
 alu w mul a b = a * b % 2 ^ w
 alu w shl a b = a * 2 ^ (b % w) % 2 ^ w
 alu w shr a b = a / 2 ^ (b % w)
+alu w eq a b = cond (eqb a b) 1 0
+alu w ne a b = cond (eqb a b) 0 1
+alu w lt a b = cond (ltb a b) 1 0
+alu w le a b = cond (ltb b a) 0 1
 
 abbrev pub value : Regs → Term → ℕ
 value regs (input j) = regs j
@@ -112,6 +118,12 @@ literals (node wide op a b) = literals a && literals b
 pub modulo-at : (w a : ℕ) → a % 2 ^ w < 2 ^ w
 modulo-at w a = mod-lt a (two-pow-pos w)
 
+pub flag : (wide b : Bool) (m n : ℕ) → m ≤ 1 → n ≤ 1 → cond b m n < 2 ^ size wide
+flag true true m n p q = omega
+flag true false m n p q = omega
+flag false true m n p q = omega
+flag false false m n p q = omega
+
 pub alu-bound : (wide : Bool) (op : Op) (a b : ℕ) → a < 2 ^ size wide → b < 2 ^ size wide →
     alu (size wide) op a b < 2 ^ size wide
 alu-bound wide and a b p q = omega (bit_and-le_left a b)
@@ -129,6 +141,10 @@ alu-bound false mul a b p q = grind
 alu-bound true shl a b p q = modulo-at 64 _
 alu-bound false shl a b p q = modulo-at 32 _
 alu-bound wide shr a b p q = omega (div-le_self a (2 ^ (b % size wide)))
+alu-bound wide eq a b p q = flag wide (eqb a b) 1 0 omega omega
+alu-bound wide ne a b p q = flag wide (eqb a b) 0 1 omega omega
+alu-bound wide lt a b p q = flag wide (ltb a b) 1 0 omega omega
+alu-bound wide le a b p q = flag wide (ltb b a) 0 1 omega omega
 
 pub modulo : (wide : Bool) (a : ℕ) → a % 2 ^ size wide < 2 ^ size wide
 modulo true a = omega

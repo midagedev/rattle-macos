@@ -1,0 +1,464 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Structured integer MIR with comparisons, conditionals and returns.
+-- `eval` runs it on numbers, and `runs` relates that to run_body.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌^◌, ◌<◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, true, false, not, ◌&&◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst
+from RattleLanguage.Syntax use
+    Ty, BinaryOp, Body, Statement, skip, assign, return, copy, binary, ◌⨾◌
+from RattleLanguage.Value use Value, bool
+from RattleLanguage.Operators use binary_value, binary_mode
+from RattleDenotation.Context use Context
+from RattleDenotation.Operations use Op as World, Call
+from RattleDenotation.Expressions use Locals, read, update
+from RattleDenotation.Denotation use
+    Flow, run_body, run_statement, returning, normally, finish_with, and_then
+from RattleTrees.Node use ◌⊕◌
+from RattleTrees.Tree use Tree, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Absorb use val
+from A64Straight.Agree use both
+from A64Straight.Term use
+    Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, node, Term, Regs, size, alu, alu-bound, value, put
+from A64Straight.Mir use
+    Arg, local, constant, Step, move, compute, Fits, int-type, lane, meaning, operand-of, operate,
+    operator, same-lane, statement, strict-op, supported, read-arg, term-of, typed, subst-lt
+
+pub data Code : Type 0 where
+  done : Code
+  step : Step → Code → Code
+  -- The flag swaps the operands, so that lt and le also give gt and ge.
+  compare : Op → Bool → (target : ℕ) → (left right : Arg) → Code → Code
+  branch : (condition : ℕ) → (one two rest : Code) → Code
+  ret : ℕ → Code
+
+abbrev pub ordering : Op → Bool → BinaryOp
+ordering eq _ = BinaryOp.eq
+ordering ne _ = BinaryOp.ne
+ordering lt swapped = cond swapped BinaryOp.gt BinaryOp.lt
+ordering _ swapped = cond swapped BinaryOp.ge BinaryOp.le
+
+abbrev pub compares : Op → Bool
+compares eq = true
+compares ne = true
+compares lt = true
+compares le = true
+compares _ = false
+
+abbrev pub body : Bool → Code → Body
+body wide done = skip
+body wide (step s rest) = statement wide s ⨾ body wide rest
+body wide (compare op swapped d a b rest) =
+    assign d (binary (ordering op swapped) (Ty.int (int-type wide)) (operand-of wide a) (operand-of wide b))
+    ⨾ body wide rest
+body wide (branch c one two rest) =
+    Statement.cond (copy c) (body wide one) (body wide two) ⨾ body wide rest
+body wide (ret r) = return (copy r) ⨾ skip
+
+abbrev pub compared : Bool → Op → Bool → Arg → Arg → Term
+compared wide op swapped a b =
+    node wide op (cond swapped (term-of b) (term-of a)) (cond swapped (term-of a) (term-of b))
+
+-- Falls through with the locals, or returns a number.
+abbrev pub Outcome : Type 0
+Outcome = Regs ⊎ ℕ
+
+abbrev pub onward : {A : Type 1} → Outcome → (Regs → A) → (ℕ → A) → A
+onward (inl vals) f g = f vals
+onward (inr n) f g = g n
+
+abbrev pub thereafter : Outcome → (Regs → Outcome) → Outcome
+thereafter (inl vals) f = f vals
+thereafter (inr n) f = inr n
+
+abbrev pub eval : (lift wide : Bool) → Code → Regs → Outcome
+eval lift wide done vals = inl vals
+eval lift wide (step s rest) vals =
+    let t = meaning lift wide s in eval lift wide rest (put vals t.target (value vals t.term))
+eval lift wide (compare op swapped d a b rest) vals =
+    eval lift wide rest (put vals d (value vals (compared wide op swapped a b)))
+eval lift wide (branch c one two rest) vals =
+    thereafter (cond (eqb (vals c) 0) (eval lift wide two vals) (eval lift wide one vals))
+        (eval lift wide rest)
+eval lift wide (ret r) vals = inr (vals r)
+
+pub data Kind : Type 0 where
+  unset number truth : Kind
+
+abbrev pub Kinds : Type 0
+Kinds = ℕ → Kind
+
+pub data State : Type 0 where
+  bad ended : State
+  on : Kinds → State
+
+abbrev pub is-number : Kind → Bool
+is-number number = true
+is-number _ = false
+
+abbrev pub is-truth : Kind → Bool
+is-truth truth = true
+is-truth _ = false
+
+abbrev pub knows : Bool → Kinds → Arg → Bool
+knows wide kinds (local j) = is-number (kinds j)
+knows wide kinds (constant n) = ltb n (2 ^ size wide)
+
+abbrev pub meet : Kind → Kind → Kind
+meet number number = number
+meet truth truth = truth
+meet _ _ = unset
+
+abbrev pub join : State → State → State
+join bad _ = bad
+join ended s = s
+join (on k) bad = bad
+join (on k) ended = on k
+join (on k) (on l) = on (λ j. meet (k j) (l j))
+
+abbrev pub proceed : State → (Kinds → State) → State
+proceed (on k) f = f k
+proceed s f = s
+
+abbrev pub scan : Bool → Code → Kinds → State
+scan wide done kinds = on kinds
+scan wide (step (move d a) rest) kinds =
+    cond (knows wide kinds a) (scan wide rest (put kinds d number)) bad
+scan wide (step (compute op d a b) rest) kinds =
+    cond (supported op && (knows wide kinds a && knows wide kinds b))
+        (scan wide rest (put kinds d number)) bad
+scan wide (compare op swapped d a b rest) kinds =
+    cond (compares op && (knows wide kinds a && knows wide kinds b))
+        (scan wide rest (put kinds d truth)) bad
+scan wide (branch c one two rest) kinds =
+    cond (is-truth (kinds c)) (proceed (join (scan wide one kinds) (scan wide two kinds)) (scan wide rest)) bad
+scan wide (ret r) kinds = cond (is-number (kinds r)) ended bad
+
+-- No strict operation on the path that is taken overflows.
+abbrev pub Safe : (lift wide : Bool) → Code → Regs → Type 0
+Safe lift wide done vals = Unit {0}
+Safe lift wide (step (move d a) rest) vals = Safe lift wide rest (put vals d (value vals (term-of a)))
+Safe lift wide (step (compute op d a b) rest) vals =
+    Fits (size wide) op (value vals (term-of a)) (value vals (term-of b))
+    × Safe lift wide rest (put vals d (value vals (node (lane lift wide op) op (term-of a) (term-of b))))
+Safe lift wide (compare op swapped d a b rest) vals =
+    Safe lift wide rest (put vals d (value vals (compared wide op swapped a b)))
+Safe lift wide (branch c one two rest) vals =
+    cond (eqb (vals c) 0) (Safe lift wide two vals) (Safe lift wide one vals)
+    × onward (cond (eqb (vals c) 0) (eval lift wide two vals) (eval lift wide one vals))
+        (Safe lift wide rest) (λ _. Unit {0})
+Safe lift wide (ret r) vals = Unit {0}
+
+abbrev pub Typed : Bool → List Ty → Code → Type 0
+Typed wide ts done = Unit {0}
+Typed wide ts (step (move d a) rest) =
+    (get_elem? ts d ≡ some (Ty.int (int-type wide))) × Typed wide ts rest
+Typed wide ts (step (compute op d a b) rest) =
+    (get_elem? ts d ≡ some (Ty.int (int-type wide))) × Typed wide ts rest
+Typed wide ts (compare op swapped d a b rest) =
+    (get_elem? ts d ≡ some Ty.bool) × Typed wide ts rest
+Typed wide ts (branch c one two rest) =
+    Typed wide ts one × Typed wide ts two × Typed wide ts rest
+Typed wide ts (ret r) = Unit {0}
+
+abbrev pub Cell : Bool → Kind → Option Value → ℕ → Type 0
+Cell wide unset found n = Unit {0}
+Cell wide number found n = (found ≡ some (val (int-type wide) n)) × (n < 2 ^ size wide)
+Cell wide truth found n = found ≡ some (bool (not (eqb n 0)))
+
+abbrev pub Cells : Bool → Kinds → Regs → Locals → Type 0
+Cells wide kinds vals locals = (j : ℕ) → Cell wide (kinds j) (locals j) (vals j)
+
+pub cell-put : (wide : Bool) (kinds : Kinds) (vals : Regs) (locals : Locals) (d : ℕ)
+    (k : Kind) (n : ℕ) (v : Value) → Cells wide kinds vals locals → Cell wide k (some v) n →
+    Cells wide (put kinds d k) (put vals d n) (update locals d v)
+cell-put wide kinds vals locals d k n v cells here j = go (eqb j d) refl
+  where
+    go : (b : Bool) → eqb j d ≡ b →
+        Cell wide (put kinds d k j) (update locals d v j) (put vals d n j)
+    go true e = rw e here
+    go false e = rw e (cells j)
+
+pub cell-meet : (wide : Bool) (k l : Kind) (found : Option Value) (n : ℕ) →
+    (Cell wide k found n → Cell wide (meet k l) found n)
+    × (Cell wide l found n → Cell wide (meet k l) found n)
+cell-meet wide unset l found n = (λ _. tt, λ _. tt)
+cell-meet wide number unset found n = (λ _. tt, λ _. tt)
+cell-meet wide number number found n = (λ c. c, λ c. c)
+cell-meet wide number truth found n = (λ _. tt, λ _. tt)
+cell-meet wide truth unset found n = (λ _. tt, λ _. tt)
+cell-meet wide truth number found n = (λ _. tt, λ _. tt)
+cell-meet wide truth truth found n = (λ c. c, λ c. c)
+
+abbrev pub Flows : Type 0
+Flows = Tree (World ⊕ Call) Flow
+
+abbrev pub Result : Bool → State → Outcome → Flows → Type 0
+Result wide bad out tree = Unit {0}
+Result wide ended (inl vals) tree = ⊥
+Result wide ended (inr n) tree =
+    (tree ≡ pure (returning (val (int-type wide) n))) × (n < 2 ^ size wide)
+Result wide (on k) (inl vals) tree =
+    (locals : Locals) × (tree ≡ pure (normally locals)) × Cells wide k vals locals
+Result wide (on k) (inr n) tree =
+    (tree ≡ pure (returning (val (int-type wide) n))) × (n < 2 ^ size wide)
+
+pub result-left : (wide : Bool) (s t : State) (out : Outcome) (tree : Flows) →
+    Result wide s out tree → Result wide (join s t) out tree
+result-left wide bad t out tree r = tt
+result-left wide ended bad out tree r = tt
+result-left wide ended ended out tree r = r
+result-left wide ended (on l) (inl vals) tree r = absurd r
+result-left wide ended (on l) (inr n) tree r = r
+result-left wide (on k) bad out tree r = tt
+result-left wide (on k) ended out tree r = r
+result-left wide (on k) (on l) (inl vals) tree r =
+    (r.0, r.1, λ j. (cell-meet wide (k j) (l j) (r.0 j) (vals j)).0 (r.2 j))
+result-left wide (on k) (on l) (inr n) tree r = r
+
+pub result-right : (wide : Bool) (s t : State) (out : Outcome) (tree : Flows) →
+    Result wide t out tree → Result wide (join s t) out tree
+result-right wide bad t out tree r = tt
+result-right wide ended t out tree r = r
+result-right wide (on k) bad out tree r = tt
+result-right wide (on k) ended (inl vals) tree r = absurd r
+result-right wide (on k) ended (inr n) tree r = r
+result-right wide (on k) (on l) (inl vals) tree r =
+    (r.0, r.1, λ j. (cell-meet wide (k j) (l j) (r.0 j) (vals j)).1 (r.2 j))
+result-right wide (on k) (on l) (inr n) tree r = r
+
+pub order-value : (wide : Bool) (op : Op) (swapped : Bool) (x y : ℕ) → compares op ≡ true →
+    x < 2 ^ size wide → y < 2 ^ size wide →
+    let w = size wide in
+    let l = cond swapped y x in
+    let r = cond swapped x y in
+    binary_value (ordering op swapped) (val (int-type wide) x) (val (int-type wide) y)
+        ≡ some (bool (not (eqb (alu w op (l % 2 ^ w) (r % 2 ^ w)) 0)))
+order-value true eq true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value true eq false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false eq true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false eq false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value true ne true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value true ne false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false ne true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false ne false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value true lt true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value true lt false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false lt true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false lt false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value true le true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value true le false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false le true x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value false le false x y h p q = grind (mod-eq_of_lt p, mod-eq_of_lt q)
+order-value wide and swapped x y h p q = absurd grind
+order-value wide or swapped x y h p q = absurd grind
+order-value wide xor swapped x y h p q = absurd grind
+order-value wide bic swapped x y h p q = absurd grind
+order-value wide orn swapped x y h p q = absurd grind
+order-value wide add swapped x y h p q = absurd grind
+order-value wide sub swapped x y h p q = absurd grind
+order-value wide mul swapped x y h p q = absurd grind
+order-value wide shl swapped x y h p q = absurd grind
+order-value wide shr swapped x y h p q = absurd grind
+
+pub is-order : (op : Op) (swapped : Bool) → compares op ≡ true →
+    binary_mode (ordering op swapped) ≡ binary_mode BinaryOp.eq
+is-order eq swapped h = refl
+is-order ne swapped h = refl
+is-order lt true h = refl
+is-order lt false h = refl
+is-order le true h = refl
+is-order le false h = refl
+is-order and swapped h = absurd grind
+is-order or swapped h = absurd grind
+is-order xor swapped h = absurd grind
+is-order bic swapped h = absurd grind
+is-order orn swapped h = absurd grind
+is-order add swapped h = absurd grind
+is-order sub swapped h = absurd grind
+is-order mul swapped h = absurd grind
+is-order shl swapped h = absurd grind
+is-order shr swapped h = absurd grind
+
+pub read-cell : (wide : Bool) (c : Context) (kinds : Kinds) (vals : Regs) (locals : Locals) (a : Arg) →
+    Cells wide kinds vals locals → knows wide kinds a ≡ true →
+    (read c locals (operand-of wide a) ≡ some (val (int-type wide) (value vals (term-of a))))
+    × (value vals (term-of a) < 2 ^ size wide)
+read-cell wide c kinds vals locals (constant n) cells h =
+    read-arg wide c (λ _. false) vals locals (constant n) (λ j e. absurd grind) h
+read-cell wide c kinds vals locals (local j) cells h = go (kinds j) refl
+  where
+    go : (k : Kind) → kinds j ≡ k →
+        (locals j ≡ some (val (int-type wide) (vals j))) × (vals j < 2 ^ size wide)
+    go number e = subst (λ k. Cell wide k (locals j) (vals j)) e (cells j)
+    go unset e = absurd grind
+    go truth e = absurd grind
+
+pub truth-cell : (wide : Bool) (k : Kind) (found : Option Value) (n : ℕ) → is-truth k ≡ true →
+    Cell wide k found n → found ≡ some (bool (not (eqb n 0)))
+truth-cell wide truth found n h cell = cell
+truth-cell wide number found n h cell = absurd grind
+truth-cell wide unset found n h cell = absurd grind
+
+pub kept : (b : Bool) (s : State) (out : Outcome) (tree : Flows) (wide : Bool) →
+    (b ≡ true → Result wide s out tree) → Result wide (cond b s bad) out tree
+kept true s out tree wide f = f refl
+kept false s out tree wide f = tt
+
+-- Continue after a statement that ended normally.
+pub after-pure : (c : Context) (ts : List Ty) (rest : Body) (tree : Flows) (locals : Locals) →
+    tree ≡ pure (normally locals) →
+    (tree >>= and_then (run_body c ts rest)) ≡ run_body c ts rest locals
+after-pure c ts rest tree locals h =
+    ap (λ t. t >>= and_then (run_body c ts rest)) h ∙
+    pure-bind (normally locals) (and_then (run_body c ts rest))
+
+pub after-return : (c : Context) (ts : List Ty) (rest : Body) (tree : Flows) (v : Value) →
+    tree ≡ pure (returning v) →
+    (tree >>= and_then (run_body c ts rest)) ≡ pure (returning v)
+after-return c ts rest tree v h =
+    ap (λ t. t >>= and_then (run_body c ts rest)) h ∙
+    pure-bind (returning v) (and_then (run_body c ts rest))
+
+pub moved : (wide : Bool) (s : State) (out : Outcome) (t u : Flows) → t ≡ u →
+    Result wide s out u → Result wide s out t
+moved wide s out t u e r = subst (λ v. Result wide s out v) (sym e) r
+
+pub joined-rest : (wide : Bool) (c : Context) (ts : List Ty) (rest : Body) (s : State)
+    (next : Kinds → State) (out : Outcome) (f : Regs → Outcome) (good : Regs → Type 0) (tree : Flows) →
+    Result wide s out tree →
+    onward out good (λ _. Unit {0}) →
+    ((k : Kinds) (vals : Regs) (locals : Locals) → Cells wide k vals locals → good vals →
+        Result wide (next k) (f vals) (run_body c ts rest locals)) →
+    Result wide (proceed s next) (thereafter out f) (tree >>= and_then (run_body c ts rest))
+joined-rest wide c ts rest bad next out f good tree r safe more = tt
+joined-rest wide c ts rest ended next (inl vals) f good tree r safe more = absurd r
+joined-rest wide c ts rest ended next (inr n) f good tree r safe more =
+    (after-return c ts rest tree (val (int-type wide) n) r.0, r.1)
+joined-rest wide c ts rest (on k) next (inl vals) f good tree r safe more =
+    moved wide (next k) (f vals) (tree >>= and_then (run_body c ts rest)) (run_body c ts rest r.0)
+        (after-pure c ts rest tree r.0 r.1) (more k vals r.0 r.2 safe)
+joined-rest wide c ts rest (on k) next (inr n) f good tree r safe more =
+    returned (next k) (after-return c ts rest tree (val (int-type wide) n) r.0, r.1)
+  where
+    returned : (s : State) →
+        ((tree >>= and_then (run_body c ts rest)) ≡ pure (returning (val (int-type wide) n)))
+            × (n < 2 ^ size wide) →
+        Result wide s (inr n) (tree >>= and_then (run_body c ts rest))
+    returned bad e = tt
+    returned ended e = e
+    returned (on l) e = e
+
+pub runs : (lift wide : Bool) (c : Context) (ts : List Ty) (code : Code) (kinds : Kinds)
+    (vals : Regs) (locals : Locals) → Cells wide kinds vals locals →
+    Typed wide ts code → Safe lift wide code vals →
+    Result wide (scan wide code kinds) (eval lift wide code vals) (run_body c ts (body wide code) locals)
+runs lift wide c ts done kinds vals locals cells ty safe = (locals, refl, cells)
+runs lift wide c ts (step (move d a) rest) kinds vals locals cells ty safe =
+    kept (knows wide kinds a) _ _ _ wide λ ok.
+    let here = read-cell wide c kinds vals locals a cells ok in
+    let v = value vals (term-of a) in
+    let x = val (int-type wide) v in
+    let after = update locals d x in
+    let first : run_statement c ts (statement wide (move d a)) locals ≡ pure (normally after) =
+        rw here.0 (pure-bind x (finish_with c ts locals d) ∙ rw (ty.0, typed wide c v here.1) refl) in
+    moved wide _ _ _ _ (after-pure c ts (body wide rest) _ after first)
+        (runs lift wide c ts rest (put kinds d number) (put vals d v) after
+            (cell-put wide kinds vals locals d number v x cells (refl, here.1)) ty.1 safe)
+runs lift wide c ts (step (compute op d a b) rest) kinds vals locals cells ty safe =
+    kept (supported op && (knows wide kinds a && knows wide kinds b)) _ _ _ wide λ ok.
+    let one = both _ _ ok in
+    let two = both _ _ one.1 in
+    let ha = read-cell wide c kinds vals locals a cells two.0 in
+    let hb = read-cell wide c kinds vals locals b cells two.1 in
+    let x0 = value vals (term-of a) in
+    let y0 = value vals (term-of b) in
+    let v = value vals (node (lane lift wide op) op (term-of a) (term-of b)) in
+    let same : alu (size wide) op x0 y0 ≡ v = same-lane lift wide op x0 y0 ha.1 hb.1 safe.0 in
+    let bound : v < 2 ^ size wide = subst-lt same (alu-bound wide op x0 y0 ha.1 hb.1) in
+    let x = val (int-type wide) v in
+    let after = update locals d x in
+    let result : binary_value (operator op) (val (int-type wide) x0) (val (int-type wide) y0) ≡ some x =
+        operate wide op x0 y0 one.0 ha.1 hb.1 safe.0 ∙ ap (λ n. some (val (int-type wide) n)) same in
+    let first : run_statement c ts (statement wide (compute op d a b)) locals ≡ pure (normally after) =
+        rw (ha.0, hb.0, typed wide c x0 ha.1, result, strict-op op)
+            (pure-bind x (finish_with c ts locals d) ∙ rw (ty.0, typed wide c v bound) refl) in
+    moved wide _ _ _ _ (after-pure c ts (body wide rest) _ after first)
+        (runs lift wide c ts rest (put kinds d number) (put vals d v) after
+            (cell-put wide kinds vals locals d number v x cells (refl, bound)) ty.1 safe.1)
+runs lift wide c ts (compare op swapped d a b rest) kinds vals locals cells ty safe =
+    kept (compares op && (knows wide kinds a && knows wide kinds b)) _ _ _ wide λ ok.
+    let one = both _ _ ok in
+    let two = both _ _ one.1 in
+    let ha = read-cell wide c kinds vals locals a cells two.0 in
+    let hb = read-cell wide c kinds vals locals b cells two.1 in
+    let x0 = value vals (term-of a) in
+    let y0 = value vals (term-of b) in
+    let v = value vals (compared wide op swapped a b) in
+    let x = bool (not (eqb v 0)) in
+    let after = update locals d x in
+    let result : binary_value (ordering op swapped) (val (int-type wide) x0) (val (int-type wide) y0)
+            ≡ some x =
+        order-value wide op swapped x0 y0 one.0 ha.1 hb.1 ∙ flipped swapped in
+    let first : run_statement c ts (assign d (binary (ordering op swapped) (Ty.int (int-type wide))
+            (operand-of wide a) (operand-of wide b))) locals ≡ pure (normally after) =
+        rw (ha.0, hb.0, typed wide c x0 ha.1, result, is-order op swapped one.0)
+            (pure-bind x (finish_with c ts locals d) ∙ rw ty.0 refl) in
+    moved wide _ _ _ _ (after-pure c ts (body wide rest) _ after first)
+        (runs lift wide c ts rest (put kinds d truth) (put vals d v) after
+            (cell-put wide kinds vals locals d truth v x cells refl) ty.1 safe)
+  where
+    flipped : (s : Bool) →
+        let w = size wide in
+        let x0 = value vals (term-of a) in
+        let y0 = value vals (term-of b) in
+        some (bool (not (eqb (alu w op (cond s y0 x0 % 2 ^ w) (cond s x0 y0 % 2 ^ w)) 0)))
+            ≡ some (bool (not (eqb (value vals (compared wide op s a b)) 0)))
+    flipped true = refl
+    flipped false = refl
+runs lift wide c ts (branch t one two rest) kinds vals locals cells ty safe =
+    kept (is-truth (kinds t)) _ _ _ wide λ ok.
+    let found = truth-cell wide (kinds t) (locals t) (vals t) ok (cells t) in
+    let s = scan wide one kinds in
+    let u = scan wide two kinds in
+    let out = cond (eqb (vals t) 0) (eval lift wide two vals) (eval lift wide one vals) in
+    let tree = cond (eqb (vals t) 0) (run_body c ts (body wide two) locals) (run_body c ts (body wide one) locals) in
+    let first : run_statement c ts (Statement.cond (copy t) (body wide one) (body wide two)) locals ≡ tree =
+        rw found (pure-bind (not (eqb (vals t) 0)) (λ (h : Bool).
+            cond h (run_body c ts (body wide one) locals) (run_body c ts (body wide two) locals))
+            ∙ picked (eqb (vals t) 0)) in
+    let part : Result wide (join s u) out tree =
+        side (eqb (vals t) 0) (λ g. runs lift wide c ts one kinds vals locals cells ty.0 g)
+            (λ g. runs lift wide c ts two kinds vals locals cells ty.1 g) safe.0 in
+    joined-rest wide c ts (body wide rest) (join s u) (scan wide rest) out (eval lift wide rest)
+        (Safe lift wide rest) _ (moved wide (join s u) out _ tree first part) safe.1
+        (λ k v l cs g. runs lift wide c ts rest k v l cs ty.2 g)
+  where
+    picked : (b : Bool) →
+        cond (not b) (run_body c ts (body wide one) locals) (run_body c ts (body wide two) locals)
+        ≡ cond b (run_body c ts (body wide two) locals) (run_body c ts (body wide one) locals)
+    picked true = refl
+    picked false = refl
+    side : (b : Bool) →
+        (Safe lift wide one vals → Result wide (scan wide one kinds) (eval lift wide one vals)
+            (run_body c ts (body wide one) locals)) →
+        (Safe lift wide two vals → Result wide (scan wide two kinds) (eval lift wide two vals)
+            (run_body c ts (body wide two) locals)) →
+        cond b (Safe lift wide two vals) (Safe lift wide one vals) →
+        Result wide (join (scan wide one kinds) (scan wide two kinds))
+            (cond b (eval lift wide two vals) (eval lift wide one vals))
+            (cond b (run_body c ts (body wide two) locals) (run_body c ts (body wide one) locals))
+    side true f g safe = result-right wide (scan wide one kinds) (scan wide two kinds) _ _ (g safe)
+    side false f g safe = result-left wide (scan wide one kinds) (scan wide two kinds) _ _ (f safe)
+runs lift wide c ts (ret r) kinds vals locals cells ty safe =
+    kept (is-number (kinds r)) _ _ _ wide λ ok.
+    let here = read-cell wide c kinds vals locals (local r) cells ok in
+    let x = val (int-type wide) (vals r) in
+    let first : run_statement c ts (return (copy r)) locals ≡ pure (returning x) = rw here.0 refl in
+    (after-return c ts skip _ x first, here.1)

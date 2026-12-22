@@ -25,7 +25,7 @@ from RattleTrees.Proofs.Tree use pure-bind
 from A64Absorb use val, valid32, valid64
 from A64Straight.Agree use both
 from A64Straight.Term use
-    Op, and, or, xor, add, sub, mul, bic, orn, shl, shr, input, lit, node, Term, Regs, Assign,
+    Op, and, or, xor, add, sub, mul, bic, orn, shl, shr, eq, ne, lt, le, input, lit, node, Term, Regs, Assign,
     size, alu, alu-bound, value, put, run
 
 abbrev pub int-type : Bool → IntTy
@@ -127,6 +127,10 @@ operate wide bic x y s p q h = absurd grind
 operate wide orn x y s p q h = absurd grind
 operate wide shl x y s p q h = absurd grind
 operate wide shr x y s p q h = absurd grind
+operate wide eq x y s p q h = absurd grind
+operate wide ne x y s p q h = absurd grind
+operate wide lt x y s p q h = absurd grind
+operate wide le x y s p q h = absurd grind
 
 -- Which locals hold a value, and that they hold the modelled number.
 abbrev pub Holds : Bool → (ℕ → Bool) → Regs → Locals → Type 0
@@ -195,6 +199,10 @@ same-lane lift wide bic a b p q h = reduced wide bic a b p q
 same-lane lift wide orn a b p q h = reduced wide orn a b p q
 same-lane lift wide shl a b p q h = reduced wide shl a b p q
 same-lane lift wide shr a b p q h = reduced wide shr a b p q
+same-lane lift wide eq a b p q h = reduced wide eq a b p q
+same-lane lift wide ne a b p q h = reduced wide ne a b p q
+same-lane lift wide lt a b p q h = reduced wide lt a b p q
+same-lane lift wide le a b p q h = reduced wide le a b p q
 
 pub extend : (wide : Bool) (def : ℕ → Bool) (vals : Regs) (locals : Locals) (d v : ℕ) →
     Holds wide def vals locals → v < 2 ^ size wide →
@@ -240,6 +248,10 @@ strict-op sub = refl
 strict-op mul = refl
 strict-op shl = refl
 strict-op shr = refl
+strict-op eq = refl
+strict-op ne = refl
+strict-op lt = refl
+strict-op le = refl
 
 pub run-steps : (lift wide : Bool) (c : Context) (ts : List Ty) (steps : List Step) (r : ℕ)
     (def : ℕ → Bool) (vals : Regs) (locals : Locals) →
