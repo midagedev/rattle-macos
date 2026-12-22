@@ -25,7 +25,7 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has 78 files, only those that these proofs need, and is meant to shrink. Its optimizing generator, runtime gate, launcher and Mach-O
+- `over/` has 76 files, only those that these proofs need, and is meant to shrink. Its optimizing generator, runtime gate, launcher and Mach-O
   writer aren't here.
 - Our compiler has changed the linker and the runtime for macOS. Those changes don't fit
   these proofs, so `over/` has the original's files in their place, and `absent` leaves out some of ours:
@@ -33,8 +33,7 @@ Our changes:
   - in `runtime`: the lists `specs/Lib.antt`, `specs/Lemmas.antt`, `proofs/Answers.antt` and
     `proofs/Invariants.antt`, without our macOS runtime's proofs.
 
-  The generator is our compiler's own, but for its `src/memory/routines.rt` and `src/number/remainder.rt`. What is proved
-  is still not what our compiler writes: here it goes through the small machine and the assembler in `over/`.
+  The generator is our compiler's own. What is proved is still not what our compiler writes: here it goes through the small machine and the assembler in `over/`.
 - `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
 - Some names in `witness/lemmas` are `pub` now, for proofs about macOS.
 
