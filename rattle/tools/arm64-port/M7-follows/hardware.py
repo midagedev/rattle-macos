@@ -58,6 +58,34 @@ def cases():
     yield "FloatToFloat Single Xmm1 Xmm7", ["fcvt s1, d7"], [{"v": {1: HIGH, 7: HIGH + a}} for a in PRECISIONS[1][2] + PRECISIONS[1][3]]
 
 
+MEMORY = [(i * 37 + (i >> 3)) % 256 for i in range(256)]
+MEMORY[200:208] = MEMORY[100:108]
+
+
+def wide_cases():
+    """YMM15 is V30, and V31 above it."""
+    part = lambda at, n: int.from_bytes(bytes(MEMORY[at:at + n]), "little")
+    old = {28: 1 << 127, 29: 3, 30: part(200, 16) << 1, 31: (1 << 128) - 5}
+    for r, x, offset, text in (("Rax", 6, 0, "pos 0"), ("R15", 27, 48, "pos 48"), ("Rax", 6, -16, "negsuc 15"), ("R15", 27, -1024, "negsuc 1023"),
+                               ("Rax", 6, 1008, "pos 1008")):
+        a = f"(record {{ base = {r}; offset = {text} }})"
+        places = [{"m": {x: at - offset}, "v": old} for at in (32, 64, 101, 224)]
+        yield f"LoadWide {a}", [f"ldp q30, q31, [x{x}, #{offset}]"], places
+        yield f"StoreWide {a}", [f"stp q30, q31, [x{x}, #{offset}]"], [{**s, "store": True} for s in places]
+        lines = [f"ldp q28, q29, [x{x}, #{offset}]", "cmeq v30.2d, v30.2d, v28.2d", "cmeq v31.2d, v31.2d, v29.2d"]
+        yield f"EqualWide {a}", lines, [{"m": {x: 101 - offset}, "v": {30: part(101, 16) ^ (k & 1) ^ (k >> 1 & 1) << 127,
+                                                                    31: part(117, 16) ^ (k >> 2 & 1) << 63 ^ (k >> 3) << 64}} for k in range(16)]
+    for r, x in (("Rax", 6), ("R15", 27)):
+        yield f"SignsWide {r}", [
+            "ushr v28.2d, v30.2d, #63", "ushr v29.2d, v31.2d, #63", "fmov x16, d28", "mov x17, v28.d[1]", "orr x16, x16, x17, lsl #1", "fmov x17, d29",
+            "orr x16, x16, x17, lsl #2", "mov x17, v29.d[1]", f"orr x{x}, x16, x17, lsl #3"], [
+            {"x": {x: 99}, "v": {30: sum((2 ** 63 * (k >> i & 1) + (2 ** 63 - 1) * (j + i & 1)) << 64 * i for i in (0, 1)),
+                                 31: sum((2 ** 63 * (k >> i + 2 & 1) + (2 ** 63 - 1) * (j + i & 1)) << 64 * i for i in (0, 1))}} for k in range(16) for j in (0, 1)]
+    for n in (1, 7):
+        yield f"SpreadWide Xmm{n}", [f"dup v30.2d, v{n}.d[0]", f"dup v31.2d, v{n}.d[0]"], [{"v": {**old, n: HIGH + w}} for w in WORDS]
+    yield "ClearHighHalves", ["nop"], [{"v": old}]
+
+
 SAVED = [f"stp x{i}, x{i + 1}, [sp, #-16]!" for i in range(19, 31, 2)] + [f"stp d{i}, d{i + 1}, [sp, #-16]!" for i in range(8, 16, 2)]
 BACK = [f"ldp {a}, [sp], #16" for a in ([f"d{i}, d{i + 1}" for i in range(14, 7, -2)] + [f"x{i}, x{i + 1}" for i in range(29, 18, -2)])]
 GENERAL = [i for i in range(1, 30) if i != 18]
@@ -154,6 +182,10 @@ seen xs vs places (some cpu) =
 """
 
 
+# What a run of these words has to unfold.
+OPENED = {"clz": "RattleLemmas.Bits.count_leading_zeros", "ldp": "Rattle.assembler.specs.Machine.load", "stp": "Rattle.assembler.specs.Machine.stored"}
+
+
 def listed(values):
     return "[ " + ", ".join(map(str, values)) + " ]" if values else "[]"
 
@@ -165,7 +197,7 @@ def check(root, antt):
 
 
 def main(root, antt):
-    all_cases = list(cases())
+    all_cases = list(cases()) + list(wide_cases())
     work = root / "hardware"
     work.mkdir(exist_ok=True)
     (work / "cases.s").write_text(".text\n.arch armv8.5-a\n" + "\n".join(function(k, c[1]) for k, c in enumerate(all_cases)) + "\n")
@@ -195,20 +227,19 @@ def main(root, antt):
     fpcr, base = map(int, out[0].split())
     if fpcr:
         raise SystemExit(f"FPCR is {fpcr:#x} at the start")
-    memory = [(i * 37 + (i >> 3)) % 256 for i in range(256)]
-    memory[200:208] = memory[100:108]
     source, line, runs = ANTT, 1, 0
-    source += f"\nabbrev memory : List ℕ\nmemory = {listed(memory)}\n"
+    source += f"\nabbrev memory : List ℕ\nmemory = {listed(MEMORY)}\n"
     for k, (form, lines, states) in enumerate(all_cases):
         source += f"\nwords{k} : words_of ({form}) ≡ {listed(words[k])}\nwords{k} = refl\n"
-        unfolding = "unfolding RattleLemmas.Bits.count_leading_zeros\n" if any("clz" in a for a in lines) else ""
+        opened = [name for word, name in OPENED.items() if any(a.startswith(word) for a in lines)]
+        unfolding = f"unfolding {' '.join(opened)}\n" if opened else ""
         for j, s in enumerate(states):
             got = out[line].split()
             line += 1
             x = [int(n) for n in got[:30]]
             v = [(int(got[30 + 2 * i]) << 64) + int(got[31 + 2 * i]) for i in range(32)]
             after = bytes.fromhex(got[95])
-            touched = list(range(256)) if after != bytes(memory) or "store" in s else []
+            touched = list(range(256)) if after != bytes(MEMORY) or "store" in s else []
             before_x = {**{i: n for i, n in s.get("x", {}).items()}, **{i: n + base for i, n in s.get("m", {}).items()}}
             before_v = dict(s.get("v", {}))
             wide = before_v.pop(30, 0) + (before_v.pop(31, 0) << 128)

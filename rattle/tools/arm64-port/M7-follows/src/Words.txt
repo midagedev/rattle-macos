@@ -96,6 +96,18 @@ words_of (FloatToInt p r x) =
     (type_of p + 0x9E380000 + 32 * xmm_number x + home r) ∷ (0xD240F811 + 32 * home r) ∷ 0xDAC01231 ∷ 0xD346FE31
     ∷ (0x8B110000 + 33 * home r) ∷ (type_of p + 0x5E20E410 + 65568 * xmm_number x)
     ∷ mask_words p [ 0x8A100000 + 33 * home r, 0xD2F00011, 0x8A300231, 0xAA110000 + 33 * home r ]
+-- YMM15 is V30, and V31 above it. LDP and STP of both.
+words_of (LoadWide a) = [ 0xAD407C1E + 32768 * pair_field a.offset + 32 * home a.base ]
+words_of (StoreWide a) = [ 0xAD007C1E + 32768 * pair_field a.offset + 32 * home a.base ]
+-- LDP Q28, Q29, and CMEQ of each half.
+words_of (EqualWide a) = [ 0xAD40741C + 32768 * pair_field a.offset + 32 * home a.base, 0x6EFC8FDE, 0x6EFD8FFF ]
+-- USHR of each half to V28 and V29, and then FMOV, UMOV and ORR gather the four bits.
+words_of (SignsWide r) =
+    [ 0x6F4107DC, 0x6F4107FD, 0x9E660390, 0x4E183F91, 0xAA110610, 0x9E6603B1, 0xAA110A10, 0x4E183FB1, 0xAA110E00 + home r ]
+-- DUP to each half.
+words_of (SpreadWide x) = [ 0x4E08041E + 32 * xmm_number x, 0x4E08041F + 32 * xmm_number x ]
+-- NOP. The contract asks for a step.
+words_of ClearHighHalves = [ 0xD503201F ]
 words_of _ = []
 
 abbrev pub in_memory : List ℕ → Bytes

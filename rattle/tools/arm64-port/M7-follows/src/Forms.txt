@@ -48,6 +48,15 @@ abbrev pub whole : ℤ → ℕ
 whole (pos n) = n
 whole (negsuc _) = 0
 
+-- LDP and STP take a multiple of 16 from -1024 to 1008.
+abbrev pub IsPaired : ℤ → Type 0
+IsPaired (pos n) = (n % 16 ≡ 0) × (n < 1024)
+IsPaired (negsuc n) = ((n + 1) % 16 ≡ 0) × (n < 1024)
+
+abbrev pub pair_field : ℤ → ℕ
+pair_field (pos n) = n / 16
+pair_field (negsuc n) = 128 - (n + 1) / 16
+
 -- Only these forms are covered so far.
 abbrev pub InRange : Instruction → Type 0
 InRange (Mov r (Reg from)) = (is_plain r ≡ true) × (is_plain from ≡ true)
@@ -80,4 +89,10 @@ InRange (FloatToFloat _ _ _) = Unit
 InRange (Ucomis _ _ _) = Unit
 InRange (IntToFloat _ _ r) = is_plain r ≡ true
 InRange (FloatToInt _ r _) = is_plain r ≡ true
+InRange (LoadWide a) = (is_plain a.base ≡ true) × IsPaired a.offset
+InRange (StoreWide a) = (is_plain a.base ≡ true) × IsPaired a.offset
+InRange (EqualWide a) = (is_plain a.base ≡ true) × IsPaired a.offset
+InRange (SignsWide r) = is_plain r ≡ true
+InRange (SpreadWide _) = Unit
+InRange ClearHighHalves = Unit
 InRange _ = ⊥

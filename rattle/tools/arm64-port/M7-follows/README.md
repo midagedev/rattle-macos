@@ -34,6 +34,15 @@ follows them. An atomic access is still one step.
 - FCVT
 - FCMP with its flags, SCVTF, and FCVTZS
 
+**Covered, for YMM15.** It is V30, with V31 as its high half, as in the compiler. V28,
+V29, X16 and X17 are free to use.
+
+- LDP and STP of both, where the offset is a multiple of 16 from -1024 to 1008
+- CMEQ of 64-bit lanes with memory, USHR and UMOV for the four sign bits, and DUP
+- `ClearHighHalves`, which is a NOP here. The compiler emits nothing for it, because
+  ARM64 has no such state to clear. But `Follows` wants every instruction to take a
+  step, so this is one word more than the compiler emits.
+
 `InRange` is false for every other instruction, so the theorem says nothing about
 them yet. It is also false for a branch or an offset out of reach.
 

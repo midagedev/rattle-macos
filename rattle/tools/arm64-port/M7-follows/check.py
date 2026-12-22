@@ -126,7 +126,12 @@ with tempfile.TemporaryDirectory() as tmp:
                      ("0x9E220000", "0x9E230000"), ("0x9E380000", "0x9E390000"), ("0xD240F811", "0xD240FC11"), ("0xDAC01231", "0xDAC01631"),
                      ("0xD346FE31", "0xD345FE31"), ("0x5E20E410", "0x7E20E410"), ("0x1E260210", "0x1E270210"), ("0x93407E10", "0xD3407E10"),
                      ("0x9E660210", "0x9E670210"), ("0x8A100000", "0xAA100000"), ("0xD2F00011", "0xD2E00011"), ("0x8A300231", "0x8A100231"),
-                     ("0xAA110000", "0x8A110000")]:
+                     ("0xAA110000", "0x8A110000"),
+                     ("0xAD407C1E", "0xAD007C1E"), ("0xAD007C1E", "0xAD00781F"), ("0xAD40741C", "0xAD40701D"), ("= 128 - (n + 1) / 16", "= 64 - (n + 1) / 16"),
+                     ("× (n < 1024)\nIsPaired (negsuc", "× (n < 2048)\nIsPaired (negsuc"), ("0x6EFC8FDE", "0x6EFD8FDE"), ("0x6EFD8FFF", "0x4EFD8FFF"),
+                     ("0x6F4107DC", "0x6F4207DC"), ("0x6F4107FD", "0x6F4107DD"), ("0x9E660390", "0x9E6603B0"), ("0x4E183F91", "0x4E083F91"),
+                     ("0xAA110610", "0xAA110A10"), ("0x9E6603B1", "0x9E660391"), (", 0xAA110A10", ", 0xAA110E10"), ("0x4E183FB1", "0x4E183F91"),
+                     ("0xAA110E00", "0xAA110A00"), ("0x4E08041E", "0x4E18041E"), ("0x4E08041F", "0x4E08041E"), ("0xD503201F", "0xD500401F")]:
         breaks("Floats", encoding, text, old, new)
     encoding.write_text(text)
     for old, new in [("IsShared (LoadAcquire _ _ _) = Unit", "IsShared (LoadAcquire _ _ _) = Unit\nIsShared (Load _ _ _) = Unit"),
