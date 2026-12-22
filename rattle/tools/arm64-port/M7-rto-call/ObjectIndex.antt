@@ -13,7 +13,7 @@ from Validate.Call use identifier
 from Validate.Directory use join
 from Validate.ObjectA use pages as a
 from Validate.ObjectB use pages as b
-from Validate.ObjectCall use Objects, objects, part, record-bytes, caller-object, leaf-object, overflow, call-field
+from Validate.ObjectCall use Objects, objects, part, record-bytes, caller-object, leaf-object, overflow, call-relocs
 
 abbrev pub pages-ok : List (List ℕ) → Bool
 pages-ok [] = false
@@ -69,14 +69,14 @@ directory pages imports blocks =
     imports ++ to_le_bytes w32 (8 * length blocks) ++ sizes blocks ++
     to_le_bytes w32 (8 * length blocks) ++ sums pages (start pages) blocks
 
-abbrev pub Boundary : List (List ℕ) → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → Type 0
-Boundary pages imports before after prefix function suffix pos =
+abbrev pub Boundary : List (List ℕ) → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → List ℕ → ℕ → Type 0
+Boundary pages expected imports before after prefix function suffix pos =
     let block = prefix ++ function ++ suffix in
     let blocks = before ++ [ length block + 8 ] ++ after in
     let base = start pages + total before in
     let index = start pages + total blocks in
     let raw = directory pages imports blocks in
-    (pages-ok pages ≡ true) × (part pages 0 7 ≡ [ 114, 97, 116, 116, 108, 101, 32 ]) ×
+    (blocks ≡ expected) × (pages-ok pages ≡ true) × (part pages 0 7 ≡ [ 114, 97, 116, 116, 108, 101, 32 ]) ×
     (part pages 23 8 ≡ [ 32, 111, 98, 106, 101, 99, 116, 10 ]) ×
     (index + length raw + 20 ≡ without-listing pages) ×
     (part pages (index + length raw + 8) 4 ≡ to_le_bytes w32 (length raw + 8)) ×
@@ -89,18 +89,24 @@ abbrev pub other : ℕ → ℕ → List ℕ → List ℕ → List ℕ
 other tag id name interface = [ tag ] ++ to_le_bytes w64 id ++ [ length name ] ++ name ++
     to_le_bytes w32 (length interface) ++ interface
 
+abbrev pub caller-sizes : List ℕ
+caller-sizes = CALLER_SIZES
+
+abbrev pub leaf-sizes : List ℕ
+leaf-sizes = LEAF_SIZES
+
 abbrev pub Indexed : Type 0
 Indexed =
     Objects × (part a 7 16 ≡ part b 7 16) × (part a (start a - 12) 12 ≡ part b (start b - 12) 12) ×
-    Boundary a (CALLER_IMPORTS) CALLER_BEFORE CALLER_AFTER
+    Boundary a caller-sizes (CALLER_IMPORTS) CALLER_BEFORE CALLER_AFTER
         (leading CALLER_POS CALLER_PATH CALLER_INTERFACE)
-        (record-bytes CALLER_POS CALLER_PATH CALLER_INTERFACE caller-object ([ 2 ] ++ overflow ++ call-field))
+        (record-bytes CALLER_POS CALLER_PATH CALLER_INTERFACE caller-object call-relocs)
         (trailing CALLER_POS CALLER_PATH CALLER_INTERFACE) CALLER_START ×
-    Boundary b [ 0 ] LEAF_BEFORE LEAF_AFTER
+    Boundary b leaf-sizes [ 0 ] LEAF_BEFORE LEAF_AFTER
         (leading LEAF_POS LEAF_PATH LEAF_INTERFACE)
         (record-bytes LEAF_POS LEAF_PATH LEAF_INTERFACE leaf-object ([ 1 ] ++ overflow))
         (trailing LEAF_POS LEAF_PATH LEAF_INTERFACE) LEAF_START
 
 pub indexed : Indexed
-indexed = (objects, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl),
-    (refl, refl, refl, refl, refl, refl, refl, refl))
+indexed = (objects, refl, refl, (refl, refl, refl, refl, refl, refl, refl, refl, refl),
+    (refl, refl, refl, refl, refl, refl, refl, refl, refl))

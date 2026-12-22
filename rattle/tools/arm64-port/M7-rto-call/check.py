@@ -26,10 +26,13 @@ def proposal(proof, top, child):
     manifest = runpy.run_path(str(HERE.parent/'M7-replay/retained.py'))
     crates, _ = manifest['objects'](Path(proof))
     pair = 'second' in top
-    args = dict(TRAP_PC=child['trap'], TRAP_ROW=child['trap_row'],
+    twice = bool(top.get('twice'))
+    if pair and twice:
+        raise ValueError('two calls require the unary leaf')
+    args = dict(TWICE=str(twice).lower(), TRAP_PC=child['trap'], TRAP_ROW=child['trap_row'],
                 CALL_INDEX=8+pair, CALL_OFFSET=32+4*pair)
     objects = {}
-    for prefix, item, count, reloc in [('CALLER', top, 15+pair, 22), ('LEAF', child, top['leaf_words'], 8)]:
+    for prefix, item, count, reloc in [('CALLER', top, 15+pair+4*twice, 22+14*twice), ('LEAF', child, top['leaf_words'], 8)]:
         name = item['name'].encode()
         parts = name.split(b'::')
         crate = parts[0].decode()
@@ -105,12 +108,18 @@ def directory(data, record, child):
     if matches != (1 if count else 0):
         raise ValueError('missing or repeated direct callee import')
     size = little(pos)
-    if size % 8 or size > 1024:
+    if size % 8 or pos+4+size > end-20:
         raise ValueError('unexpected length table')
     sizes = [little(pos+4+i, 8) for i in range(0, size, 8)]
+    # Fail early on oversized proposed lengths. The indexed theorem
+    # independently checks the same bounds against the original pages.
+    if any(n < 8 for n in sizes) or start+sum(sizes) != index:
+        raise ValueError('block lengths do not partition the definitions')
+    if little(pos+4+size) != size or pos+8+size*2 != end-20:
+        raise ValueError('unexpected checksum table')
     for i, size in enumerate(sizes):
         if start <= record < start+size:
-            return ' ++\n        '.join(imports), numbers(sizes[:i]), numbers(sizes[i+1:])
+            return ' ++\n        '.join(imports), numbers(sizes[:i]), numbers(sizes[i+1:]), numbers(sizes)
         start += size
     raise ValueError('candidate outside the indexed blocks')
 
@@ -118,17 +127,22 @@ def directory(data, record, child):
 def render_indexed(proof, top, child):
     objects, src, args = proposal(proof, top, child)
     for key in ('CALLER', 'LEAF'):
-        imports, before, after = directory(objects[key][0], args[key+'_START'], child)
+        imports, before, after, sizes = directory(objects[key][0], args[key+'_START'], child)
         if (key == 'LEAF') != (imports == '[ 0 ]'):
             raise ValueError('expected caller imports and independent leaf')
         args[key+'_IMPORTS'] = imports
         args[key+'_BEFORE'] = before
         args[key+'_AFTER'] = after
+        args[key+'_SIZES'] = sizes
     index = (HERE/'ObjectIndex.antt').read_text()
     for name, val in reversed(args.items()):
         index = index.replace(name, str(val))
     return {'ObjectA': pages(objects['CALLER'][0]), 'ObjectB': pages(objects['LEAF'][0]),
             'ObjectCall': src, 'ObjectIndex': index}
+
+
+def render_checked(proof, top, child):
+    return {**render_indexed(proof, top, child), 'ObjectChecks': (HERE/'ObjectChecks.antt').read_text()}
 
 
 def main():
@@ -147,10 +161,10 @@ def main():
         root.mkdir(exist_ok=True)
         src = stage(root, data, binary, groups, selected, top)
         child = next(s for s in selected if s['name'] == top['callee'])
-        for name, module in render_indexed(proof, top, child).items():
+        for name, module in render_checked(proof, top, child).items():
             (src/(name+'.antt')).write_text(module)
         (src/'Lib.antt').write_text(''.join(f'pub mod {p.stem}\n' for p in sorted(src.glob('*.antt')) if p.stem!='Lib'))
-        cmd = [os.environ['ANTT'], 'check', '-j', '1', '--no-advice', 'src/ObjectIndex.antt']
+        cmd = [os.environ['ANTT'], 'check', '-j', '1', '--no-advice', 'src/ObjectChecks.antt']
         subprocess.run(cmd + ['--no-cache'], cwd=root, check=True)
         if a.mutations:
             objects, _, args = proposal(proof, top, child)
@@ -167,6 +181,9 @@ def main():
                 ('overflow target', 'B', leaf, tail - 1),
                 ('leaf body', 'B', leaf, target),
             ]
+            if top.get('twice'):
+                mutations += [('first target', 'A', caller, end-22),
+                              ('second BL opcode', 'A', caller, code+51)]
             index_mutations = [
                 ('imported interface', 'A', caller, imported+len(child['name'].encode())+4),
                 ('index length', 'A', caller, footer),
@@ -175,19 +192,29 @@ def main():
                 ('thunk record', 'B', leaf, args['LEAF_START']-1),
                 ('descriptors record', 'B', leaf, tail),
             ]
-            for label, module, raw, index in mutations + index_mutations:
-                goal = 'indexed' if (label, module, raw, index) in index_mutations else 'objects'
-                path = src/f'Object{module}.antt'
-                bad = bytearray(raw)
-                bad[index] ^= 1
-                path.write_text(pages(bad))
+            extra = [
+                ('checksum of index', 'A', caller, footer-1),
+                ('checksum of listing size', 'B', leaf, len(leaf)-1),
+            ]
+            def reject(path, changed, label, goal):
+                original = path.read_text()
                 try:
+                    path.write_text(changed)
                     out = subprocess.run(cmd, cwd=root, text=True, capture_output=True)
                     if out.returncode != 1 or f'in `{goal}`' not in out.stdout + out.stderr:
                         raise RuntimeError(f'unexpected {label} result: {out.stdout} {out.stderr}')
                     print('Rejected', label, flush=True)
                 finally:
-                    path.write_text(pages(raw))
+                    path.write_text(original)
+
+            for goal, cases in [('objects', mutations), ('indexed', index_mutations), ('checks', extra)]:
+                for label, module, raw, index in cases:
+                    bad = bytearray(raw)
+                    bad[index] ^= 1
+                    reject(src/f'Object{module}.antt', pages(bad), label, goal)
+            call = src/'ObjectCall.antt'
+            reject(call, call.read_text().replace('dest - site', 'dest - (site + 4)'),
+                   'displacement relative to next instruction', 'resolved')
         print('Resolved', top['name'], 'to', child['name'], flush=True)
 
 

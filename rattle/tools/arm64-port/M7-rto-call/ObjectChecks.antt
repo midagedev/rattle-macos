@@ -1,0 +1,38 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from native.Bool use eqb, leb
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl
+from std.Bool use Bool, true, ◌&&◌
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w32, w64
+from Validate.ObjectA use pages as a
+from Validate.ObjectB use pages as b
+from Validate.ObjectCall use part
+from Validate.ObjectIndex use Indexed, indexed, total, end, start, without-listing, caller-sizes, leaf-sizes
+from Validate.Integrity use hash_of, mix, lane_after
+
+abbrev pub intact : List (List ℕ) → ℕ → ℕ → Bool
+intact pages base size =
+    leb 8 size && leb (base + size) (end pages) &&
+    eqb (hash_of (part pages base (size - 8))) (read_le w64 (part pages (base + size - 8) 8) 0)
+
+abbrev pub batches : List (List ℕ) → ℕ → List ℕ → Bool
+batches pages pos [] = true
+batches pages pos (n ∷ more) = intact pages pos n && batches pages (pos + n) more
+
+abbrev pub sound-file : List (List ℕ) → List ℕ → Bool
+sound-file pages blocks =
+    let index = start pages + total blocks in
+    let footer = without-listing pages - 12 in
+    eqb (read_le w32 (part pages footer 4) 0) (footer - index) &&
+    intact pages (start pages - 12) 12 && batches pages (start pages) blocks &&
+    intact pages index (footer - index) && intact pages footer 12 &&
+    intact pages (end pages - 24) 12 && intact pages (end pages - 12) 12
+
+abbrev pub Checks : Type 0
+Checks = Indexed × (sound-file a caller-sizes ≡ true) × (sound-file b leaf-sizes ≡ true)
+
+pub checks : Checks
+unfolding hash_of lane_after mix
+checks = (indexed, refl, refl)

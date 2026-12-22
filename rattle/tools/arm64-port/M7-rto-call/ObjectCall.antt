@@ -1,11 +1,11 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Exact short-name Function / Code definition slices. The last 4 bytes
 -- of the stored body are checked separately from the executed word list.
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.List use get_or, take, drop, length
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, subst, sym
-from std.Bool use true
+from std.Bool use true, false, cond
 from RattleLemmas.Digits use read_le, to_le_bytes
 from RattleLemmas.Widths use w32, w64
 from Validate.Call use identifier
@@ -17,10 +17,18 @@ from ValidateLeaf use branch, slideBranch
 from Validate.ObjectA use pages as caller-pages
 from Validate.ObjectB use pages as leaf-pages
 
-abbrev pub part : List (List ℕ) → ℕ → ℕ → List ℕ
-part pages start size =
+abbrev pub window : List (List ℕ) → ℕ → ℕ → List ℕ
+window pages start size =
     let page = start / 1024 in
     take size (drop (start % 1024) (get_or pages page [] ++ get_or pages (page + 1) []))
+
+abbrev pub chunks : List (List ℕ) → ℕ → ℕ → ℕ → List ℕ
+chunks pages zero pos size = window pages pos size
+chunks pages (suc k) pos size =
+    window pages pos 1024 ++ chunks pages k (pos + 1024) (size - 1024)
+
+abbrev pub part : List (List ℕ) → ℕ → ℕ → List ℕ
+part pages pos size = chunks pages (size / 1024) pos size
 
 abbrev pub encode : List ℕ → List ℕ
 encode [] = []
@@ -35,8 +43,16 @@ record-bytes at path interface words reloc =
 abbrev pub overflow : List ℕ
 overflow = [ 20, 0, 0, 0, 8, 3, 1 ]
 
-abbrev pub call-field : List ℕ
-call-field = to_le_bytes w32 CALL_OFFSET ++ [ 8, 0 ] ++ to_le_bytes w64 (identifier LEAF_POS)
+-- For the one-call profile first and last designate the same BL.
+abbrev pub last-site : ℕ
+last-site = cond TWICE 12 CALL_INDEX
+
+abbrev pub call-field : ℕ → List ℕ
+call-field index = to_le_bytes w32 (index * 4) ++ [ 8, 0 ] ++ to_le_bytes w64 (identifier LEAF_POS)
+
+abbrev pub call-relocs : List ℕ
+call-relocs = [ cond TWICE 3 2 ] ++ overflow ++ call-field CALL_INDEX ++
+    cond TWICE (call-field last-site) []
 
 abbrev pub caller-object : List ℕ
 caller-object = CALLER_WORDS
@@ -48,9 +64,11 @@ abbrev pub Objects : Type 0
 Objects =
     (named CALLER_POS CALLER_PATH ≡ true) × (named LEAF_POS LEAF_PATH ≡ true) ×
     (identifier 4 ≡ identifier CALLER_POS) ×
-    (read_le w64 (body CALLER_POS) 30 ≡ identifier LEAF_POS) ×
+    (read_le w64 (body CALLER_POS) (cond TWICE 32 30) ≡ identifier LEAF_POS) ×
+    (read_le w64 (body CALLER_POS) (cond TWICE 60 30) ≡ identifier LEAF_POS) ×
+    (get_or caller-object last-site 0 ≡ 0x94000000) ×
     (part caller-pages CALLER_START CALLER_SIZE ≡
-        record-bytes CALLER_POS CALLER_PATH CALLER_INTERFACE caller-object ([ 2 ] ++ overflow ++ call-field)) ×
+        record-bytes CALLER_POS CALLER_PATH CALLER_INTERFACE caller-object call-relocs) ×
     (part leaf-pages LEAF_START LEAF_SIZE ≡
         record-bytes LEAF_POS LEAF_PATH LEAF_INTERFACE leaf-object ([ 1 ] ++ overflow)) ×
     (get_or caller-object 5 0 ≡ 0x14000000) × (get_or leaf-object 5 0 ≡ 0x14000000) ×
@@ -58,7 +76,7 @@ Objects =
 
 pub objects : Objects
 unfolding child_id
-objects = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+objects = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 
 -- BRANCH_KEEP and a 26-bit signed displacement in words, based at the
 -- branch itself. The 64-bit bias permits backwards branches on naturals.
@@ -70,7 +88,9 @@ patch words pc index target =
     take index words ++ [ fix (pc + index * 4) target (get_or words index 0) ] ++ drop (index + 1) words
 
 abbrev pub linked-caller : List ℕ
-linked-caller = patch (patch caller-object CALLER_PC 5 TRAP_PC) CALLER_PC CALL_INDEX LEAF_PC
+linked-caller =
+    let first = patch (patch caller-object CALLER_PC 5 TRAP_PC) CALLER_PC CALL_INDEX LEAF_PC in
+    cond TWICE (patch first CALLER_PC last-site LEAF_PC) first
 
 abbrev pub linked-leaf : List ℕ
 linked-leaf = patch leaf-object LEAF_PC 5 TRAP_PC
@@ -92,6 +112,7 @@ Resolved z =
     (shiftedFetch z (CALLER_PC + z) CALLER_N ≡ linked-caller) ×
     (shiftedFetch z (LEAF_PC + z) LEAF_N ≡ linked-leaf) ×
     (branch (CALLER_PC + z) CALL_OFFSET (get_or linked-caller CALL_INDEX 0) ≡ LEAF_PC + z) ×
+    (branch (CALLER_PC + z) (last-site * 4) (get_or linked-caller last-site 0) ≡ LEAF_PC + z) ×
     (branch (CALLER_PC + z) 20 (get_or linked-caller 5 0) ≡ TRAP_PC + z) ×
     (branch (LEAF_PC + z) 20 (get_or linked-leaf 5 0) ≡ TRAP_PC + z)
 
@@ -101,6 +122,8 @@ resolved z aligned leaf-fits trap-fits = (
     certify (thunkName LEAF_PATH) LEAF_PC LEAF_ROW refl, certify overflowName TRAP_PC TRAP_ROW refl,
     sameFetch CALLER_PC CALLER_N z aligned, sameFetch LEAF_PC LEAF_N z aligned,
     transfer CALLER_PC CALL_OFFSET LEAF_PC (get_or linked-caller CALL_INDEX 0) z
+        (refl, refl, grind, grind, refl) leaf-fits,
+    transfer CALLER_PC (last-site * 4) LEAF_PC (get_or linked-caller last-site 0) z
         (refl, refl, grind, grind, refl) leaf-fits,
     transfer CALLER_PC 20 TRAP_PC (get_or linked-caller 5 0) z
         (refl, refl, grind, grind, refl) trap-fits,
