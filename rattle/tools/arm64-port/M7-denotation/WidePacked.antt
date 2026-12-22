@@ -1,0 +1,8 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The type tag is repeated in the parameter, result, temporary, binary and constant.
+abbrev pub wide-packed : ℕ → Bool → ℕ → List ℕ
+wide-packed tag minus c =
+    [ 0, 0, 2, 2, 0, 0, 0, 6, tag, 6, tag, 10, 11, 0, 0,
+      0, 6, tag, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3, 23,
+      0, 0, 0, 0, 1, 2, cond minus 1 0, 0, 6, tag, 0, 0, 1, 6, tag ]
+    ++ to_le_bytes w64 c ++ [ 13, 0, 1 ]
