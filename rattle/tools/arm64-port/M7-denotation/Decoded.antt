@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: Apache-2.0
+from std.Path use subst₂
+from Rattle.mir.specs.Dispatch use app, lib, OneCall, one-call, answer-value
+from Rattle.mir.specs.Items use function_of
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from RattleDenotation.Context use Context
+from RattleLanguage.Syntax use Function as LanguageFunction, Ty as LanguageTy
+
+abbrev pub decoded : Bytes → LanguageFunction
+decoded bytes = function_of (function.run bytes).0
+
+abbrev pub others : Bytes → List LanguageTy
+others bytes = drop 1 (decoded bytes).variables
+
+pub decoded-pair :
+    (decoded caller ≡ app (others caller)) × (decoded callee ≡ lib (others callee))
+unfolding function generics entry pair statement function_ref rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+decoded-pair = (refl, refl)
+
+pub denoted : (c d : Context) →
+    OneCall c d (decoded caller) (decoded callee) (others caller) answer-value
+denoted c d = rw (decoded-pair.0, decoded-pair.1) (one-call c d (others caller) (others callee))

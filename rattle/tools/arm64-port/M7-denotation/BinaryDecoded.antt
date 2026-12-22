@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Binary use fn as pair-fn, agree as pair-agree, reject as pair-reject
+
+BINARY_TEMPLATE
+
+abbrev pub PairParses : LaneTy → ℕ → Bool → Type 0
+PairParses t tag minus =
+    let bytes = binary-packed tag minus in
+    (length bytes ≡ 49) × ((function.run bytes).1 ≡ []) × (decoded bytes ≡ pair-fn t minus)
+
+pub pairs : (minus : Bool) →
+    PairParses u8 0 minus × PairParses short-ty 1 minus ×
+    PairParses word-ty 2 minus × PairParses long-ty 3 minus
+unfolding function generics entry pair statement rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+pairs false = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+pairs true = ((refl, refl, refl), (refl, refl, refl), (refl, refl, refl), (refl, refl, refl))
+
+pub pair-value : (ctx : Context) (t : LaneTy) (tag : ℕ) (minus : Bool) (x y : ℕ) (v : Value) (xs : Bytes) →
+    Unsigned t → PairParses t tag minus → xs ≡ binary-packed tag minus →
+    x < 2 ^ width t → y < 2 ^ width t →
+    int_binary (cond minus (sub strict) (add strict)) t (pos x) (pos y) ≡ some v →
+    run_function ctx (decoded xs) [ int t (pos x), int t (pos y) ] ≡ pure v
+pair-value ctx t tag minus x y v xs lane parsed shape xb yb ok =
+    rw (shape, parsed.2) (pair-agree ctx t minus x y v lane xb yb ok)
+
+pub pair-fault : (ctx : Context) (t : LaneTy) (tag : ℕ) (minus : Bool) (x y : ℕ) (xs : Bytes) →
+    Unsigned t → PairParses t tag minus → xs ≡ binary-packed tag minus →
+    x < 2 ^ width t → y < 2 ^ width t →
+    int_binary (cond minus (sub strict) (add strict)) t (pos x) (pos y) ≡ none →
+    run_function ctx (decoded xs) [ int t (pos x), int t (pos y) ] ≡ node fault
+pair-fault ctx t tag minus x y xs lane parsed shape xb yb ok =
+    rw (shape, parsed.2) (pair-reject ctx t minus x y lane xb yb ok)

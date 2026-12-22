@@ -1,0 +1,65 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Wide use Unsigned, lane8, lane16, lane32, lane64, fn as wide-fn,
+    agree as wide-agree, reject as wide-reject
+from RattleLanguage.Syntax use IntTy as LaneTy, u16 as short-ty, u32 as word-ty, u64 as long-ty
+from RattleLanguage.Value use width
+from Prim.Native.Nat use ◌≤◌
+from RattleLemmas.Digits use to_le_bytes
+from RattleLemmas.Proofs.Digits use from_le_bytes-to_le_bytes
+
+WIDE_TEMPLATE
+
+abbrev pub Parses : LaneTy → ℕ → Type 0
+Parses t tag =
+    (minus : Bool) (c : ℕ) → c < 2 ^ 64 →
+    let bytes = wide-packed tag minus c in
+    (length bytes ≡ 56) × ((function.run bytes).1 ≡ []) × (decoded bytes ≡ wide-fn t minus c)
+
+pub parse8 : Parses u8 0
+unfolding function generics entry pair statement function_ref rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+parse8 false c bound = (refl, refl, ap (wide-fn u8 false) (from_le_bytes-to_le_bytes w64 c bound))
+parse8 true c bound = (refl, refl, ap (wide-fn u8 true) (from_le_bytes-to_le_bytes w64 c bound))
+
+pub parse16 : Parses short-ty 1
+unfolding function generics entry pair statement function_ref rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+parse16 false c bound = (refl, refl, ap (wide-fn short-ty false) (from_le_bytes-to_le_bytes w64 c bound))
+parse16 true c bound = (refl, refl, ap (wide-fn short-ty true) (from_le_bytes-to_le_bytes w64 c bound))
+
+pub parse32 : Parses word-ty 2
+unfolding function generics entry pair statement function_ref rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+parse32 false c bound = (refl, refl, ap (wide-fn word-ty false) (from_le_bytes-to_le_bytes w64 c bound))
+parse32 true c bound = (refl, refl, ap (wide-fn word-ty true) (from_le_bytes-to_le_bytes w64 c bound))
+
+pub parse64 : Parses long-ty 3
+unfolding function generics entry pair statement function_ref rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+parse64 false c bound = (refl, refl, ap (wide-fn long-ty false) (from_le_bytes-to_le_bytes w64 c bound))
+parse64 true c bound = (refl, refl, ap (wide-fn long-ty true) (from_le_bytes-to_le_bytes w64 c bound))
+
+abbrev pub Lane : LaneTy → ℕ → Type 0
+Lane t tag = Unsigned t × Parses t tag × (2 ^ width t ≤ 2 ^ 64)
+
+pub checked8 : Lane u8 0
+checked8 = (lane8, parse8, omega)
+
+pub checked16 : Lane short-ty 1
+checked16 = (lane16, parse16, omega)
+
+pub checked32 : Lane word-ty 2
+checked32 = (lane32, parse32, omega)
+
+pub checked64 : Lane long-ty 3
+checked64 = (lane64, parse64, omega)
+
+pub wide-value : (ctx : Context) (t : LaneTy) (tag : ℕ) (minus : Bool) (x c : ℕ) (v : Value) (xs : Bytes) →
+    Lane t tag → xs ≡ wide-packed tag minus c → x < 2 ^ width t → c < 2 ^ width t →
+    int_binary (cond minus (sub strict) (add strict)) t (pos x) (pos c) ≡ some v →
+    run_function ctx (decoded xs) [ int t (pos x) ] ≡ pure v
+wide-value ctx t tag minus x c v xs lane shape xb cb ok =
+    rw (shape, (lane.1 minus c (omega (lane.2))).2) (wide-agree ctx t minus x c v lane.0 xb cb ok)
+
+pub wide-fault : (ctx : Context) (t : LaneTy) (tag : ℕ) (minus : Bool) (x c : ℕ) (xs : Bytes) →
+    Lane t tag → xs ≡ wide-packed tag minus c → x < 2 ^ width t → c < 2 ^ width t →
+    int_binary (cond minus (sub strict) (add strict)) t (pos x) (pos c) ≡ none →
+    run_function ctx (decoded xs) [ int t (pos x) ] ≡ node fault
+wide-fault ctx t tag minus x c xs lane shape xb cb ok =
+    rw (shape, (lane.1 minus c (omega (lane.2))).2) (wide-reject ctx t minus x c lane.0 xb cb ok)

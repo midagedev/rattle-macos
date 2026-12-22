@@ -1,0 +1,34 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Call use caller as main-fn, OneCall as Direct, FaultCall, compose, compose-fault
+from std.Path use ap₂
+
+CALLER_TEMPLATE
+
+pub parse-main : (id x : ℕ) → id < 2 ^ 64 → x < 256 →
+    let bytes = caller-packed id x in
+    (length bytes ≡ 58) × ((function.run bytes).1 ≡ []) × (decoded bytes ≡ main-fn id x)
+unfolding function generics entry pair statement function_ref operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+parse-main id x bounded small =
+    (refl, refl, ap₂ main-fn (from_le_bytes-to_le_bytes w64 id bounded) (from_le_bytes-to_le_bytes w64 x omega))
+
+pub direct-value : (ctx d : Context) (id x : ℕ) (minus : Bool) (c : ℕ) (v : Value) (a b : Bytes) →
+    a ≡ caller-packed id x → b ≡ packed minus c →
+    id < 2 ^ 64 → x < 256 → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos c) ≡ some v →
+    Direct ctx d (decoded a) (decoded b) id x v
+direct-value ctx d id x minus c v a b top child bounded xb cb ok =
+    subst₂ (λ f g. Direct ctx d f g id x v)
+        (sym (ap decoded top ∙ (parse-main id x bounded xb).2))
+        (sym (ap decoded child ∙ (decodes minus c).2))
+        (compose ctx d id x minus c v xb cb ok)
+
+pub direct-fault : (ctx d : Context) (id x : ℕ) (minus : Bool) (c : ℕ) (a b : Bytes) →
+    a ≡ caller-packed id x → b ≡ packed minus c →
+    id < 2 ^ 64 → x < 256 → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos x) (pos c) ≡ none →
+    FaultCall ctx d (decoded a) (decoded b) id x
+direct-fault ctx d id x minus c a b top child bounded xb cb ok =
+    subst₂ (λ f g. FaultCall ctx d f g id x)
+        (sym (ap decoded top ∙ (parse-main id x bounded xb).2))
+        (sym (ap decoded child ∙ (decodes minus c).2))
+        (compose-fault ctx d id x minus c xb cb ok)

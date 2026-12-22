@@ -1,0 +1,35 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.Leaves use fn, agree, reject
+from RattleDenotation.Denotation use run_function
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Syntax use sub
+from RattleTrees.Node use fault
+from RattleTrees.Tree use pure, node
+from std.List use ◌++◌
+
+PACKED_TEMPLATE
+
+abbrev pub Decodes : Bool → ℕ → Type 0
+Decodes minus c =
+    let xs = packed minus c in
+    (length xs ≡ 56) × ((function.run xs).1 ≡ []) × (decoded xs ≡ fn minus c)
+
+-- u64 reads c + 256 * 0, even though c is symbolic.
+pub decodes : (minus : Bool) (c : ℕ) → Decodes minus c
+unfolding function generics entry pair statement function_ref rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+decodes false c = let eq : c + 0 ≡ c = omega in (refl, refl, ap (fn false) eq)
+decodes true c = let eq : c + 0 ≡ c = omega in (refl, refl, ap (fn true) eq)
+
+pub leaf-value : (ctx : Context) (minus : Bool) (x c : ℕ) (v : Value) (xs : Bytes) →
+    xs ≡ packed minus c → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos (x % 256)) (pos c) ≡ some v →
+    run_function ctx (decoded xs) [ int u8 (pos (x % 256)) ] ≡ pure v
+leaf-value ctx minus x c v xs shape small ok =
+    rw (shape, (decodes minus c).2) (agree ctx minus x c v small ok)
+
+pub leaf-fault : (ctx : Context) (minus : Bool) (x c : ℕ) (xs : Bytes) →
+    xs ≡ packed minus c → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos (x % 256)) (pos c) ≡ none →
+    run_function ctx (decoded xs) [ int u8 (pos (x % 256)) ] ≡ node fault
+leaf-fault ctx minus x c xs shape small ok =
+    rw (shape, (decodes minus c).2) (reject ctx minus x c small ok)

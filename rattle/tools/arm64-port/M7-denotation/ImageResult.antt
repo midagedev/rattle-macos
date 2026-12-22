@@ -1,0 +1,12 @@
+-- SPDX-License-Identifier: Apache-2.0
+abbrev pub SelectedCall : Context → Context → Option (Bytes × Bytes) → Option Value → Type 0
+SelectedCall c d (some (a, b)) (some v) = OneCall c d (decoded a) (decoded b) (others a) v
+SelectedCall _ _ _ _ = false ≡ true
+
+pub executed-call : (c d : Context) → SelectedCall c d selected image-result
+unfolding std.Bool.xor
+executed-call c d = subst₂ (SelectedCall c d) (sym selected-bodies) (sym machine-return) (denoted c d)
+
+pub named-execution : (c d : Context) →
+    NamedSites × (checked-evaluation selected ≡ image-result) × SelectedCall c d selected image-result
+named-execution c d = (named-sites, verdict-agreement, executed-call c d)
