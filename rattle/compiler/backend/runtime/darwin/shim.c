@@ -1320,6 +1320,13 @@ HANDLER(fcntl) {
 // locks on one file conflict with each other.
 HANDLER(flock) { return answer(flock(INT(a0), INT(a1))); }
 
+// Darwin's TIOCOUTQ is only for terminals, and a socket has SO_NWRITE instead.
+static long count_unsent(int fd, long out) {
+    socklen_t size = sizeof(int);
+    if (getsockopt(fd, SOL_SOCKET, SO_NWRITE, PTR(out), &size) == 0) return 0;
+    return errno == ENOTSOCK ? answer(ioctl(fd, TIOCOUTQ, PTR(out))) : fail();
+}
+
 HANDLER(ioctl) {
     int fd = INT(a0);
     switch (UINT(a1)) {
@@ -1331,7 +1338,7 @@ HANDLER(ioctl) {
     }
     case 0x5413: return answer(ioctl(fd, TIOCGWINSZ, PTR(a2)));  // Same `struct winsize`.
     case 0x541b: return answer(ioctl(fd, FIONREAD, PTR(a2)));
-    case 0x5411: return answer(ioctl(fd, TIOCOUTQ, PTR(a2)));
+    case 0x5411: return count_unsent(fd, a2);
     case 0x5421: return answer(ioctl(fd, FIONBIO, PTR(a2)));
     case 0x40049409: return refuse(L_EOPNOTSUPP, "FICLONE");
     default: return refuse(L_ENOTTY, "ioctl request");

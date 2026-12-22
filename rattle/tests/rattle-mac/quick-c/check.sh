@@ -12,3 +12,9 @@ for mode in baseline quick; do
 done
 cmp "$work/baseline.txt" "$work/quick.txt"
 grep -Fx 'C call passed' "$work/quick.txt"
+# 3 is the count of arguments. 1 or 2 means that a C constructor's environment didn't reach main.
+for name in cleared replaced; do
+  /opt/homebrew/bin/bash ../../../tools/rattle-mac/build.sh "../environment-$name.crates" -o "$work/$name" --quick
+  status=0; REMOVED=1 "$work/$name" || status=$?
+  [ "$status" = 3 ]
+done
