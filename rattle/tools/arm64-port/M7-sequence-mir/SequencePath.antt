@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc
+from A64Resolve use start-call, context, frame, invoke
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleLanguage.Value use Value
+from RattleMachine.Thread use at_node, new_thread
+from RattleTrees.Node use ret
+from RattleTrees.Tree use pure, root
+from RattleTrees.Proofs.Tree use root-node, node-root
+from Validate.UniqueInvariant use Finishes
+from Validate.UniqueOne use enter-path, pop-path
+from Validate.UniqueResults use Unique, unique
+from Validate.SequenceMir use Test, All, Meaning, tests, value-of
+from Validate.SequenceProof use key, index, entry-pos
+from Validate.SequenceTree use entry-function
+from Validate.SequenceRun use Runs, done, step, Effects, execute, request, result
+from Validate.SequenceEnter use Lookup, Admitted, Directory, child, main, found
+from Validate.Directory use body
+from Validate.Lookup use bundle
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌, ap, sym, refl, subst
+
+-- One call, one reservation, one return to the caller for each leaf,
+-- then the entry's return into pure and the terminal return.
+abbrev pub actions : List Test → ℕ
+actions [] = 2
+actions (t ∷ ts) = suc (suc (suc (actions ts)))
+
+abbrev pub fuel : ℕ
+fuel = suc (suc (actions tests))
+
+pub follow : (p : Program) (decode : List ℕ → Function) (ts : List Test) (tree : Effects) (v : Value) →
+    Runs decode ts tree v → All (Lookup p decode) ts → All (Admitted decode) ts →
+    Finishes p v (actions ts) (at_node (root tree) [ pure ])
+follow p decode [] _ v (done _) _ _ =
+    subst (λ h. Finishes p v 2 (at_node h [ pure ])) (sym (root-node (ret v)))
+        (pop-path p v 1 v pure [] (ret v) refl refl)
+follow p decode (t ∷ ts) _ v (step _ _ k _ leaf more) lookup ok =
+    let x = value-of t in
+    let next = follow p decode ts (k x) v more lookup.1 ok.1 in
+    let resumed = pop-path p v (actions ts) x k [ pure ] (root (k x)) (sym (node-root (k x))) next in
+    let path = enter-path p v (suc (actions ts)) (request t) k [ pure ] (ret x)
+        (child p decode t lookup.0 ok.0 leaf) resumed in
+    subst (λ h. Finishes p v (actions (t ∷ ts)) (at_node h [ pure ]))
+        (sym (root-node (invoke (request t) k))) path
+
+pub path : (p : Program) (decode : List ℕ → Function) → Directory p decode →
+    All (Admitted decode) tests → All (Meaning decode) tests →
+    Finishes p result fuel (new_thread (start-call (key 4)))
+path p decode dir ok leaf =
+    let trace = execute decode (context p) leaf in
+    let suffix = follow p decode tests _ result trace dir.1 ok in
+    enter-path p result (actions tests) (start-call (key 4)) pure [] _
+        (main p (key 4) dir.0 ∙ ap frame (sym (node-root _))) suffix
+
+pub linked : (decode : List ℕ → Function) (base : Program) →
+    decode (body entry-pos) ≡ entry-function → All (Admitted decode) tests → All (Meaning decode) tests →
+    let p = bundle decode base index in
+    Finishes p result fuel (new_thread (start-call (key 4))) × Unique p (key 4) result
+linked decode base parsed ok leaf =
+    let p = bundle decode base index in
+    let complete = path p decode (found decode base parsed) ok leaf in
+    (complete, unique p (key 4) fuel result complete)

@@ -1,0 +1,75 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Program use Program, enter, tree_for
+from RattleDenotation.Denotation use check_result, context_of, goes_on, run_function, or_fault, aborting
+from RattleDenotation.Tables use builds_tables
+from RattleDenotation.Context use Context
+from RattleLanguage.Syntax use Function, Ty, u8, type_overflow
+from RattleLanguage.Types use scalar
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from A64Resolve use context, frame, start-call
+from Validate.Directory use body
+from Validate.SequenceMir use Test, args-of, value-of, Meaning, All, tests
+from Validate.SequenceProof use Bound, index, entry-index, entry-site, entry-pos, bound-calls, key
+from Validate.SequenceTree use result-ty, entry-function
+from Validate.SequenceRun use request
+from Validate.Lookup use bundle, resolved
+from std.Option use some
+from std.Bool use cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌, ap, refl, sym
+
+abbrev pub Admitted : (List ℕ → Function) → Test → Type 0
+Admitted decode t = (p : Program) →
+    let f = decode (body t.pos) in
+    tree_for p (some f) (request t) ≡ frame (run_function (context p) f (args-of t))
+
+pub admit : (p : Program) (t : Test) (f : Function) →
+    builds_tables f ≡ false → context_of p.declarations f [] ≡ some (context p) →
+    goes_on (context p) f (args-of t) (scalar (result-ty t)) ≡ true →
+    check_result (context p) f (scalar (result-ty t)) ≡ some tt →
+    tree_for p (some f) (request t) ≡ frame (run_function (context p) f (args-of t))
+admit p t f no-tables ctx proceed correct =
+    let d = context p in
+    let args = args-of t in
+    let out = scalar (result-ty t) in
+    let resume = λ (c : Context). cond (goes_on c f args out)
+        (or_fault (check_result c f out) >>= λ _. run_function c f args) (aborting type_overflow) in
+    rw no-tables (rw ctx (ap frame (pure-bind d resume ∙
+        rw proceed (rw correct (pure-bind tt (λ _. run_function d f args))))))
+
+pub main : (p : Program) (a : ℕ) → p.functions a ≡ some entry-function →
+    enter p (start-call a) ≡ frame (run_function (context p) entry-function [])
+main p a lookup =
+    let f = entry-function in
+    let out = scalar (Ty.int u8) in
+    let resume = λ (c : Context). cond (goes_on c f [] out)
+        (or_fault (check_result c f out) >>= λ _. run_function c f []) (aborting type_overflow) in
+    rw lookup (ap frame (pure-bind (context p) resume ∙ pure-bind tt (λ _. run_function (context p) f [])))
+
+abbrev pub Lookup : Program → (List ℕ → Function) → Test → Type 0
+Lookup p decode t = p.functions t.id ≡ some (decode (body t.pos))
+
+pub locate : (decode : List ℕ → Function) (base : Program) (ts : List Test) →
+    All (Bound index) ts → All (Lookup (bundle decode base index) decode) ts
+locate decode base [] _ = tt
+locate decode base (t ∷ ts) sites =
+    (resolved decode base index t.id t.pos (decode (body t.pos))
+        entry-index sites.0.0 (sym sites.0.2) refl, locate decode base ts sites.1)
+
+abbrev pub Directory : Program → (List ℕ → Function) → Type 0
+Directory p decode =
+    (p.functions (key 4) ≡ some entry-function) × All (Lookup p decode) tests
+
+pub found : (decode : List ℕ → Function) (base : Program) → decode (body entry-pos) ≡ entry-function →
+    Directory (bundle decode base index) decode
+found decode base parsed =
+    (resolved decode base index (key 4) entry-pos entry-function entry-index entry-site.0 entry-site.2 parsed,
+     locate decode base tests bound-calls)
+
+pub child : (p : Program) (decode : List ℕ → Function) (t : Test) →
+    Lookup p decode t → Admitted decode t → Meaning decode t →
+    enter p (request t) ≡ frame (pure (value-of t))
+child p decode t lookup ok leaf =
+    ap (λ f. tree_for p f (request t)) lookup ∙ ok p ∙ ap frame (leaf (context p))

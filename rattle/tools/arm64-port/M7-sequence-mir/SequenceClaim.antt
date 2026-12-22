@@ -1,0 +1,31 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
+from RattleGuarantees.Verified use LoadsAlone
+from RattleMachine.Machine use MayEnd, returned
+from RattleMachine.Thread use new_thread
+from Validate.ExitClaim use CanReturn, possible, ensures
+from Validate.UniqueResults use Unique, unique
+from Validate.UniqueInvariant use Finishes
+from Validate.SequenceProof use key
+from Validate.SequenceMir use success
+from Validate.SequenceRun use result
+from Validate.SequencePath use fuel
+from std.List use []
+
+abbrev pub Checked : Program → Type 0
+Checked p = CanReturn p (key 4) success × Unique p (key 4) result
+
+pub certify : (p : Program) → Finishes p result fuel (new_thread (main_call (key 4))) → Checked p
+certify p steps =
+    (possible p (key 4) success fuel steps, unique p (key 4) fuel result steps)
+
+abbrev pub Returns : Program → Type 0
+Returns p = MayEnd p (main_call (key 4)) (returned result) [] × Unique p (key 4) result
+
+pub realized : (p : Program) → LoadsAlone p → Checked p → Returns p
+realized p loaded checked = (checked.0 loaded, checked.1)
+
+pub post {κ μ} : (p : Program) → Checked p → (c : Claim {κ, μ}) →
+    IsCorrect p (key 4) c → ∥ c.ensures success [] ∥₁
+post p checked c ok = ensures p (key 4) c ok success checked.0

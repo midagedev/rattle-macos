@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleDenotation.Program use Program
+from RattleGuarantees.Guarantee use Claim, IsCorrect
+from Rattle.mir.specs.VSequenceEnter use Directory, found
+from Rattle.mir.specs.VSequenceClaim use Checked, Returns, certify, realized, post
+from Rattle.mir.specs.VSequencePath use path
+from Rattle.mir.specs.VSequenceMir use success
+from Rattle.mir.specs.VSequenceProof use key, index
+from Rattle.mir.specs.VLookup use bundle
+from std.List use []
+from std.Path use sym, subst
+from Rattle.mir.specs.Probe use decoded
+from Rattle.mir.specs.VSequenceDecoded use entry-decoded
+from Rattle.mir.specs.VSequenceAdmit use enterable
+from Rattle.mir.specs.VSequenceLeaf use meanings
+from Rattle.mir.specs.VLoad use program, loaded
+from Rattle.mir.specs.VBundle use linked, same, initialized
+
+pub with-directory : (p : Program) → Directory p decoded → Checked p
+with-directory p dir = certify p (path p decoded dir enterable meanings)
+
+pub any-base : (base : Program) → Checked (bundle decoded base index)
+any-base base = with-directory (bundle decoded base index) (found decoded base entry-decoded)
+
+pub any-post {κ μ} : (base : Program) (c : Claim {κ, μ}) →
+    IsCorrect (bundle decoded base index) (key 4) c → ∥ c.ensures success [] ∥₁
+any-post base c ok = post (bundle decoded base index) (any-base base) c ok
+
+pub loaded-return : Returns (bundle decoded program index)
+loaded-return = realized (bundle decoded program index) loaded (any-base program)
+
+pub linked-check : Checked (linked decoded)
+linked-check = subst Checked (sym (same decoded)) (any-base program)
+
+pub linked-return : Returns (linked decoded)
+linked-return = realized (linked decoded) (initialized decoded) linked-check
+
+pub linked-post {κ μ} : (c : Claim {κ, μ}) →
+    IsCorrect (linked decoded) (key 4) c → ∥ c.ensures success [] ∥₁
+linked-post c ok = post (linked decoded) linked-check c ok

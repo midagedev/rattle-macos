@@ -170,6 +170,9 @@ success = {rows['success']}
     return {
         'SequenceMir': source,
         'SequenceProof': proof(data, calls),
+        'SequenceEnter': (HERE / 'SequenceEnter.antt').read_text(),
+        'SequencePath': (HERE / 'SequencePath.antt').read_text(),
+        'SequenceClaim': (HERE / 'SequenceClaim.antt').read_text(),
         'SequenceTree': (HERE / 'SequenceTree.antt').read_text(),
         'SequenceRun': (HERE / 'SequenceRun.antt').read_text().replace('SLOT_PROOFS', slots),
     }
@@ -228,3 +231,8 @@ index = {ns(units)}
 
 def native():
     return {'VSequenceDecoded': (HERE / 'SequenceDecoded.antt').read_text()}
+
+
+def join_source():
+    """Native final theorem, once VLoad and the concrete leaf evidence are present."""
+    return (HERE / 'SequenceJoin.antt').read_text()

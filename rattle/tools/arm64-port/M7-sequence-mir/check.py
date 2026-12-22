@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import tempfile
 
-from sequence_mir import manifest, render
+from sequence_mir import manifest, render, PORT
 
 
 def check(root, name, fail=None):
@@ -39,12 +39,26 @@ def main():
         work = Path(d)
         src = work / 'src'
         shutil.copytree(args.project / 'src', src)
-        shutil.copyfile(args.project / 'antt-project.json', work / 'antt-project.json')
+        config = json.loads((args.project / 'antt-project.json').read_text())
+        for name, folder in [('A64Resolve', 'M7-resolve'),
+                             ('RattleMemory', '../../logic/semantics/memory'),
+                             ('RattleMachine', '../../logic/semantics/machine'),
+                             ('RattleGuarantees', '../../logic/guarantees'),
+                             ('RattleTypeCheck', '../../logic/guarantees/typecheck')]:
+            config['mounts'][name] = str((PORT / folder).resolve())
+        (work / 'antt-project.json').write_text(json.dumps(config))
+        for name in ['Invariant', 'Initial', 'Results', 'One']:
+            text = (PORT / 'M7-unique-return/src' / (name + '.antt')).read_text()
+            modules['Unique' + name] = text.replace('A64UniqueReturn.', 'Validate.Unique')
+        exit_claim = (PORT / 'M7-exit-claim/src/Lib.antt').read_text()
+        modules['ExitClaim'] = exit_claim.replace('A64UniqueReturn.', 'Validate.Unique')
+        if not (src / 'Lookup.antt').exists():
+            modules['Lookup'] = (PORT / 'M7-resolve/Lookup.antt').read_text()
         lib = src / 'Lib.antt'
         lib.write_text(''.join(f'pub mod {k}\n' for k in modules) + lib.read_text())
         for key, text in modules.items():
             (src / (key + '.antt')).write_text(text)
-        check(work, 'SequenceRun')
+        check(work, 'SequenceClaim')
         print(f"{len(proposal['calls'])} calls checked, including full portable execution")
         if args.mutations:
             for name, before, after, failed in [
@@ -57,14 +71,17 @@ def main():
                 ('SequenceMir', 'args = [ 41 ]', 'args = [ 40 ]', 'exact-entry'),
                 ('SequenceMir', 'pos = 12563;', 'pos = 12564;', 'bound-calls'),
                 ('SequenceRun', '(copy dst)', '(copy flag)', 'slots'),
+                ('SequenceEnter', '(key 4)', '(key 5)', 'found'),
+                ('SequencePath', 'actions [] = 2', 'actions [] = 1', 'follow'),
+                ('SequenceClaim', 'CanReturn p (key 4) success', 'CanReturn p (key 4) 1', 'certify'),
             ]:
                 if before not in modules[name]:
                     raise ValueError(f'--mutations needs the full matrix fixture for {before}')
                 file = src / (name + '.antt')
                 file.write_text(modules[name].replace(before, after, 1))
-                check(work, 'SequenceRun' if name == 'SequenceRun' else 'SequenceProof', failed)
+                check(work, 'SequenceProof' if name == 'SequenceMir' else name, failed)
                 file.write_text(modules[name])
-            print('9 negative controls rejected')
+            print('12 negative controls rejected')
 
 
 if __name__ == '__main__':
