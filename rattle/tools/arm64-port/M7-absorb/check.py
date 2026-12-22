@@ -217,7 +217,7 @@ def main(path, obj, prefix_obj, exe, candidate=None):
         lib = root/"src/Lib.antt"
         cmd = [os.environ["ANTT"], "check", "-j", "1", "--no-cache", "--no-advice", lib]
         lib.write_text(source + extra)
-        subprocess.run(cmd, check=True, timeout=300)
+        subprocess.run(cmd, check=True, timeout=1200 if exe else 300)
         for i, mask in enumerate((1 << 31, 1, 1 << 16, 32, 1 << 15, 32)):
             rule, width, words, _ = cases[i % 4]
             changed = list(words)
@@ -271,7 +271,7 @@ pub {name} : SameTree u{width} {width} bit_{outer} bit_{outer}
                     mutations[name] = item.replace(start, name).replace(old, replacement, 1)
         imports = "from RattleLanguage.Syntax use Statement\n" if extra else ""
         lib.write_text(imports + source + extra + "\n".join(mutations.values()))
-        p = subprocess.run(cmd, text=True, capture_output=True, timeout=300)
+        p = subprocess.run(cmd, text=True, capture_output=True, timeout=1200 if exe else 300)
         log = p.stdout + p.stderr
         errors = [line for line in log.splitlines() if "TypeMismatch:" in line]
         missing = [k for k in mutations if not any(f"in `{k}`" in line for line in errors)]

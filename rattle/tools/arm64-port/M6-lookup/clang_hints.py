@@ -121,7 +121,7 @@ def prove(work, before, after, linked):
     if linked:
         out = work/"linked"
         subprocess.run([sys.executable, "-B", Path(__file__).with_name("native.py"),
-                        os.environ["RATTLE_BIN"], "--work", out], check=True)
+                        os.environ["RATTLE_BIN"], "--work", out, "--bic"], check=True)
         cmd.extend(["--object", out/"native.o", "--executable", out/"native"])
     subprocess.run(cmd, check=True)
 

@@ -71,7 +71,7 @@ def evaluate(fn, args, reg_id, reg_fn):
     return get(fn[7][-1][2])
 
 
-def execute(work, reg, defs, checks):
+def execute(work, reg, defs, checks, require_fold):
     # Run the extracted functions as separate leaves. Keep their bodies intact.
     src = work/"fields.rt"
     src.write_text(reg.decode() + "\n" + "\n".join(
@@ -99,10 +99,24 @@ def execute(work, reg, defs, checks):
             words = [w for w, in struct.iter_unpack("<I", text[start:end])]
             count = sum(w & 0xffc00000 == 0x33000000 and (w >> 10 & 63) < (w >> 16 & 63)
                         for w in words)
+            if require_fold and mode == "native":
+                if name == "compare_lanes":
+                    if count:
+                        raise ValueError("three-input control was folded")
+                else:
+                    const = {"rmif": 0xba000400, "spread_lane": 0x4e080400,
+                             "sign_lanes": 0x6f410400}[name]
+                    low = 0x12000c28 if name == "rmif" else 0x12001008
+                    insert = 0x331b1008 if name == "rmif" else 0x331b1028
+                    tail = [low, insert, 0xd2800010 | (const & 65535) << 5,
+                            0xf2a00010 | (const >> 16) << 5, 0x2a080200, 0x14000001,
+                            0xaa0003e6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0]
+                    if words[7:] != tail or count != 1:
+                        raise ValueError(("wrong field tail", name, list(map(hex, words[7:]))))
             print(name, len(words), "words through first RET,", count, "BFI")
 
 
-def run(probe, work, native):
+def run(probe, work, native, require_fold=False):
     obj = work/"reference.o"
     subprocess.run(["clang", "-O3", "-arch", "arm64", "-c", ARM/"assembler/tests/ref/ref.c", "-o", obj], check=True)
     code = runpy.run_path(str(here.parent/"M7-writes/measure.py"))["section"](obj.read_bytes())
@@ -157,14 +171,21 @@ def run(probe, work, native):
         raise ValueError("expected a bijection")
     print("Rejected 128 changed immediates and four swapped argument mappings")
 
-    if native:
-        execute(work, reg, defs, checks)
+    if native or require_fold:
+        execute(work, reg, defs, checks, require_fold)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("probe")
     parser.add_argument("--native", action="store_true")
+    parser.add_argument("--require-fold", action="store_true",
+                        help="check native execution and the entire adapted field packing tail")
+    parser.add_argument("--work", type=Path, help="retain outputs in a new directory")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as tmp:
-        run(args.probe, Path(tmp), args.native)
+    if args.work:
+        args.work.mkdir()
+        run(args.probe, args.work, args.native, args.require_fold)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            run(args.probe, Path(tmp), args.native, args.require_fold)

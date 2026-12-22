@@ -45,6 +45,15 @@ u64 bodies from 17 to 13 words and both u32 bodies from 19 to 13.
 These counts include the frame and exit. They do not measure elapsed
 time or establish a whole-program speedup.
 
+The later BIC selection also shortens `changed`. Pass `--bic` to require
+that exact 64-bit instruction and keep the remaining three control functions
+unchanged. Run `python3 -B bic.py PRE_BIC CURRENT` to check both widths
+independently. Use an O3 compiler from immediately before the BIC change
+as the control. The test runs 384 calls per build against baseline, previous
+O3 and current O3. The 32-bit body went from 19 words to 13 and the 64-bit
+body from 17 to 13. All four controls retained their original instructions.
+[AnTT checks the MIR and object adapter](../M7-bic/) separately.
+
 ## Offline hints from C
 
 Run `RATTLE_BIN=/path/to/rattle python3 -B clang_hints.py /path/to/probe`
@@ -83,6 +92,7 @@ finish. Clang's output is a suggestion. The proof uses Rattle's semantics.
 
 Add `--linked` instead to include those checks and build a separate
 application from the same eight function bodies with inlining disabled.
+This mode requires an experimental compiler with BIC enabled.
 It makes 128 calls per mode. The proof driver inspects the four selected
 leaves and their call sites in the signed executable. This applies to
 the fixture only. The compiler independently recognizes these patterns.
@@ -105,18 +115,23 @@ specific constant masks, shifts, insertions and ORs handled here.
 All 128 single-bit changes to the MOVZ/MOVK constants and four parameter
 swaps missed. The decoder rejects unfamiliar instruction layouts.
 
-| C symbol | Rattle body | Clang BFI count | Baseline words | O3 words |
-|---|---|---:|---:|---:|
-| machine_rmif | rmif | 1 | 40 | 27 |
-| machine_cmeq_2d | compare_lanes | 2 | 58 | 55 |
-| machine_sign_bits_2d | sign_lanes | 1 | 41 | 27 |
-| machine_dup_2d | spread_lane | 1 | 41 | 27 |
+| C symbol | Rattle body | Clang BFI count | Baseline words | Earlier O3 | O3 with BFI |
+|---|---|---:|---:|---:|---:|
+| machine_rmif | rmif | 1 | 40 | 27 | 17 |
+| machine_cmeq_2d | compare_lanes | 2 | 58 | 55 | 55 |
+| machine_sign_bits_2d | sign_lanes | 1 | 41 | 27 | 17 |
+| machine_dup_2d | spread_lane | 1 | 41 | 27 | 17 |
 
-With compiler source `b27e14fb14a96f4b`, both modes matched the decoded
-reference in 396 calls each. Counts run from the Rattle frame entry
-through the first RET with inlining disabled on those four functions.
-Neither mode used BFI there. These measurements describe isolated leaves.
-They do not establish runtime savings or selection in the full assembler.
-The [BFI arithmetic proof](../M7-insert/) is a starting point. A rewrite
-also needs to preserve every surviving destination bit, account for any
-live intermediate values and prove that masks and shift counts match.
+Run `fields.py /path/to/probe --require-fold` with the newer compiler.
+This checks the exact adapted instruction tail, including the BFI source,
+mask, destination, literal and return path. The three-input control must
+remain free of BFI. Add `--work /fresh/directory` to keep the two executables
+and their objects.
+
+Earlier O3 used compiler source `b27e14fb14a96f4b`. The new result used
+`e7863489b0fc0753`. Baseline and both O3 builds each matched the decoded
+reference in 396 calls. Counts run from the Rattle frame entry through
+the first RET with inlining disabled on these four isolated functions.
+The [BFI arithmetic proof](../M7-insert/) covers the insertion itself.
+The shorter sequences do not establish faster execution or selection in
+the full assembler.
