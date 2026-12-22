@@ -180,6 +180,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Displacement proofs](rattle/tools/arm64-port/M7-relax/) cover simultaneous edits.
     [Object layout](rattle/tools/arm64-port/M7-rto-layout/) covers two text batches,
     including the function addresses after rebasing and binding.
+    The [object format](rattle/compiler/backend/object/)'s and the [linker](rattle/compiler/backend/link/)'s own
+    specifications now describe the ARM64 relocations, page sizes and reach. In trial runs of their x86 theorems,
+    the object format has no open goals, and the linker has 72, all in its Mach-O code (`link/src/macho`),
+    which hasn't been proved yet. The proved ARM64 baseline still uses older versions of these files.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
