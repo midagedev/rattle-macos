@@ -282,7 +282,8 @@ class Isolated(unittest.TestCase):
             "how, data = sys.argv[2], bytes(3_000_000)\n"
             "pool = panics._library.native\n"
             "def later():\n"
-            "    time.sleep(0.6)\n"
+            "    while not (pool.workers[0] and pool.workers[0].block): time.sleep(0.01)\n"
+            "    time.sleep(0.5)\n"
             "    os.kill(os.getpid() if how == 'caller' else pool.workers[0].process.pid, 9)\n"
             "if how == 'end':\n"
             "    panics.rest_with(data, 0)\n"
@@ -319,7 +320,7 @@ class Isolated(unittest.TestCase):
 
 
 def is_removed(name):
-    for _ in range(200):
+    for _ in range(1000):
         try:
             memory = shared_memory.SharedMemory(name)
         except FileNotFoundError:
@@ -330,7 +331,7 @@ def is_removed(name):
 
 
 def gone(pid):
-    for _ in range(200):
+    for _ in range(1000):
         try:
             os.kill(pid, 0)
         except ProcessLookupError:

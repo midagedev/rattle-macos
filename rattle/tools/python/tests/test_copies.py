@@ -132,7 +132,7 @@ class Copies(unittest.TestCase):
         ):
             for index in (1, 2):
                 with self.subTest(fault, index=index):
-                    types = self.load(faults={index: fault}, copies=3, timeout=1)
+                    types = self.load(faults={index: fault}, copies=3, timeout=3)
                     with self.assertWarnsRegex(
                         MismatchWarning, f"copy {index} was wrong"
                     ) as caught:

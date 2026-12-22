@@ -902,12 +902,19 @@ def serve(descriptor):
     # Ctrl-C is for the caller, which then ends this process.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     connection = Connection(descriptor)
-    path, name, signatures, checksums = marshal.loads(connection.recv_bytes())
+    try:
+        setup = connection.recv_bytes()
+    except (EOFError, OSError):  # the caller is gone
+        return
+    path, name, signatures, checksums = marshal.loads(setup)
     spec = _file_spec(path, name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     server = _Server(module, signatures)
-    connection.send_bytes(b"ready")
+    try:
+        connection.send_bytes(b"ready")
+    except OSError:  # the caller is gone
+        return
     while True:
         try:
             request = connection.recv_bytes()
