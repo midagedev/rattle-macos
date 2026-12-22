@@ -253,3 +253,41 @@ records, spills and adjacent sentinel bytes. The combined test admitted
 38 declarations without holes and rejected 35 mutations, including the
 23 machine controls above, eleven altered byte claims and an SP aligned
 only to eight bytes.
+
+## Entry calls after an image slide
+
+[ValidateLeaf.Slide](src/Slide.antt) proves `Slides` for an accepted
+caller, child and two branch sites. It permits an arbitrary nonnegative
+slide preserving four-byte instruction alignment and the 64-bit address
+bounds. The slid BL reaches the slid child and writes the slid caller
+address plus 36 to LR. `AtSlide` carries the resulting return, stack,
+byte-memory and trap proofs, including the updated saved link value.
+The final RET still restores the original incoming LR.
+
+[FetchSlide.antt](FetchSlide.antt) is an external template staged as
+`Validate.FetchSlide` in [M7-validate](../M7-validate/). It uses the
+staged image's actual `checked-word`, with the slide applied to both the
+segment mapping and physical PC. `samePolicy` proves that the bounds,
+permission and alignment checks give equal optional reads. `sameRead`
+checks all four little-endian file offsets. `sameFetch` lifts equality
+to every word list length.
+
+The stronger `mappedCall` theorem requires the original text bounds and
+entry alignment, the accepted templates and both trap sites. For any
+`z % 4 = 0` and `vm + vm-size + z ≤ 2^64`, it supplies
+
+- successful RX fetches for every caller and child instruction,
+  including the separately addressed guard branches
+- a successful fetch of BRK #0 at the slid handler
+- a complete call certificate using the lists fetched at the slid PCs
+
+The bound covers the mapped __TEXT segment used here. The proof assumes
+that its file-backed bytes are immutable. It does not verify the loader,
+choose a slide or establish placement of unrelated mappings.
+
+Run `python3 -B slide.py /path/to/staged-entry-project` with an existing
+M7-validate entry project and `ANTT` set. The script works on a private
+copy. It checks the universal claim and specializes to 16 KiB and 1 GiB
+slides. The retained 172 − 130 entry returned 42 at both addresses in the
+model. Negative cases cover stale PCs, incorrect link, result and final
+return, an unaligned fetch, odd slide and address overflow.

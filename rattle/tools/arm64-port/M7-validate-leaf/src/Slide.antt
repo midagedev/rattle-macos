@@ -1,0 +1,51 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool
+from std.List use List
+from std.Path use ◌≡◌
+from ValidateLeaf use Store, cpu, AcceptedOp, TrapAt, slideTrap
+from ValidateLeaf.Caller use AcceptedCaller, slideCaller, advance, sent, throughBL,
+    CallReturns, validateCall, CallerTraps, validateCallerTrap, ChildTraps, validateChildTrap
+from ValidateLeaf.Bytes use CallMemory, validateMemory
+
+-- PCs here are the addresses after sliding. Reusing the theorem at
+-- these PCs also rebases the saved return address in the byte image.
+pub record AtSlide (arg pc dst : ℕ) (caller : List ℕ) (sub : Bool) (c : ℕ)
+        (leaf : List ℕ) (trap ins : ℕ) : Type 0 where
+    pub entry : AcceptedCaller arg pc dst caller
+    pub outerSite : TrapAt caller pc trap ins
+    pub innerSite : TrapAt leaf dst trap ins
+    pub link : (s k f l x b : ℕ) (g : Bool) (m : Store) → s < 2 ^ 63 → k + 96 ≤ s →
+        advance 8 pc caller k (cpu 0 s f l x b g m) ≡ sent pc dst s f l arg m
+    pub returns : CallReturns arg pc dst caller sub c leaf
+    pub memory : CallMemory arg pc dst caller sub c leaf trap ins
+    pub outerFailure : CallerTraps caller pc trap ins
+    pub innerFailure : ChildTraps arg pc dst caller leaf trap ins
+
+abbrev pub Slides : ℕ → ℕ → ℕ → List ℕ → Bool → ℕ → List ℕ → ℕ → ℕ → Type 0
+Slides arg pc dst caller sub c leaf trap ins =
+    (z : ℕ) → z % 4 ≡ 0 → pc + 60 + z ≤ 2 ^ 64 → dst + 68 + z ≤ 2 ^ 64 →
+    trap + 4 + z ≤ 2 ^ 64 →
+    AtSlide arg (pc + z) (dst + z) caller sub c leaf (trap + z) ins
+
+pub slides : (arg pc dst : ℕ) (caller : List ℕ) (sub : Bool) (c : ℕ) (leaf : List ℕ) →
+    AcceptedCaller arg pc dst caller → AcceptedOp sub c leaf → (trap ins : ℕ) →
+    TrapAt caller pc trap ins → TrapAt leaf dst trap ins →
+    Slides arg pc dst caller sub c leaf trap ins
+slides arg pc dst caller sub c leaf ok child trap ins site childSite z aligned pFit dFit tFit =
+    let p = pc + z in
+    let d = dst + z in
+    let t = trap + z in
+    let main = slideCaller arg pc dst caller ok z omega omega in
+    let first = slideTrap caller pc trap ins z site omega in
+    let second = slideTrap leaf dst trap ins z childSite omega in
+    record {
+        entry = main;
+        outerSite = first;
+        innerSite = second;
+        link = throughBL arg p d caller main;
+        returns = validateCall arg p d caller sub c leaf main child;
+        memory = validateMemory arg p d caller sub c leaf main child t ins first second;
+        outerFailure = validateCallerTrap arg p d caller main t ins first;
+        innerFailure = validateChildTrap arg p d caller sub c leaf main child t ins second
+    }

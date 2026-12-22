@@ -1,0 +1,107 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Staged in the Validate project. Use the original full-file reader and
+-- permissions, replacing only the slide and the physical fetch address.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use ltb
+from std.Bool use Bool
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from Validate.Machine use Bytes, little, loaded, checked-word, file-byte, file, file-bytes,
+    vm, vm-size, initial, maximum, checked, mapped, offset, address, text-size, checked-fetch
+from Validate.Bridge use fetch, read-word
+from ValidateLeaf use AcceptedOp, TrapAt
+from ValidateLeaf.Caller use AcceptedCaller
+from ValidateLeaf.Slide use AtSlide, slides
+
+-- The file offsets of all four bytes are invariant, even when a
+-- translation is out of range. Permissions and bounds are checked below.
+pub sameRead : (m : Bytes) (f v pc z : ℕ) →
+    little (loaded m f v z) (pc + z) ≡ little (loaded m f v 0) pc
+sameRead m f v pc z =
+    let a : pc + z - (v + z) ≡ pc - (v + 0) = omega in
+    let b : pc + z + 1 - (v + z) ≡ pc + 1 - (v + 0) = omega in
+    let c : pc + z + 2 - (v + z) ≡ pc + 2 - (v + 0) = omega in
+    let d : pc + z + 3 - (v + z) ≡ pc + 3 - (v + 0) = omega in
+    rw (a, b, c, d) refl
+
+pub samePolicy : (m : Bytes) (f n v init max pc z : ℕ) → z % 4 ≡ 0 →
+    checked-word m f n v init max z (pc + z) ≡ checked-word m f n v init max 0 pc
+samePolicy m f n v init max pc z aligned =
+    let a : (pc + z) % 4 ≡ pc % 4 = omega in
+    let b : ltb (pc + z) (v + z) ≡ ltb pc (v + 0) = grind in
+    let c : ltb (pc + z + 3) (v + z + n) ≡ ltb (pc + 3) (v + 0 + n) = grind in
+    rw (a, b, c, sameRead m f v pc z) refl
+
+abbrev pub shifted : ℕ → ℕ → Option ℕ
+shifted = checked-word file-byte file file-bytes vm initial maximum
+
+pub sameWord : (pc z : ℕ) → z % 4 ≡ 0 → shifted z (pc + z) ≡ checked pc
+sameWord pc z aligned = samePolicy file-byte file file-bytes vm initial maximum pc z aligned
+
+abbrev pub shiftedFetch : ℕ → ℕ → ℕ → List ℕ
+shiftedFetch z pc zero = []
+shiftedFetch z pc (suc n) = read-word (shifted z pc) ∷ shiftedFetch z (pc + 4) n
+
+pub sameFetch : (pc n z : ℕ) → z % 4 ≡ 0 →
+    shiftedFetch z (pc + z) n ≡ fetch pc n
+sameFetch pc zero z aligned = refl
+sameFetch pc (suc n) z aligned =
+    let next : pc + z + 4 ≡ pc + 4 + z = omega in
+    rw (sameWord pc z aligned, next, sameFetch (pc + 4) n z aligned) refl
+
+-- Successful RX fetch, stronger than equality of two optional values.
+pub hit : (pc z : ℕ) → address ≤ pc → pc + 4 ≤ address + text-size → pc % 4 ≡ 0 →
+    z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 →
+    shifted z (pc + z) ≡ some (read-word (checked pc))
+hit pc z lo hi aligned even fits =
+    let w = little (loaded file-byte file vm z) (pc + z) in
+    let ok = checked-fetch file-byte file file-bytes vm vm-size offset address text-size pc w initial maximum
+        mapped refl refl lo omega aligned z fits even refl in
+    let original : checked pc ≡ some w = sym (sameWord pc z even) ∙ ok in
+    rw original ok
+
+abbrev pub Span : ℕ → ℕ → ℕ → Type 0
+Span pc n z = (i : ℕ) → i < n →
+    shifted z (pc + z + 4 * i) ≡ some (read-word (checked (pc + 4 * i)))
+
+pub span : (pc n z : ℕ) → address ≤ pc → pc + 4 * n ≤ address + text-size →
+    pc % 4 ≡ 0 → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → Span pc n z
+span pc n z lo hi aligned even fits i index =
+    let at : pc + z + 4 * i ≡ pc + 4 * i + z = omega in
+    rw at (hit (pc + 4 * i) z omega omega omega even fits)
+
+pub trapHit : (o : Option ℕ) → read-word o ≡ 0xd4200000 → o ≡ some 0xd4200000
+trapHit none h = grind
+trapHit (some w) h = ap some h
+
+pub record Rebased (arg pc dst : ℕ) (sub : Bool) (c trap z : ℕ) : Type 0 where
+    pub mainRX : Span pc 15 z
+    pub leafRX : Span dst 17 z
+    pub trapRX : shifted z (trap + z) ≡ some 0xd4200000
+    pub call : AtSlide arg (pc + z) (dst + z) (shiftedFetch z (pc + z) 15) sub c
+        (shiftedFetch z (dst + z) 17) (trap + z) (read-word (shifted z (trap + z)))
+
+abbrev pub MappedCall : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+MappedCall arg pc dst sub c trap =
+    (z : ℕ) → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → Rebased arg pc dst sub c trap z
+
+pub mappedCall : (arg pc dst : ℕ) (sub : Bool) (c trap : ℕ) →
+    AcceptedCaller arg pc dst (fetch pc 15) → AcceptedOp sub c (fetch dst 17) →
+    TrapAt (fetch pc 15) pc trap (read-word (checked trap)) →
+    TrapAt (fetch dst 17) dst trap (read-word (checked trap)) →
+    address ≤ pc → pc + 60 ≤ address + text-size → pc % 4 ≡ 0 →
+    address ≤ dst → dst + 68 ≤ address + text-size → dst % 4 ≡ 0 →
+    address ≤ trap → trap + 4 ≤ address + text-size →
+    MappedCall arg pc dst sub c trap
+mappedCall arg pc dst sub c trap ok child site childSite mainLo mainHi mainAligned childLo childHi
+        childAligned trapLo trapHi z even fits =
+    let inside : address + text-size + z ≤ 2 ^ 64 = omega (mapped.3) in
+    let moved = slides arg pc dst (fetch pc 15) sub c (fetch dst 17) ok child trap
+        (read-word (checked trap)) site childSite z even omega omega omega in
+    record {
+        mainRX = span pc 15 z mainLo mainHi mainAligned even fits;
+        leafRX = span dst 17 z childLo childHi childAligned even fits;
+        trapRX = sameWord trap z even ∙ trapHit (checked trap) site.1;
+        call = rw (sameFetch pc 15 z even, sameFetch dst 17 z even, sameWord trap z even) moved
+    }
