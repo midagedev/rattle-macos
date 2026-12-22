@@ -1,0 +1,44 @@
+name: appkit
+on:
+  push:
+    branches: [appkit]
+permissions:
+  contents: read
+jobs:
+  window:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: punnerud/rattle-macos
+          ref: e55aea5994e86983059ef7f77f05e139abdb7888
+          path: port
+          sparse-checkout: |
+            rattle/library
+            rattle/tools
+            rattle/compiler/backend/runtime
+      - name: Compiler
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          brew install bash
+          port/rattle/tools/release/install.sh --prefix "$RUNNER_TEMP/rattle" \
+            --tag rattle-native-aarch64-macos-2026-12-22b \
+            --sha256 05f614ad5bede6a1458276c4a89bca8214e7f8834dce2878b129820a6de05654
+      - name: Build
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/rattle/bin/rattle"
+          export CC="cc -framework AppKit -framework CoreText -framework CoreGraphics -framework CoreFoundation"
+          time bash port/rattle/tools/rattle-mac/build.sh window.crates -o window --jobs 3
+          ls -l window; otool -L window
+      - name: Run
+        run: /usr/bin/time -l ./window
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window
+          path: |
+            window
+            window.png

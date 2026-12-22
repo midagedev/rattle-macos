@@ -1,0 +1,295 @@
+//! Opens a window with AppKit, is called back by it, draws text with CoreText, and saves what it drew.
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Instant;
+
+type Id = *mut u8;
+type Sel = *const u8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Point { x: f64, y: f64 }
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Size { w: f64, h: f64 }
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Rect { origin: Point, size: Size }
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Range { location: usize, length: usize }
+
+unsafe extern "C" {
+    fn objc_getClass(name: *const u8) -> Id;
+    fn sel_registerName(name: *const u8) -> Sel;
+    fn objc_allocateClassPair(above: Id, name: *const u8, extra: usize) -> Id;
+    fn objc_registerClassPair(class: Id);
+    fn objc_getProtocol(name: *const u8) -> Id;
+    fn class_addProtocol(class: Id, protocol: Id) -> bool;
+    fn objc_autoreleasePoolPush() -> Id;
+    fn objc_autoreleasePoolPop(pool: Id);
+
+    #[link_name = "class_addMethod"]
+    fn add_draw(class: Id, sel: Sel, f: extern "C" fn(Id, Sel, Rect), types: *const u8) -> bool;
+    #[link_name = "class_addMethod"]
+    fn add_one(class: Id, sel: Sel, f: extern "C" fn(Id, Sel, Id), types: *const u8) -> bool;
+    #[link_name = "class_addMethod"]
+    fn add_flag(class: Id, sel: Sel, f: extern "C" fn(Id, Sel) -> bool, types: *const u8) -> bool;
+    #[link_name = "class_addMethod"]
+    fn add_range(class: Id, sel: Sel, f: extern "C" fn(Id, Sel) -> Range, types: *const u8) -> bool;
+    #[link_name = "class_addMethod"]
+    fn add_insert(class: Id, sel: Sel, f: extern "C" fn(Id, Sel, Id, Range), types: *const u8) -> bool;
+    #[link_name = "class_addMethod"]
+    fn add_mark(class: Id, sel: Sel, f: extern "C" fn(Id, Sel, Id, Range, Range), types: *const u8) -> bool;
+    #[link_name = "class_addMethod"]
+    fn add_rect(class: Id, sel: Sel, f: extern "C" fn(Id, Sel, Range, *mut Range) -> Rect, types: *const u8) -> bool;
+    #[link_name = "class_addMethod"]
+    fn add_command(class: Id, sel: Sel, f: extern "C" fn(Id, Sel, Sel), types: *const u8) -> bool;
+
+    #[link_name = "objc_msgSend"]
+    fn send(to: Id, sel: Sel) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn send_text(to: Id, sel: Sel, text: *const u8) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn get_text(to: Id, sel: Sel) -> *const i8;
+    #[link_name = "objc_msgSend"]
+    fn send_id(to: Id, sel: Sel, a: Id) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn send_int(to: Id, sel: Sel, a: isize) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn send_flag(to: Id, sel: Sel, a: bool) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn send_rect(to: Id, sel: Sel, a: Rect) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn get_rect(to: Id, sel: Sel) -> Rect;
+    #[link_name = "objc_msgSend"]
+    fn send_rect_id(to: Id, sel: Sel, a: Rect, b: Id) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn send_int_id(to: Id, sel: Sel, a: usize, b: Id) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn send_id_flag(to: Id, sel: Sel, a: Id, b: bool) -> bool;
+    #[link_name = "objc_msgSend"]
+    fn new_window(to: Id, sel: Sel, frame: Rect, style: usize, backing: usize, wait: bool) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn next_event(to: Id, sel: Sel, mask: u64, until: Id, mode: Id, take: bool) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn on_main(to: Id, sel: Sel, what: Sel, with: Id, wait: bool);
+    #[link_name = "objc_msgSend"]
+    fn send_mark(to: Id, sel: Sel, text: Id, a: Range, b: Range);
+    #[link_name = "objc_msgSend"]
+    fn new_key(to: Id, sel: Sel, kind: usize, at: Point, flags: usize, time: f64, window: isize, context: Id,
+        text: Id, plain: Id, repeat: bool, code: u16) -> Id;
+
+    fn CFStringCreateWithBytes(alloc: Id, bytes: *const u8, len: isize, encoding: u32, external: bool) -> Id;
+    fn CTFontCreateWithName(name: Id, size: f64, matrix: *const u8) -> Id;
+    fn CTFontCreateForString(font: Id, text: Id, range: Range) -> Id;
+    fn CTFontGetAscent(font: Id) -> f64;
+    fn CTFontGetGlyphsForCharacters(font: Id, chars: *const u16, glyphs: *mut u16, count: isize) -> bool;
+    fn CTFontDrawGlyphs(font: Id, glyphs: *const u16, at: *const Point, count: usize, context: Id);
+    fn CGContextSetRGBFillColor(context: Id, r: f64, g: f64, b: f64, a: f64);
+    fn CGContextFillRect(context: Id, rect: Rect);
+}
+
+static DRAWS: AtomicUsize = AtomicUsize::new(0);
+static WOKEN: AtomicUsize = AtomicUsize::new(0);
+static KEYS: AtomicUsize = AtomicUsize::new(0);
+static INSERTED: AtomicUsize = AtomicUsize::new(0);
+static COMMANDS: AtomicUsize = AtomicUsize::new(0);
+static MARK: AtomicUsize = AtomicUsize::new(0);
+static DRAW_NS: AtomicU64 = AtomicU64::new(0);
+
+fn class(name: &str) -> Id {
+    // SAFETY: every caller ends the name with a NUL.
+    unsafe { objc_getClass(name.as_ptr()) }
+}
+fn sel(name: &str) -> Sel {
+    // SAFETY: as above.
+    unsafe { sel_registerName(name.as_ptr()) }
+}
+fn string(text: &str) -> Id {
+    // SAFETY: the bytes live through the call.
+    unsafe { CFStringCreateWithBytes(std::ptr::null_mut(), text.as_ptr(), text.len() as isize, 0x0800_0100, false) }
+}
+
+fn draw_line(context: Id, text: &str, font: Id, cell: f64, y: f64) {
+    let mut x = 12.0;
+    for c in text.chars() {
+        let mut units = [0u16; 2];
+        let n = c.encode_utf16(&mut units).len();
+        let mut glyphs = [0u16; 2];
+        // SAFETY: both arrays have room for `n`, and the font is one of CoreText's.
+        unsafe {
+            let mut face = font;
+            if !CTFontGetGlyphsForCharacters(font, units.as_ptr(), glyphs.as_mut_ptr(), n as isize) {
+                let mut buffer = [0u8; 4];
+                face = CTFontCreateForString(font, string(c.encode_utf8(&mut buffer)), Range { location: 0, length: n });
+                CTFontGetGlyphsForCharacters(face, units.as_ptr(), glyphs.as_mut_ptr(), n as isize);
+            }
+            CTFontDrawGlyphs(face, glyphs.as_ptr(), &Point { x, y }, 1, context);
+        }
+        x += if c >= '\u{1100}' { 2.0 * cell } else { cell };
+    }
+}
+
+extern "C" fn draw(view: Id, _: Sel, dirty: Rect) {
+    let started = Instant::now();
+    // SAFETY: AppKit calls this on the main thread with a context set up.
+    unsafe {
+        let context = send(send(class("NSGraphicsContext\0"), sel("currentContext\0")), sel("CGContext\0"));
+        let bounds = get_rect(view, sel("bounds\0"));
+        CGContextSetRGBFillColor(context, 0.06, 0.07, 0.08, 1.0);
+        CGContextFillRect(context, dirty);
+        let font = CTFontCreateWithName(string("Menlo"), 14.0, std::ptr::null());
+        CGContextSetRGBFillColor(context, 0.85, 0.86, 0.85, 1.0);
+        let mut y = bounds.size.h - 12.0 - CTFontGetAscent(font);
+        for row in 0..24 {
+            if row % 3 == 0 {
+                draw_line(context, "battle $ Rattle draws this: 여울과 타래, 한글 조합 {}[]()", font, 8.5, y);
+            } else {
+                draw_line(context, "fn main() { let x = 0x1f; println!(\"{x}\"); } // row", font, 8.5, y);
+            }
+            y -= 18.0;
+        }
+    }
+    DRAW_NS.store(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    DRAWS.fetch_add(1, Ordering::Relaxed);
+}
+extern "C" fn yes(_: Id, _: Sel) -> bool { true }
+extern "C" fn key_down(view: Id, _: Sel, event: Id) {
+    KEYS.fetch_add(1, Ordering::Relaxed);
+    // SAFETY: an array of the event that AppKit just gave.
+    unsafe {
+        let events = send_id(class("NSArray\0"), sel("arrayWithObject:\0"), event);
+        send_id(view, sel("interpretKeyEvents:\0"), events);
+    }
+}
+extern "C" fn insert(_: Id, _: Sel, _text: Id, _: Range) { INSERTED.fetch_add(1, Ordering::Relaxed); }
+extern "C" fn command(_: Id, _: Sel, _: Sel) { COMMANDS.fetch_add(1, Ordering::Relaxed); }
+extern "C" fn mark(_: Id, _: Sel, text: Id, selected: Range, replaced: Range) {
+    // SAFETY: a string, as the caller below passes one.
+    let first = unsafe { *get_text(text, sel("UTF8String\0")) } as u8 as usize;
+    MARK.store(first * 1_000_000 + selected.location * 10_000 + selected.length * 100 + replaced.location * 10 + replaced.length,
+        Ordering::Relaxed);
+}
+extern "C" fn has_mark(_: Id, _: Sel) -> bool { false }
+extern "C" fn no_range(_: Id, _: Sel) -> Range { Range { location: isize::MAX as usize, length: 0 } }
+extern "C" fn first_rect(_: Id, _: Sel, range: Range, _: *mut Range) -> Rect {
+    Rect { origin: Point { x: 1.5, y: range.location as f64 }, size: Size { w: 3.25, h: range.length as f64 } }
+}
+extern "C" fn woken(_: Id, _: Sel, _: Id) { WOKEN.fetch_add(1, Ordering::Relaxed); }
+
+unsafe extern "C" {
+    #[link_name = "objc_msgSend"]
+    fn ask_rect(to: Id, sel: Sel, a: Range, b: *mut Range) -> Rect;
+}
+
+fn pump(app: Id, seconds: f64) {
+    unsafe extern "C" {
+        #[link_name = "objc_msgSend"]
+        fn date(to: Id, sel: Sel, seconds: f64) -> Id;
+    }
+    // SAFETY: the main thread's event loop, by hand.
+    unsafe {
+        let until = date(class("NSDate\0"), sel("dateWithTimeIntervalSinceNow:\0"), seconds);
+        let mode = string("kCFRunLoopDefaultMode");
+        loop {
+            let event = next_event(app, sel("nextEventMatchingMask:untilDate:inMode:dequeue:\0"), u64::MAX, until, mode, true);
+            if event.is_null() { return; }
+            send_id(app, sel("sendEvent:\0"), event);
+        }
+    }
+}
+
+struct Handle(usize);
+
+fn main() -> u8 {
+    // SAFETY: calls as AppKit's headers have them, on the main thread.
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let app = send(class("NSApplication\0"), sel("sharedApplication\0"));
+        send_int(app, sel("setActivationPolicy:\0"), 1);
+        send(app, sel("finishLaunching\0"));
+
+        let view_class = objc_allocateClassPair(class("NSView\0"), "BattleView\0".as_ptr(), 0);
+        class_addProtocol(view_class, objc_getProtocol("NSTextInputClient\0".as_ptr()));
+        let mut ok = add_draw(view_class, sel("drawRect:\0"), draw, "v@:{CGRect={CGPoint=dd}{CGSize=dd}}\0".as_ptr());
+        ok &= add_flag(view_class, sel("acceptsFirstResponder\0"), yes, "B@:\0".as_ptr());
+        ok &= add_one(view_class, sel("keyDown:\0"), key_down, "v@:@\0".as_ptr());
+        ok &= add_one(view_class, sel("woken:\0"), woken, "v@:@\0".as_ptr());
+        ok &= add_insert(view_class, sel("insertText:replacementRange:\0"), insert, "v@:@{_NSRange=QQ}\0".as_ptr());
+        ok &= add_command(view_class, sel("doCommandBySelector:\0"), command, "v@::\0".as_ptr());
+        ok &= add_mark(view_class, sel("setMarkedText:selectedRange:replacementRange:\0"), mark, "v@:@{_NSRange=QQ}{_NSRange=QQ}\0".as_ptr());
+        ok &= add_flag(view_class, sel("hasMarkedText\0"), has_mark, "B@:\0".as_ptr());
+        ok &= add_range(view_class, sel("selectedRange\0"), no_range, "{_NSRange=QQ}@:\0".as_ptr());
+        ok &= add_range(view_class, sel("markedRange\0"), no_range, "{_NSRange=QQ}@:\0".as_ptr());
+        ok &= add_rect(view_class, sel("firstRectForCharacterRange:actualRange:\0"), first_rect,
+            "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^{_NSRange=QQ}\0".as_ptr());
+        objc_registerClassPair(view_class);
+        if !ok { println!("a method was not added"); return 1; }
+
+        let frame = Rect { origin: Point { x: 80.0, y: 80.0 }, size: Size { w: 640.0, h: 460.0 } };
+        let window = new_window(send(class("NSWindow\0"), sel("alloc\0")),
+            sel("initWithContentRect:styleMask:backing:defer:\0"), frame, 15, 2, false);
+        let view = send_rect(send(view_class, sel("alloc\0")), sel("initWithFrame:\0"), frame);
+        send_id(window, sel("setContentView:\0"), view);
+        send_id(window, sel("makeFirstResponder:\0"), view);
+        send_id(window, sel("makeKeyAndOrderFront:\0"), std::ptr::null_mut());
+        pump(app, 0.5);
+        println!("draws {} in {} ns", DRAWS.load(Ordering::Relaxed), DRAW_NS.load(Ordering::Relaxed));
+
+        // Structures through a message, from the caller's side and ours.
+        let got = ask_rect(view, sel("firstRectForCharacterRange:actualRange:\0"), Range { location: 7, length: 9 }, std::ptr::null_mut());
+        println!("rect {got:?}");
+        send_mark(view, sel("setMarkedText:selectedRange:replacementRange:\0"), string("A"), Range { location: 1, length: 2 }, Range { location: 3, length: 4 });
+        println!("mark {}", MARK.load(Ordering::Relaxed));
+
+        // A key as the system would give it: a letter, then Enter.
+        let number = send(window, sel("windowNumber\0")) as isize;
+        for (text, code) in [("a", 0u16), ("\r", 36)] {
+            let event = new_key(class("NSEvent\0"),
+                sel("keyEventWithType:location:modifierFlags:timestamp:windowNumber:context:characters:charactersIgnoringModifiers:isARepeat:keyCode:\0"),
+                10, Point { x: 0.0, y: 0.0 }, 0, 0.0, number, std::ptr::null_mut(), string(text), string(text), false, code);
+            send_id(window, sel("sendEvent:\0"), event);
+        }
+        println!("keys {} inserted {} commands {}", KEYS.load(Ordering::Relaxed), INSERTED.load(Ordering::Relaxed), COMMANDS.load(Ordering::Relaxed));
+
+        // Another thread wakes this one, as the thread that reads a session has to.
+        let to = Handle(view as usize);
+        let thread = std::thread::spawn(move || {
+            let to = to;
+            for _ in 0..100 {
+                // SAFETY: the one method that may be called from any thread.
+                unsafe {
+                    on_main(to.0 as Id, sel("performSelectorOnMainThread:withObject:waitUntilDone:\0"), sel("woken:\0"), std::ptr::null_mut(), false);
+                }
+            }
+        });
+        let _ = thread.join();
+        pump(app, 0.3);
+        println!("woken {}", WOKEN.load(Ordering::Relaxed));
+
+        // Full redraws, for a feeling of what one costs.
+        let mut all = Vec::new();
+        for _ in 0..60 {
+            send_flag(view, sel("setNeedsDisplay:\0"), true);
+            send(view, sel("displayIfNeeded\0"));
+            all.push(DRAW_NS.load(Ordering::Relaxed));
+        }
+        all.sort();
+        println!("redraw median {} ns, worst {} ns", all[30], all[59]);
+
+        let bounds = get_rect(view, sel("bounds\0"));
+        let image = send_rect(view, sel("bitmapImageRepForCachingDisplayInRect:\0"), bounds);
+        send_rect_id(view, sel("cacheDisplayInRect:toBitmapImageRep:\0"), bounds, image);
+        let png = send_int_id(image, sel("representationUsingType:properties:\0"), 4, send(class("NSDictionary\0"), sel("dictionary\0")));
+        let saved = send_id_flag(png, sel("writeToFile:atomically:\0"), string("window.png"), true);
+        println!("saved {saved}");
+        objc_autoreleasePoolPop(pool);
+
+        let good = DRAWS.load(Ordering::Relaxed) > 60
+            && got == (Rect { origin: Point { x: 1.5, y: 7.0 }, size: Size { w: 3.25, h: 9.0 } })
+            && MARK.load(Ordering::Relaxed) == 65_010_234
+            && KEYS.load(Ordering::Relaxed) == 2 && INSERTED.load(Ordering::Relaxed) == 1 && COMMANDS.load(Ordering::Relaxed) == 1
+            && WOKEN.load(Ordering::Relaxed) == 100 && saved;
+        if good { println!("all good"); 0 } else { println!("something differs"); 1 }
+    }
+}
