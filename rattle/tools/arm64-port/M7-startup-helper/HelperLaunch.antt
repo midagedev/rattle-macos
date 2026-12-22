@@ -1,0 +1,88 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Incoming C stack and the complete allocation (guard included) are
+-- separate, with both ranges above the image's DATA segment.
+pub record HelperEnv (z : ℕ) (r : Bank) (x base : ℕ) (raw : Store) : Type 0 where
+    pub placed : PageFit z
+    pub words : Bound r
+    pub bytes : Valid raw
+    pub aligned : r 31 % 16 ≡ 0
+    pub caller : stop + z + 96 ≤ r 31
+    pub fresh : stop + z ≤ base
+    pub size : SizeOK x
+    pub region : Mapping x base
+    pub disjoint : Separate (r 31 - 96) base (base + helper-length x)
+
+pub helper-launch : (z : ℕ) (r : Bank) (x base : ℕ) (raw : Store) →
+    HelperEnv z r x base raw → Launch z r (helper-top x base) (helper-limit base) raw
+helper-launch z r x base raw env =
+    let s = (helper-success z r x base env.placed.0 env.size env.region).3 in
+    let room : helper-limit base + STACK_BYTES ≤ helper-top x base = omega (s.room) in
+    let lo : base ≤ helper-top x base - STACK_BYTES = omega (s.guard, s.reserve) in
+    record {
+        placed = env.placed;
+        words = env.words;
+        bytes = env.bytes;
+        nonzero = s.nz;
+        low = s.signed;
+        room = room;
+        aligned = omega (s.aligned);
+        saved = env.aligned;
+        caller = env.caller;
+        stack = omega (env.fresh, s.guard, s.reserve);
+        apart = elim env.disjoint [
+            inl left ↦ inl (omega left) |
+            inr right ↦ inr (omega (right, s.end))
+        ]
+    }
+
+-- Keep every postcondition of through-launch at the returned X0 and X1.
+abbrev pub HelperExit : ℕ → Bank → Bank → (ℕ → Bank) → Bool → Store → Store → (ℕ × ℕ) → Type 0
+HelperExit z r c values g pre raw pair =
+    let top = pair.0 in
+    let limit = pair.1 in
+    let m = installed z r c top limit raw in
+    let post = stack-image z r c top limit m in
+    let a = settings + z in
+    let s = ready z r c top limit in
+    (status z r c values top limit g raw ≡ RETURN_BYTE) ×
+    Exited r (thunk-result z r c top limit g m).acc (final-state z r c values top limit g m) ×
+    Zeroed z pre settings settings-size × Zeroed z pre bounds bounds-size ×
+    (load 8 post a ≡ s.settings 0) × (load 8 post (a + 8) ≡ s.settings 8) ×
+    (load 8 post (a + 16) ≡ load 8 raw (a + 16)) ×
+    ((i : ℕ) → i + 8 ≤ bounds-size →
+        load 8 post (bounds + z + i) ≡ load 8 raw (bounds + z + i))
+
+pub through-helper : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (x base rc : ℕ)
+    (g : Bool) (pre raw : Store) → HelperEnv z r x base raw → rc % (2 ^ 32) ≡ 0 →
+    HelperCode z × ((helper-head z r).regs 6 ≡ 102400) ×
+    HelperExit z r c values g pre raw (helper-result x base rc)
+through-helper z r c values x base rc g pre raw env ok =
+    let helper = helper-success z r x base env.placed.0 env.size env.region in
+    let launch = helper-launch z r x base raw env in
+    let done = through-launch z r c values (helper-top x base) (helper-limit base) g pre raw launch in
+    (helper.0, helper.2, rw (helper-returned x base rc env.region ok) done)
+
+-- Mapping errors have no normal W0 status. The diagnostic and cleanup
+-- calls are assumed to return to the pinned common zero-result epilogue.
+pub data HelperError : ℕ → ℕ → Type 0 where
+    map-error : (rc : ℕ) → HelperError 0xffffffffffffffff rc
+    protection-error : (base rc : ℕ) → 0 < rc % (2 ^ 32) → HelperError base rc
+    null-error : HelperError 0 0
+
+pub zero-on-error : (x base rc : ℕ) → HelperError base rc → helper-result x base rc ≡ (0, 0)
+zero-on-error x _ _ (map-error rc) = failed-map x rc
+zero-on-error x _ _ (protection-error base rc bad) = failed-protect x base rc bad
+zero-on-error x _ _ null-error = failed-null x
+
+abbrev pub HelperHalt : ℕ → Bank → Bank → (ℕ × ℕ) → Type 0
+HelperHalt z r c pair =
+    let halt = helper-block z 84 2 (helper-resume z r c pair.0 pair.1) in
+    (pair ≡ (0, 0)) × (helper-fetch z halt.pc ≡ some 0xd4200000)
+
+pub through-error : (z : ℕ) (r c : Bank) (x base rc : ℕ) →
+    PageFit z → Bound r → r 31 % 16 ≡ 0 → stop + z + 96 ≤ r 31 →
+    HelperError base rc → HelperCode z × HelperHalt z r c (helper-result x base rc)
+through-error z r c x base rc fit words saved caller err =
+    let failed = helper-failure z r c fit.0 in
+    let zero : HelperHalt z r c (0, 0) = (refl, failed.3) in
+    (failed.0, rw (zero-on-error x base rc err) zero)

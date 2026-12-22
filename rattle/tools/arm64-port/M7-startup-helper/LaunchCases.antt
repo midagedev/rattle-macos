@@ -1,0 +1,41 @@
+-- SPDX-License-Identifier: Apache-2.0
+pub helper-sample : HelperEnv 16384 sample-bank 8388608 (2 ^ 45) (λ _. 0)
+helper-sample = record {
+    placed = ((refl, omega, omega), refl, omega);
+    words = λ i. omega;
+    bytes = λ i. omega;
+    aligned = refl;
+    caller = omega;
+    fresh = omega;
+    size = omega;
+    region = (omega, refl, omega);
+    disjoint = inr omega
+}
+
+pub helper-byte :
+    let output = helper-result 8388608 (2 ^ 45) 0 in
+    status 16384 sample-bank sample-bank (λ _. sample-bank) output.0 output.1 false (λ _. 0) ≡ RETURN_BYTE
+helper-byte =
+    (through-helper 16384 sample-bank sample-bank (λ _. sample-bank) 8388608 (2 ^ 45) 0 false
+        (λ _. 0) (λ _. 0) helper-sample refl).2.0
+
+pub helper-failed : HelperHalt 16384 sample-bank sample-bank (helper-result 8388608 (2 ^ 45) 1)
+helper-failed =
+    (through-error 16384 sample-bank sample-bank 8388608 (2 ^ 45) 1 helper-sample.placed
+        helper-sample.words helper-sample.aligned helper-sample.caller
+        (protection-error (2 ^ 45) 1 omega)).1
+
+-- Negative controls
+pub bad-overlap : Separate (2 ^ 46 - 96) (2 ^ 46 - 16384) (2 ^ 46 + 16384)
+bad-overlap = inr omega
+
+pub bad-data : stop + 16384 ≤ settings
+bad-data = omega
+
+pub bad-protection : HelperError (2 ^ 45) 0
+bad-protection = protection-error (2 ^ 45) 0 omega
+
+pub bad-status :
+    let output = helper-result 8388608 (2 ^ 45) 0 in
+    status 16384 sample-bank sample-bank (λ _. sample-bank) output.0 output.1 false (λ _. 0) ≡ WRONG_BYTE
+bad-status = helper-byte

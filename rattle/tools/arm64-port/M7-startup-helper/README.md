@@ -89,3 +89,44 @@ negative controls without holes.
 | --- | --- | --- | --- |
 | `db8852a32663665e` | `mylib::lower(172)` | 5 × 42 | SIGTRAP |
 | `bdf21cde8870586e` | `logical::xor8(213, 118)` | 5 × 163 | SIGTRAP |
+
+## Composing with a checked entry
+
+For a retained portable entry project that includes
+[Launch](../M7-validate/Launch.antt), run the additional check with
+
+```sh
+nice -n 10 python3 -B check_launch.py /path/to/portable --negative
+```
+
+[launch.py](launch.py) supplies `supports(binary, symbols)` as a selection
+hint. Pass the same symbol reader used by the Startup generator. For a
+mandatory helper check reject an unsupported image. For an optional check
+report that no helper proof was attempted if selection fails.
+`stage(src, lib, top)` copies StartupHelper and returns the extended Lib
+source after Launch has been generated. `render(lib, top)` does the same
+string transformation if the file was staged separately. Once selected,
+all proof failures are fatal. The kernel checks the three blocks again.
+
+[HelperLaunch](HelperLaunch.antt) requires an aligned C SP, bounded
+registers, a valid byte store, a valid loaded DATA segment and a
+disjoint, page-aligned stack allocation. Both the 96-byte C save area
+and the complete allocation including its guard must lie above DATA.
+Either order of the two areas is allowed. The allocation must end below
+2^63. The stack theorem derives the SP alignment, nonzero top, required
+headroom and separation of the active Rattle frame from the C save area.
+Actual writable mappings, disjointness from other loader reservations and
+the required space for external calls remain environmental conditions.
+
+On a successful mprotect result, `through-helper` applies `through-launch`
+to X0 and X1 from the suffix model. It retains the exact status byte,
+C register restoration, initial zero-fill and the settings and bounds
+postconditions. `through-error` handles MAP_FAILED, a failed mprotect
+and an otherwise successful null mapping. It proves the zero result pair
+and BRK fetch, without claiming a W0 status on these paths.
+
+Both retained images above passed the composed launch proof. Each run
+accepted 32 library declarations without holes and rejected all four
+negative controls (C-stack overlap, DATA overlap, misclassified success
+and wrong status). The selector also rejected a change at each of four
+instruction offsets before the proof ran.
