@@ -1,0 +1,255 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use get_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from ValidateLeaf use Store, cpu, saved, write, same, dispatch, TrapAt, event
+from ValidateLeaf.Pair use PairCpu, pair, pairStep, supportedPair, byWidth, mask, fuelPair, inputs, input, inputEq, addPc, flag
+
+abbrev pub compareResult : ℕ → ℕ → ℕ → Bool
+compareResult zero x y = eqb x y
+compareResult (suc zero) x y = not (eqb x y)
+compareResult (suc (suc zero)) x y = ltb x y
+compareResult (suc (suc (suc zero))) x y = leb x y
+compareResult (suc (suc (suc (suc zero)))) x y = ltb y x
+compareResult (suc (suc (suc (suc (suc n))))) x y = leb y x
+
+pub true-result : (v : Bool) → eqb (cond v 1 0) 1 ≡ v
+true-result true = refl
+true-result false = refl
+
+abbrev pub result : ℕ → ℕ → ℕ → ℕ
+result op x y = cond (compareResult op x y) 1 0
+
+-- CSET W17 is CSINC W17,WZR,WZR,!condition.
+abbrev pub cset : ℕ → ℕ
+cset zero = 0x1a9f17f1
+cset (suc zero) = 0x1a9f07f1
+cset (suc (suc zero)) = 0x1a9f27f1
+cset (suc (suc (suc zero))) = 0x1a9f87f1
+cset (suc (suc (suc (suc zero)))) = 0x1a9f97f1
+cset (suc (suc (suc (suc (suc n))))) = 0x1a9f37f1
+
+abbrev pub fuel : ℕ → ℕ
+fuel bits = fuelPair bits + 3
+
+abbrev pub body : ℕ → ℕ → ℕ → List ℕ
+body bits op trap = [
+    0xa9bf7bfd, 0x910003fd, 0xd10183a6, 0xeb1b00df, 0x5400004a,
+    0x14000000 + trap, 0x910000df, 0xaa0003e6 ] ++ mask bits ++
+    [ 0xf81e83a6, 0xaa0103e6 ] ++ mask bits ++
+    [ 0xf81e03a6, 0xf85e83a6, 0xf85e03b1, 0xeb1100df, cset op, 0xb3401e26, 0xd3401cc6 ] ++
+    [ 0xf81d83a6, 0xf85d83a6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub AcceptedCompare : ℕ → ℕ → List ℕ → Type 0
+AcceptedCompare bits op words =
+    (supportedPair bits ≡ true) × (ltb op 6 ≡ true) ×
+    (words ≡ body bits op (get_or words 5 0 % 67108864))
+
+-- The only C/Z consumer in accepted words immediately follows CMP.
+-- GE remains live in PairCpu. C and Z are discarded after that consumer.
+abbrev pub passes : ℕ → Bool → Bool → Bool
+passes cc c z =
+    cond (eqb cc 0) z (cond (eqb cc 1) (not z)
+    (cond (eqb cc 2) c (cond (eqb cc 3) (not c)
+    (cond (eqb cc 8) (c && not z) (not c || z)))))
+
+abbrev pub ge : ℕ → ℕ → Bool
+ge a b = flag true a b ((a + 2 ^ 64 - b) % (2 ^ 64))
+
+abbrev pub advance : PairCpu → ℕ → ℕ → Bool → PairCpu
+advance t a b g =
+    let m = t.base in
+    pair (cpu (m.pc + 4) m.sp m.fp m.lr m.arg a g m.mem) t.second b
+
+abbrev pub step : ℕ → PairCpu → Bool → Bool → ℕ → PairCpu
+step k t c z w =
+    let a = t.base.acc in
+    let b = t.temp in
+    let g = t.base.ge in
+    let cc = w / 4096 % 16 in
+    cond (eqb w 0xeb1100df) (advance t a b (ge a b))
+    (cond (eqb w 0xb3401e26) (advance t (a / 256 * 256 + b % 256) b g)
+    (cond (eqb (w / 65536) 0x1a9f && eqb (w % 4096) 0x7f1)
+        (advance t a (cond (passes cc c z) 0 1) g) (pairStep k t w)))
+
+abbrev pub pending : ℕ → List ℕ → ℕ → PairCpu → Bool → Bool → PairCpu
+pending zero words k t c z = t
+pending (suc n) words k t c z =
+    let w = get_or words (t.base.pc / 4) 0 in
+    let cmp = eqb w 0xeb1100df in
+    pending n words k (step k t c z w)
+        (cmp && leb t.temp t.base.acc) (cmp && eqb t.base.acc t.temp)
+
+abbrev pub runCompare : ℕ → List ℕ → ℕ → PairCpu → PairCpu
+runCompare n words k t = pending n words k t false false
+
+pub select : (op k : ℕ) (t : PairCpu) →
+    let a = t.base.acc in
+    let b = t.temp in
+    (step k t (leb b a) (eqb a b) (cset op) ≡ advance t a (result op a b) t.base.ge) ×
+    (eqb (cset op) 0xeb1100df ≡ false)
+select zero k t = (grind, refl)
+select (suc zero) k t = (grind, refl)
+select (suc (suc zero)) k t = (grind, refl)
+select (suc (suc (suc zero))) k t = (grind, refl)
+select (suc (suc (suc (suc zero)))) k t = (grind, refl)
+select (suc (suc (suc (suc (suc n))))) k t = (grind, refl)
+
+abbrev pub finalCompare : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+finalCompare bits op s f l x y m =
+    let a = x % (2 ^ bits) in
+    let b = y % (2 ^ bits) in
+    write (inputs s a b (saved s f l m)) (s - 56) (result op a b)
+
+abbrev pub ReturnsCompare : ℕ → ℕ → List ℕ → Type 0
+ReturnsCompare bits op words =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = result op v z in
+    runCompare (fuel bits) words k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu l s f l x r (ge v z) (finalCompare bits op s f l x y m)) y r
+
+abbrev pub Stage : ℕ → Type 0
+Stage bits =
+    (op trap k u l x y t : ℕ) (m : Store) →
+    let xs = body bits op trap in
+    let left = u + 488 - 512 in
+    let right = u + 480 - 512 in
+    let mem = write (write m left (input bits x)) right (input bits y) in
+    let start = pair (cpu 16 u u l x (u - 96) true m) y t in
+    let a = mem left in
+    let b = mem right in
+    let ready = pair (cpu (addPc bits + 4) (u - 96) u l x a (ge a b) mem) y b in
+    let cmp = eqb (cset op) 0xeb1100df in
+    runCompare (fuel bits - 4) xs k start ≡
+    pending 7 xs k (step k ready (leb b a) (eqb a b) (cset op)) (cmp && leb b a) (cmp && eqb a b)
+
+pub stage : (bits : ℕ) → supportedPair bits ≡ true → Stage bits
+stage = byWidth Stage
+    (λ op trap k u l x y t m. refl) (λ op trap k u l x y t m. refl)
+    (λ op trap k u l x y t m. refl) (λ op trap k u l x y t m. refl)
+
+abbrev pub Tail : ℕ → Type 0
+Tail bits =
+    (op trap k u l x y a r : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits op trap in
+    let addr = u + 472 - 512 in
+    let stored = (a / 256 * 256 + r % 256) % 256 in
+    let mem = write m addr stored in
+    let after = pair (cpu (addPc bits + 4 + 4) (u - 96) u l x a g m) y r in
+    runCompare 7 xs k after ≡ pair (cpu (mem (u + 8)) (u + 16) (mem u) (mem (u + 8)) x (mem addr) g mem) y r
+
+pub tail : (bits : ℕ) → supportedPair bits ≡ true → Tail bits
+tail = byWidth Tail
+    (λ op trap k u l x y a r g m. refl) (λ op trap k u l x y a r g m. refl)
+    (λ op trap k u l x y a r g m. refl) (λ op trap k u l x y a r g m. refl)
+
+abbrev pub Prefix : ℕ → Type 0
+Prefix bits = (op trap s k f l x y b t : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits op trap in
+    let entry = pair (cpu 0 s f l x b g m) y t in
+    runCompare (fuel bits) xs k entry ≡ runCompare (fuel bits - 4) xs k (runCompare 4 xs k entry)
+
+pub prefix : (bits : ℕ) → supportedPair bits ≡ true → Prefix bits
+prefix = byWidth Prefix
+    (λ op trap s k f l x y b t g m. refl) (λ op trap s k f l x y b t g m. refl)
+    (λ op trap s k f l x y b t g m. refl) (λ op trap s k f l x y b t g m. refl)
+
+pub traceCompare : (bits : ℕ) (op : ℕ) (trap : ℕ) →
+    supportedPair bits ≡ true → ReturnsCompare bits op (body bits op trap)
+traceCompare bits op trap good s k f l x y b t g m low room fitsX fitsY =
+    let xs = body bits op trap in
+    let u = s - 16 in
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = result op v z in
+    let q = ge v z in
+    let save = saved s f l m in
+    let first = inputs s v z save in
+    let last = finalCompare bits op s f l x y m in
+    let yes : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let arg : u + 488 - 512 ≡ s - 40 = omega in
+    let other : u + 480 - 512 ≡ s - 48 = omega in
+    let out : u + 472 - 512 ≡ s - 56 = omega in
+    let left : first (s - 40) ≡ v = grind in
+    let right : first (s - 48) ≡ z = grind in
+    let fp : last u ≡ f = grind in
+    let lr : last (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let entry = pair (cpu 0 s f l x b g m) y t in
+    let start = pair (cpu 16 u u l x (u - 96) true save) y t in
+    let ready = pair (cpu (addPc bits + 4) (u - 96) u l x v q first) y z in
+    let after = advance ready v r q in
+    let choice = select op k ready in
+    let stored : (v / 256 * 256 + r % 256) % 256 ≡ r = grind in
+    let head : runCompare 4 xs k entry ≡ start = rw yes refl in
+    let middle : runCompare (fuel bits - 4) xs k start ≡ runCompare 7 xs k after =
+        stage bits good op trap k u l x y t save ∙
+        (rw (inputEq bits x good fitsX, inputEq bits y good fitsY, arg, other, left, right, choice.0, choice.1) refl) in
+    let done : runCompare 7 xs k after ≡ pair (cpu l s f l x r q last) y r =
+        tail bits good op trap k u l x y v r q first ∙
+        (rw (stored, out, same first (s - 56) r, fp, lr, sp) refl) in
+    prefix bits good op trap s k f l x y b t g m ∙ ap (runCompare (fuel bits - 4) xs k) head ∙ middle ∙ done
+
+pub validateCompare : (bits : ℕ) (op : ℕ) (words : List ℕ) →
+    AcceptedCompare bits op words → ReturnsCompare bits op words
+validateCompare bits op words ok s k f l x y b t g m low room fitsX fitsY =
+    ap (λ ws. runCompare (fuel bits) ws k (pair (cpu 0 s f l x b g m) y t)) ok.2 ∙
+    traceCompare bits op (get_or words 5 0 % 67108864) ok.0 s k f l x y b t g m low room fitsX fitsY
+
+pub frameCompare : (bits : ℕ) (op : ℕ) (words : List ℕ) →
+    AcceptedCompare bits op words →
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+    (i : ℕ) → s ≤ i →
+    (runCompare (fuel bits) words k (pair (cpu 0 s f l x b g m) y t)).base.mem i ≡ m i
+frameCompare bits op words ok s k f l x y b t g m low room fitsX fitsY i caller =
+    ap (λ state. state.base.mem i)
+       (validateCompare bits op words ok s k f l x y b t g m low room fitsX fitsY) ∙ grind
+
+abbrev pub TrapsCompare : List ℕ → ℕ → ℕ → ℕ → Type 0
+TrapsCompare words base target ins =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    let stopped = runCompare 5 words k (pair (cpu 0 s f l x b g m) y t) in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    (stopped ≡ pair guarded y t) × (dispatch words base target ins stopped.base ≡ event true target guarded)
+
+pub guardCompare : (bits : ℕ) (op : ℕ) (trap s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    runCompare 5 (body bits op trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu 20 u u l x (u - 96) false (saved s f l m)) y t
+guardCompare bits op trap s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let no : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ false = grind in
+    let head : runCompare 4 (body bits op trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+        pair (cpu 16 u u l x (u - 96) false (saved s f l m)) y t = rw no refl in
+    ap (runCompare 1 (body bits op trap) k) head
+
+pub isCompareBranch : (bits : ℕ) (op : ℕ) (words : List ℕ) → AcceptedCompare bits op words →
+    get_or words 5 0 / 67108864 ≡ 5
+isCompareBranch bits op words ok =
+    let field = get_or words 5 0 % 67108864 in
+    let kind : (0x14000000 + field) / 67108864 ≡ 5 = omega in
+    ap (λ ws. get_or ws 5 0 / 67108864) ok.2 ∙ kind
+
+pub validateTrapCompare : (bits : ℕ) (op : ℕ) (words : List ℕ) → AcceptedCompare bits op words →
+    (base target ins : ℕ) → TrapAt words base target ins → TrapsCompare words base target ins
+validateTrapCompare bits op words ok base target ins site s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    let start = pair (cpu 0 s f l x b g m) y t in
+    let failed : runCompare 5 words k start ≡ pair guarded y t =
+        ap (λ ws. runCompare 5 ws k start) ok.2 ∙
+        guardCompare bits op (get_or words 5 0 % 67108864) s k f l x y b t g m room low top short in
+    let samePC : eqb target target ≡ true = grind in
+    let hit : dispatch words base target ins guarded ≡ event true target guarded =
+        rw (isCompareBranch bits op words ok, site.0, samePC, site.1) refl in
+    (failed, ap (λ state. dispatch words base target ins state.base) failed ∙ hit)
