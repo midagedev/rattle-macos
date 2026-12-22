@@ -86,6 +86,9 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
 - **The loader** is the original's model of Linux on x86, with an ELF file.
 - **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
   shown to.
+- **How far code can refer.** In code from the encoder in `over/`, every jump, call and address holds a signed 32-bit
+  distance, so 2 GiB is the real limit, and an image with such code can't be larger. In our compiler's code, BL and B
+  reach 128 MiB and a conditional branch 1 MiB. ADRP reaches 4 GiB.
 - Foreign functions have to come with a proof.
 - The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
 
@@ -113,4 +116,9 @@ A refusal shows that the proof depends on what was changed. It doesn't prove tha
   (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
 - That other crates in `over/` pass `theorem`. `object`, `link`, `runtime`, the tables and the generator pass
   `contracts`, which checks their specifications and lemmas. Their code isn't proved here.
-- The optimizing generator, and macOS's files and calls.
+- **The file that macOS runs.** The linker's Mach-O writer (`link/src/macho`) has no contract, whatever size of page
+  a layout is proved for.
+- **Branches between our code and other code in a Mac executable.** The linker's limits on size count only our own
+  objects. The executable also has the runtime's C code and any native objects. The Mach-O linker checks how far
+  each branch to them, or across them, has to reach, but nothing is proved about that.
+- The optimizing generator, and macOS's calls.
