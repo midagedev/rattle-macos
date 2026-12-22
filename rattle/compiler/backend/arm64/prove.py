@@ -5,7 +5,7 @@
 It is written after roscopeco/rattle's prove.py and layer.py (see README.md). It takes $RATTLE, the compiler,
 and $ANTT, and writes only in OUT, whose disk needs 5 GB. It lays out the tree in OUT/tree as links, with `over/` in front of the
 compiler's own files, so that nothing in the repository changes."""
-import hashlib, os, re, shutil, struct, subprocess, sys, time
+import functools, hashlib, os, re, shutil, struct, subprocess, sys, time
 import layers
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -100,18 +100,15 @@ def files(folder, end=""):
 
 def lay_out(tree):
     """Writes the tree of links, and the sources that the build computes from others."""
-    shutil.rmtree(tree, ignore_errors=True)
-    os.makedirs(tree + "/rattle")
-    for name in ("antt", "x86-model"): os.symlink(f"{REPO}/{name}", f"{tree}/{name}")
+    links = {name: f"{REPO}/{name}" for name in ("antt", "x86-model")}
     absent = set(open(HERE + "/over/absent").read().split())
     over = set(files(HERE + "/over")) - {"absent", "README.md"}
-    for name in ("antt", "bazel", "library", "logic"): os.symlink(f"{REPO}/rattle/{name}", f"{tree}/rattle/{name}")
-    ours = {"compiler/" + f for f in files(REPO + "/rattle/compiler") if not f.startswith("backend/arm64/over/")}
+    links |= {f"rattle/{name}": f"{REPO}/rattle/{name}" for name in ("antt", "bazel", "library", "logic")}
+    folders = layers.outermost(f for f in [c[0] for c in CRATES.values()] + [f for _, f in LOGIC + X86_LOGIC] if f.startswith("compiler/"))
+    ours = {f"{folder}/{f}" for folder in folders for f in files(f"{REPO}/rattle/{folder}")}
     assert absent <= ours, absent - ours
-    for f in (ours | over) - absent:
-        to = f"{tree}/rattle/{f}"
-        os.makedirs(os.path.dirname(to), exist_ok=True)
-        os.symlink(f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}", to)
+    links |= {f"rattle/{f}": f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}" for f in (ours | over) - absent}
+    layers.link(tree, links)
     call_table(tree)
     listing = f"{B}abi/tables/listings"
     os.makedirs(f"{tree}/rattle/{listing}/src")
@@ -207,12 +204,18 @@ def libraries():
     return all, layers.split(all, len(found))
 
 
+@functools.cache
 def below(crate):
     order = []
     for d in CRATES[crate][1:]:
         for e in below(d) + [d]:
             if e not in order: order.append(e)
     return order
+
+
+def words_of(out, crate, step, words, end):
+    target = [] if step == "logic" else ["--target", "x86_64-linux"]
+    return [step, *target, "--library-crates", ",".join(LIBRARY), "--crate-name", crate, "--output", f"{out}/{end}", *words]
 
 
 class Proof:
@@ -223,9 +226,7 @@ class Proof:
 
     def step(self, crate, step, words, end):
         start = time.time()
-        target = [] if step == "logic" else ["--target", "x86_64-linux"]
-        code, said = run([RATTLE, step, *target, "--library-crates", ",".join(LIBRARY), "--crate-name", crate,
-                          "--output", f"{self.out}/{end}", *words], self.src)
+        code, said = run([RATTLE, *words_of(self.out, crate, step, words, end)], self.src)
         if not code: print(f"  {crate} {step}: {time.time() - start:.0f} s", flush=True)
         return code, said
 
@@ -233,14 +234,14 @@ class Proof:
         code, said = self.step(*step)
         if code: raise Surprise(f"{step[0]} {step[1]} was refused:\n{said[:6000]}")
 
-    def logic(self):
+    def logic(self, check=None):
+        check = check or (lambda layer, words, end: self.must(layer, "logic", ["--threads", THREADS, *words], end))
         lines = []
         for name, folder in libraries()[0]:
             its = sorted(files(f"{self.src}/{folder}", ".antt"), key=str.encode)
             text = b"".join(open(f"{self.src}/{folder}/{f}", "rb").read() + b"\0" for f in its)
             lines.append(f"{name} {hashlib.sha256(struct.pack('<Q', len(text)) + text).hexdigest()} {' '.join(its)}\n")
-        layers.check(self.out, *libraries(), lines,
-                     lambda layer, words, end: self.must(layer, "logic", ["--threads", THREADS, *words], end))
+        layers.check(self.out, *libraries(), lines, check)
 
     def interfaces(self, crate):
         return [w for d in CRATES[crate][1:] for w in ("--interface", f"{self.out}/{d}.interface",
@@ -285,7 +286,8 @@ class Proof:
                                      *self.antt(crate, "proofs", ""), "--untracked", self.source(crate)], crate + ".theorem")
 
 
-def prove(proof):
+def prove(proof, only=None):
+    """`only` names the crates to prove, in place of all in THEOREMS. Then it's no full check."""
     names = " ".join(open(f"{HERE}/{f}").read() for d in ("theory", "linking", "loading", "witness") for f in
                      (f"{d}/{g}" for g in files(f"{HERE}/{d}", ".antt")))
     for name in (n for all in THEOREMS.values() for n in all if " " not in n):
@@ -297,13 +299,13 @@ def prove(proof):
         proof.theorem(crate)
         print(f"accepted: {', '.join(THEOREMS[crate])}", flush=True)
     tasks, done = [], []
-    for crate in THEOREMS:
+    for crate in only or THEOREMS:
         for d in below(crate) + [crate]:
             if d in done: continue
             tasks.append((d + " interface", [e + " interface" for e in below(d)], lambda d=d: proof.interface(d)))
             tasks.append((d + " contracts", [d + " interface", *(e + " contracts" for e in below(d))], lambda d=d: contracts(d)))
             done.append(d)
-        tasks.append((crate + " theorem", [crate + " contracts"], lambda crate=crate: theorem(crate)))
+        if crate in THEOREMS: tasks.append((crate + " theorem", [crate + " contracts"], lambda crate=crate: theorem(crate)))
     layers.together(tasks, JOBS)
     return len(done)
 

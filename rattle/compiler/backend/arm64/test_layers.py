@@ -61,4 +61,23 @@ with tempfile.TemporaryDirectory() as at:
     assert was == {"base": ["base"], "front": ["base", "front"], "whole": ["base", "front", "whole"]}
     layers.check(at, libraries, sizes, lines, lambda *_: None, copies=True)
     assert was == {layer: sorted(os.listdir(layers.folder(at, layer))) for layer in layers.LAYERS}
+with tempfile.TemporaryDirectory() as at:
+    tree, links = at + "/tree", {"a": "/x", "b/c/d": "/y", "b/c/e": "/z", "f/g": "/w"}
+    def there():
+        found = {}
+        for folder, folders, names in os.walk(tree):
+            for n in folders + names:
+                p = os.path.join(folder, n)
+                if os.path.islink(p): found[os.path.relpath(p, tree)] = os.readlink(p)
+                elif not os.path.isdir(p): found[os.path.relpath(p, tree)] = "a file"
+        return found
+    layers.link(tree, links); assert there() == links
+    was = os.lstat(tree + "/b/c/d").st_ino
+    os.remove(tree + "/a"); os.symlink("/other", tree + "/a"); os.remove(tree + "/b/c/e"); open(tree + "/b/c/e", "w").write("changed")
+    os.makedirs(tree + "/new/x"); open(tree + "/new/x/y", "w"); os.symlink("/v", tree + "/b/more")
+    del links["f/g"]; links["f"] = "/w"  # a folder becomes a link
+    layers.link(tree, links); assert there() == links and not os.path.exists(tree + "/new")
+    assert os.lstat(tree + "/b/c/d").st_ino == was
+    del links["f"]; links["f/h"] = "/w"; layers.link(tree, links); assert there() == links
+assert layers.outermost(["a/b", "a", "ab", "a/b/c", "c/d"]) == ["a", "ab", "c/d"]
 print("ok")

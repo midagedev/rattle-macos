@@ -26,7 +26,7 @@ class Unknown(Exception):
 class Hashes:
     """Contents of files, remembered by what changes whenever a file does."""
     def __init__(self, store):
-        self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None)
+        self.db = sqlite3.connect(store + "/files.db", timeout=60, isolation_level=None, check_same_thread=False)
         self.db.execute("pragma journal_mode = wal")
         self.db.execute("pragma synchronous = normal")
         self.db.execute("create table if not exists files (path text primary key, stamp text, hash text)")
@@ -80,6 +80,8 @@ class Hashes:
                 if not stat.S_ISREG(os.stat(p).st_mode): raise Unknown(f"no plain file {p}")
                 all.update(f"{os.path.relpath(p, path)}\0{self.file(p)}\n".encode())
         return all.hexdigest()
+
+    def beside(self, path): return beside(path)
 
     def any(self, path):
         found = self.folder(path) if os.path.isdir(path) else self.file(path)
@@ -140,7 +142,7 @@ def key_of(real, words, hashes, started=None):
         # Errors and records may name a file, so a relative path counts. An absolute one is where a run keeps its outputs.
         shown = os.path.basename(path) if os.path.isabs(path) else path
         lines.append(f"{flag} {name} {shown} {hashes.any(path)}")
-        if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in beside(path)]
+        if flag == "--contracts": lines += [f"  beside {n} {hashes.any(os.path.dirname(os.path.abspath(path)) + '/' + n)}" for n in hashes.beside(path)]
     if root:
         source = os.path.dirname(root)
         crate = os.path.dirname(source)
