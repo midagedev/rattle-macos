@@ -115,3 +115,45 @@ and statics, and existence of a valid placement open. The two passes of
 [initial_memory](../../../logic/semantics/machine/src/Statics.antt) must
 still succeed for these data. A signed Mach-O and a MIR verdict alone do
 not supply an upstream `IsVerified` witness.
+
+## Decode and initialize the actual static values
+
+The native extension discharges the preceding load premise for a concrete
+MIR verdict. Run from this directory with a fresh work path and the same
+checked logic and standard library inputs as [M7-validate](../M7-validate).
+
+```sh
+python3 -B check_statics.py --compiler "$RATTLE" --logic "$LOGIC" --std "$STD" \
+    --work "$TMPDIR/native-statics-$$" --mir "$PROOF_DIR/entry.mir" --mutation
+```
+
+* [NativeStatics.antt](NativeStatics.antt) checks the whole directory and
+  visits every declaration in unit order. The upstream parser
+  `Grammar.declaration` determines which entries are statics.
+  `Items.static_of` and `Constants.constants_of` determine their terms,
+  types, nested aggregate and repeat initializers, and writable flags.
+  `decoded` compares the entire ordered list with explicit syntax trees
+  proposed by [native_statics.py](native_statics.py). Unsupported forms
+  are outside this generator's scope. The mutation changes a scalar
+  inside the proposed tree while leaving the MIR and decoder intact.
+* [NativeLoad.antt](NativeLoad.antt) checks empty top-level parser
+  remainders and collects the type definitions, impls and thread locals
+  under their wire IDs. It uses the upstream `link` on the flattened
+  declaration list with the verdict's maximum type depth. The directory
+  still checks the original unit boundaries. No function or system call
+  is needed for static initialization.
+* `fits` establishes the upstream
+  [can_load](../../../logic/contracts/src/Proofs/Loading.antt) test for
+  every placement. It checks the initial values and succeeds at both
+  passes of `initial_memory` with the upstream packed placement.
+  `loaded : LoadsAlone program` transports this witness to the list
+  produced by the parser. For a function map supplied by `bundle`, the
+  same witness applies by definitional equality.
+
+The explicit model uses little-endian 64-bit pointers aligned to 8 bytes,
+maximum integer alignment 16 and a 16 KiB page. The existential placement
+packs blocks from address 1 with alignment. It establishes initializability
+in the upstream abstract machine. Correspondence with actual Darwin
+virtual addresses, function bodies, external calls and general target
+support are separate obligations. This checks the parser's semantics,
+without claiming canonical re-encoding of arbitrary malformed input.
