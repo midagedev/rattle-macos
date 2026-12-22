@@ -1,0 +1,119 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌≤◌, ◌<◌
+from native.List use length, get_or, replicate
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl, ap
+from std.Bool use true
+from Rattle.base.specs.Item use child_id
+from Validate.Directory use named
+from Validate.Machine use image-ok, valid-image, code, offset, address, commands-end, vm
+from Validate.Startup use Header, header, Fits, entry
+from Validate.ObjectCall use caller-object, leaf-object, linked-caller, linked-leaf, encode, Resolved, resolved
+from Validate.ObjectChecks use Checks, checks
+from Validate.FetchSlide use Span, span, shiftedFetch
+
+-- section.rt uses the size modulo 16 to compute slack. For Code, the
+-- contents alignment is 1 and the "extra" term is therefore zero.
+abbrev pub room : ℕ → ℕ
+room n =
+    let odd = n % 16 in
+    n + ((odd + 15) / 16 * 16 - odd)
+
+pub rounded : (n : ℕ) → (room n ≡ (n + 15) / 16 * 16) ×
+    (n ≤ room n) × (room n < n + 16) × (room n % 16 ≡ 0)
+rounded n = (omega, omega, omega, omega)
+
+-- No missing text slot of positive size can precede either function,
+-- or LC_MAIN, if the two obligatory groups consume the whole prefix.
+pub no-room : (base one two first second stop : ℕ) →
+    base ≤ first → first + one ≤ second → second + two ≤ stop →
+    base + one + two ≡ stop → (first ≡ base) × (second ≡ base + one)
+no-room base one two first second stop lo mid hi exact = (omega, omega)
+
+-- Stable projection of objects.tsv, in the order supplied to load_reached.
+abbrev pub owners : List (List ℕ)
+owners = MANIFEST
+
+abbrev pub Order : Type 0
+Order =
+    (named LEAF_POS (get_or owners LEAF_FILE [] ∷ LEAF_TAIL) ≡ true) ×
+    (named CALLER_POS (get_or owners CALLER_FILE [] ∷ CALLER_TAIL) ≡ true) ×
+    (LEAF_FILE < CALLER_FILE) × (CALLER_FILE < length owners)
+
+pub order-ok : Order
+unfolding child_id
+order-ok = (refl, refl, omega, omega)
+
+-- First output section, after the 32-byte Mach header and all commands.
+abbrev pub text-file : ℕ
+text-file = (commands-end + 16383) / 16384 * 16384
+
+abbrev pub base : ℕ
+base = 0x100000000 + text-file
+
+-- Each four-definition batch has exactly three Code definitions. The
+-- empty Thunk aliases Function. Descriptors contributes no text.
+abbrev pub prefix : ℕ
+prefix = room 16 + room 0
+
+abbrev pub bytes : List ℕ → ℕ
+bytes words = 4 * length words + 4
+
+abbrev pub batch : List ℕ → ℕ
+batch words = prefix + room (bytes words)
+
+abbrev pub leaf-pc : ℕ
+leaf-pc = base + prefix
+
+abbrev pub caller-pc : ℕ
+caller-pc = base + batch leaf-object + prefix
+
+abbrev pub start-pc : ℕ
+start-pc = base + batch leaf-object + batch caller-object
+
+abbrev pub Slot : ℕ → List ℕ → List ℕ → Type 0
+Slot pc old new =
+    (pc % 16 ≡ 0) × (length new ≡ length old) ×
+    (code pc (room (bytes old)) ≡ encode new ++ replicate (room (bytes old) - 4 * length old) 0)
+
+-- A placement satisfying the two compulsory batches in manifest order
+-- already determines the PCs, without assuming where pruning put them.
+abbrev pub Forced : Type 0
+Forced = (first second : ℕ) → base ≤ first → first + batch leaf-object ≤ second →
+    second + batch caller-object ≤ entry →
+    (first + prefix ≡ leaf-pc) × (second + prefix ≡ caller-pc)
+
+pub forced : Forced
+forced first second lo mid hi =
+    let slots = no-room base (batch leaf-object) (batch caller-object)
+        first second entry lo mid hi refl in
+    (ap (λ pc. pc + prefix) slots.0, ap (λ pc. pc + prefix) slots.1)
+
+abbrev pub Layout : Type 0
+Layout =
+    Checks × Order × (image-ok ≡ true) × Header CALLER_PC TRAP_PC ×
+    (vm ≡ 0x100000000) × (text-file ≡ offset) × (base ≡ address) ×
+    (start-pc ≡ entry) × (leaf-pc ≡ LEAF_PC) × (caller-pc ≡ CALLER_PC) ×
+    Slot leaf-pc leaf-object linked-leaf × Slot caller-pc caller-object linked-caller ×
+    Forced
+
+pub layout-ok : Layout
+unfolding replicate
+layout-ok = (checks, order-ok, valid-image, header, refl, refl, refl, refl, refl, refl,
+    (refl, refl, refl), (refl, refl, refl),
+    forced)
+
+abbrev pub Loaded : ℕ → Type 0
+Loaded z =
+    Layout × Resolved z × Span leaf-pc (length leaf-object) z × Span caller-pc (length caller-object) z ×
+    (shiftedFetch z (leaf-pc + z) (length leaf-object) ≡ linked-leaf) ×
+    (shiftedFetch z (caller-pc + z) (length caller-object) ≡ linked-caller)
+
+pub load : (z : ℕ) → Fits z → Loaded z
+load z fit =
+    let even : z % 4 ≡ 0 = omega (fit.0) in
+    let linked = resolved z even (omega (fit.1)) (omega (fit.1)) in
+    (layout-ok, linked,
+     span leaf-pc (length leaf-object) z omega omega refl even fit.1,
+     span caller-pc (length caller-object) z omega omega refl even fit.1,
+     linked.5, linked.4)
