@@ -1,0 +1,127 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌^◌, ◌<◌
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, or_fault,
+    run_body, run_statement, run_function, returned_value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use update, Locals, scalar_value
+from RattleLanguage.Syntax use Function, Ty, IntTy, u8, u16, u32, u64, copy, constant, local_types,
+    skip, assign, binary, add, sub, strict, return, ◌⨾◌
+from RattleLanguage.Value use Value, int, fits, width, eqb_IntTy
+from RattleLanguage.Operators use int_binary, binary_value, exact
+from RattleLanguage.Options use only_if
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleTrees.Tree use node, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from RattleTrees.Node use fault
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use refl, ◌≡◌, ◌∙◌, sym
+from A64Dispatch.Leaves use operation, op-strict, fn as byte-fn
+
+abbrev pub Unsigned : IntTy → Type 0
+Unsigned ty =
+    (eqb_IntTy ty ty ≡ true)
+    × ((x : ℕ) → x < 2 ^ width ty → fits ty (pos x) ≡ true)
+    × ((ctx : Context) (n : ℤ) → fits ty n ≡ true → has_type ctx (int ty n) (Ty.int ty) ≡ true)
+
+pub lane8 : Unsigned u8
+lane8 = (refl, λ x h. grind, λ ctx n ok. rw ok refl)
+
+pub lane16 : Unsigned u16
+lane16 = (refl, λ x h. grind, λ ctx n ok. rw ok refl)
+
+pub lane32 : Unsigned u32
+lane32 = (refl, λ x h. grind, λ ctx n ok. rw ok refl)
+
+pub lane64 : Unsigned u64
+lane64 = (refl, λ x h. grind, λ ctx n ok. rw ok refl)
+
+abbrev pub fn : IntTy → Bool → ℕ → Function
+fn ty minus c = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ Ty.int ty ];
+    result = Ty.int ty;
+    variables = [ Ty.int ty, Ty.non_null, Ty.non_null, Ty.usize, Ty.int u32, Ty.unit,
+                  Ty.raw_pointer, Ty.non_null, Ty.non_null ];
+    body = assign 1 (binary (operation minus) (Ty.int ty) (copy 0) (constant (Ty.int ty) c)) ⨾
+           return (copy 1) ⨾ skip;
+}
+
+pub const-read : (ctx : Context) (ty : IntTy) (c : ℕ) → Unsigned ty → c < 2 ^ width ty →
+    scalar_value ctx (Ty.int ty) c ≡ some (int ty (pos c))
+const-read ctx ty c lane small =
+    let bits : ltb c (2 ^ width ty) ≡ true = grind in
+    let bounded = lane.1 c small in
+    rw (bits, bounded, lane.2 ctx (pos c) bounded) refl
+
+pub only-typed : (ctx : Context) (ty : IntTy) (v w : Value) (ok : Bool) →
+    only_if ok v ≡ some w → (ok ≡ true → has_type ctx v (Ty.int ty) ≡ true) →
+    has_type ctx w (Ty.int ty) ≡ true
+only-typed ctx ty v w false eq typed = absurd (none-ne-some w eq)
+only-typed ctx ty v w true eq typed = rw (sym (some-injective v w eq)) (typed refl)
+
+pub exact-typed : (ctx : Context) (ty : IntTy) (n : ℤ) (w : Value) →
+    Unsigned ty → exact ty n ≡ some w → has_type ctx w (Ty.int ty) ≡ true
+exact-typed ctx ty n w lane eq = only-typed ctx ty (int ty n) w (fits ty n) eq (lane.2 ctx n)
+
+pub op-typed : (ctx : Context) (ty : IntTy) (minus : Bool) (x c : ℕ) (v : Value) →
+    Unsigned ty → int_binary (operation minus) ty (pos x) (pos c) ≡ some v → has_type ctx v (Ty.int ty) ≡ true
+op-typed ctx ty false x c v lane eq = exact-typed ctx ty (pos x +ℤ pos c) v lane eq
+op-typed ctx ty true x c v lane eq = exact-typed ctx ty (pos x -ℤ pos c) v lane eq
+
+pub binary-ok : (ty : IntTy) (minus : Bool) (x c : ℕ) (v : Option Value) →
+    Unsigned ty → int_binary (operation minus) ty (pos x) (pos c) ≡ v →
+    binary_value (operation minus) (int ty (pos x)) (int ty (pos c)) ≡ v
+binary-ok ty false x c v lane eq = rw lane.0 eq
+binary-ok ty true x c v lane eq = rw lane.0 eq
+
+pub agree : (ctx : Context) (ty : IntTy) (minus : Bool) (x c : ℕ) (v : Value) →
+    Unsigned ty → x < 2 ^ width ty → c < 2 ^ width ty →
+    int_binary (cond minus (sub strict) (add strict)) ty (pos x) (pos c) ≡ some v →
+    run_function ctx (fn ty minus c) [ int ty (pos x) ] ≡ pure v
+agree ctx ty minus x c v lane xb small eq =
+    let input = int ty (pos x) in
+    let integer = Ty.int ty in
+    let typed : has_type ctx input integer ≡ true = lane.2 ctx (pos x) (lane.1 x xb) in
+    let result = op-typed ctx ty minus x c v lane eq in
+    let ts = local_types (fn ty minus c) in
+    let initial : Locals = get_elem? [ input ] in
+    let next = update initial 1 v in
+    let tail = return (copy 1) ⨾ skip in
+    let stmt = assign 1 (binary (operation minus) integer (copy 0) (constant integer c)) in
+    let first : run_statement ctx ts stmt initial ≡ pure (normally next) =
+        rw (typed, const-read ctx ty c lane small, binary-ok ty minus x c (some v) lane eq, op-strict minus)
+            (pure-bind v (finish_with ctx ts initial 1) ∙ rw result refl) in
+    let body : run_body ctx ts (fn ty minus c).body initial ≡ pure (returning v) =
+        rw first (pure-bind (normally next) (and_then (run_body ctx ts tail)) ∙
+            pure-bind (returning v) (and_then (run_body ctx ts skip))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx integer flow) in
+    rw typed (pure-bind initial (λ locals. run_body ctx ts (fn ty minus c).body locals >>= finish)
+        ∙ rw body (pure-bind (returning v) finish ∙ rw result refl))
+
+pub reject : (ctx : Context) (ty : IntTy) (minus : Bool) (x c : ℕ) →
+    Unsigned ty → x < 2 ^ width ty → c < 2 ^ width ty →
+    int_binary (cond minus (sub strict) (add strict)) ty (pos x) (pos c) ≡ none →
+    run_function ctx (fn ty minus c) [ int ty (pos x) ] ≡ node fault
+reject ctx ty minus x c lane xb small eq =
+    let input = int ty (pos x) in
+    let integer = Ty.int ty in
+    let typed : has_type ctx input integer ≡ true = lane.2 ctx (pos x) (lane.1 x xb) in
+    let ts = local_types (fn ty minus c) in
+    let initial : Locals = get_elem? [ input ] in
+    let tail = return (copy 1) ⨾ skip in
+    let stmt = assign 1 (binary (operation minus) integer (copy 0) (constant integer c)) in
+    let first : run_statement ctx ts stmt initial ≡ node fault =
+        rw (typed, const-read ctx ty c lane small, binary-ok ty minus x c none lane eq)
+            (fault-bind (finish_with ctx ts initial 1)) in
+    let body : run_body ctx ts (fn ty minus c).body initial ≡ node fault =
+        rw first (fault-bind (and_then (run_body ctx ts tail))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx integer flow) in
+    rw typed (pure-bind initial (λ locals. run_body ctx ts (fn ty minus c).body locals >>= finish)
+        ∙ rw body (fault-bind finish))
+
+pub shared-u8 : (minus : Bool) (c : ℕ) → fn u8 minus c ≡ byte-fn minus c
+shared-u8 minus c = refl
