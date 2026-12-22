@@ -2,8 +2,8 @@
 -- The interface as it stands has the return address on the stack. With a `Ret` of the baseline's four words, which take
 -- it from there, a leaf is `Emitted`.
 from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from A64Words.Code use falls
-from A64Words.Ends use Told, drawn, gives_back, is_real, no_stack, receives, starts
+from A64Words.Ends use Told, drawn, gives_back, is_real, no_stack
+from A64Words.Opened use opened, saved_back
 from A64Words.Leaf use Exits, Inside, Leaf, Reaches, Steady, does, low, scene
 from A64Words.Numbers use Agrees, count, is_home, x_of
 from Rattle.a64_target.specs.Meaning use a64
@@ -16,14 +16,14 @@ from Rattle.assembler.specs.Loaded use HasText, IsUserAddress
 from Rattle.assembler.specs.Machine use Core, load, register_number
 from Rattle.object.specs.Code use little_endian
 from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
-from Rattle.o3_interface.specs.Boundary use AtReturn, HasOpened, IsAtEntry, Overflows, entry_words
+from Rattle.o3_interface.specs.Boundary use AtReturn, HasOpened, IsAtEntry, Overflows
 from Rattle.o3_interface.specs.Emitted use Emitted, Performs, Runs, RunsInFrame, arrives, assumes, executes
 from Rattle.o3_interface.specs.Frame use
     AvoidsSpills, CpuOf, Frame, GrantsFrame, GrantsSpills, IsPlaced, IsSane, Shows, frame_at, is_spill, space, top
 from Rattle.o3_interface.specs.Held use Held, memory_of
 from Rattle.o3_interface.specs.Names use stack_words
 from Rattle.wide_low.specs.Graph use ret
-from Rattle.wide_low.specs.Meaning use Regs, State, initial, restored, word_in
+from Rattle.wide_low.specs.Meaning use Regs, State, restored, word_in
 from Rattle.wide_run.specs.Run use Act, Bytes, call, go, stuck
 use Rattle.wide_run.specs.Run as Act
 from Rattle.x64_refinement.specs.Convention use callee_saved
@@ -90,13 +90,6 @@ mod _ (it : Leaf)
         omega (same_sp, (sane.stack_is_mapped a (rw (one, two) refl)).1);
     }
 
-    -- A saved register is back.
-    is_back : (r : Register) → regs.gpr (register_number r) ≡ first (register_number r)
-        → now.register r ≡ (core_of chip start).register r
-    is_back r same =
-        ap (λ a. cpu.registers.x a % 2 ^ 64) (sym (is_home r)) ∙ sym (steady.agrees.gprs _ (is_real r)) ∙ same
-          ∙ steady.began _ (is_real r) ∙ ap (λ a. start.registers.x a % 2 ^ 64) (is_home r)
-
     returned : (words : List ℕ) → words ≡ map (word_in regs regs.ins) (it.places it.graph.id).results
         → {pc : ℕ} (last : CpuOf (scene it)) → Leaves Ret pc now last → AtReturn frame words bytes last
     returned words are last (_, _, shows, same_bytes) = record {
@@ -104,16 +97,12 @@ mod _ (it : Leaf)
       is_back = record {
         is_at = shows.is_at ∙ ap (λ a. load 8 a cpu.bytes) same_sp ∙ ap (load 8 (start.registers.x 31 % 2 ^ 64)) steady.same_bytes;
         has_popped = ap (λ (f : Register → ℕ). f Rsp) shows.register ∙ ap (λ a. a + 8) same_sp;
-        keeps_registers = ap (λ (f : Register → ℕ). map f callee_saved) shows.register ∙ each;
+        keeps_registers = ap (λ (f : Register → ℕ). map f callee_saved) shows.register ∙ saved_back it start (IsAtEntry frame) regs first bytes cpu steady is_restored;
       };
       has_results =
         gives_back (core_of chip last) cpu.registers.x cpu.registers.flags regs
           (λ r plain. ap (λ (f : Register → ℕ). f r) shows.register ∙ rw plain refl) has_results steady.agrees ∙ sym are;
     }
-      where
-        each : map now.register callee_saved ≡ map (core_of chip start).register callee_saved
-        each = λ i. [ is_back Rbx grind i, is_back Rbp grind i, is_back R12 grind i, is_back R13 grind i,
-          is_back R14 grind i, is_back R15 grind i ]
 
   leaves : Exits it (IsAtEntry frame) start frame (AtReturn frame)
   unfolding encode little_endian
@@ -138,7 +127,7 @@ mod _ (it : Leaf)
       runs_then pc s Done ends (goes_on may next) = executes may λ later step. runs_then pc s Done ends (next later step)
 
   performs : (rank : ℕ) (held : Held) (bytes : Bytes) (cpu : CpuOf (scene it)) (action : Act (State a64))
-      → Reaches it (IsAtEntry frame) start frame (AtReturn frame) rank held bytes cpu action
+      → Reaches frame (low it) (AtReturn frame) (Inside it (IsAtEntry frame) start) rank held bytes cpu action
       → Performs frame (low it) (Inside it (IsAtEntry frame) start) rank held bytes cpu action
   performs rank held bytes cpu stuck done = tt
   performs rank held bytes cpu (go next after) done = done
@@ -147,7 +136,6 @@ mod _ (it : Leaf)
 
   -- The original's own contract, for these words.
   pub emitted : Emitted frame (low it)
-  unfolding initial
   emitted = record {
     Holds = Inside it (IsAtEntry frame) start;
     shows = λ rank s bytes cpu inside a _. ap (λ (b : ℕ → ℕ). b a) (sym inside.steady.is_seen);
@@ -159,32 +147,9 @@ mod _ (it : Leaf)
         };
         keeps_bytes = λ _ _. refl;
       },
-      suc (it.rank 0), drawn start.registers.x start.registers.flags, opened entered));
+      suc (it.rank 0), drawn start.registers.x start.registers.flags, opened it has_params start (IsAtEntry frame) entered entered.is_at));
     performs = λ rank held s bytes cpu _ inside.
       performs rank held bytes cpu _
         (does it (IsAtEntry frame) start frame (AtReturn frame) rank held bytes cpu s.regs s.first inside.steady leaves
           s.lines s.end inside.code);
   }
-    where
-      unfolding_starts : (entered : IsAtEntry frame) → Agrees
-          (initial it.places it.graph (start.registers.x 31 % 2 ^ 64) (entry_words frame) (drawn start.registers.x start.registers.flags))
-          start.registers.x start.registers.flags
-      unfolding_starts entered =
-          receives (core_of chip start) start.registers.x start.registers.flags _ (λ r _. refl) has_params
-            (starts it.graph start.registers.x start.registers.flags it.laid.has_no_outgoing)
-      opened : (entered : IsAtEntry frame)
-          → Inside it (IsAtEntry frame) start (suc (it.rank 0))
-              ((low it).enter (start.registers.x 31 % 2 ^ 64) (entry_words frame) (drawn start.registers.x start.registers.flags))
-              start.bytes start
-      opened entered = record {
-        code = falls 0 (it.laid.starts ∙ sym entered.is_at) omega;
-        steady = record {
-          entered = entered;
-          agrees = unfolding_starts entered;
-          began = (unfolding_starts entered).gprs;
-          keeps_sp = refl;
-          keeps_link = refl;
-          same_bytes = refl;
-          is_seen = refl;
-        };
-      }

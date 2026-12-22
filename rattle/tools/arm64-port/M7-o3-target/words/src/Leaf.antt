@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- A function that is laid out as `Code.antt` says does what its Low does: the original's own `Emitted`.
 from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
-from A64Words.Code use At, Goes, Laid, branches, code_of, exits, falls, finds, goes_always, goes_if, jumps, op, small
+from A64Words.Code use At, Goes, Laid, branches, code_of, exits, falls, finds, goes_always, goes_if, jumps, nop, op, small
 from A64Words.Host use A64, host_of, scene_of
 from A64Words.Numbers use Agrees, count as numbers, flags_of, is_home, updates, x_of
 from A64Words.Operations use Did
@@ -32,6 +32,15 @@ from std.List use List, [], map, ◌∷◌
 from std.Logic use inl, inr, ◌⊎◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, ap, refl, subst, subst⁻¹, sym, ◌∙◌
+
+-- What a step has to reach: `Performs`, but for the end, which is a `Back`.
+mod _ {scene : Scene} (frame : Frame scene) (f : Fun) (Back : List ℕ → Bytes → CpuOf scene → Type 0) where
+  abbrev pub Reaches : (Holds : ℕ → f.S → Bytes → CpuOf scene → Type 0) (rank : ℕ)
+      → Held → Bytes → CpuOf scene → Act f.S → Type 0
+  Reaches _ _ _ _ _ stuck = Unit
+  Reaches _ _ _ _ _ (call _ _ _) = ⊥
+  Reaches _ _ _ bytes cpu (Act.ret words) = RunsInFrame frame f (λ _. Back words bytes) cpu
+  Reaches Holds rank held bytes cpu (go next after) = Performs frame f Holds rank held bytes cpu (go next after)
 
 -- A function's code, where a program has it.
 pub record Leaf : Type 1 where
@@ -103,14 +112,7 @@ mod _ (it : Leaf) where
       pub code : CodeAt rank cpu.registers.pc s.lines s.end
       pub steady : Steady s.regs s.first bytes cpu
 
-    -- What a step has to reach: `Performs`, but for the end, which is a `Back`.
     mod _ (frame : Frame scene) (Back : List ℕ → Bytes → CpuOf scene → Type 0) where
-      abbrev pub Reaches : (rank : ℕ) → Held → Bytes → CpuOf scene → Act (State a64) → Type 0
-      Reaches _ _ _ _ stuck = Unit
-      Reaches _ _ _ _ (call _ _ _) = ⊥
-      Reaches _ _ bytes cpu (Act.ret words) = RunsInFrame frame low (λ _. Back words bytes) cpu
-      Reaches rank held bytes cpu (go next after) = Performs frame low Inside rank held bytes cpu (go next after)
-
       -- What the end of a function has to give.
       abbrev pub Exits : Type 0
       Exits =
@@ -169,22 +171,22 @@ mod _ (it : Leaf) where
         ends : (l : ℕ)
             → ((readable writable : ℕ → Bool) (o : Option (List (Inst Op) × End Cond))
                 → get_elem? it.graph.blocks l ≡ o → ToBlock 0 cpu.registers.pc readable writable o)
-            → Reaches rank held bytes cpu (goto it.places it.graph (λ _. regs) first mem (some l))
+            → Reaches frame low Back Inside rank held bytes cpu (goto it.places it.graph (λ _. regs) first mem (some l))
         ends l runs = by (get_elem? it.graph.blocks l) refl
           where
             by : (o : Option (List (Inst Op) × End Cond)) → get_elem? it.graph.blocks l ≡ o
-                → Reaches rank held bytes cpu (elim o [ | none ↦ stuck | some c ↦ go (λ _. state c regs first) mem ])
+                → Reaches frame low Back Inside rank held bytes cpu (elim o [ | none ↦ stuck | some c ↦ go (λ _. state c regs first) mem ])
             by none found = tt
             by (some code) found = λ readable writable _ _. runs readable writable (some code) found
 
         -- Low's next step.
         pub does : Exits → (lines : List (Inst Op)) (end : End Cond)
             → CodeAt rank cpu.registers.pc lines end
-            → Reaches rank held bytes cpu (step it.places it.graph lines end regs first mem)
+            → Reaches frame low Back Inside rank held bytes cpu (step it.places it.graph lines end regs first mem)
         unfolding step finish
         does leaves _ _ (op {next = next} {word = word} {op = o} {lines = lines} {end = end} here near word_does rest) =
             let did = word_does regs mem cpu.registers.x cpu.registers.flags steady.agrees in
-            subst⁻¹ (λ (r : Option (Core a64.isa)). Reaches rank held bytes cpu (elim r [
+            subst⁻¹ (λ (r : Option (Core a64.isa)). Reaches frame low Back Inside rank held bytes cpu (elim r [
                 | none ↦ stuck
                 | some c ↦ go (λ _. state (lines, end) (from_core regs c) first) (refill mem c.mem mem.world) ])) did.performs
               λ readable writable _ _.
@@ -197,28 +199,32 @@ mod _ (it : Leaf) where
                     keeps_link = did.keeps_link ∙ steady.keeps_link;
                     same_bytes = steady.same_bytes;
                     is_seen = steady.is_seen } }))
+        does leaves _ _ (nop {next = next} less rest) = λ readable writable _ _.
+            arrives (λ _. 0, next, inr less, record { code = rest; steady = record {
+              entered = steady.entered; agrees = steady.agrees; began = steady.began; keeps_sp = steady.keeps_sp;
+              keeps_link = steady.keeps_link; same_bytes = steady.same_bytes; is_seen = steady.is_seen } })
         does leaves _ _ (falls l at less) =
             ends l λ readable writable o found.
               jump_does 0 l cpu.registers.pc readable writable o found (falls {weight = rank} l at less) (inr omega)
         does leaves _ _ (jumps l here high to) =
             ends l λ readable writable o found.
               jump_does 0 l cpu.registers.pc readable writable o found (jumps {weight = rank} l here high to) (inr omega)
-        does leaves _ _ (branches {word = word} {c = c} y n here near high low there rest) = by (asks c regs.flags) refl
+        does leaves _ _ (branches {word = word} {c = c} y n here near high bottom there rest) = by (asks c regs.flags) refl
           where
             pc : ℕ
             pc = cpu.registers.pc
             f : Nzcv
             f = cpu.registers.flags
             by : (t : Bool) → asks c regs.flags ≡ t
-                → Reaches rank held bytes cpu (goto it.places it.graph (λ _. regs) first mem (some (cond t y n)))
+                → Reaches frame low Back Inside rank held bytes cpu (goto it.places it.graph (λ _. regs) first mem (some (cond t y n)))
             by t is =
                 let found_it : holds (code_of c) f ≡ t = finds c f ∙ ap (asks c) (sym steady.agrees.flags) ∙ is in
                 let turned = subst (λ (k : Bool). Goes word f pc (cond k (branch_if_to pc word) ((pc + 4) % 2 ^ 64))) found_it
-                    (goes_if word pc (code_of c) f high low (small c)) in
+                    (goes_if word pc (code_of c) f high bottom (small c)) in
                 each t turned
               where
                 each : (t : Bool) → Goes word f pc (cond t (branch_if_to pc word) ((pc + 4) % 2 ^ 64))
-                    → Reaches rank held bytes cpu (goto it.places it.graph (λ _. regs) first mem (some (cond t y n)))
+                    → Reaches frame low Back Inside rank held bytes cpu (goto it.places it.graph (λ _. regs) first mem (some (cond t y n)))
                 each true turned = ends y λ readable writable o found.
                     goes_to 0 pc (it.home y) readable writable o here (subst (Goes word f pc) there turned)
                       (lands 1 y readable writable o found (inl omega))
@@ -228,7 +234,7 @@ mod _ (it : Leaf) where
         does leaves _ _ (exits is_exit) = by (restored regs.gpr first a64.saved) refl
           where
             by : (t : Bool) → restored regs.gpr first a64.saved ≡ t
-                → Reaches rank held bytes cpu
+                → Reaches frame low Back Inside rank held bytes cpu
                     (cond t (Act.ret (map (word_in regs regs.ins) (it.places it.graph.id).results)) stuck)
             by true is = leaves regs first bytes cpu is_exit steady is
             by false is = tt

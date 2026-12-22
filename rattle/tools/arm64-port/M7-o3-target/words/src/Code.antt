@@ -97,7 +97,7 @@ goes_if word pc c f high low small =
     record { is_calm = calm.0; is_free = unordered word omega;
       goes = λ r x bytes. rw (calm.0, calm.1, no, not_inverting, high, low, is_code) refl }
 
--- `home` has the address of each block's first word. Where a jump takes no word, `rank` falls.
+-- `home` has the address of each block's first word. Where Low takes a step and the processor none, `rank` falls.
 mod _ (image : Image) (home rank : ℕ → ℕ) (IsExit : (pc : ℕ) → Type 0) where
   pub data At : (weight pc : ℕ) → List (Inst Op) → End Cond → Type 0 where
     op : {weight pc next word : ℕ} {op : Op} {lines : List (Inst Op)} {end : End Cond}
@@ -105,6 +105,10 @@ mod _ (image : Image) (home rank : ℕ → ℕ) (IsExit : (pc : ℕ) → Type 0)
         → Does op word
         → At next (pc + 4) lines end
         → At weight pc (Inst.Op op ∷ lines) end
+    nop : {weight next pc : ℕ} {lines : List (Inst Op)} {end : End Cond}
+        → next < weight
+        → At next pc lines end
+        → At weight pc (Inst.Nop ∷ lines) end
     falls : {weight pc : ℕ} (l : ℕ) → home l ≡ pc → rank l < weight → At weight pc [] (jmp l)
     jumps : {weight pc word : ℕ} (l : ℕ)
         → Fetches image pc word

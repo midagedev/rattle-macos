@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Allocated Low as the proof writes it.
+
+use a64_target::{A64, Cond, Op, SumOp};
+use low_func::target::FuncOf;
+use machine::Size;
+use wide_low::{Inst, Term};
+
+/// Prints the blocks, the lines of each apart by commas.
+pub fn low(f: &FuncOf<A64>) {
+    print!("low {} {} [", f.outgoing, f.area);
+    for b in 0..f.nblocks {
+        let block = f.blocks[b];
+        print!("{} ([ ", if b > 0 { "," } else { "" });
+        for k in block.insts.first..block.insts.first + block.insts.len {
+            if k > block.insts.first {
+                print!(", ");
+            }
+            line(f.insts[k as usize]);
+        }
+        print!(" ], ");
+        match block.term {
+            Term::Jmp { to } => print!("jmp {}", to.id),
+            Term::Jcc { cond, yes, no } => print!("jcc Cond.{} {} {}", name(cond), yes.id, no.id),
+            Term::Ret => print!("ret"),
+            _ => print!("other"),
+        }
+        print!(")");
+    }
+    println!(" ]");
+}
+
+fn line(inst: Inst<Op>) {
+    match inst {
+        Inst::Op { op } => match op {
+            Op::Const { dst, value } => print!("Inst.Op (Op.Const (reg {}) {})", dst.n, value),
+            Op::Sum { op, s: Size::S64, dst, a, b } => {
+                print!("Inst.Op (Op.Sum {} Size.S64 (reg {}) (reg {}) (reg {}))", sum(op), dst.n, a.n, b.n)
+            }
+            Op::SumImm { op, s: Size::S64, dst, a, imm } => {
+                print!("Inst.Op (Op.SumImm {} Size.S64 (reg {}) (reg {}) {})", sum(op), dst.n, a.n, imm)
+            }
+            Op::Cmp { s: Size::S64, a, b } => print!("Inst.Op (Op.Cmp Size.S64 (reg {}) (reg {}))", a.n, b.n),
+            Op::CmpImm { s: Size::S64, a, imm } => {
+                print!("Inst.Op (Op.CmpImm Size.S64 (reg {}) {})", a.n, imm)
+            }
+            _ => print!("other"),
+        },
+        Inst::Nop => print!("Inst.Nop"),
+        _ => print!("other"),
+    }
+}
+
+fn sum(op: SumOp) -> &'static str {
+    match op {
+        SumOp::Add => "SumOp.Add",
+        SumOp::Sub => "SumOp.Sub",
+    }
+}
+
+fn name(cond: Cond) -> &'static str {
+    match cond {
+        Cond::Eq => "Eq",
+        Cond::Ne => "Ne",
+        Cond::Hs => "Hs",
+        Cond::Lo => "Lo",
+        Cond::Hi => "Hi",
+        Cond::Ls => "Ls",
+        Cond::Ge => "Ge",
+        Cond::Lt => "Lt",
+        Cond::Gt => "Gt",
+        Cond::Le => "Le",
+    }
+}

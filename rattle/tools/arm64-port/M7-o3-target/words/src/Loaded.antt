@@ -1,0 +1,60 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- What the image holds where a program has a function's words.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from A64Words.Code use At
+from A64Words.Host use A64
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.a64_target.types use Cond, Op
+from Rattle.assembler.specs.Arm64 use AreSmall, Fetches, Stands, four_each, stands
+from Rattle.assembler.specs.Encoding use in_memory
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Text
+from Rattle.object.specs.Code use Code, little_endian
+from Rattle.wide_low.specs.Graph use End, Graph
+from Rattle.wide_low.types use Inst
+from RattleFunction.Processor use Image
+from native.List use drop, get_elem?, get_or, length
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, refl, subst, sym
+
+abbrev pub code_from : List ℕ → Code
+code_from words = record { bytes = in_memory words; relocations = [] }
+
+pub word_at : (image : Image) (words : List ℕ) (from k pc : ℕ) → Stands image from words → k < length words → from + 4 * k ≡ pc
+    → Fetches image pc (get_or words k 0)
+word_at image [] from k pc has low is = absurd omega
+word_at image (word ∷ rest) from zero pc has low is = subst (λ p. Fetches image p word) (omega is) has.0
+word_at image (word ∷ rest) from (suc k) pc has low is = word_at image rest (from + 4) k pc has.1 (omega low) (omega is)
+
+mod _ {linked : Linked} (it : A64 linked) (entry : ℕ) (words : List ℕ) (loaded : IsLoaded linked entry (code_from words)) where
+  pub is_near : entry + 4 * length words < 2 ^ 47
+  is_near = omega (loaded.has_text.in_user_space, four_each words)
+
+  pub fetches : AreSmall words → (k pc : ℕ) → k < length words → entry + 4 * k ≡ pc
+      → Fetches it.setting.image pc (get_or words k 0)
+  fetches small k pc low is =
+      word_at it.setting.image words entry k pc
+        (stands it.setting.image words entry small λ i inside. it.is_linked.has_code _ _ (loaded.has_text.byte i inside))
+        low is
+
+pub later : (text : Text) (words : List ℕ) (from k pc : ℕ) → HasText text from (in_memory words) → from + 4 * k ≡ pc → k < length words
+    → HasText text pc (in_memory (drop k words))
+unfolding little_endian
+later text words from zero pc has is low = subst (λ p. HasText text p (in_memory words)) (omega is) has
+later text [] from (suc k) pc has is low = absurd omega
+later text (word ∷ rest) from (suc k) pc has is low =
+    later text rest (from + 4) k pc (record {
+      in_user_space = omega has.in_user_space;
+      byte = λ i inside. subst (λ a. text a ≡ some (get_or (in_memory rest) i 0)) omega
+        (has.byte (suc (suc (suc (suc i)))) (omega inside));
+    }) (omega is) (omega low)
+
+-- The blocks one by one, in place of `Laid`'s `blocks`.
+mod _ (image : Image) (home rank : ℕ → ℕ) (IsExit : (pc : ℕ) → Type 0) (graph : Graph a64) where
+  abbrev pub LiesAt : (l : ℕ) → Option (List (Inst Op) × End Cond) → Type 0
+  LiesAt l none = Unit
+  LiesAt l (some code) = At image home rank IsExit (rank l) (home l) code.0 code.1
+
+  pub each_lies : ((l : ℕ) → LiesAt l (get_elem? graph.blocks l)) → (l : ℕ) (code : List (Inst Op) × End Cond)
+      → get_elem? graph.blocks l ≡ some code → At image home rank IsExit (rank l) (home l) code.0 code.1
+  each_lies all l code is = subst (LiesAt l) is (all l)

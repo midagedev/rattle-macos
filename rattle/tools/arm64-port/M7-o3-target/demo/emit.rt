@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A plain emitter for this demo: allocated Low as ARM64's words. Nothing is proved of it. The
-//! original's emission is proved, and x86's alone.
+//! A plain emitter for this demo: allocated Low as ARM64's words. Nothing is proved of this code. For two of the
+//! functions, `words/` proves that the words which it gives do what their Low does.
+//!
+//! Low has the original's register numbers, and this is where they become X registers.
 
 use a64_target::{A64, Cond, FIRST_VIRTUAL, Op, SP, SumOp};
-use arm64_encode::{Shift, Size};
+use arm64_encode::{Extend, Shift, Size};
 use arm64_encode::data::Arith;
 use arm64_encode::memory::{Access, Bytes};
 use arm64_encode::{branch, data, imm, memory};
@@ -20,9 +22,31 @@ struct Jump {
     cond: Option<Cond>,
 }
 
-pub fn function(f: &FuncOf<A64>, order: &Order) -> Vec<u32> {
+/// The X register of each number of the original's, as `words/src/Numbers.antt` has them.
+const X: [u32; 23] = [
+    6, 3, 2, 19, 31, 29, 1, 0, 4, 5, 7, 8, 20, 21, 28, 27, 9, 10, 11, 12, 13, 14, 15,
+];
+
+fn x(reg: machine::Reg) -> u32 {
+    X[reg.n as usize]
+}
+
+/// Where the return address is as a function starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Return {
+    /// In X30, as BL leaves it.
+    Link,
+    /// At SP, as the original's interface has it. SP is then 8 past a multiple of 16.
+    Stack,
+}
+
+pub fn function(f: &FuncOf<A64>, order: &Order, returns: Return) -> Vec<u32> {
     let slots = f.nregs - FIRST_VIRTUAL;
-    let frame = (8 * slots + 15) / 16 * 16;
+    let frame = match returns {
+        Return::Link => (8 * slots + 15) / 16 * 16,
+        Return::Stack if slots == 0 => 0,
+        Return::Stack => 8 * slots / 16 * 16 + 8,
+    };
     let mut out = Vec::new();
     let mut starts = Vec::new();
     for _ in 0..f.nblocks {
@@ -30,7 +54,7 @@ pub fn function(f: &FuncOf<A64>, order: &Order) -> Vec<u32> {
     }
     let mut jumps = Vec::new();
     if frame > 0 {
-        out.push(data::arith_imm(Size::X, Arith::Sub, SP.n, SP.n, frame));
+        out.push(data::arith_imm(Size::X, Arith::Sub, x(SP), x(SP), frame));
     }
     for place in 0..order.len {
         let b = order.blocks[place].id;
@@ -58,7 +82,12 @@ pub fn function(f: &FuncOf<A64>, order: &Order) -> Vec<u32> {
             }
             Term::Ret => {
                 if frame > 0 {
-                    out.push(data::arith_imm(Size::X, Arith::Add, SP.n, SP.n, frame));
+                    out.push(data::arith_imm(Size::X, Arith::Add, x(SP), x(SP), frame));
+                }
+                if returns == Return::Stack {
+                    out.push(data::mov_sp(Size::X, 16, x(SP)));
+                    out.push(memory::load_store_scaled(Access::Load, Bytes::Eight, 30, 16, 0));
+                    out.push(data::arith_imm(Size::X, Arith::Add, x(SP), x(SP), 8));
                 }
                 out.push(branch::ret());
             }
@@ -93,12 +122,12 @@ fn line(out: &mut Vec<u32>, inst: Inst<Op>) {
         } => {
             if src.n >= FIRST_VIRTUAL {
                 let at = src.n - FIRST_VIRTUAL;
-                out.push(memory::load_store_scaled(Access::Load, Bytes::Eight, dst.n, SP.n, at));
+                out.push(memory::load_store_scaled(Access::Load, Bytes::Eight, x(dst), x(SP), at));
             } else if dst.n >= FIRST_VIRTUAL {
                 let at = dst.n - FIRST_VIRTUAL;
-                out.push(memory::load_store_scaled(Access::Store, Bytes::Eight, src.n, SP.n, at));
+                out.push(memory::load_store_scaled(Access::Store, Bytes::Eight, x(src), x(SP), at));
             } else if dst.n != src.n {
-                out.push(data::mov_reg(Size::X, dst.n, src.n));
+                out.push(data::mov_reg(Size::X, x(dst), x(src)));
             }
         }
         Inst::Op { op } => operation(out, op),
@@ -110,23 +139,27 @@ fn operation(out: &mut Vec<u32>, op: Op) {
     match op {
         Op::Const { dst, value } => {
             let mut words = [0u32; 8];
-            let count = imm::materialize(dst.n, value, Size::X, &mut words, 0);
+            let count = imm::materialize(x(dst), value, Size::X, &mut words, 0);
             for k in 0..count {
                 out.push(words[k]);
             }
         }
-        Op::Mov { s, dst, src } => out.push(data::mov_reg(size(s), dst.n, src.n)),
+        Op::Mov { s, dst, src } => out.push(data::mov_reg(size(s), x(dst), x(src))),
         Op::Sum { op, s, dst, a, b } => {
-            out.push(data::arith_reg(size(s), arith(op), dst.n, a.n, b.n, Shift::Lsl, 0));
+            // The decoder has the extended form in 64 bits.
+            out.push(match size(s) {
+                Size::X => data::arith_ext(Size::X, arith(op), x(dst), x(a), x(b), Extend::Uxtx, 0),
+                Size::W => data::arith_reg(Size::W, arith(op), x(dst), x(a), x(b), Shift::Lsl, 0),
+            });
         }
         Op::SumImm { op, s, dst, a, imm } => {
-            out.push(data::arith_imm(size(s), arith(op), dst.n, a.n, imm));
+            out.push(data::arith_imm(size(s), arith(op), x(dst), x(a), imm));
         }
-        Op::Cmp { s, a, b } => out.push(data::cmp_reg(size(s), a.n, b.n)),
+        Op::Cmp { s, a, b } => out.push(data::cmp_reg(size(s), x(a), x(b))),
         Op::CmpImm { s, a, imm } => {
-            out.push(data::arith_imm(size(s), Arith::Subs, arm64_encode::ZR, a.n, imm));
+            out.push(data::arith_imm(size(s), Arith::Subs, arm64_encode::ZR, x(a), imm));
         }
-        Op::Set { cond, dst } => out.push(data::cset(Size::X, dst.n, condition(cond))),
+        Op::Set { cond, dst } => out.push(data::cset(Size::W, x(dst), condition(cond))),
     }
 }
 

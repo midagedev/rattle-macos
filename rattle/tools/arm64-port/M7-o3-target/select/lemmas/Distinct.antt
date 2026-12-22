@@ -16,9 +16,9 @@ from RattleLemmas.Proofs.Tests use not-eqb_of_ne
 from RattleLemmas.Tests use Passes, is_one_of
 from native.Bits use bit_or-lt-two-pow, two-pow-lt-two-pow
 from native.Bool use eqb
-from std.Bool use false, not, true, true≢false
+from std.Bool use Bool, false, not, true, true≢false
 from std.List use List, [], map, ◌++◌, ◌∷◌
-from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Logic use ◌≢◌
 from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
 
 abbrev pub FreeFor : ℕ → Where → Type 0
@@ -28,15 +28,19 @@ FreeFor t (stack k) = Unit {0}
 
 pub record Distinct (xs : List At) (t : ℕ) : Type 0 where
   pub small : t < 2 ^ 32
-  pub sp : bit_at t 31 ≡ true
+  -- SP and the saved registers
+  pub held : (n : ℕ) → is_one_of (4 ∷ a64.saved) n ≡ true → bit_at t n ≡ true
   pub goes : (words : ℕ) → EachAt (MayGo chip words) xs
   pub apart : Apart (map where_of xs)
   pub fresh : (w : Where) → FreeFor t w → Misses w (map where_of xs)
 
-pub Distinct-none : Distinct [] (2 ^ 31)
+is_held : (n : ℕ) → is_one_of (4 ∷ a64.saved) n ≡ true → bit_at 0xF038 n ≡ true
+is_held n h = grind
+
+pub Distinct-none : Distinct [] 0xF038
 Distinct-none = record {
   small = omega;
-  sp = refl;
+  held = is_held;
   goes = λ words. tt;
   apart = tt;
   fresh = λ w h. tt;
@@ -50,15 +54,15 @@ mono t n (stack k) f = tt
 pub Distinct-more : (xs : List At) (t n : ℕ)
     → Distinct xs t
     → n < 32
-    → Passes (not (is_one_of a64.saved n))
     → bit_at t n ≡ false
     → Distinct (xs ++ [ At.Gpr n ]) (bit_or t (2 ^ n))
-Distinct-more xs t n h low kept free =
-    let not_sp : n ≢ 31 =
-      λ e. true≢false (sym h.sp ∙ subst (λ (x : ℕ). bit_at t x ≡ false) e free) in
+Distinct-more xs t n h low free =
+    let other : is_one_of (4 ∷ a64.saved) n ≡ false = by (is_one_of (4 ∷ a64.saved) n) refl in
+    let not_sp : n ≢ 4 = grind in
+    let kept : Passes (not (is_one_of a64.saved n)) = grind in
     record {
       small = bit_or-lt-two-pow 32 t (2 ^ n) h.small (two-pow-lt-two-pow n 32 low);
-      sp = bit_added t n 31 ∙ rw h.sp refl;
+      held = λ k is. bit_added t n k ∙ rw (h.held k is) refl;
       goes = λ words. each_more (MayGo chip words) xs (At.Gpr n) (h.goes words) (low, not_sp, kept);
       apart = rw (map_more xs (At.Gpr n))
           (Apart-more (map where_of xs) (gpr n) h.apart (h.fresh (gpr n) free));
@@ -67,18 +71,13 @@ Distinct-more xs t n h low kept free =
             (Misses-more w (map where_of xs) (gpr n) (h.fresh w (mono t n w f))
               λ e. taken_own t n (subst (λ (x : Where). FreeFor (bit_or t (2 ^ n)) x) (sym e) f));
     }
+  where
+    by : (b : Bool) → is_one_of (4 ∷ a64.saved) n ≡ b → is_one_of (4 ∷ a64.saved) n ≡ false
+    by true is = absurd (true≢false (sym (h.held n is) ∙ free))
+    by false is = is
 
 pub one_bit : (n : ℕ) → n < 32 → 1 * 2 ^ n % 2 ^ 32 ≡ 2 ^ n
 one_bit n low = omega (two-pow-lt-two-pow n 32 low)
 
 pub free_at : (t n : ℕ) → ¬ (bit_and (t / 2 ^ n) 1 ≡ 1) → bit_at t n ≡ false
 free_at t n h = sym (test_bit t n) ∙ not-eqb_of_ne _ _ h
-
-pub not_kept : (n : ℕ) → (n < 19) ⊎ (28 < n) → Passes (not (is_one_of a64.saved n))
-not_kept n h =
-    let other : (k : ℕ) → 19 ≤ k → k ≤ 28 → eqb k n ≡ false =
-      λ k a b. not-eqb_of_ne k n λ e. elim h [ | inl l ↦ absurd omega | inr l ↦ absurd omega ] in
-    rw (other 19 omega omega, other 20 omega omega, other 21 omega omega, other 22 omega omega,
-        other 23 omega omega, other 24 omega omega, other 25 omega omega, other 26 omega omega,
-        other 27 omega omega, other 28 omega omega)
-      tt

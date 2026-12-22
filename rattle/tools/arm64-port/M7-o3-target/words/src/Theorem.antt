@@ -1,0 +1,108 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The two functions, down to their words. `IsEmitted` is the interface's, with ARM64's host in place of x86's: wherever a
+-- program has these bytes, and whatever calls them, they do what the checked Low does.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌<◌, ◌^◌
+use A64Words.Difference
+use A64Words.SumDown
+from A64Words.Code use Laid
+from A64Words.Ends use Told
+from A64Words.Host use A64, scene_of
+from A64Words.Leaf use Leaf
+from A64Words.Linked use EmittedByLink, emitted_by_link, x30
+from A64Words.Loaded use code_from, fetches, is_near, later
+from A64Words.Stacked use emitted
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.assembler.specs.Arm64 use AreSmall, Fetches
+from Rattle.assembler.specs.Encoding use encode, in_memory
+from Rattle.assembler.specs.Instructions use Ret
+from Rattle.assembler.specs.Loaded use HasText, IsLoaded, Linked, Text
+from Rattle.o3_interface.specs.Emitted use Emitted
+from Rattle.o3_interface.specs.Frame use CpuOf, Scene, frame_at
+from Rattle.o3_interface.specs.Names use Names
+from Rattle.wide_low.specs.Graph use Graph
+from Rattle.wide_low.specs.Meaning use meaning
+from Rattle.wide_run.specs.Places use Places
+from Rattle.wide_run.specs.Run use Floats
+from native.List use get_or, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌, refl
+
+-- MOV X16, SP; LDR X30, [X16]; ADD SP, SP, #8; RET, as the baseline returns.
+abbrev pub stack_return : List ℕ
+stack_return = [ 0x910003F0, 0xF940021E, 0x910023FF, 0xD65F03C0 ]
+
+abbrev pub link_return : List ℕ
+link_return = [ 0xD65F03C0 ]
+
+mod _ (names : Names) (floats : Floats) (places : ℕ → Places) (graph : Graph a64) (words : List ℕ) where
+  abbrev pub IsEmitted : Type 1
+  IsEmitted =
+      (linked : Linked) (it : A64 linked) (entry constants : ℕ)
+      → IsLoaded linked entry (code_from words)
+      → let scene = scene_of it names floats entry constants graph in
+        (start : CpuOf scene) → (base : ℕ) × Emitted (frame_at scene start base) (meaning places graph)
+
+  -- The same where the return address is in X30.
+  abbrev pub IsEmittedByLink : Type 1
+  IsEmittedByLink =
+      (linked : Linked) (it : A64 linked) (entry constants : ℕ)
+      → IsLoaded linked entry (code_from words)
+      → let scene = scene_of it names floats entry constants graph in
+        (start : CpuOf scene) → (base : ℕ) × EmittedByLink (frame_at scene start base) (meaning places graph) x30
+
+returns : (text : Text) {pc : ℕ} → HasText text pc (in_memory stack_return) → HasText text pc (encode Ret)
+unfolding encode
+returns text has = has
+
+-- Lowering's names for the registers that the function's words travel in are Low's.
+abbrev pub AreTold : Names → (ℕ → Places) → Type 0
+AreTold names places = Told names.parameters (places 0).params × Told names.results (places 0).results
+
+mod _ (names : Names) (floats : Floats) (places : ℕ → Places) (told : AreTold names places) where
+  mod _ (linked : Linked) (it : A64 linked) (constants : ℕ) where
+    abbrev leaf : (graph : Graph a64) (home rank : ℕ → ℕ) (IsExit : (pc : ℕ) → Type 0)
+        → Laid it.setting.image home rank IsExit graph → Leaf
+    leaf graph home rank IsExit laid = record {
+      linked = linked; host = it; names = names; floats = floats; places = places; graph = graph;
+      constants = constants; home = home; rank = rank; IsExit = IsExit; laid = laid;
+    }
+
+  pub difference_is_emitted : IsEmitted names floats places Difference.low (Difference.body ++ stack_return)
+  difference_is_emitted linked it entry constants loaded start =
+      let words = Difference.body ++ stack_return in
+      let near = is_near it entry words loaded in
+      let laid = Difference.laid it.setting.image (λ pc. HasText linked.text pc (encode Ret)) stack_return entry (omega near)
+            (λ k pc less is. fetches it entry words loaded
+              (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))) k pc (omega less) is)
+            (returns linked.text (later linked.text words entry 5 (entry + 20) loaded.has_text omega omega)) in
+      (_, emitted (leaf linked it constants Difference.low _ _ _ laid) told.0 told.1 (λ _ e. e) start)
+
+  pub difference_is_emitted_by_link : IsEmittedByLink names floats places Difference.low (Difference.body ++ link_return)
+  difference_is_emitted_by_link linked it entry constants loaded start =
+      let words = Difference.body ++ link_return in
+      let near = is_near it entry words loaded in
+      let word = λ (k pc : ℕ) (less : k < 6) (is : entry + 4 * k ≡ pc). fetches it entry words loaded
+            (omega, (omega, (omega, (omega, (omega, (omega, tt)))))) k pc less is in
+      let laid = Difference.laid it.setting.image (λ pc. Fetches it.setting.image pc 0xD65F03C0) link_return entry (omega near)
+            (λ k pc less is. word k pc (omega less) is) (word 5 (entry + 20) omega refl) in
+      (_, emitted_by_link (leaf linked it constants Difference.low _ _ _ laid) told.0 told.1 (λ _ e. e) start)
+
+  pub sum_down_is_emitted : IsEmitted names floats places SumDown.low (SumDown.body ++ stack_return)
+  sum_down_is_emitted linked it entry constants loaded start =
+      let words = SumDown.body ++ stack_return in
+      let near = is_near it entry words loaded in
+      let laid = SumDown.laid it.setting.image (λ pc. HasText linked.text pc (encode Ret)) stack_return entry (omega near)
+            (λ k pc less is. fetches it entry words loaded
+              (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt))))))))))) k pc (omega less) is)
+            (returns linked.text (later linked.text words entry 7 (entry + 28) loaded.has_text omega omega)) in
+      (_, emitted (leaf linked it constants SumDown.low _ _ _ laid) told.0 told.1 (λ _ e. e) start)
+
+  pub sum_down_is_emitted_by_link : IsEmittedByLink names floats places SumDown.low (SumDown.body ++ link_return)
+  sum_down_is_emitted_by_link linked it entry constants loaded start =
+      let words = SumDown.body ++ link_return in
+      let near = is_near it entry words loaded in
+      let word = λ (k pc : ℕ) (less : k < 8) (is : entry + 4 * k ≡ pc). fetches it entry words loaded
+            (omega, (omega, (omega, (omega, (omega, (omega, (omega, (omega, tt)))))))) k pc less is in
+      let laid = SumDown.laid it.setting.image (λ pc. Fetches it.setting.image pc 0xD65F03C0) link_return entry (omega near)
+            (λ k pc less is. word k pc (omega less) is) (word 7 (entry + 28) omega refl) in
+      (_, emitted_by_link (leaf linked it constants SumDown.low _ _ _ laid) told.0 told.1 (λ _ e. e) start)

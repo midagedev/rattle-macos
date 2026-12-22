@@ -10,11 +10,13 @@ ghost { from Rattle.select_base.specs.Views use Fine, OperandOk, Ready as Ready_
 ghost { from RattleLemmas.Tests use Passes as T };
 
 use crate::{Cx, lines};
-use a64_target::SP;
 use ids::{At, Run, Signatures};
 use machine::Reg;
 use mid::Operand;
 use refusal::Refusal;
+
+/// SP, and the registers that a callee leaves as it found them.
+const HELD: u32 = 0xF038;
 
 pub fn send(cx: &mut Cx, at: At, word: Operand)
     requires { Ready_ chip cx.old × OperandOk cx.old word × (Fine cx.old → Travels at) }
@@ -48,12 +50,12 @@ pub fn are_distinct(sigs: &Signatures, ats: Run) -> bool
           × ((words : ℕ) → EachAt (MayGo chip words) (rows sigs.now.ats ats))
     }
 {
-    let mut taken = 1u32 << SP.n;
+    let mut taken = HELD;
     for k in 0..ats.len {
         let At::Gpr { n } = sigs.ats[(ats.first + k) as usize] else {
             return false;
         };
-        if n >= 32 || (19 <= n && n <= 28) || (taken >> n) & 1 == 1 {
+        if n >= 32 || (taken >> n) & 1 == 1 {
             return false;
         }
         taken |= 1 << n;

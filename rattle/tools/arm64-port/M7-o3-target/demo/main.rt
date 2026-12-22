@@ -4,11 +4,13 @@
 //! the allocation with shared tails, and the order of blocks. Prints each function's words.
 
 mod emit;
+mod show;
 mod source;
 
 use a64_select::Rules;
 use a64_target::A64;
 use block_order::order::{Order, search};
+use emit::Return;
 use equation_func::Tables;
 use ids::{At, Atomic, FnId, Run, Signature, Signatures};
 use low_func::target::FuncOf;
@@ -47,7 +49,7 @@ impl Bench {
     fn allocate(&mut self) -> bool {
         let choices = Choices {
             splits: true,
-            spared: 0,
+            spared: SPARED,
             base: 0,
         };
         let outcome = allocate::<A64>(
@@ -85,12 +87,17 @@ impl Bench {
         assert!(self.allocate(), "{} is allocated", name);
         assert!(self.check(true), "{} passes the check", name);
         search::<A64>(self.allocated, self.order);
-        let words = emit::function(self.allocated, self.order);
         print!("{} {}", name, spills(self.allocated));
-        for word in words {
-            print!(" {}", word);
+        for returns in [Return::Link, Return::Stack] {
+            print!(" |");
+            for word in emit::function(self.allocated, self.order, returns) {
+                print!(" {}", word);
+            }
         }
         println!();
+        if spills(self.allocated) == 0 {
+            show::low(self.allocated);
+        }
     }
 
     /// Changes the allocation, a register at a time, and counts how many changes the check refuses.
@@ -112,6 +119,9 @@ impl Bench {
         println!("spoiled {} refused {}", tried, refused);
     }
 }
+
+/// `r14` finds the thread's locals and `r15` is its stack's limit, as in the original's `back.rt`.
+const SPARED: u64 = 0xC000;
 
 const MOST_ROWS: usize = 256;
 
@@ -166,16 +176,17 @@ fn main() {
         equations: zeroed(),
         order: zeroed(),
     };
-    // Words come in X0 and X1, and the result leaves in X0.
+    // Words come in `rdi` and `rsi`, which are X0 and X1, and the result leaves in `rax`, which is X6.
     b.sigs.of[0] = Signature {
         params: Run { first: 0, len: 2 },
-        results: Run { first: 0, len: 1 },
+        results: Run { first: 2, len: 1 },
         in_line: false,
         step: Atomic::None,
     };
-    b.sigs.nats = 2;
-    b.sigs.ats[0] = At::Gpr { n: 0 };
-    b.sigs.ats[1] = At::Gpr { n: 1 };
+    b.sigs.nats = 3;
+    b.sigs.ats[0] = At::Gpr { n: 7 };
+    b.sigs.ats[1] = At::Gpr { n: 6 };
+    b.sigs.ats[2] = At::Gpr { n: 0 };
 
     source::difference(b.source);
     b.run("difference");

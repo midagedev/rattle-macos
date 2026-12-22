@@ -5,3 +5,9 @@ pub mod Host
 pub mod Leaf
 pub mod Ends
 pub mod Stacked
+pub mod Loaded
+pub mod Difference
+pub mod SumDown
+pub mod Opened
+pub mod Linked
+pub mod Theorem
