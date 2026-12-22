@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program with a loop and a call, whose contract says which status it returns.
+--
+--     fn add(a: u8, b: u8) -> u8 { a + b }
+--
+--     fn main() -> u8 ensures { result ≡ 55 } {
+--         let mut sum = 0;
+--         let mut left = 10;
+--         while left != 0 {
+--             sum = add(sum, left);
+--             left = left - 1;
+--         }
+--         sum
+--     }
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
+from Rattle.arm64_darwin.specs.Lemmas.Returning use Returns, entered, gives, keeps_contract
+from Rattle.arm64_witness.specs.Lemmas.Function use add_checked
+from Rattle.arm64_witness.specs.Lemmas.Program use declarations
+from RattleDenotation.Operations use Invocation
+from RattleDenotation.Program use Program, enter, no_foreign_code
+from RattleGuarantees.Guarantee use IsCorrect, main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use only_if
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use Function, FunctionId, copy, constant, int, skip, strict, u8, ◌⨾◌
+use RattleLanguage.Value
+from RattleMachine.Statics use Placement
+from RattleMachine.Thread use new_thread
+from RattleScripts.Script use Scripted, no_scripts, ret_script, scripted_enter
+from native.Bool use eqb
+from std.Bool use cond
+from std.List use [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use refl, ◌≡◌
+
+abbrev pub sum : ℕ
+sum = 55
+
+-- Local 0 is the sum, 1 is what is left to add, and 2 whether that is something.
+abbrev pub main : Function
+main = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [];
+  result = int u8;
+  variables = [ int u8, int u8, Mir.bool ];
+  body =
+      Mir.assign 0 (Mir.operand (constant (int u8) 0))
+      ⨾ (Mir.assign 1 (Mir.operand (constant (int u8) 10))
+      ⨾ (Mir.loop
+        (Mir.assign 2 (Mir.binary Mir.ne (int u8) (copy 1) (constant (int u8) 0))
+        ⨾ (Mir.cond (copy 2)
+          (Mir.call 0 (Mir.function 1 []) [ copy 0, copy 1 ]
+          ⨾ (Mir.assign 1 (Mir.binary (Mir.sub strict) (int u8) (copy 1) (constant (int u8) 1))
+          ⨾ skip))
+          (Mir.return (copy 0) ⨾ skip)
+        ⨾ skip))
+      ⨾ skip));
+}
+
+abbrev pub functions : FunctionId → Option Function
+functions id = cond (eqb id 0) (some main) (only_if (eqb id 1) add_checked)
+
+abbrev pub sum_program : Program
+sum_program = record {
+  declarations = declarations;
+  functions = functions;
+  statics = [];
+  system_calls = λ _. none;
+  foreign = no_foreign_code;
+}
+
+abbrev scripts : (invocation : Invocation) → Scripted (enter sum_program invocation)
+scripts = scripted_enter sum_program (no_scripts sum_program)
+
+abbrev value : Value.Value
+value = Value.int u8 (pos sum)
+
+main_returns : Returns (enter sum_program) value 200 (new_thread (main_call 0))
+main_returns = entered (enter sum_program) scripts value 199 (main_call 0) [ ret_script ] refl
+
+abbrev pub placement : Placement declarations.target
+placement = record {
+  of_static = λ id. 4096 * (id + 1);
+  of_nans = λ _. 0;
+  of_function = λ _ _. (0, omega only);
+  of_table = λ _ _. (0, omega only);
+}
+
+pub is_correct : IsCorrect sum_program 0 (gives sum)
+is_correct = keeps_contract sum_program 0 sum (omega only) refl 200 main_returns placement

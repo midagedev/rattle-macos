@@ -1,0 +1,304 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A `main` that only calls, chooses and returns, and so ends with one value that a script computes.
+--
+-- After `logic/guarantees/tests/src/Seven.antt`, which does this for a `main` that returns a constant.
+
+from Prim.Native.Nat use Fin, suc, zero, ℕ, ◌<◌
+from RattleDenotation.Operations use Call, Invocation, Op, for_frame, reserve
+from RattleDenotation.Platform use calls_in
+from RattleDenotation.Program use Program, enter
+from RattleGuarantees.Guarantee use Claim, IsCorrect, MayEndAs, NoIo, main_call
+from RattleIntegers.Integer use pos
+from RattleLanguage.Options use bind
+from RattleLanguage.Syntax use AbortKind, FunctionId, stack_overflow, u8
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Value, int
+from RattleMachine.History use empty_history
+from RattleMachine.Machine use
+    MayEnd, Outcome, Starts, State, Step, StepBy, Steps, aborted, cleans_up, ending, exhausts,
+    first_step, halted, halts, is_asleep, moves, no_steps, pauses, returned, running, runs_out,
+    schedules, start, trace_of, wakes_up
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMachine.Thread use
+    Caller, Computation, Thread, ThreadStep, at_node, calls, chooses, new_thread, reserves, returns
+from RattleMachine.World use World
+from RattleMemory.Result use done
+from RattleMemory.ThreadLocals use cleanup
+from RattleScripts.Script use
+    Script, Scripted, choose_script, no_scripts, op_script, ret_script, scripted_enter, tree_of
+from RattleTrees.Node use Node, choose, fin, op, ret, ◌⊕◌
+from RattleTrees.Proofs.Tree use root-node
+from RattleTrees.Tree use Tree, node, pure, root
+from native.Bridge use le_prop
+from native.List use get_elem?
+from std.Bool use Bool, false, false≢true, true
+from std.List use List, [], map, ◌∷◌
+from std.Logic use inl, inr, ∥∥₁_map
+from std.Option use Option, none, none-ne-some, some, some-injective
+from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+
+mod _ (enters : Invocation → Computation) (value : Value) where
+  -- Within this many steps the thread returns the value. On the way it calls, returns, asks for
+  -- room for a frame, and makes choices that have one way to go.
+  abbrev pub Returns : (steps : ℕ) → Thread → Type 0
+  Returns zero _ = ⊥
+  Returns (suc n) (at_node (op (inr invocation) next) callers) =
+      Returns n (at_node (root (enters invocation)) (next ∷ callers))
+  Returns (suc n) (at_node (op (inl (reserve for_frame)) next) callers) =
+      Returns n (at_node (root (next tt)) callers)
+  Returns (suc n) (at_node (choose (fin zero) next) callers) =
+      (choice : Fin 1) → Returns n (at_node (root (next choice)) callers)
+  Returns (suc n) (at_node (ret result) (caller ∷ callers)) =
+      Returns n (at_node (root (caller result)) callers)
+  Returns (suc _) (at_node (ret result) []) = value ≡ result
+  Returns (suc _) _ = ⊥
+
+-- ## By a script
+
+-- A tree doesn't compute, but a script does.
+abbrev ScriptCaller : Type 0
+ScriptCaller = Value → Script Value
+
+abbrev callers_of : List ScriptCaller → List Caller
+callers_of = map λ (caller : ScriptCaller) result. tree_of (caller result)
+
+at_root : (P : Thread → Type 0) (n : Node (Op ⊕ Call) Value Computation) (callers : List Caller)
+    → P (at_node n callers)
+    → P (at_node (root (node n)) callers)
+at_root P n callers = subst⁻¹ (λ m. P (at_node m callers)) (root-node n)
+
+mod _ (enters : Invocation → Computation)
+    (scripted : (invocation : Invocation) → Scripted (enters invocation)) where
+  -- What the thread returns, if it does within this many steps.
+  abbrev pub result_of : (steps : ℕ) → Script Value → List ScriptCaller → Option Value
+  result_of zero _ _ = none
+  result_of (suc n) (op_script (inr invocation) next) callers =
+      result_of n (scripted invocation).script (next ∷ callers)
+  result_of (suc n) (op_script (inl (reserve for_frame)) next) callers =
+      result_of n (next tt) callers
+  result_of (suc n) (choose_script (fin zero) next) callers =
+      result_of n (next (0, omega only)) callers
+  result_of (suc n) (ret_script result) (caller ∷ callers) = result_of n (caller result) callers
+  result_of (suc _) (ret_script result) [] = some result
+  result_of (suc _) _ _ = none
+
+  only_way : (choice : Fin 1) → ◌≡◌ {A = Fin 1} (0, omega only) choice
+  only_way (zero, below) = ap (λ (it : 0 < 1). (0, it)) (le_prop {m = 1} (omega only) below)
+  only_way (suc _, never) = absurd (omega only never)
+
+  pub by_script : (value : Value) (steps : ℕ) (script : Script Value) (callers : List ScriptCaller)
+      → result_of steps script callers ≡ some value
+      → Returns enters value steps (at_node (root (tree_of script)) (callers_of callers))
+  by_script value (suc n) (op_script (inr invocation) next) callers is =
+      at_root (Returns enters value (suc n)) _ _
+        (subst
+          (λ tree. Returns enters value n (at_node (root tree) (callers_of (next ∷ callers))))
+          ((scripted invocation).denotes tt)
+          (by_script value n (scripted invocation).script (next ∷ callers) is))
+  by_script value (suc n) (op_script (inl (reserve for_frame)) next) callers is =
+      at_root (Returns enters value (suc n)) _ _ (by_script value n (next tt) callers is)
+  by_script value (suc n) (choose_script (fin zero) next) callers is =
+      at_root (Returns enters value (suc n)) _ _
+        λ choice.
+          subst
+            (λ (one : Fin 1).
+              Returns enters value n (at_node (root (tree_of (next one))) (callers_of callers)))
+            (only_way choice) (by_script value n (next (0, omega only)) callers is)
+  by_script value (suc n) (ret_script result) (caller ∷ callers) is =
+      at_root (Returns enters value (suc n)) _ _ (by_script value n (caller result) callers is)
+  by_script value (suc n) (ret_script result) [] is =
+      at_root (Returns enters value (suc n)) _ _ (sym (some-injective _ _ is))
+  by_script _ _ _ _ never = absurd (cc only never)
+
+  -- The same from a call's first step, with these callers.
+  pub entered : (value : Value) (steps : ℕ) (invocation : Invocation) (callers : List ScriptCaller)
+      → result_of steps (scripted invocation).script callers ≡ some value
+      → Returns enters value steps (at_node (root (enters invocation)) (callers_of callers))
+  entered value steps invocation callers is =
+      subst (λ tree. Returns enters value steps (at_node (root tree) (callers_of callers)))
+        ((scripted invocation).denotes tt)
+        (by_script value steps (scripted invocation).script callers is)
+
+-- ## The contract
+
+abbrev pub untouched : World
+untouched = record { memory = []; history = empty_history; sleepers = []; trace = [] }
+
+-- It returns this status, and calls nothing outside the program.
+abbrev pub gives : (status : ℕ) → Claim {0, 0}
+gives status = record {
+  always = NoIo;
+  ensures = λ returned _. returned ≡ status;
+  may_panic = false;
+  total = none;
+  detaches = false;
+  limit = none;
+}
+
+mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
+    (has_no_statics : program.statics ≡ []) (steps : ℕ)
+    (main_returns : Returns (enter program) (int u8 (pos code)) steps (new_thread (main_call main)))
+    where
+  abbrev value : Value
+  value = int u8 (pos code)
+
+  abbrev number_in : Value → ℕ
+  number_in (int _ (pos n)) = n
+  number_in _ = 0
+
+  abbrev There : (steps : ℕ) → Thread → Type 0
+  There = Returns (enter program) value
+
+  at_ending : (n : ℕ) (thread : Thread) (outcome : Outcome)
+      → There n thread
+      → ending 0 thread ≡ some outcome
+      → returned value ≡ outcome
+  at_ending (suc _) (at_node (ret _) []) _ same ends = ap returned same ∙ some-injective _ _ ends
+  at_ending (suc _) (at_node (ret _) (_ ∷ _)) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inr _) _) _) outcome _ never = absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (choose (fin zero) _) _) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (op (inl (reserve for_frame)) _) _) outcome _ never =
+      absurd (none-ne-some outcome never)
+  at_ending _ _ _ never _ = absurd never
+
+  only_the_stack : (n : ℕ) (thread : Thread) (kind : AbortKind)
+      → There n thread
+      → runs_out thread ≡ some kind
+      → stack_overflow ≡ kind
+  only_the_stack (suc _) (at_node (op (inl (reserve for_frame)) _) _) _ _ same =
+      some-injective _ _ same
+  only_the_stack (suc _) (at_node (ret _) _) kind _ never = absurd (none-ne-some kind never)
+  only_the_stack (suc _) (at_node (op (inr _) _) _) kind _ never = absurd (none-ne-some kind never)
+  only_the_stack (suc _) (at_node (choose (fin zero) _) _) kind _ never =
+      absurd (none-ne-some kind never)
+  only_the_stack _ _ _ never _ = absurd never
+
+  after_move : (n : ℕ) {before after : Thread}
+      → ThreadStep program before after
+      → There n before
+      → (left : ℕ) × There left after
+  after_move (suc n) (calls _ _ _) later = (n, later)
+  after_move (suc n) (reserves for_frame _ _) later = (n, later)
+  after_move (suc n) (chooses (fin zero) _ _ choice) later = (n, later choice)
+  after_move (suc n) (returns _ _ _) later = (n, later)
+  after_move _ _ never = absurd never
+
+  abbrev Invariant : State → Type 0
+  Invariant (running [ thread ] world) = (untouched ≡ world) × (n : ℕ) × There n thread
+  Invariant (running _ _) = ⊥
+  Invariant (halted outcome trace) = ([] ≡ trace) × MayEndAs (gives code) outcome []
+
+  after_own_step : (n : ℕ) (only : Thread) (world : World) {thread : Thread} {after : State}
+      → StepBy program [ only ] world 0 thread after
+      → untouched ≡ world
+      → There n thread
+      → Invariant after
+  after_own_step n _ _ (moves move) is_empty later =
+      let next = after_move n move later in (is_empty, next.0, next.1)
+  after_own_step n _ _ (halts thread outcome ends) is_empty later = (λ i. (is_empty i).trace,
+      subst (λ it. MayEndAs (gives code) it []) (at_ending n thread outcome later ends)
+        (code, fits, refl, refl))
+  after_own_step n _ _ (exhausts thread same) is_empty later = (λ i. (is_empty i).trace,
+      subst (λ it. MayEndAs (gives code) (aborted it) []) (only_the_stack n thread _ later same) tt)
+  after_own_step _ _ _ (cleans_up _ id o found) is_empty _ = absurd (
+      none-ne-some o
+        (ap (λ (it : World). bind (get_elem? it.memory id) (cleanup 0 id)) is_empty ∙ found))
+  after_own_step zero _ _ _ _ never = absurd never
+  after_own_step (suc _) _ _ _ _ never = absurd never
+
+  after_step : {before after : State}
+      → Step program before after
+      → Invariant before
+      → Invariant after
+  after_step (schedules [ only ] world zero thread found _ move) holds =
+      after_own_step holds.1 only world move holds.0
+        (subst (There holds.1) (some-injective only thread found) holds.2)
+  after_step (schedules [ _ ] _ (suc _) thread never _ _) _ = absurd (none-ne-some thread never)
+  after_step (wakes_up [ _ ] _ id asleep) holds =
+      absurd (false≢true (ap (λ it. is_asleep it id) holds.0 ∙ asleep))
+  after_step (pauses _) holds = holds
+  after_step _ never = absurd never
+
+  after_steps : {before after : State}
+      → Steps program before after
+      → Invariant before
+      → Invariant after
+  after_steps (no_steps _) holds = holds
+  after_steps (first_step move rest) holds = after_steps rest (after_step move holds)
+
+  -- Without statics it starts with nothing in memory, wherever the linker puts things.
+  starts_empty : (placement : Placement program.declarations.target)
+      → start (main_call main) (initial_memory program placement)
+        ≡ some (running [ new_thread (main_call main) ] untouched)
+  starts_empty _ = rw has_no_statics refl
+
+  from_the_start : (first last : State)
+      → Starts program (main_call main) first
+      → Steps program first last
+      → Invariant last
+  from_the_start _ _ (placement, starts) taken =
+      after_steps taken
+        (subst Invariant (some-injective _ _ (sym (starts_empty placement) ∙ starts))
+          (refl, steps, main_returns))
+
+  is_silent : (state : State) → Invariant state → [] ≡ trace_of state
+  is_silent (running [ _ ] _) holds = λ i. (holds.0 i).trace
+  is_silent (halted _ _) holds = holds.0
+  is_silent _ never = absurd never
+
+  -- It does get to that return, and not only never to another.
+  walks : (n : ℕ) (thread : Thread)
+      → There n thread
+      → Steps program (running [ thread ] untouched) (halted (returned value) [])
+  walks (suc _) (at_node (ret result) []) same =
+      first_step
+        (schedules _ untouched 0 (at_node (ret result) []) refl refl
+          (halts _ (returned value) (ap (λ it. some (returned it)) (sym same))))
+        (no_steps _)
+  walks (suc n) (at_node (ret result) (caller ∷ callers)) later =
+      first_step (schedules _ untouched 0 _ refl refl (moves (returns result caller callers)))
+        (walks n _ later)
+  walks (suc n) (at_node (op (inr invocation) next) callers) later =
+      first_step (schedules _ untouched 0 _ refl refl (moves (calls invocation next callers)))
+        (walks n _ later)
+  walks (suc n) (at_node (op (inl (reserve for_frame)) next) callers) later =
+      first_step (schedules _ untouched 0 _ refl refl (moves (reserves for_frame next callers)))
+        (walks n _ later)
+  walks (suc n) (at_node (choose (fin zero) next) callers) later =
+      let choice : Fin 1 = (0, omega only) in
+      first_step
+        (schedules _ untouched 0 _ refl refl (moves (chooses (fin zero) next callers choice)))
+        (walks n _ (later choice))
+  walks _ _ never = absurd never
+
+  -- So it keeps a contract that says which status it returns.
+  pub keeps_contract : Placement program.declarations.target → IsCorrect program main (gives code)
+  keeps_contract placement = record {
+    starts = (running [ new_thread (main_call main) ] untouched,
+        (placement, starts_empty placement));
+    always = λ _ (first, last, starts, taken, same).
+        let silent = is_silent last (from_the_start first last starts taken) ∙ same in
+        ∣ record { lower = ap calls_in silent } ∣₁;
+    ends_well = λ outcome trace (first, starts, taken).
+        let holds = from_the_start first (halted outcome trace) starts taken in
+        ∣ subst (MayEndAs (gives code) outcome) holds.0 holds.1 ∣₁;
+    terminates = λ it never. absurd (none-ne-some it never);
+    threads_return = λ it never. absurd (none-ne-some it never);
+    keeps_limit = tt;
+  }
+
+  -- And whatever contract it keeps, that status is what the contract promises.
+  pub is_promised : Placement program.declarations.target
+      → (claim : Claim {0, 0})
+      → IsCorrect program main claim
+      → ∥ claim.ensures code [] ∥₁
+  is_promised placement claim correct =
+      ∥∥₁_map
+        (correct.ends_well (returned value) []
+          (running [ new_thread (main_call main) ] untouched, (placement, starts_empty placement),
+            walks steps _ main_returns))
+        λ (status, _, same, holds). subst (λ n. claim.ensures n []) (ap number_in same) holds

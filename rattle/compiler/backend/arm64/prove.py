@@ -74,7 +74,7 @@ WAITS = "Compiled Functions Holes Loads Locals Recipes Runtime Serving Statics S
 
 # The logic's libraries: the folders of //bazel's own lists, and then the backend's.
 LOGIC_SETS = ("compiler_logic", "stated_logic", "logic", "linux_logic")
-LOGIC = [("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
+LOGIC = [("RattleScripts", "build/scripts"), ("RattleBehavior", B + "refinement/behavior"), ("RattleInstances", B + "refinement/instances"),
          ("RattleFunction", B + "refinement/function"), ("RattleThreads", B + "refinement/threads"),
          ("RattleUsable", B + "abi/layout/usable"), ("RattleTables", B + "abi/tables/model"),
          ("RattleTableRuntime", B + "abi/tables/runtime"), ("RattleTableAssembly", B + "abi/tables/assembly"),
@@ -113,6 +113,11 @@ def lay_out(tree):
         os.makedirs(os.path.dirname(to), exist_ok=True)
         os.symlink(f"{HERE}/over/{f}" if f in over else f"{REPO}/rattle/{f}", to)
     call_table(tree)
+    # What computes a run of MIR is among the tests of the machine, and the rest of those isn't needed.
+    scripts = f"{tree}/rattle/build/scripts/src"
+    os.makedirs(scripts)
+    os.symlink(f"{REPO}/rattle/logic/semantics/machine/tests/src/Script.antt", scripts + "/Script.antt")
+    open(scripts + "/Lib.antt", "w").write("pub mod Script\n")
     listing = f"{B}abi/tables/listings"
     os.makedirs(f"{tree}/rattle/{listing}/src")
     printed = subprocess.run([ANTT, "nf", "--whole", "--no-cache", f"{REPO}/rattle/{B}abi/tables/assembly/src/Print.antt", "text"],

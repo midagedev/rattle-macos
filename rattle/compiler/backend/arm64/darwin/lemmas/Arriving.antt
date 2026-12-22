@@ -1,0 +1,185 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A simulation of a `main` that `Returning.antt` is about comes to its end: after finitely many moves
+-- the code has returned the value that MIR computes, unless the stack ran out on the way.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Returning use Returns
+from RattleDenotation.Operations use
+    Builtin, BuiltinAnswer, abort, for_frame, on_memory, on_world, reserve, spawn, system_call
+from RattleFunction.Function use CallSite, IsEntry, IsExit
+from RattleFunction.Operations use
+    Finds, HasFaulted, IsAtomic, IsPanicking, IsRoutine, at_builtin, calls_system,
+    calls_system_with_six, finds_exposed, finds_thread_local, is_atomic, is_fence, maps, remaps,
+    spawns, unmaps, waits, wakes
+from RattleFunction.Processor use Access, Processor, Routine, Setting, program_in
+from RattleFunction.Proofs.Compose use WholeSimulation, reaches_then
+from RattleFunction.Simulation use
+    Reaches, State, Synchronizes, aborts, arrives, assumes, by_atomic, by_cache, by_finding,
+    by_instruction, by_memory, by_routine, by_step, faults, panics
+from RattleInstances.Program use enter
+from RattleInstances.Thread use ThreadStep, calls, chooses, reserves, returns
+from RattleLanguage.MemoryOp use MemoryAnswer, MemoryOp
+from RattleLanguage.Value use Pointer, Value
+from RattleMachine.Thread use Caller, Computation, Thread, at_node
+from RattleMemory.Memory use Memory
+from RattleTrees.Node use choose, fault, fin, op, ret
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr
+from std.Path use refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {processor : Processor} {setting : Setting} (value : Value) where
+  abbrev Comes : (steps : ℕ) → Thread → Type 0
+  Comes = Returns (enter (program_in setting)) value
+
+  -- What such a thread never does.
+
+  never_faults : (n : ℕ) (thread : Thread) → HasFaulted thread → Comes n thread → ⊥
+  never_faults zero _ _ never = never
+  never_faults (suc _) (at_node fault _) _ never = never
+  never_faults (suc _) (at_node (ret _) _) never _ = never
+  never_faults (suc _) (at_node (choose _ _) _) never _ = never
+  never_faults (suc _) (at_node (op _ _) _) never _ = never
+
+  never_panics : (n : ℕ) (thread : Thread) → IsPanicking thread → Comes n thread → ⊥
+  never_panics zero _ _ never = never
+  never_panics (suc _) (at_builtin (abort _) _ _) _ never = never
+  never_panics (suc _) (at_builtin (reserve _) _ _) never _ = never
+  never_panics (suc _) (at_builtin (on_world _) _ _) never _ = never
+  never_panics (suc _) (at_builtin (spawn _ _) _ _) never _ = never
+  never_panics (suc _) (at_builtin (system_call _ _) _ _) never _ = never
+  never_panics (suc _) (at_node (op (inr _) _) _) never _ = never
+  never_panics (suc _) (at_node fault _) never _ = never
+  never_panics (suc _) (at_node (ret _) _) never _ = never
+  never_panics (suc _) (at_node (choose _ _) _) never _ = never
+
+  never_uses_memory : (n : ℕ) (thread : Thread) {o : MemoryOp} {next : MemoryAnswer o → Computation}
+      {callers : List Caller}
+      → thread ≡ at_builtin (on_memory o) next callers
+      → Comes n thread
+      → ⊥
+  never_uses_memory zero _ _ never = never
+  never_uses_memory (suc n) _ is comes = subst (Comes (suc n)) is comes
+
+  never_finds : (n : ℕ) (thread : Thread) {address : ℕ} {next : Pointer → Thread}
+      → Finds setting thread address next
+      → Comes n thread
+      → ⊥
+  never_finds zero _ _ never = never
+  never_finds (suc _) _ finds_exposed never = never
+  never_finds (suc _) _ (finds_thread_local _) never = never
+
+  never_is_atomic : (n : ℕ) (memory : Memory) (thread : Thread) {access : Access}
+      → IsAtomic setting memory thread access
+      → Comes n thread
+      → ⊥
+  never_is_atomic zero _ _ _ never = never
+  never_is_atomic (suc _) _ _ (is_atomic _ _ _) never = never
+  never_is_atomic (suc _) _ _ (is_fence _) never = never
+
+  never_calls_a_routine : (n : ℕ) (thread : Thread) {o : Builtin}
+      {next : BuiltinAnswer o → Computation} {callers : List Caller} {routine : Routine}
+      {arguments : List Value}
+      → thread ≡ at_builtin o next callers
+      → IsRoutine o routine arguments
+      → Comes n thread
+      → ⊥
+  never_calls_a_routine zero _ _ _ never = never
+  never_calls_a_routine (suc n) _ is maps comes = subst (Comes (suc n)) is comes
+  never_calls_a_routine (suc n) _ is unmaps comes = subst (Comes (suc n)) is comes
+  never_calls_a_routine (suc n) _ is remaps comes = subst (Comes (suc n)) is comes
+  never_calls_a_routine (suc n) _ is spawns comes = subst (Comes (suc n)) is comes
+  never_calls_a_routine (suc n) _ is waits comes = subst (Comes (suc n)) is comes
+  never_calls_a_routine (suc n) _ is wakes comes = subst (Comes (suc n)) is comes
+  never_calls_a_routine (suc n) _ is calls_system comes = subst (Comes (suc n)) is comes
+  never_calls_a_routine (suc n) _ is calls_system_with_six comes = subst (Comes (suc n)) is comes
+
+  after_move : (n : ℕ) {before after : Thread}
+      → ThreadStep (program_in setting) before after
+      → Comes n before
+      → (left : ℕ) × Comes left after × (left < n)
+  after_move (suc n) (calls _ _ _) later = (n, later, omega only)
+  after_move (suc n) (reserves for_frame _ _) later = (n, later, omega only)
+  after_move (suc n) (chooses (fin zero) _ _ choice) later = (n, later choice, omega only)
+  after_move (suc n) (returns _ _ _) later = (n, later, omega only)
+  after_move _ _ never = absurd never
+
+  -- It is as many moves nearer its end as it has made.
+  abbrev Nearer : (end : ℕ) → State processor → Type 0
+  Nearer end now = (left : ℕ) × Comes left now.thread × (left + now.steps ≤ end)
+
+  keeps_coming : {Goal : State processor → Type 0} (end : ℕ) {now : State processor}
+      → Reaches processor setting Goal now
+      → Nearer end now
+      → Reaches processor setting (λ last. Goal last × Nearer end last) now
+  keeps_coming _ (arrives goal) near = arrives (goal, near)
+  keeps_coming _ {now} (faults has_faulted) (left, comes, _) =
+      absurd (never_faults left now.thread has_faulted comes)
+  keeps_coming _ {now} (panics _ why) (left, comes, _) =
+      absurd (never_panics left now.thread why comes)
+  keeps_coming _ (aborts is_at why) _ = aborts is_at why
+  keeps_coming end (assumes next) near = assumes λ holds. keeps_coming end (next holds) near
+  keeps_coming end (by_instruction safe next) near =
+      by_instruction safe λ cpu went. keeps_coming end (next cpu went) near
+  keeps_coming end (by_cache depth is_word has_frame chosen safe next) near =
+      by_cache depth is_word has_frame chosen safe
+        λ tables cpu others went. keeps_coming end (next tables cpu others went) near
+  keeps_coming end (by_step move next) (left, comes, near) =
+      let (after, still, fewer) = after_move left move comes in
+      by_step move (keeps_coming end next (after, still, omega only (near, fewer)))
+  keeps_coming _ {now} (by_memory is_at _ _ _ _) (left, comes, _) =
+      absurd (never_uses_memory left now.thread is_at comes)
+  keeps_coming _ {now} (by_finding finds _ _) (left, comes, _) =
+      absurd (never_finds left now.thread finds comes)
+  keeps_coming _ {now} (by_atomic is_at _ _ _) (left, comes, _) =
+      absurd (never_is_atomic left now.memory now.thread is_at comes)
+  keeps_coming _ {now} (by_routine is_at routine _ _) (left, comes, _) =
+      absurd (never_calls_a_routine left now.thread is_at routine comes)
+
+  mod _ {start : State processor} {Done : State processor → Type 0}
+      (whole : WholeSimulation processor setting start Done) (end : ℕ) where
+    -- Each stretch of the simulation moves MIR, which has only so many moves left.
+    comes_home : (more : ℕ) (now : State processor)
+        → whole.Invariant now
+        → Nearer end now
+        → end ≤ more + now.steps
+        → Reaches processor setting (λ last. Done last × Nearer end last) now
+    comes_home zero _ _ (zero, never, _) _ = absurd never
+    comes_home zero _ _ (suc _, _, near) few = absurd (omega only (near, few))
+    comes_home (suc more) now holds near few =
+        reaches_then now.steps now.instructions
+          (λ middle _ _ (goal, still). elim goal [
+            | inl done ↦ arrives (done, still)
+            | inr (moved, again) ↦
+                comes_home more middle again still (omega only (few, moved.0))
+          ])
+          (keeps_coming end (whole.is_kept now holds) near) (omega only) (omega only)
+
+  mod _ (site : CallSite) (is_outermost : site.callers ≡ []) (start : State processor)
+      (whole : WholeSimulation processor setting start (IsExit processor setting site start)) where
+    pub record IsHome (last : State processor) : Type 0 where
+      pub exit : IsExit processor setting site start last
+      pub is_value : exit.result ≡ value
+
+    the_value : (n : ℕ) (thread : Thread) (result : Value)
+        → thread ≡ at_node (ret result) []
+        → Comes n thread
+        → result ≡ value
+    the_value zero _ _ _ never = absurd never
+    the_value (suc n) _ _ is comes = sym (subst (Comes (suc n)) is comes)
+
+    pub arrives_home : (n : ℕ)
+        → Comes n start.thread
+        → Reaches processor setting IsHome start
+    arrives_home n comes =
+        reaches_then start.steps start.instructions
+          (λ last _ _ (exit, (left, still, _)).
+            arrives (record {
+              exit = exit;
+              is_value =
+                  the_value left last.thread exit.result
+                    (exit.is_returning ∙ λ i. at_node (ret exit.result) (is_outermost i)) still;
+            }))
+          (comes_home whole (n + start.steps) n start whole.at_start (n, comes, omega only)
+            (omega only))
+          (omega only) (omega only)
