@@ -2,15 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """compare.py: `parse` against Apple's own tools, on executables that Apple's linker made.
 
-    ANTT=... RATTLE=<folder with rattle/> ARM64=<folder of the Arm64 model> compare.py
+    ANTT=... compare.py
 
 Each program is built and run. `antt nf` computes `parse` of its bytes, and the segments, the entry point and the
 pointers have to be those that `otool -l` and `dyld_info -fixups` print. Programs that the model refuses, though
 macOS runs them, are listed with the reason."""
-import json, os, re, subprocess, sys, tempfile
+import os, re, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
-here = os.path.dirname(os.path.realpath(__file__)); antt = os.environ["ANTT"]
-rattle = os.path.realpath(os.environ["RATTLE"]); model = os.path.realpath(os.environ["ARM64"])
+import project
 
 programs = {
     "empty": ("int main(void) { return 7; }", 7, []),
@@ -99,30 +98,22 @@ def found(text):
 def main():
     bad = 0
     with tempfile.TemporaryDirectory() as at:
-        lib = f"{at}/lib"; os.makedirs(f"{lib}/src/specs")
-        mounts = {"Rattle.arm64_darwin": ".", "Arm64": model, **{n: f"{rattle}/rattle/logic/semantics/{p}" for n, p in
-                  [("RattleIeee", "ieee"), ("RattleIntegers", "integers"), ("RattleLanguage", "language")]},
-                  "std": f"{rattle}/antt/lib", "native": f"{rattle}/antt/lib/native"}
-        json.dump({"name": "Compared", "mounts": mounts, "native-extensions": ["nat", "char", "string"]}, open(f"{lib}/antt-project.json", "w"))
-        open(f"{lib}/src/Lib.antt", "w").write("pub mod specs\npub mod Files\n")
-        open(f"{lib}/src/specs.antt", "w").write("pub mod MachO\n")
-        open(f"{lib}/src/specs/MachO.antt", "w").write(open(f"{here}/../specs/MachO.antt").read())
         built = []
         for name, (source, code, flags) in programs.items(): built.append((name, build(at, name, source, flags), code))
         for name, (source, code, _) in refused.items(): built.append((name, build(at, name, source), code))
-        open(f"{lib}/src/Files.antt", "w").write(module([b[:2] for b in built]))
+        files = project.lay(at, "Files", module([b[:2] for b in built]), project.MACHO)
         for name, path, code in built:
             got = subprocess.run([path], capture_output=True).returncode
             if got != code: print(f"{name}: exited {got}, not {code}"); bad += 1
-            text = subprocess.run([antt, "nf", f"{lib}/src/Files.antt", name], capture_output=True, text=True)
-            if text.returncode: print(f"{name}: antt nf failed\n{text.stdout}{text.stderr}"); bad += 1; continue
-            if os.environ.get("SHOW"): print(text.stdout)
+            good, text = project.normal(files, name)
+            if not good: print(f"{name}: antt nf failed\n{text}"); bad += 1; continue
+            if os.environ.get("SHOW"): print(text)
             if name in refused:
-                ok = "none" in text.stdout and "some" not in text.stdout
+                ok = "none" in text and "some" not in text
                 print(f"{name}: {'refused, as it should be' if ok else 'TAKEN'}: {refused[name][2]}"); bad += not ok; continue
             want = expected(path)
-            try: have = found(text.stdout)
-            except (ValueError, TypeError): have = text.stdout[:500]
+            try: have = found(text)
+            except (ValueError, TypeError): have = text[:500]
             same = have == want
             print(f"{name}: {'same' if same else 'DIFFERENT'}: {len(want[0])} segments, {len(want[3])} pointers"); bad += not same
             if not same: print("  tools:", want, "\n  parse:", have)

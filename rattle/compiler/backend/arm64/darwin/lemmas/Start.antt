@@ -9,6 +9,7 @@ use Arm64.Execute
 from Arm64.Execute use access_of, execute, is_predictable, signed
 from Arm64.State use Registers
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Words use start_words, store_words
 from Rattle.arm64_theory.specs.Chip use HasWord, arm64_chip, cpu_of, machine_of, wanted
 from Rattle.arm64_theory.specs.Lemmas.Operands use same_load, same_store
 from Rattle.arm64_theory.specs.Lemmas.Steps use
@@ -24,25 +25,6 @@ from std.Bool use Bool, true
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
-
-abbrev pub store_words : (rest : List ℕ) → List ℕ
-store_words rest =
-    0x8B110211  -- ADD X17, X16, X17
-    ∷ 0xF8000211  -- STUR X17, [X16]
-    ∷ 0xD2820011  -- MOV X17, #4096
-    ∷ 0xF8008211  -- STUR X17, [X16, #8]
-    ∷ rest
-
--- The settings are as far from the word after the distance as it says.
-abbrev pub start_words : (gap : ℕ) (rest : List ℕ) → List ℕ
-start_words gap rest =
-    0x100000B0  -- ADR X16, the address after the distance
-    ∷ 0x98000071  -- LDRSW X17, the distance
-    ∷ 0x8B110210  -- ADD X16, X16, X17
-    ∷ 0x14000002  -- B past the distance
-    ∷ gap
-    ∷ 0xD2801011  -- MOV X17, #128
-    ∷ store_words rest
 
 -- What the settings hold once it is done.
 abbrev pub told_ram : (settings : ℕ) (ram : ℕ → ℕ) → ℕ → ℕ

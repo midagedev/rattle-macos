@@ -2,14 +2,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """run.py: makes a small program by `Writing.antt`, and runs it on this Mac.
 
-    ANTT=... PROJECT=<as for wrong.py> run.py [--keep FILE]
+    ANTT=... run.py [--keep FILE]
 
 `antt nf` computes the headers, the table and the names. The code calls `_exit` or `write` by way of the table, so
 it only works if macOS puts the segments and the pointers where the model says. The signature is made here: it's the
 one part that the model leaves open. The last runs are of files with one thing wrong."""
 import hashlib, os, re, shutil, struct, subprocess, sys, tempfile
 sys.dont_write_bytecode = True
-antt, project = os.environ["ANTT"], os.path.realpath(os.environ["PROJECT"])
+import project
 PAGE = 16384
 LOCALS = 3 * PAGE  # the first thread local, from the code
 
@@ -22,29 +22,25 @@ def signature(data, name=b"small"):
     out += bytes([32, 2, 0, 12]) + bytes(16) + struct.pack(">4Q", 0, 0, PAGE, 1) + name + b"\0"
     return out + b"".join(hashlib.sha256(p).digest() for p in pieces)
 
-def normal(text, names):
+def normal(text, names, copies):
     """What these lists of numbers are, by AnTT."""
-    path = f"{project}/src/specs/Lemmas/Small.antt"; index = f"{project}/src/specs/Lemmas.antt"; old = open(index).read()
-    try:
-        open(path, "w").write(text); open(index, "a").write("pub mod Small\n")
-        out = []
+    with tempfile.TemporaryDirectory() as at:
+        module = project.lay(at, "Small", text, *copies); out = []
         for name in names:
-            r = subprocess.run([antt, "nf", path, name], cwd=project, capture_output=True, text=True)
-            if r.returncode: sys.exit(r.stdout + r.stderr)
-            out.append([int(n) for n in re.findall(r"\b\d+\b", r.stdout)])
+            good, said = project.normal(module, name)
+            if not good: sys.exit(said)
+            out.append([int(n) for n in re.findall(r"\b\d+\b", said)])
         return out
-    finally: os.remove(path); open(index, "w").write(old)
 
 def start_words(settings, table, room, main):
-    """The start code of `lemmas/Entering.antt`. Each place counts from the code's first byte."""
+    """The start code of `lemmas/Words.antt`. Each place counts from the code's first byte."""
     return normal(f"""from Prim.Native.Nat use ℕ
-from Rattle.arm64_darwin.specs.Lemmas.Entering use enter_words
-from Rattle.arm64_darwin.specs.Lemmas.Start use start_words
+from Rattle.arm64_darwin.specs.Lemmas.Words use enter_words, start_words
 from std.List use List
 
 there : List ℕ
 there = start_words {settings - 20} (enter_words {table - 64} {room - 88} {LOCALS - 132} {main - 164})
-""", ["there"])[0]
+""", ["there"], project.WORDS)[0]
 
 def computed(imports, code, plan):
     """The three parts of the file."""
@@ -65,7 +61,7 @@ links = links_of plan
 table : Bytes
 table = longs (table_words 0 plan.imports)
 """
-    return [bytes(part) for part in normal(text, ("headers", "links", "table"))]
+    return [bytes(part) for part in normal(text, ("headers", "links", "table"), project.WRITING)]
 
 def make(at, name, code, imports, changes=(), end=6 * PAGE):
     text, variables, zeros = 2 * PAGE, 3 * PAGE, 4 * PAGE

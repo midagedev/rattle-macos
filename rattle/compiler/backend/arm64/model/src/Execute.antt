@@ -4,7 +4,7 @@
 
 from Arm64.Decode use
     Index, Instr, Logic, ShiftBy, Size, adcs, add, adds, adr, and, ands, arithmetic, asrv, bfm, bits16, bits32,
-    bits64, bits8, br, branch, branch_if, casal, cfinv, addv_8b, branch_nonzero, ccmp, cnt_8b, sub_immediate, clz, cmeq_2d, csel, csinc, dup_2d, eor, extr, fcmp, fcvt, fcvtzs, fmadd,
+    bits64, bits8, br, branch, branch_if, casal, cfinv, addv_8b, branch_nonzero, ccmp, cnt_8b, sub_immediate, add_stack, clz, cmeq_2d, csel, csinc, dup_2d, eor, extr, fcmp, fcvt, fcvtzs, fmadd,
     fmov_from_d, fmov_from_s, fmov_to_d, ldaddal, ldr, ldrsw_literal, ldur_q, logic, lslv, lsrv, madd, movk,
     movz, mrs_nzcv, msr_nzcv, msub, orr, post, rbit, rorv, sbcs, sbfm, scvtf, sdiv, shift_by, single, str, stur_q, sub, subs, sum, swpal, ubfm,
     udiv, umov_d, umulh, unscaled, richer
@@ -271,6 +271,7 @@ set_registers (str _ index _ n imm9) _ s = indexed_base index n imm9 s
 set_registers (ldrsw_literal t imm19) bytes s =
     with_reg t (signed 32 (load 4 (wrap (s.pc + signed 21 (4 * imm19))) bytes)) s
 set_registers (adr d imm21) _ s = with_reg d (wrap (s.pc + signed 21 imm21)) s
+set_registers (add_stack d n imm12) _ s = with_base d (wrap (base s n + imm12)) s
 set_registers cfinv _ s = record s { c = not s.c }
 set_registers (richer it) bytes s = set_richer it bytes s
 set_registers _ _ s = s

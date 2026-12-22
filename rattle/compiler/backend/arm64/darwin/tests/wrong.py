@@ -1,125 +1,139 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""wrong.py: changes that have to be refused, and where; and the alarm in Alarm.antt.
+"""wrong.py: changes that have to be refused, and where; and the alarms in Alarm.antt.
 
-    ANTT=... PROJECT=<a folder whose antt-project.json mounts this crate as Rattle.arm64_darwin> wrong.py [NAME...]
+    RATTLE=... ANTT=... wrong.py OUT [NAME...]
 
-PROJECT/src gets a copy of the specs and lemmas. See ../README.md for how to make it."""
-import os, re, shutil, subprocess, sys
+OUT is where ../../check.sh has passed. The changes are made in its tree, and taken back."""
+import os, re, sys
 sys.dont_write_bytecode = True
-here = os.path.dirname(os.path.realpath(__file__)); crate = os.path.dirname(here)
-antt, project = os.environ["ANTT"], os.path.realpath(os.environ["PROJECT"]); src = f"{project}/src"
+crate = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, os.path.dirname(crate))
+import prove
 S, D, M = "specs/System.antt", "specs/Dyld.antt", "specs/MachO.antt"
 W, LC, LF = "specs/Writing.antt", "lemmas/Commands.antt", "lemmas/Fixups.antt"
 LP, LO, LL = "lemmas/Parsing.antt", "lemmas/Loading.antt", "lemmas/Linked.antt"
 LT = "lemmas/Start.antt"
 LM, LG, LB = "lemmas/Entering.antt", "lemmas/Calling.antt", "lemmas/Binding.antt"
 LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
+LA, LI, LW, LX = "lemmas/Starts.antt", "lemmas/Slots.antt", "lemmas/Witness.antt", "lemmas/Words.antt"
 
-# file changed, old text, new text, file checked, the declaration that has to be refused
+# file changed, old text, new text, a declaration that has to be refused
 wrong = {
-    "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", LS, "traps"),
-    "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", LS, "is_darwin"),
-    "a kernel that ignores the fourth byte": (LS, "\n    && byte_is image address word 3", "", LS, "one_word"),
+    "a trap that is a NOP": (S, "break_word = 0xD4200020", "break_word = 0xD503201F", "traps"),
+    "the wrong trap panics": (S, "HasWord image registers.pc 0\n", "HasWord image registers.pc break_word\n", "is_darwin"),
+    "a kernel that ignores the fourth byte": (LS, "\n    && byte_is image address word 3", "", "one_word"),
     "a call that asks for anything": (S, "→ service_for call (argument registers) ≡ some service\n      → kernel.service_at",
-                                      "→ kernel.service_at", LS, "is_darwin"),
-    "a return that keeps PC": (S, "after.pc ≡ before.x 30 % 2 ^ 64", "after.pc ≡ before.pc", LE, "gets_pages"),
-    "flags of another mmap": (S, "(int (x 3)) 0x1002", "(int (x 3)) 0x1001", LE, "asks_for_pages"),
-    "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", LE, "found_call"),
-    "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", LE, "are_outside"),
-    "pages that aren't whole": (LE, "[ 2 ^ 42 ]", "[ 2 ^ 42 + 4096 ]", LE, "gets_pages"),
-    "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", LE, "asks_for_pages"),
-    "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", LE, "asks_for_pages"),
-    "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", LP, "parses"),
-    "a name one byte off": (W, "(1 + 512 * at) ∷", "(1 + 512 * (at + 1)) ∷", LF, "finds_chain"),
-    "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", LF, "finds_chain"),
-    "a table that isn't read-only later": (W, " 0x10\n", " 0\n", LC, "finds_segments"),
-    "code that may be written": (W, "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", LP, "are_all_in_order"),
-    "a stack size out of nowhere": (W, "stack = 0;", "stack = 8;", LP, "parses"),
-    "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", LO, "file_byte"),
-    "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", LO, "unchanged"),
-    "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", LO, "byte_of"),
-    "alignment past a page": (LL, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", LL, "holds_body"),
-    "an entry point elsewhere": (LL, "address_in layout (Runtime Start)", "address_in layout (Runtime Start) + 4", LL, "starts_at_start"),
-    "start code that counts from a word too early": (LT, "0x100000B0", "0x10000090", LT, "by_words"),  # inside `start_runs`
-    "start code that stores the wrong register": (LT, "0xF8000211", "0xF8000210", LT, "stores_start"),
-    "start code with half the tables": (LT, "0xD2820011", "0xD2810011", LT, "takes_size"),
-    "start code that skips a word of the settings": (LT, "0xF8008211", "0xF8010211", LT, "stores_size"),
-    "settings a little too far below": (LT, "start + 44 < settings", "start < settings", LT, "lands"),
-    "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 ≤", "process.stack.start + 2 ^ 24 ≤", "lemmas/Loads.antt", "is_loaded"),
-    "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", LM, "filled_in"),
-    "a stack without its return address": (LM, "0xF8000090", "0xD503201F", LM, "calls"),
-    "a return address a word early": (LM, "0x100000F0", "0x100000D0", LM, "calls"),
-    "_exit kept where main may write": (LM, "0xF840020D", "0xF840020B", LM, "reads_leave"),
-    "a stack limit a page higher": (LM, "0xD2820211", "0xD2840211", LM, "sets_stack"),
-    "SP that isn't put back": (LM, "0x9100019F", "0xD503201F", LM, "leaves"),
-    "a jump to X12": (LM, "0xD61F01A0,", "0xD61F0180,", LM, "leaves"),
-    "a stack that isn't at 16": (LG, "top = room + 61432", "top = room + 61440", LG, "is_entry"),
-    "a status in X1": (LG, "now.registers.x 0 % 256", "now.registers.x 1 % 256", LG, "has_ended"),
-    "main given another way back": (LG, "is_back : now.registers.pc ≡ back", "is_back : now.registers.pc ≡ back + 4", LG, "has_ended"),
-    "a status with more than its byte": (LG, "now.registers.x 0 % 256 ≡ code", "now.registers.x 0 % 65536 ≡ code", LG, "has_ended"),
-    "the import after": (LB, "≡ process.address_of (get_or plan.imports k default)", "≡ process.address_of (get_or plan.imports (suc k) default)", LB, "is_bound"),
+                                      "→ kernel.service_at", "is_darwin"),
+    "a return that keeps PC": (S, "after.pc ≡ before.x 30 % 2 ^ 64", "after.pc ≡ before.pc", "gets_pages"),
+    "flags of another mmap": (S, "(int (x 3)) 0x1002", "(int (x 3)) 0x1001", "asks_for_pages"),
+    "two calls with one name": (S, "115, 95, 97, 108, 108 ]", "115, 95, 97, 110, 121 ]", "found_call"),
+    "libSystem in the program's code": (LE, "example_address name = 2 ^ 40 +", "example_address name = 2 ^ 32 + 2 ^ 14 - 4 * 6632 +", "are_outside"),
+    "pages that aren't whole": (LE, "[ 2 ^ 42 ]", "[ 2 ^ 42 + 4096 ]", "gets_pages"),
+    "SP not at 16": (LE, "2 ^ 41 + 2 ^ 20;", "2 ^ 41 + 2 ^ 20 + 8;", "asks_for_pages"),
+    "no room for libSystem": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 21", "asks_for_pages"),
+    "one command too few": (W, "0, 2, 15, 776", "0, 2, 14, 776", "parses"),
+    "a name one byte off": (W, "(1 + 512 * at) ∷", "(1 + 512 * (at + 1)) ∷", "finds_chain"),
+    "a pointer that skips one": (W, "2 ^ 63 + 2 ^ 52 + index", "2 ^ 63 + 2 ^ 53 + index", "finds_chain"),
+    "a table that isn't read-only later": (W, " 0x10\n", " 0\n", "finds_segments"),
+    "code that may be written": (W, "(plan.variables - plan.text) 5 0", "(plan.variables - plan.text) 7 0", "are_all_in_order"),
+    "a stack size out of nowhere": (W, "stack = 0;", "stack = 8;", "parses"),
+    "a body that starts at 0": (W, "HasAt file page body", "HasAt file 0 body", "file_byte"),
+    "a pointer in the first page": (D, "let at = start + place_of it in", "let at = place_of it in", "unchanged"),
+    "ones after the file's bytes": (D, "(file.byte (s.offset + index)) 0", "(file.byte (s.offset + index)) 1", "byte_of"),
+    "alignment past a page": (LL, "layout.sizes.align ≤ page", "layout.sizes.align ≤ page + page", "holds_body"),
+    "an entry point elsewhere": (LL, "address_in layout (Runtime Start)", "address_in layout (Runtime Start) + 4", "starts_at_start"),
+    "start code that counts from a word too early": (LX, "0x100000B0", "0x10000090", "by_words"),  # inside `start_runs`
+    "start code that stores the wrong register": (LX, "0xF8000211", "0xF8000210", "stores_start"),
+    "start code with half the tables": (LX, "0xD2820011", "0xD2810011", "takes_size"),
+    "start code that skips a word of the settings": (LX, "0xF8008211", "0xF8010211", "stores_size"),
+    "settings a little too far below": (LT, "start + 44 < settings", "start < settings", "lands"),
+    "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 ≤", "process.stack.start + 2 ^ 24 ≤", "is_loaded"),
+    "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", "filled_in"),
+    "a stack without its return address": (LX, "0xF8000090", "0xD503201F", "calls"),
+    "a return address a word early": (LX, "0x100000F0", "0x100000D0", "calls"),
+    "_exit kept where main may write": (LX, "0xF840020D", "0xF840020B", "reads_leave"),
+    "a stack limit a page higher": (LX, "0xD2820211", "0xD2840211", "sets_stack"),
+    "SP that isn't put back": (LX, "0x9100019F", "0xD503201F", "leaves"),
+    "a jump to X12": (LX, "0xD61F01A0,", "0xD61F0180,", "leaves"),
+    "a stack that isn't at 16": (LG, "top = room + 61432", "top = room + 61440", "is_entry"),
+    "a status in X1": (LG, "now.registers.x 0 % 256", "now.registers.x 1 % 256", "has_ended"),
+    "main given another way back": (LG, "is_back : now.registers.pc ≡ back", "is_back : now.registers.pc ≡ back + 4", "has_ended"),
+    "a status with more than its byte": (LG, "now.registers.x 0 % 256 ≡ code", "now.registers.x 0 % 65536 ≡ code", "has_ended"),
+    "the import after": (LB, "≡ process.address_of (get_or plan.imports k default)", "≡ process.address_of (get_or plan.imports (suc k) default)", "is_bound"),
+    # The whole program.
+    "tables twice as large": (LA, "can.tables ≡ 4096", "can.tables ≡ 8192", "begins"),
+    "an entry point after the first word": (LA, "now.registers.pc ≡ entry\n", "now.registers.pc ≡ entry + 4\n", "begins"),
+    "main at another symbol": (LA, "main_at = address_in image main_symbol", "main_at = address_in image room_symbol", "has_distances"),
+    "a stack that isn't in the room": (LA, "stored 8 (room_at + 61432) back told", "stored 8 (room_at + 61440) back told", "ready_is_as_written"),
+    "leaving from main's first word": (LA, "now.registers.pc ≡ back\n", "now.registers.pc ≡ main_at\n", "ends_at_exit"),
+    "a function that isn't there": (LW, "main_program.functions 0 ≡", "main_program.functions 1 ≡", "is_whole_program"),
+    "thread locals somewhere else": (LW, "first_local = room_there + 61440", "first_local = room_there + 61448", "runs_main"),
+    "a stack of another size": (LW, "stack = range room_there 61440", "stack = range room_there 61456", "runs_main"),
+    "another status": (LW, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code + 1))))", "runs_main"),
+    "an address after _exit's": (LW, "leave = the_process.address_of (symbol_of exits)", "leave = the_process.address_of (symbol_of exits) + 4", "has_leave"),
+    "libSystem without its room": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 23", "runs_main"),
+    "a return with another value": (LW, "is_answer : exit.result ≡ int u8 (pos answer)", "is_answer : exit.result ≡ int u8 (pos 43)", "has_an_end"),
+    "the rights of another item": (LW, "may_set 1 room_item", "may_set 0 room_item", "is_whole_program"),
+    "less room for the tables": (LW, "tables = space;", "tables = 4095;", "can_start"),
+    "settings from another slot": (LW, "main_code is_compiled.0 settings_slot;", "main_code is_compiled.0 262;", "can_start"),
+    "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "the_image"),
+    "a slide of half a page": (LW, "IsWhole 0 refl", "IsWhole 8192 refl", "a_whole_program"),
+    "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
+    "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
+    "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
+    "a program without a room": (LI, "start_item ∷ room_item ∷ Slotted", "start_item ∷ Slotted", "number_of_items"),
 }
-controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!", LE)}
+controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LW, "-- Nothing is left to assume.", "-- Nothing is left to assume!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_given"]; rings = ["finds_one"]
 
-def lay(change=None):
-    for kind, to in (("specs", "specs"), ("lemmas", "specs/Lemmas")):
-        for at, _, names in os.walk(f"{crate}/{kind}"):
-            for name in names:
-                path = os.path.join(at, name); rel = os.path.relpath(path, crate)
-                own = os.path.relpath(path, f"{crate}/{kind}")
-                out = f"{src}/specs.antt" if rel == "specs/Lib.antt" else f"{src}/{to}/{own}"
-                text = open(path).read()
-                if change and change[0] == rel:
-                    if text.count(change[1]) < 1: sys.exit(f"not found in {rel}: {change[1]!r}")
-                    text = text.replace(change[1], change[2])
-                os.makedirs(os.path.dirname(out), exist_ok=True)
-                if not os.path.exists(out) or open(out).read() != text: open(out, "w").write(text)
+proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")
+proof.must = lambda *_: None  # It has checked the logic already, and only its words are needed.
+proof.logic()
 
-def check(rel):
-    path = rel.replace("lemmas/", "specs/Lemmas/")
-    r = subprocess.run([antt, "check", "-j", "1", f"src/{path}"], cwd=project, capture_output=True, text=True)
-    text = r.stdout + r.stderr
-    return r.returncode, text
+def check(texts):
+    """With these texts in place of the crate's files, or beside them."""
+    put = []
+    try:
+        for file, text in texts.items():
+            at = f"{proof.src}/{prove.A}darwin/{file}"; put.append((at, file))
+            if os.path.lexists(at): os.remove(at)
+            open(at, "w").write(text)
+        code, said = proof.contracts("arm64_darwin")
+        return code, said, refused(said, texts)
+    finally:
+        for at, file in put:
+            os.remove(at)
+            if os.path.exists(f"{crate}/{file}"): os.symlink(f"{crate}/{file}", at)
 
-def refused(text, path):
-    """The declarations of this file with an error, and not merely those that rest on one."""
-    lines = open(f"{src}/{path.replace('lemmas/', 'specs/Lemmas/')}").read().split("\n"); found = []
-    for m in re.finditer(r"^\S*?([\w.-]+\.antt):(\d+):\d+: (?!warning|note|DependsOn)", text, re.M):
-        if not path.endswith("/" + m[1]) and path != m[1]: continue
+def refused(said, texts):
+    """The declarations with an error."""
+    found = set()
+    for m in re.finditer(r"--> \S*/darwin/(\S+?\.antt):(\d+):", said):
+        lines = (texts.get(m[1]) or open(f"{crate}/{m[1]}").read()).split("\n")
         for n in range(int(m[2]) - 1, -1, -1):
             w = re.match(r"\s*(?:pub |abbrev |unfoldable )*([\w-]+)(?: \{.*\})? :(?: |$)", lines[n])
-            if w and not lines[n].lstrip().startswith(("(", "→", "let")): found.append(w[1]); break
-    return found
+            if w and not lines[n].lstrip().startswith(("(", "→", "let")): found.add(w[1]); break
+    return sorted(found)
 
-def main():
-    wanted = sys.argv[1:]; bad = 0
-    for name, (path, old, *_) in {**wrong, **controls}.items():
-        if old not in open(f"{crate}/{path}").read(): sys.exit(f"{name}: not found in {path}: {old!r}")
-    try:
-        for name, (path, old, new, checked, step) in wrong.items():
-            if wanted and name not in wanted: continue
-            lay((path, old, new)); code, text = check(checked); at = refused(text, checked)
-            ok = code == 1 and at[:1] == [step]
-            print(f"{'refused' if ok else 'WRONG'}: {name}: at {', '.join(dict.fromkeys(at)) or f'nothing (exit {code})'}", flush=True)
-            if not ok: bad += 1; print(text[:1500])
-        for name, (path, old, new, checked) in controls.items():
-            if wanted: continue
-            lay((path, old, new)); code, text = check(checked)
-            print(f"{'accepted' if code == 0 else 'WRONG'}: {name}", flush=True); bad += code != 0
-        if not wanted:
-            lay(); shutil.copy(f"{here}/Alarm.antt", f"{src}/specs/Lemmas/Alarm.antt")
-            open(f"{src}/specs/Lemmas.antt", "a").write("pub mod Alarm\n")
-            code, text = check("lemmas/Alarm.antt"); at = set(refused(text, "lemmas/Alarm.antt"))
-            for name in alarms: print(f"{'silent' if name in at else 'ALARM'}: {name}"); bad += name not in at
-            for name in rings: 
-                # Everything else in the file was admitted, so this was too.
-                ok = name not in at and re.search(rf"Alarm\.antt: [1-9]\d* declaration\(s\) admitted, {len(alarms)} rejected", text)
-                print(f"{'rings' if ok else 'BROKEN'}: {name}"); bad += not ok
-    finally:
-        lay()
-        if os.path.exists(f"{src}/specs/Lemmas/Alarm.antt"): os.remove(f"{src}/specs/Lemmas/Alarm.antt")
-    sys.exit(bad != 0)
+def read(file): return open(f"{crate}/{file}").read()
 
-if __name__ == "__main__": main()
+for name, (path, old, *_) in {**wrong, **controls}.items():
+    if old not in read(path): sys.exit(f"{name}: not found in {path}: {old!r}")
+bad = 0
+for name in sys.argv[2:] or [*controls, *wrong]:
+    path, old, new, *step = controls.get(name) or wrong[name]
+    code, said, found = check({path: read(path).replace(old, new)})
+    if name in controls: good = code == 0; text = "accepted" if good else "REFUSED"
+    else: good = code != 0 and step[0] in found; text = f"refused in {', '.join(found)}" if code else "ACCEPTED"
+    bad += not good; print(f"{'ok ' if good else 'BAD'} {name}: {text}", flush=True)
+if not sys.argv[2:]:
+    code, said, found = check({"lemmas/Alarm.antt": read("tests/Alarm.antt"), "specs/Lemmas.antt": read("specs/Lemmas.antt") + "pub mod Alarm\n"})
+    # It must be `grind` that gives up at each, and nothing else that is refused.
+    good = set(found) == set(alarms) and said.count("error: ") == len(alarms) == said.count("error: `grind`")
+    for name in alarms: print(f"{'silent' if name in found else 'ALARM'}: {name}")
+    for name in rings: print(f"{'BROKEN' if name in found else 'rings'}: {name}")
+    if not good: print(said[:6000]); bad += 1
+proof.contracts("arm64_darwin")  # The last of them left none, or wrong ones.
+print(f"{'FAILED' if bad else 'passed'}: {bad} surprises")
+sys.exit(bad > 0)

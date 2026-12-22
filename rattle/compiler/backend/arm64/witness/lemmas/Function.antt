@@ -49,35 +49,35 @@ pub data Step : Type 0 where
   does : Instruction → Step
   refers : RelativeOp → Symbol → Step
 
-abbrev IsStep : Step → Fragment
+abbrev pub IsStep : Step → Fragment
 IsStep (does i) = Is i
 IsStep (refers op symbol) = RefersToSymbol op symbol
 
-abbrev AreSteps : List Step → Fragment
+abbrev pub AreSteps : List Step → Fragment
 AreSteps [] = Nothing
 AreSteps (first ∷ rest) = IsStep first ▹ AreSteps rest
 
-abbrev with_step : Draft → Step → Draft
+abbrev pub with_step : Draft → Step → Draft
 with_step draft (does i) = with_instruction draft i
 with_step draft (refers op symbol) = with_reference draft op symbol
 
-abbrev with_steps : Draft → List Step → Draft
+abbrev pub with_steps : Draft → List Step → Draft
 with_steps draft [] = draft
 with_steps draft (first ∷ rest) = with_steps (with_step draft first) rest
 
-abbrev step_size : Step → ℕ
+abbrev pub step_size : Step → ℕ
 step_size (does i) = length (encode i)
 step_size (refers op _) = length (relative_opcode op) + 4
 
-abbrev steps_size : List Step → ℕ
+abbrev pub steps_size : List Step → ℕ
 steps_size [] = 0
 steps_size (first ∷ rest) = step_size first + steps_size rest
 
-abbrev step_is_fine : Step → Bool
+abbrev pub step_is_fine : Step → Bool
 step_is_fine (does i) = is_in_range i && supports i
 step_is_fine _ = true
 
-abbrev are_fine : List Step → Bool
+abbrev pub are_fine : List Step → Bool
 are_fine [] = true
 are_fine (first ∷ rest) = step_is_fine first && are_fine rest
 
@@ -105,31 +105,31 @@ follow (refers op symbol ∷ rest) {draft} {size} so_far fine =
 unfoldable pub code_for : List Step → Code
 code_for steps = (with_steps empty steps).code
 
-abbrev fits : List Step → Bool
+abbrev pub fits : List Step → Bool
 fits steps = are_fine steps && ltb 0 (steps_size steps) && ltb (steps_size steps) slot_size
 
 -- ## Fragments that are steps
 
-record Coded (fragment : Fragment) : Type 0 where
-  before : (rest : List Step) → List Step
-  meets : (rest : List Step) (at : Placement) (from to : ℕ)
+pub record Coded (fragment : Fragment) : Type 0 where
+  pub before : (rest : List Step) → List Step
+  pub meets : (rest : List Step) (at : Placement) (from to : ℕ)
       → AreSteps (before rest) at from to
       → (fragment ▹ AreSteps rest) at from to
 
-abbrev emit : {i : Instruction} → Coded (Is i)
+abbrev pub emit : {i : Instruction} → Coded (Is i)
 emit {i} = record { before = λ rest. does i ∷ rest; meets = λ _ _ _ _ it. it }
 
-abbrev refer : {op : RelativeOp} {symbol : Symbol} → Coded (RefersToSymbol op symbol)
+abbrev pub refer : {op : RelativeOp} {symbol : Symbol} → Coded (RefersToSymbol op symbol)
 refer {op} {symbol} =
     record { before = λ rest. refers op symbol ∷ rest; meets = λ _ _ _ _ it. it }
 
-abbrev nothing : Coded Nothing
+abbrev pub nothing : Coded Nothing
 nothing = record {
   before = λ rest. rest;
   meets = λ _ _ from _ it. record { middle = from; first = refl; rest = it };
 }
 
-abbrev both : {First Next : Fragment} → Coded First → Coded Next → Coded (First ▹ Next)
+abbrev pub both : {First Next : Fragment} → Coded First → Coded Next → Coded (First ▹ Next)
 both first next = record {
   before = λ rest. first.before (next.before rest);
   meets = λ rest at from to it.
@@ -143,7 +143,7 @@ both first next = record {
 }
 
 -- A fact that the generator checks first.
-abbrev given : {Fact : Type 0} {fragment : Fragment} → Fact → Coded fragment → Coded (Given Fact fragment)
+abbrev pub given : {Fact : Type 0} {fragment : Fragment} → Fact → Coded fragment → Coded (Given Fact fragment)
 given fact inside = record {
   before = inside.before;
   meets = λ rest at from to it.
@@ -155,7 +155,7 @@ given fact inside = record {
       };
 }
 
-abbrev plainly : {First Second : Fragment} → Coded First → Coded (Either First Second)
+abbrev pub plainly : {First Second : Fragment} → Coded First → Coded (Either First Second)
 plainly inside = record {
   before = inside.before;
   meets = λ rest at from to it.
@@ -164,7 +164,7 @@ plainly inside = record {
 }
 
 -- Code that comes last, with a place of its own.
-abbrev only_does : List Step → Bool
+abbrev pub only_does : List Step → Bool
 only_does [] = true
 only_does (does _ ∷ rest) = only_does rest
 only_does (refers _ _ ∷ _) = false
@@ -216,7 +216,7 @@ has_no_jumps (refers op symbol ∷ rest) draft none_yet =
 abbrev Within : List Step → Fragment
 Within steps at from to = AreSteps steps at from to × (to ≤ at.image.end)
 
-has_code : {First Second : Fragment} (first : Coded First) (second : Coded Second)
+pub has_code : {First Second : Fragment} (first : Coded First) (second : Coded Second)
     → let steps = first.before (second.before []) in
       fits steps ≡ true
       → only_does (second.before []) ≡ true
@@ -298,7 +298,7 @@ no_needs = record {
 }
 
 -- None of its types needs a layout.
-abbrev no_shapes : Shapes
+abbrev pub no_shapes : Shapes
 no_shapes = record {
   terms_have_values = true;
   shape = λ _. none;
