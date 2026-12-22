@@ -1,0 +1,183 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- A program whose `main` is the one of `Main.antt`, and that the items of `Slots.antt` are all that the
+-- backend asks for it.
+--
+-- From `witness/lemmas/Program.antt` in roscopeco/rattle, commit da0d20e22, with another function and with
+-- `main` as the source's entry.
+
+from Prim.Native.Nat use ◌^◌
+from Rattle.arm64_darwin.specs.Lemmas.Main use is_compiled, main, main_code, main_plan
+from Rattle.arm64_linking.specs.Objects use
+    Choices, DefinesCode, FitsBackend, HoldsCode, HoldsFunction
+from Rattle.arm64_witness.specs.Lemmas.Holding use
+    defines_runtime, has_compare_routine, has_copy_routine, has_fill_routine, has_remainder_routine
+from Rattle.arm64_witness.specs.Lemmas.Layout use definition_in, function_slot, is_listed, items
+from Rattle.arm64_witness.specs.Lemmas.Program use declarations, needs_of
+from Rattle.object.types use symbol-Symbol as Symbol
+from Rattle.x64_refinement.specs.Convention use not_passed
+from Rattle.x64_refinement.specs.Internal.Planned use context_in
+from Rattle.x64_refinement.specs.Internal.Uses use body_uses
+use RattleBehavior.Behavior
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use context_of
+from RattleDenotation.Operations use call
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleLanguage.Options use all, is_some, only_if
+from RattleLanguage.Proofs.Options use only_if_found
+from RattleLanguage.Syntax use
+    Function, FunctionId, FunctionRef, Local, Ty, assign, function_pointer, u8
+from RattleLanguage.Types use Concrete, Environment, scalar
+from RattleTables.Requests use Needs
+from RattleTables.Table use IsIn, function_item
+from native.Bool use eqb
+from native.List use length
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Logic use inl
+from std.Option use none, some, some-injective
+from std.Path use ap, refl, subst⁻¹, sym, ◌≡◌
+
+abbrev pub main_program : Program
+main_program = record {
+  declarations = declarations;
+  functions = λ id. only_if (eqb id 0) main;
+  statics = [];
+  system_calls = λ _. none;
+  foreign = no_foreign_code;
+}
+
+abbrev pub source : Behavior.Source
+source = record {
+  program = main_program;
+  main = call (record { id = 0; generic_args = [] }) [] (scalar (Ty.int u8));
+  config = record {
+    stack_size = 61440;
+    thread_overhead = 2 ^ 16;
+    table_space = 4096;
+    uses_avx512 = false;
+    inputs = none;
+  };
+}
+
+abbrev pub choices : Choices
+choices = record {
+  declared = λ _. record { parameters = []; result = not_passed };
+  tables = record {
+    needs = needs_of;
+    has_recipe = λ _. false;
+    has_globals = λ _. false;
+    has_thunk = λ _. false;
+    has_descriptor = λ _. false;
+    copies = λ _. [];
+    startup = [];
+  };
+}
+
+defined : DefinesCode (items main_code is_compiled.0) (Symbol.Function 0)
+defined = record {
+  code = main_code;
+  is_defined = record {
+    it = definition_in main_code is_compiled.0 function_slot;
+    is_listed = is_listed main_code is_compiled.0 function_slot (omega only);
+    has_symbol = refl;
+    has_contents = refl;
+  };
+  has_bytes = is_compiled.0.has_room.0;
+}
+
+holds_function : HoldsFunction main_program choices (items main_code is_compiled.0) 0
+unfolding defined
+holds_function = record {
+  plan = main_plan;
+  is_planned = record {
+    Describes = λ _ _ _. ⊥;
+    has_function = refl;
+    has_values = λ environment may_run _. no_terms environment may_run.0 may_run.1;
+    has_shapes = λ _ _ _. record {
+      shape = λ _ _ never. absurd (cc only never);
+      layout = λ _ _ never. absurd never;
+      scalar_kind = λ _ _ _ never. absurd never;
+      field = λ _ _ _ _ _ never _. absurd never;
+      element = λ _ _ _ never _. absurd never;
+      vector = λ _ _ never _. absurd never;
+      tags = λ _ _ never _. absurd never;
+    };
+    has_system_calls = refl;
+    is_declared = λ never. absurd (omega only never);
+    has_signatures = λ _ _ never. absurd (cc only never);
+  };
+  has_needs = refl;
+  is_outermost = refl;
+  has_scopes = λ _ _ never. absurd (cc only never);
+  body = defined;
+  runs = inl is_compiled.1;
+  has_tables = λ never. absurd (omega only never);
+  thunk = λ never. absurd (cc only never);
+}
+  where
+    no_terms : (environment : Environment) (generic_args : List Concrete)
+        → context_of declarations main generic_args ≡ some (context_in main_program environment)
+        → all is_some environment ≡ true
+    no_terms environment [] is =
+        ap (λ (it : Context). all is_some it.environment) (sym (some-injective _ _ is))
+    no_terms _ (first ∷ rest) is =
+        let too_many : eqb (length (first ∷ rest)) 0 ≡ false = grind_qf only tt in
+        absurd (cc only (rw too_many at is))
+
+only_one : (id : FunctionId) → is_some (main_program.functions id) ≡ true → id ≡ 0
+only_one id exists = grind_qf only exists
+
+pub holds : HoldsCode main_program choices (items main_code is_compiled.0)
+holds = record {
+  function = λ id exists.
+      subst⁻¹ (HoldsFunction main_program choices (items main_code is_compiled.0))
+        (only_one id exists) holds_function;
+  tables = record {
+    recipe = λ _ never. absurd (cc only never);
+    globals = λ _ never. absurd (cc only never);
+    only_code = λ _. (refl, refl);
+    startup = λ _ never. absurd never;
+    descriptor = λ _ never. absurd (cc only never);
+    ids_differ = λ _ _ never _ _ _. absurd (cc only never);
+  };
+  needs_fit = needs_fit;
+  descriptor = λ _ never. absurd (cc only never);
+  thread_local = λ _ _ never. absurd (cc only never);
+  copy_routine = has_copy_routine main_code is_compiled.0;
+  fill_routine = has_fill_routine main_code is_compiled.0;
+  compare_routine = has_compare_routine main_code is_compiled.0;
+  remainder_routine = has_remainder_routine main_code is_compiled.0;
+  table_runtime =
+      (items main_code is_compiled.0, defines_runtime main_code is_compiled.0, λ _ is. is);
+  has_named = names_nothing;
+  statics_name = λ _ _ never _. absurd never;
+  thunks_have_code = λ _ never. absurd (cc only never);
+}
+  where
+    needs_fit : (id : FunctionId) (needs : Needs)
+        → needs_of (function_item id) ≡ some needs
+        → (f : Function) × (main_program.functions id ≡ some f) × (needs.generics ≡ f.generics)
+    needs_fit id needs found =
+        let (is, same) = only_if_found (eqb id 0) _ found in
+        (main, rw is, ap (λ (it : Needs). it.generics) (sym same))
+
+    not_listed : (local : Local) (id : FunctionId)
+        → ¬ IsIn
+            (assign local (function_pointer (FunctionRef.function id [])))
+            (body_uses main.body)
+    not_listed _ _ never = absurd never
+
+    names_nothing : (caller id : FunctionId) (f : Function) (local : Local)
+        → main_program.functions caller ≡ some f
+        → IsIn (assign local (function_pointer (FunctionRef.function id []))) (body_uses f.body)
+        → false ≡ true
+    names_nothing caller id f local found listed =
+        let (_, same) = only_if_found (eqb caller 0) _ found in
+        let pointer = assign local (function_pointer (FunctionRef.function id [])) in
+        absurd (
+          not_listed local id
+            (subst⁻¹ (λ (it : Function). IsIn pointer (body_uses it.body)) same listed))
+
+pub fits : FitsBackend source
+fits = record { is_for_x86 = refl; depth_fits = omega only }

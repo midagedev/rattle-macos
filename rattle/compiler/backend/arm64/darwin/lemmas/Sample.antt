@@ -79,4 +79,5 @@ mod _ (objects : List Object) (small : IsSmall objects) where
     keep_sizes = λ k default inside. (small.are_fine k default inside).keeps_size;
     have_bytes = λ k default inside. (small.are_fine k default inside).are_bytes;
     is_small = omega only (footprints, all_rooms (definitions_of objects));
+    is_short = omega only footprints;
   }

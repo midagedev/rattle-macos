@@ -131,11 +131,12 @@ pub record IsLoaded (file : File) (process : Process) : Type 0 where
         × (in_segments process.slide macho.segments (process.address_of name) ≡ false)
   -- `dyld` calls the entry point as a C function: `main(argc, argv, envp, apple)`.
   pub starts : process.registers.pc ≡ origin process.slide macho + macho.entry
+  -- The room below SP is for libSystem, which the program may call without moving SP.
   pub has_stack :
       (process.stack.start % page ≡ 0)
       × (process.registers.sp % 16 ≡ 0)
       × (process.stack.start + macho.stack ≤ end_of process.stack)
-      × (process.stack.start < process.registers.sp)
+      × (process.stack.start + 2 ^ 16 ≤ process.registers.sp)
       × (process.registers.sp ≤ end_of process.stack)
       × (end_of process.stack ≤ user_end)
   pub stack_is_apart : (default : Segment) (index : ℕ)

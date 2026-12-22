@@ -11,22 +11,31 @@ crate = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 arm64 = os.path.realpath(os.environ["TREE"]) + "/rattle/compiler/backend/arm64"; there = arm64 + "/darwin"
 if there == crate: sys.exit("TREE has to be a copy")
 W, L, S = "lemmas/Witness.antt", "lemmas/Slots.antt", "lemmas/Starts.antt"
+Y = "specs/System.antt"
 
 # file changed, old text, new text, the declaration that has to be refused
 wrong = {
-    "tables twice as large": (S, "can.tables ≡ 4096", "can.tables ≡ 8192", "starts_program"),
-    "an entry point after the first word": (S, "now.registers.pc ≡ entry\n", "now.registers.pc ≡ entry + 4\n", "starts_program"),
-    "arriving a word early": (W, "(Runtime Start) + 40)", "(Runtime Start) + 36)", "is_whole_program"),
-    "the rights of another item": (W, "is_low 1 (at_slot", "is_low 0 (at_slot", "is_whole_program"),
+    "tables twice as large": (S, "can.tables ≡ 4096", "can.tables ≡ 8192", "begins"),
+    "an entry point after the first word": (S, "now.registers.pc ≡ entry\n", "now.registers.pc ≡ entry + 4\n", "begins"),
+    "main at another symbol": (S, "main_at = address_in image main_symbol", "main_at = address_in image room_symbol", "has_distances"),
+    "a stack that isn't in the room": (S, "stored 8 (room_at + 61432) back told", "stored 8 (room_at + 61440) back told", "ready_is_as_written"),
+    "leaving from main's first word": (S, "now.registers.pc ≡ back\n", "now.registers.pc ≡ main_at\n", "ends_at_exit"),
+    "a function that isn't there": (W, "main_program.functions 0 ≡", "main_program.functions 1 ≡", "is_whole_program"),
+    "thread locals somewhere else": (W, "first_local = room_there + 61440", "first_local = room_there + 61448", "runs_main"),
+    "a stack of another size": (W, "stack = range room_there 61440", "stack = range room_there 61456", "runs_main"),
+    "another status": (W, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code + 1))))", "runs_main"),
+    "an address after _exit's": (W, "leave = the_process.address_of (symbol_of exits)", "leave = the_process.address_of (symbol_of exits) + 4", "has_leave"),
+    "libSystem without its room": (Y, "library_room = 2 ^ 16", "library_room = 2 ^ 23", "runs_main"),
+    "a return with another value": (W, "is_answer : exit.result ≡ int u8 (pos answer)", "is_answer : exit.result ≡ int u8 (pos 43)", "has_an_end"),
+    "the rights of another item": (W, "may_set 1 room_item", "may_set 0 room_item", "is_whole_program"),
     "less room for the tables": (W, "tables = space;", "tables = 4095;", "can_start"),
-    "settings from another slot": (W, "add_checked_code is_compiled.0 settings_slot;", "add_checked_code is_compiled.0 262;", "can_start"),
-    "a function that isn't there": (W, "sample_program.functions 0 ≡", "sample_program.functions 1 ≡", "is_whole_program"),
+    "settings from another slot": (W, "main_code is_compiled.0 settings_slot;", "main_code is_compiled.0 262;", "can_start"),
     "a name that isn't one": (W, "95, 95, 101", "0, 95, 101", "the_image"),
     "a slide of half a page": (W, "IsWhole 0 refl", "IsWhole 8192 refl", "a_whole_program"),
     "a proof left out": (W, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (L, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (L, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
-    "a program without start code": (L, "definitions = start_item ∷ Slotted;", "definitions = Slotted;", "number_of_items"),
+    "a program without a room": (L, "start_item ∷ room_item ∷ Slotted", "start_item ∷ Slotted", "number_of_items"),
 }
 controls = {"a comment": (W, "-- Nothing is left to assume.", "-- Nothing is left to assume!")}
 
@@ -51,6 +60,8 @@ def refused(text):
             if w and not lines[n].lstrip().startswith(("(", "→", "let")): found.append(w[1]); break
     return sorted(set(found))
 
+for name, (path, old, *_) in {**wrong, **controls}.items():
+    if old not in open(f"{crate}/{path}").read(): sys.exit(f"{name}: not found in {path}: {old!r}")
 bad = 0; names = sys.argv[1:] or [*controls, *wrong]
 try:
     for name in names:

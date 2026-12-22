@@ -13,6 +13,7 @@ S, D, M = "specs/System.antt", "specs/Dyld.antt", "specs/MachO.antt"
 W, LC, LF = "specs/Writing.antt", "lemmas/Commands.antt", "lemmas/Fixups.antt"
 LP, LO, LL = "lemmas/Parsing.antt", "lemmas/Loading.antt", "lemmas/Linked.antt"
 LT = "lemmas/Start.antt"
+LM, LG, LB = "lemmas/Entering.antt", "lemmas/Calling.antt", "lemmas/Binding.antt"
 LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 
 # file changed, old text, new text, file checked, the declaration that has to be refused
@@ -45,10 +46,22 @@ wrong = {
     "start code with half the tables": (LT, "0xD2820011", "0xD2810011", LT, "takes_size"),
     "start code that skips a word of the settings": (LT, "0xF8008211", "0xF8010211", LT, "stores_size"),
     "settings a little too far below": (LT, "start + 44 < settings", "start < settings", LT, "lands"),
-    "a relocation of the wrong word": (LT, "offset = 16; field", "offset = 12; field", LT, "filled_in"),
+    "libSystem's room larger than the stack": (D, "process.stack.start + 2 ^ 16 ≤", "process.stack.start + 2 ^ 24 ≤", "lemmas/Loads.antt", "is_loaded"),
+    "a relocation of the wrong word": (LM, "offset = 16; field", "offset = 12; field", LM, "filled_in"),
+    "a stack without its return address": (LM, "0xF8000090", "0xD503201F", LM, "calls"),
+    "a return address a word early": (LM, "0x100000F0", "0x100000D0", LM, "calls"),
+    "_exit kept where main may write": (LM, "0xF840020D", "0xF840020B", LM, "reads_leave"),
+    "a stack limit a page higher": (LM, "0xD2820211", "0xD2840211", LM, "sets_stack"),
+    "SP that isn't put back": (LM, "0x9100019F", "0xD503201F", LM, "leaves"),
+    "a jump to X12": (LM, "0xD61F01A0,", "0xD61F0180,", LM, "leaves"),
+    "a stack that isn't at 16": (LG, "top = room + 61432", "top = room + 61440", LG, "is_entry"),
+    "a status in X1": (LG, "now.registers.x 0 % 256", "now.registers.x 1 % 256", LG, "has_ended"),
+    "main given another way back": (LG, "is_back : now.registers.pc ≡ back", "is_back : now.registers.pc ≡ back + 4", LG, "has_ended"),
+    "a status with more than its byte": (LG, "now.registers.x 0 % 256 ≡ code", "now.registers.x 0 % 65536 ≡ code", LG, "has_ended"),
+    "the import after": (LB, "≡ process.address_of (get_or plan.imports k default)", "≡ process.address_of (get_or plan.imports (suc k) default)", LB, "is_bound"),
 }
 controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!", LE)}
-alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan"]; rings = ["finds_one"]
+alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_given"]; rings = ["finds_one"]
 
 def lay(change=None):
     for kind, to in (("specs", "specs"), ("lemmas", "specs/Lemmas")):
@@ -82,6 +95,8 @@ def refused(text, path):
 
 def main():
     wanted = sys.argv[1:]; bad = 0
+    for name, (path, old, *_) in {**wrong, **controls}.items():
+        if old not in open(f"{crate}/{path}").read(): sys.exit(f"{name}: not found in {path}: {old!r}")
     try:
         for name, (path, old, new, checked, step) in wrong.items():
             if wanted and name not in wanted: continue

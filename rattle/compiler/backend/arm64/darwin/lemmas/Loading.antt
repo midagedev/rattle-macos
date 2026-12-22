@@ -22,7 +22,7 @@ from std.Option use some-injective
 from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- Pointers from `place` on don't change what lies before them.
-unchanged :
+pub unchanged :
     (address_of : Name → ℕ) (start place : ℕ) (names : List Name) (ram : ℕ → ℕ) (address : ℕ)
     → address < start + place
     → fill_all address_of start (binds_from place names) ram address ≡ ram address
@@ -52,7 +52,8 @@ or_true : (a : Bool) → (a || true) ≡ true
 or_true true = refl
 or_true false = refl
 
-in_one : (slide : ℕ) (before : List Segment) (s : Segment) (rest : List Segment) (address index : ℕ)
+pub in_one :
+    (slide : ℕ) (before : List Segment) (s : Segment) (rest : List Segment) (address index : ℕ)
     → address ≡ slide + s.address + index
     → index < s.size
     → in_segments slide (before ++ (s ∷ rest)) address ≡ true
@@ -206,7 +207,7 @@ mod _ (plan : Plan) (body file : Bytes) (process : Process) (written : IsWritten
       loaded.has_bytes (base + offset) there ∙ rw is_plan (before ∙ (has_offset offset low high).1)
 
   -- The rights of the segment at `index`, at an address of its own.
-  has_rights_of : (index i : ℕ)
+  pub has_rights_of : (index i : ℕ)
       → index < 6
       → let s = get_or (segments_of plan) index nowhere in
         i < s.size

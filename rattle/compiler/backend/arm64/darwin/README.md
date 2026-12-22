@@ -14,19 +14,43 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Parsing.antt` | `parses`: `parse` finds the plan in those bytes | proved |
 | `lemmas/Linked.antt` | `linked_image`: what the linker laid out is an `Image` once such a file is loaded | proved |
 | `lemmas/Complete.antt` | Any plain program has such a file, a process that loads it, and an image | proved |
+| `lemmas/Binding.antt` | `is_bound`: the table holds the addresses of the imports, in their order | proved |
 | `lemmas/Start.antt` | `start_runs`: start code in arm64 words that writes the settings, run on the processor's model | proved |
-| `lemmas/Starts.antt` | `starts_program`: where the linker puts it, that code leaves memory that is `Started` | proved |
-| `lemmas/Witness.antt` | `a_whole_program`: one program, from its file to its functions, with no premise left | proved |
+| `lemmas/Entering.antt` | `enters` and `leaves`: the rest of that code, up to `main` and from there to `_exit` | proved |
+| `lemmas/Calling.antt` | `is_entry` and `has_ended`: how the two meet the contract of `main` | proved |
+| `lemmas/Starts.antt` | `begins` and `ends_at_exit`: the same where the linker puts it, with memory that is `Started` | proved |
+| `lemmas/Main.antt`, `Program.antt` | `fn main() -> u8 { 42 }`, and that its code is what the generator's specification asks for | proved |
+| `lemmas/Witness.antt` | `a_whole_program`: that program, from its file to the end of its process, with no premise left | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
+
+## The start code
+
+43 words of arm64. It writes the settings, puts SP in X12 and the address of `_exit` in X13, gives `main` a stack, and
+calls it. Then it puts SP back and goes to `_exit`, with what `main` returned in X0.
+
+- Compiled code has its stack pointer in X4 and never touches SP. So `main`'s stack is 60 KiB of the program's own
+  zeroed memory, with a page for thread locals after it, and libSystem has all of `dyld`'s stack below SP.
+- `main` has to keep X12 and X13, so nothing is read from memory after it.
+- The linker needs nothing new for libSystem: its table is at `LocalsEnd`, and import number k is 8 * k bytes on.
+  `import_there` says so for any plain program.
+
+`a_whole_program` says of a file and a process that loads it:
+
+- From the entry point the code runs to `main`, under the rights that macOS gave (`runs`).
+- From there it does what MIR does, until MIR's `main` returns (`main_runs`, field `follows`).
+- If that returns the `u8` n, the code runs on to `_exit`, and the service that is due there ends the process with
+  status n (field `ends`).
+- Such a return and such a kernel exist, so the last point isn't about nothing (`has_an_end`).
 
 ## What the theorems leave open
 
 - `Writing.antt` describes the bytes. No Rattle code writes them yet; `tests/run.py` does so in Python.
-- The start code is for a program whose constants hold no pointers. It has no loop that fills them in.
-- It stops at a `brk` where `main` would be called. So nothing is proved yet about calling `main`, or about calling
-  libSystem from start code: the linker has no symbol for the table of libSystem's addresses. `tests/run.py` does
-  call by way of the table.
+- `a_whole_program` is about one program without statics, thread locals or arguments. `Starts.antt` is about any
+  program with that start code whose constants hold no pointers: there is no loop that fills them in.
+- That `main` returns 42 isn't a theorem here. It follows from MIR's semantics, not from the start code.
+- Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
+  calls of libSystem: memory, threads and waiting.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
   16 KiB. `Complete.antt` also wants no thread locals.
 - The signature's bytes are free in `IsWritten`, so nothing is proved about them.
@@ -35,7 +59,12 @@ libSystem. It stands where upstream has the model of Linux.
 
 ## What is assumed
 
-The processor's model, foreign C code and AnTT are trusted elsewhere. Of macOS this folder assumes the
+The processor's model, foreign C code and AnTT are trusted elsewhere. This folder adds one instruction to the
+processor's model, `add_stack`: `ADD` of a constant where a register is SP, so `MOV` to and from it. It is decoded
+last, so no other word changes its meaning, and `tests/run.py` compares it with a real processor.
+
+The model has plain loads and stores where threads need atomic ones, and gives them the memory order of x86. So
+nothing here is about memory that threads share. `a_whole_program` has one thread. Of macOS this folder assumes the
 following.
 
 **The file** (`MachO.antt`)
@@ -46,8 +75,8 @@ following.
    memory nor the entry point.
 3. Nothing of the program runs before its entry point. `parse` refuses initializers, thread locals and
    interposing sections.
-4. The signature isn't modelled. An unsigned file, or one with a wrong signature, doesn't start, and then
-   nothing is claimed.
+4. **The signature is trusted.** Nothing here says what its bytes have to be. An unsigned file, or one with a
+   wrong signature, doesn't start, and then nothing is claimed.
 
 **The process at the entry point** (`Dyld.antt`)
 
@@ -68,6 +97,7 @@ following.
 12. A call returns to X30, and keeps SP, X19 to X29 and the low halves of V8 to V15.
 13. It may write below SP, in `errno`, and in libSystem's own memory. The kernel's interface can't say this, so
     it's a rule for programs: SP must have 64 KiB below it that the program doesn't use, in no stack of MIR's.
+    At the entry point it has them (`has_stack`), and 64 KiB is taken to be enough.
 14. A failed call gives -1. Its number is in `errno`, which isn't modelled.
 15. A word of zeros ends the process as a panic does, and `BRK #1` as an overflow does.
 16. `os_sync_wait_on_address` needs macOS 14.4.
@@ -89,17 +119,20 @@ to its `prove.py`, and run the steps `iface`, `contracts` and `theorem` for `arm
 
 - `unfoldable` on `copy_lines`, `fill_lines`, `compare_lines` and `remainder_lines` in `Routines.antt`
 - `pub` on `is_own_slot` in `Layout.antt`
+- `abbrev pub` on the steps that `Function.antt` builds code from, and `pub` on `Coded` and `has_code`
 - `pub` on `declarations`, `sample_program`, `source`, `needs_of`, `choices`, `holds`, `fits` and `region` in
   `Program.antt`
 
 `tests/wrong.py` makes wrong changes, each of which has to be refused at its own step, and lets `grind` look for a
 contradiction in the premises. `tests/wrong_program.py` does the first for `Slots.antt` and `Witness.antt`.
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
-says, and runs them. One has the start code of `Start.antt`, and exits with a number made from what it stored.
+says, and runs them. Four of them have the start code of `Entering.antt` before a `main` written by hand, which looks at what
+it was given, fills the registers that it needn't keep, or uses its stack down to the limit.
 
 ## Origins
 
 `MachO.antt`, `Dyld.antt` and `System.antt` are based on `refinement/darwin` of eugenebokhan/rattle at ddc716f99.
 The structure of `IsDarwin` and `is_darwin` is that of upstream's `IsLinux`.
 `Image.antt`, `Writing.antt` and the signature in `run.py` follow roscopeco/rattle at da0d20e22, and the program of
-`Witness.antt` is that of its `arm64_witness`. Each file says so.
+`Program.antt` is after that of its `arm64_witness`. `Word.antt` is after `runtime/theory/lemmas/Words.antt` of
+upstream. Each file says so.

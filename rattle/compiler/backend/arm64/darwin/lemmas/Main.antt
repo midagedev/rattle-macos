@@ -1,0 +1,114 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The code of a program's `main`, and that it is what the generator's specification asks for.
+--
+--     fn main() -> u8 { 42 }
+--
+-- After `witness/lemmas/Function.antt` and `Program.antt` in roscopeco/rattle, commit da0d20e22, which do
+-- this for a function that isn't `main`.
+
+from Prim.Native.Nat use suc, zero, ℕ
+from Rattle.arm64_linking.specs.Objects use system_call_id
+from Rattle.arm64_witness.specs.Lemmas.Function use
+    Coded, Step, both, code_for, emit, given, has_code, no_needs, no_shapes, nothing, plainly, refer
+from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
+from Rattle.assembler.specs.Assembler use Is, Meets, ◌▹◌
+from Rattle.assembler.specs.Encoding use code_bytes, encode, relative_opcode
+from Rattle.object.specs.Code use Code, little_endian
+from Rattle.object.types use Near, Overflow, Runtime
+from Rattle.x64_refinement.specs.Instructions use Ud2
+from Rattle.x64_refinement.specs.Internal.Frame use
+    Plan, depth_after, is_kept, is_lent, is_placed, local_repr, members, open_repr, pool_of,
+    pool_size, rank, type_repr
+from Rattle.x64_refinement.specs.Internal.Prologue use
+    AlwaysStarts, IsAlwaysLaidOut, MayStart, PrologueCode
+from Rattle.x64_refinement.specs.Internal.Statement use EntryCode, FunctionCode
+use RattleLanguage.Syntax as Mir
+from RattleLanguage.Syntax use Function, int, skip, u8, ◌⨾◌
+from RattleTables.Table use function_item
+from std.Bool use false, true
+from std.List use List, [], ◌∷◌
+from std.Option use none
+from std.Path use refl, ◌≡◌
+
+abbrev pub answer : ℕ
+answer = 42
+
+abbrev pub main : Function
+main = record {
+  generics = record { parameter_count = 0; terms = [] };
+  parameters = [];
+  result = int u8;
+  variables = [];
+  body = Mir.return (Mir.constant (int u8) answer) ⨾ skip;
+}
+
+abbrev pub main_plan : Plan
+main_plan = record {
+  f = main;
+  coroutine = none;
+  spare = [];
+  is_elided = λ _. false;
+  shapes = no_shapes;
+  signatures = λ _. none;
+  system_call_id = system_call_id;
+  room = 0;
+  greatest_depth = 96;
+  instantiates = false;
+  needs = no_needs;
+  is_plain = true;
+  nest = record { item = function_item 0; scopes = λ _. none };
+}
+
+frame : Unit {0}
+unfolding is_placed is_lent local_repr is_kept depth_after pool_of members rank pool_size
+frame = tt
+
+may_start : MayStart main_plan
+unfolding frame
+may_start = record {
+  unless_instantiated = λ _. starts;
+  unless_generic = λ _. starts;
+  has_reprs = λ local. (each local).1;
+  has_room = omega only;
+  spares_are_closed = λ local _ is. absurd (closed local is);
+}
+  where
+    each : (local : ℕ) → IsAlwaysLaidOut main_plan (type_repr main_plan local)
+    each zero = (tt, λ never. cc only never)
+    each (suc _) = (tt, λ never. cc only never)
+
+    closed : (local : ℕ) {term : ℕ} → ¬ (local_repr main_plan local ≡ open_repr term)
+    closed zero = λ never. cc only never
+    closed (suc _) = λ never. cc only never
+
+    starts : AlwaysStarts main_plan
+    starts = record { has_values = refl; result = (tt, λ never. cc only never); locals = each }
+
+prologue : Coded (PrologueCode main_plan 0)
+unfolding frame
+prologue = given may_start (
+    both
+      (given (omega only, omega only)
+        (both emit (both emit (both emit (both emit (both refer emit))))))
+      (both (both nothing nothing) (both nothing nothing)))
+
+body : Coded (EntryCode main_plan none ▹ Is Ud2)
+unfolding frame
+body = both (plainly (both (both (given refl emit) (both emit (both emit emit))) nothing)) emit
+
+steps : List Step
+unfolding prologue body
+steps = prologue.before (body.before [])
+
+pub main_code : Code
+main_code = code_for steps
+
+pub is_compiled : FitsSlot main_code × Meets main_code (FunctionCode main_plan 0)
+unfolding steps main_code prologue body encode relative_opcode code_bytes little_endian
+is_compiled = has_code prologue body refl refl
+
+pub has_relocations :
+    main_code.relocations ≡ [ record { offset = 72; field = Near; target = Runtime Overflow } ]
+unfolding main_code steps prologue body code_for encode relative_opcode code_bytes little_endian
+has_relocations = refl

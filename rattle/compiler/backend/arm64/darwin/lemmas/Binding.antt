@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `dyld` leaves in the table of bound pointers: the addresses of the imports, in their order.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, fill_all, in_segments, mapped_byte
+use Rattle.arm64_darwin.specs.Lemmas.Loading
+from Rattle.arm64_darwin.specs.Lemmas.Loading use in_one, is_plan, unchanged
+from Rattle.arm64_darwin.specs.MachO use Name, page
+from Rattle.arm64_darwin.specs.Writing use
+    IsWritten, Plan, binds_from, file_of, first_address, segment, segments_of
+from Rattle.assembler.specs.Machine use load
+from Rattle.base.specs.Text use Bytes
+from RattleLanguage.Bytes use in_range, range
+from native.List use drop, get_or, length, take
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use ap, refl, ◌∙◌, ◌≡◌
+
+filled :
+    (address_of : Name → ℕ) (start place : ℕ) (names : List Name) (ram : ℕ → ℕ) (k i : ℕ)
+    (default : Name)
+    → k < length names
+    → i < 8
+    → fill_all address_of start (binds_from place names) ram (start + (place + 8 * k) + i)
+      ≡ address_of (get_or names k default) / 256 ^ i % 256
+filled _ _ _ [] _ _ _ _ never _ = absurd (omega only never)
+filled address_of start place (name ∷ rest) ram zero i default _ few =
+    let address = start + (place + 8 * 0) + i in
+    let own : in_range (range (start + place) 8) address ≡ true = grind_qf only few in
+    let index : address - (start + place) ≡ i = omega only in
+    let whole : address_of name + 0 ≡ address_of name = omega only in
+    unchanged address_of start (place + 8) rest _ address (omega only few)
+    ∙ rw (own, index, whole) refl
+filled address_of start place (_ ∷ rest) ram (suc k) i default inside few =
+    let same : start + (place + 8 * suc k) + i ≡ start + (place + 8 + 8 * k) + i = omega only in
+    rw same (filled address_of start (place + 8) rest _ k i default (omega only inside) few)
+
+pub eight_bytes : (ram : ℕ → ℕ) (at word : ℕ)
+    → word < 2 ^ 64
+    → ((i : ℕ) → i < 8 → ram (at + i) ≡ word / 256 ^ i % 256)
+    → load 8 at ram ≡ word
+unfolding load
+eight_bytes ram at word fits each =
+    let byte = λ (i place : ℕ) (few : i < 8) (is : place ≡ at + i). ap ram is ∙ each i few in
+    omega only (fits, byte 0 at (omega only) (omega only),
+      byte 1 (at + 1) (omega only) (omega only), byte 2 (at + 1 + 1) (omega only) (omega only),
+      byte 3 (at + 1 + 1 + 1) (omega only) (omega only),
+      byte 4 (at + 1 + 1 + 1 + 1) (omega only) (omega only),
+      byte 5 (at + 1 + 1 + 1 + 1 + 1) (omega only) (omega only),
+      byte 6 (at + 1 + 1 + 1 + 1 + 1 + 1) (omega only) (omega only),
+      byte 7 (at + 1 + 1 + 1 + 1 + 1 + 1 + 1) (omega only) (omega only))
+
+mod _ (plan : Plan) (body file : Bytes) (process : Process) (written : IsWritten plan body file)
+    (loaded : IsLoaded (file_of file) process) (k : ℕ) (inside : k < length plan.imports) where
+  table : ℕ
+  table = process.slide + (first_address + plan.end)
+
+  in_table :
+      (i : ℕ) → i < 8 → in_segments process.slide loaded.macho.segments (table + (8 * k + i)) ≡ true
+  unfolding table
+  in_table i few =
+      let s = segment (first_address + plan.end) page plan.zeros page 3 0x10 in
+      rw (is_plan plan body file process written loaded) (
+        in_one process.slide (take 4 (segments_of plan)) s (drop 5 (segments_of plan))
+          (table + (8 * k + i)) (8 * k + i) refl
+          (omega only (few, inside, written.fits.has_imports)))
+
+  pub is_bound : (default : Name)
+      → load 8 (process.slide + first_address + (plan.end + 8 * k)) process.bytes
+        ≡ process.address_of (get_or plan.imports k default)
+  unfolding table
+  is_bound default =
+      let name = get_or plan.imports k default in
+      let start = process.slide + first_address in
+      eight_bytes process.bytes (start + (plan.end + 8 * k)) (process.address_of name)
+        (omega only (loaded.has_library name).1)
+        λ i few.
+          let same : start + (plan.end + 8 * k) + i ≡ table + (8 * k + i) = omega only in
+          ap process.bytes same
+          ∙ loaded.has_bytes (table + (8 * k + i)) (in_table i few)
+          ∙ rw (is_plan plan body file process written loaded) (
+              rw (← same) (
+                filled process.address_of start plan.end plan.imports
+                  (mapped_byte (file_of file) process.slide (segments_of plan)) k i default inside
+                  few))
+
+  pub may_read_bound : (i : ℕ)
+      → i < 8
+      → process.may_read (process.slide + first_address + (plan.end + 8 * k) + i) ≡ true
+  may_read_bound i few =
+      let place : process.slide + (first_address + plan.end) + (8 * k + i)
+          ≡ process.slide + first_address + (plan.end + 8 * k) + i =
+        omega only in
+      rw place at (
+        (Loading.has_rights_of plan body file process written loaded 4 (8 * k + i) omega
+          (omega only (few, inside, written.fits.has_imports))).0)

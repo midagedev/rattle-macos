@@ -16,8 +16,7 @@ from Rattle.arm64_theory.specs.Lemmas.Steps use
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.assembler.specs.Follows use Allows, Runs
 from Rattle.assembler.specs.Machine use load, stored
-from Rattle.object.specs.Code use Code, distance, little_endian, overwrite, relocate
-from Rattle.object.types use Near, Runtime, Settings, symbol-Symbol as Symbol
+from Rattle.object.specs.Code use distance, little_endian
 from RattleFunction.Processor use Cpu, Image, Rights, plain
 from RattleLanguage.Bytes use in_range
 from native.List use get_or, length
@@ -26,37 +25,39 @@ from std.List use List, [], ◌++◌, ◌∷◌
 from std.Option use some
 from std.Path use ap, refl, subst, ◌∙◌, ◌≡◌
 
-abbrev pub store_words : List ℕ
-store_words = [
-  0x8B110211,  -- ADD X17, X16, X17
-  0xF8000211,  -- STUR X17, [X16]
-  0xD2820011,  -- MOV X17, #4096
-  0xF8008211,  -- STUR X17, [X16, #8]
-  0xD4200000,  -- BRK #0, where `main` would be called
-]
+abbrev pub store_words : (rest : List ℕ) → List ℕ
+store_words rest =
+    0x8B110211  -- ADD X17, X16, X17
+    ∷ 0xF8000211  -- STUR X17, [X16]
+    ∷ 0xD2820011  -- MOV X17, #4096
+    ∷ 0xF8008211  -- STUR X17, [X16, #8]
+    ∷ rest
 
 -- The settings are as far from the word after the distance as it says.
-abbrev pub start_words : (gap : ℕ) → List ℕ
-start_words gap =
+abbrev pub start_words : (gap : ℕ) (rest : List ℕ) → List ℕ
+start_words gap rest =
     0x100000B0  -- ADR X16, the address after the distance
     ∷ 0x98000071  -- LDRSW X17, the distance
     ∷ 0x8B110210  -- ADD X16, X16, X17
     ∷ 0x14000002  -- B past the distance
-    ∷ gap ∷ 0xD2801011  -- MOV X17, #128
-    ∷ store_words
+    ∷ gap
+    ∷ 0xD2801011  -- MOV X17, #128
+    ∷ store_words rest
 
 -- What the settings hold once it is done.
 abbrev pub told_ram : (settings : ℕ) (ram : ℕ → ℕ) → ℕ → ℕ
 told_ram settings ram = stored 8 (settings + 8) 4096 (stored 8 settings (settings + 128) ram)
 
-record Here (pc base temporary : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers) : Type 0 where
+record Here (pc base temporary sp : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers) : Type 0 where
   at : now.registers.pc ≡ pc
+  has_sp : now.registers.sp ≡ sp
   has_base : now.registers.x 16 % 2 ^ 64 ≡ base
   has_temporary : now.registers.x 17 % 2 ^ 64 ≡ temporary
   has_ram : now.bytes ≡ ram
 
-pub record IsReady (pc : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers) : Type 0 where
+pub record IsReady (pc sp : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers) : Type 0 where
   pub is_there : now.registers.pc ≡ pc
+  pub keeps_stack : now.registers.sp ≡ sp
   pub has_ram : now.bytes ≡ ram
 
 lands : (start settings : ℕ)
@@ -67,11 +68,11 @@ lands : (start settings : ℕ)
     → (start + 20 + signed 32 (distance (start + 20) settings)) % 2 ^ 64 ≡ settings
 lands start settings a b c d = grind_qf only (a, b, c, d)
 
-mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start settings : ℕ} {ram : ℕ → ℕ}
-    (is_aligned : start % 4 ≡ 0) (is_low : start + 44 < 2 ^ 47)
+mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start settings sp : ℕ}
+    {ram : ℕ → ℕ} {more : List ℕ} (is_aligned : start % 4 ≡ 0) (is_low : start + 44 < 2 ^ 47)
     (settings_are_low : settings + 16 < 2 ^ 47) (is_near : start + 44 < settings + 2 ^ 31)
     (is_near_too : settings < start + 2 ^ 31)
-    (words : HasWords image start (start_words (distance (start + 20) settings)))
+    (words : HasWords image start (start_words (distance (start + 20) settings) more))
     (has_gap : load 4 (start + 16) ram ≡ distance (start + 20) settings)
     (can_read : Allows (plain readable writable) (wanted (some (Execute.reads (start + 16) 4))))
     (can_write : (offset : ℕ)
@@ -80,7 +81,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
           (plain readable writable)
           (wanted (some (Execute.writes (settings + offset) 8)))) where
   abbrev Goal : Cpu Registers → Type 0
-  Goal = IsReady (start + 40) (told_ram settings ram)
+  Goal = IsReady (start + 40) sp (told_ram settings ram)
 
   abbrev Goes : Cpu Registers → Type 0
   Goes = Runs arm64_chip image (plain readable writable) Goal
@@ -100,7 +101,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
   -- One word after the other, from the last.
   stores_size : (now : Cpu Registers)
       → HasWord image (start + 36) 0xF8008211
-      → Here (start + 36) settings 4096 (stored 8 settings (settings + 128) ram) now
+      → Here (start + 36) settings 4096 sp (stored 8 settings (settings + 128) ram) now
       → Goes now
   unfolding decode
   stores_size now word here =
@@ -110,6 +111,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
         (rw place (can_write 8 (omega only)))
         (Runs.arrives (record {
           is_there = rw here.at (omega only is_low);
+          keeps_stack = here.has_sp;
           has_ram =
               rw (place, here.has_temporary, here.has_ram)
                 (same_store 8 (settings + 8) 4096 (stored 8 settings (settings + 128) ram));
@@ -118,13 +120,14 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
   takes_size : (now : Cpu Registers)
       → HasWord image (start + 32) 0xD2820011
       → HasWord image (start + 36) 0xF8008211
-      → Here (start + 32) settings (settings + 128) (stored 8 settings (settings + 128) ram) now
+      → Here (start + 32) settings (settings + 128) sp (stored 8 settings (settings + 128) ram) now
       → Goes now
   unfolding decode
   takes_size now word next here =
       step {i = movz 17 4096 0} here.at (omega only is_aligned) word refl refl tt (
         stores_size _ next (record {
           at = rw here.at (omega only is_low);
+          has_sp = here.has_sp;
           has_base = here.has_base;
           has_temporary = refl;
           has_ram = here.has_ram;
@@ -134,7 +137,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
       → HasWord image (start + 28) 0xF8000211
       → HasWord image (start + 32) 0xD2820011
       → HasWord image (start + 36) 0xF8008211
-      → Here (start + 28) settings (settings + 128) ram now
+      → Here (start + 28) settings (settings + 128) sp ram now
       → Goes now
   unfolding decode
   stores_start now word next last here =
@@ -144,6 +147,7 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
         (rw place (can_write 0 (omega only)))
         (takes_size _ next last (record {
           at = rw here.at (omega only is_low);
+          has_sp = here.has_sp;
           has_base = here.has_base;
           has_temporary = here.has_temporary;
           has_ram =
@@ -154,8 +158,8 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
         }))
 
   finds_tables : (now : Cpu Registers)
-      → HasWords image (start + 24) store_words
-      → Here (start + 24) settings 128 ram now
+      → HasWords image (start + 24) (store_words more)
+      → Here (start + 24) settings 128 sp ram now
       → Goes now
   unfolding decode
   finds_tables now (then word (then next (then after (then last _)))) here =
@@ -164,22 +168,25 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
           (word_at (omega only) last)
           (record {
             at = rw here.at (omega only is_low);
+            has_sp = here.has_sp;
             has_base = here.has_base;
             has_temporary = rw (here.has_base, here.has_temporary) (omega only settings_are_low);
             has_ram = here.has_ram;
           }))
 
   takes_offset : (now : Cpu Registers)
-      → HasWords image (start + 20) (0xD2801011 ∷ store_words)
-      → (temporary : ℕ) → Here (start + 20) settings temporary ram now
+      → HasWords image (start + 20) (0xD2801011 ∷ store_words more)
+      → (temporary : ℕ) → Here (start + 20) settings temporary sp ram now
       → Goes now
   unfolding decode
   takes_offset now (then word rest) _ here =
       step {i = movz 17 128 0} here.at (omega only is_aligned) word refl refl tt (
         finds_tables _
-          (subst (λ at. HasWords image at store_words) {x = start + 20 + 4} (omega only) rest)
+          (subst (λ at. HasWords image at (store_words more)) {x = start + 20 + 4} (omega only)
+            rest)
           (record {
             at = rw here.at (omega only is_low);
+            has_sp = here.has_sp;
             has_base = here.has_base;
             has_temporary = refl;
             has_ram = here.has_ram;
@@ -191,8 +198,8 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
   finds_settings : (now : Cpu Registers)
       → HasWord image (start + 8) 0x8B110210
       → HasWord image (start + 12) 0x14000002
-      → HasWords image (start + 20) (0xD2801011 ∷ store_words)
-      → Here (start + 8) (start + 20) (signed 32 gap % 2 ^ 64) ram now
+      → HasWords image (start + 20) (0xD2801011 ∷ store_words more)
+      → Here (start + 8) (start + 20) (signed 32 gap % 2 ^ 64) sp ram now
       → Goes now
   unfolding decode gap
   finds_settings now word next rest here =
@@ -207,16 +214,21 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
         step {i = branch 2} after (omega only is_aligned) next refl refl tt (
           takes_offset _ rest _ (record {
             at = rw after (omega only is_low);
+            has_sp = here.has_sp;
             has_base = rw total (omega only settings_are_low);
             has_temporary = refl;
             has_ram = here.has_ram;
           })))
 
-  pub start_runs : (now : Cpu Registers) → now.registers.pc ≡ start → now.bytes ≡ ram → Goes now
+  pub start_runs : (now : Cpu Registers)
+      → now.registers.pc ≡ start
+      → now.registers.sp ≡ sp
+      → now.bytes ≡ ram
+      → Goes now
   unfolding decode gap
-  start_runs now at same = by_words words
+  start_runs now at same_sp same = by_words words
     where
-      by_words : HasWords image start (start_words (distance (start + 20) settings)) → Goes now
+      by_words : HasWords image start (start_words (distance (start + 20) settings) more) → Goes now
       by_words (then first (then second (then third (then fourth (then _ rest))))) =
           let next : (now.registers.pc + 4) % 2 ^ 64 ≡ start + 4 = rw at (omega only is_low) in
           let place : ((now.registers.pc + 4) % 2 ^ 64 + signed 21 (4 * 3)) % 2 ^ 64 ≡ start + 16 =
@@ -225,10 +237,11 @@ mod _ {image : Image} {readable writable : (address : ℕ) → Bool} {start sett
             step {i = ldrsw_literal 17 3} next (omega only is_aligned) second refl refl
               (rw place can_read)
               (finds_settings _ (word_at (omega only) third) (word_at (omega only) fourth)
-                (subst (λ at. HasWords image at (0xD2801011 ∷ store_words))
+                (subst (λ at. HasWords image at (0xD2801011 ∷ store_words more))
                   {x = start + 4 + 4 + 4 + 4 + 4} (omega only) rest)
                 (record {
                   at = rw next (omega only is_low);
+                  has_sp = same_sp;
                   has_base = rw at (omega only is_low);
                   has_temporary =
                       ap (λ n. signed 32 n % 2 ^ 64)
@@ -271,30 +284,11 @@ words_there image at (word ∷ rest) (and_word fits others) there =
     own (suc (suc (suc zero))) _ = omega only
     own (suc (suc (suc (suc _)))) never = absurd (omega only never)
 
-abbrev pub start_code : Code
-start_code = record {
-  bytes = code_bytes (start_words 0);
-  relocations = [ record { offset = 16; field = Near; target = Runtime Settings } ];
-}
-
-pub start_is_whole : length start_code.bytes ≡ 44
-unfolding code_bytes little_endian
-start_is_whole = refl
-
--- What the linker makes of it.
-pub filled_in : (offset : Symbol → ℕ) (at : ℕ)
-    → relocate offset at start_code.relocations start_code.bytes
-      ≡ code_bytes (start_words (distance (at + 20) (offset (Runtime Settings))))
-unfolding code_bytes little_endian overwrite
-filled_in offset at =
-    ap (λ n. code_bytes (start_words (distance n (offset (Runtime Settings))))) {x = at + 16 + 4}
-      (omega only)
-
-pub then_also :
+pub then_runs :
     {image : Image} {rights : Rights} {First Second : Cpu Registers → Type 0} {now : Cpu Registers}
-    → ((after : Cpu Registers) → First after → Second after)
+    → ((after : Cpu Registers) → First after → Runs arm64_chip image rights Second after)
     → Runs arm64_chip image rights First now
     → Runs arm64_chip image rights Second now
-then_also so (Runs.arrives there) = Runs.arrives (so _ there)
-then_also so (Runs.advances may goes) =
-    Runs.advances may λ after went. then_also so (goes after went)
+then_runs so (Runs.arrives there) = so _ there
+then_runs so (Runs.advances may goes) =
+    Runs.advances may λ after went. then_runs so (goes after went)

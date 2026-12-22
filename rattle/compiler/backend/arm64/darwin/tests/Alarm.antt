@@ -4,8 +4,10 @@
 -- `finds_one`, where there is one. That it fails doesn't show that there is none: the witnesses in
 -- `../lemmas` do. `wrong.py` checks this file.
 
-from Prim.Native.Nat use ℕ, ◌<◌
+from Arm64.State use Registers
+from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌<◌, ◌^◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process
+from Rattle.arm64_darwin.specs.Lemmas.Entering use Knows
 from Rattle.arm64_darwin.specs.Lemmas.Image use HoldsBody
 from Rattle.arm64_darwin.specs.Lemmas.Linked use IsPlanOf
 from Rattle.arm64_darwin.specs.Lemmas.System use AreDistinct, AreOutside
@@ -15,12 +17,15 @@ from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan
 from Rattle.arm64_theory.specs.Chip use arm64_chip
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
+from Rattle.assembler.specs.Machine use stored
 from Rattle.base.specs.Text use Bytes
 from Rattle.link.specs.Types.Layout use Layout
 from Rattle.link.specs.Types.SectionSizes use Sizes
-from RattleFunction.Processor use Image
+from RattleFunction.Processor use Cpu, Image
 from RattleLanguage.Bytes use Range
 from RattleThreads.Kernel use Kernel
+from std.List use [], ◌∷◌
+from std.Path use ◌≡◌
 
 record IsBoth : Type 0 where
   n : ℕ
@@ -60,3 +65,12 @@ holds_body _ _ _ _ it =
 
 is_plan : (layout : Layout) (plan : Plan) → IsPlanOf layout plan → ⊥
 is_plan _ _ it = grind (it, it.text, it.variables, it.zeros, it.end, it.entry, it.is_aligned)
+
+is_given : (main room pointer sp leave back : ℕ) (ram : ℕ → ℕ) (now : Cpu Registers)
+    → (room % 16 ≡ 0) × (room + 65536 < 2 ^ 47) × (back < 2 ^ 47)
+    → Knows main sp
+        [ (4, room + 61432), (14, pointer), (15, room + 4112), (13, leave), (12, sp) ]
+        (stored 8 (room + 61432) back ram)
+        now
+    → ⊥
+is_given _ _ _ _ _ _ _ _ place it = grind (place, it, it.at, it.has_sp, it.has, it.has_ram)

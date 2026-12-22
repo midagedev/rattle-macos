@@ -1,40 +1,49 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- The start code of `Start.antt`, where the linker and the loader have put it, leaves memory that is
--- `Started`. The constants of the program may hold no pointers.
+-- The start code, where the linker and the loader have put it. From the entry point it runs to `main`,
+-- with what `main` needs in the registers and in memory, and from where `main` returns it runs to
+-- `_exit`. The constants of the program may hold no pointers.
 
 from Arm64.State use Registers
-from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.arm64_darwin.specs.Lemmas.Entering use
+    Knows, enter_words, enters, filled_in, leaves, main_symbol, room_symbol, start_code,
+    start_is_whole, words_at
 from Rattle.arm64_darwin.specs.Lemmas.Start use
-    filled_in, start_code, start_is_whole, start_runs, start_words, then_also, words_there
+    start_runs, start_words, then_runs, told_ram, words_there
+from Rattle.arm64_linking.specs.Mapped use is_fixed
 use Rattle.arm64_loading.specs.Image as Loaded
 from Rattle.arm64_loading.specs.Image use address_in
-from Rattle.arm64_loading.specs.Lemmas.Mapping use Item, is_below_end, item
+from Rattle.arm64_loading.specs.Lemmas.Mapping use Item, apart, is_below_end, item
 from Rattle.arm64_loading.specs.Lemmas.Starting use can_be_started
 from Rattle.arm64_loading.specs.Started use CanStart, Started, fill_all, fill_pointers
 from Rattle.arm64_theory.specs.Chip use arm64_chip
-from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words
+from Rattle.arm64_theory.specs.Lemmas.Steps use AreWords, HasWords, and_word, no_words, then
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.assembler.specs.Follows use AllPass, Runs
-from Rattle.assembler.specs.Machine use load
+from Rattle.assembler.specs.Lemmas.Bytes use load_cong, load_unchanged, stored_writes
+from Rattle.assembler.specs.Machine use load, stored
 from Rattle.link.specs.Link use definitions_of
 from Rattle.link.specs.Memory use initial_bytes
 from Rattle.object.specs.Code use distance, little_endian
 from Rattle.object.specs.Contents use pointers_of, size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
 from Rattle.object.types use
-    Runtime, Settings, Start, contents-Contents as Kinds, symbol-Symbol as Symbol
+    FirstLocal, LocalsEnd, Marker, Runtime, Settings, Start, contents-Contents as Kinds,
+    symbol-Symbol as Symbol
 from RattleFunction.Processor use Cpu, Image, plain
 from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use all
 from RattleLemmas.Proofs.Quantifiers use All-tail
 from RattleLemmas.Quantifiers use All
 from RattleTables.Table use IsIn
+from native.Bool use ltb
 from native.List use get_or
 from std.Bool use Bool, cond, true
 from std.List use List, [], ◌∷◌
-from std.Logic use inl, inr
+from std.Logic use inl, inr, ◌⊎◌
 from std.Option use none, some
-from std.Path use ap, refl, subst, subst⁻¹, sym, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
 
 no_pointers : (address : Symbol → ℕ) (all : List Definition) (ram : ℕ → ℕ)
     → All (λ it. pointers_of it.contents ≡ []) all
@@ -48,12 +57,75 @@ no_pointers address (it ∷ rest) ram none_there =
     ∙ no_pointers address rest ram
         (All-tail (λ it. pointers_of it.contents ≡ []) it rest none_there)
 
+stored_is_byte : (count start word : ℕ) (ram : ℕ → ℕ) (at : ℕ)
+    → ram at < 256
+    → stored count start word ram at < 256
+unfolding stored
+stored_is_byte zero _ _ _ _ is = is
+stored_is_byte (suc count) start word ram at is =
+    grind_qf only (stored_is_byte count (start + 1) (word / 256) ram at is)
+
+-- ## The words
+
+abbrev are_small : List ℕ → Bool
+are_small words = all (λ word. ltb word (2 ^ 32)) words
+
+each_word : (words : List ℕ) → are_small words ≡ true → AreWords words
+each_word [] _ = no_words
+each_word (_ ∷ rest) good = and_word (grind_qf only good) (each_word rest (grind_qf only good))
+
+these_fit : (a b c d e : ℕ)
+    → (ltb a (2 ^ 32) ≡ true)
+      × (ltb b (2 ^ 32) ≡ true)
+      × (ltb c (2 ^ 32) ≡ true)
+      × (ltb d (2 ^ 32) ≡ true)
+      × (ltb e (2 ^ 32) ≡ true)
+    → AreWords (start_words a (enter_words b c d e))
+these_fit a b c d e (one, two, three, four, five) =
+    each_word (start_words a (enter_words b c d e)) (rw (one, two, three, four, five) refl)
+
+fits_a_word : (from to : ℕ) → ltb (distance from to) (2 ^ 32) ≡ true
+fits_a_word from to = grind_qf
+
+moves_along : (base a b n : ℕ) → distance (a + n) b ≡ distance (base + a + n) (base + b)
+moves_along base a b n = grind_qf only tt
+
+-- The words after those of `Start.antt`.
+later_words : {image : Image} {at gap : ℕ} {rest : List ℕ}
+    → HasWords image at (start_words gap rest)
+    → HasWords image (at + 40) rest
+later_words {image} {at} {rest}
+      (then _ (then _ (then _ (then _ (then _ (then _ (then _ (then _ (then _ (then _ it)))))))))) =
+    subst (λ place. HasWords image place rest) {x = at + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4 + 4}
+      (omega only) it
+
+four_bytes : (ram : ℕ → ℕ) (at word : ℕ)
+    → word < 2 ^ 32
+    → ((i : ℕ) → i < 4 → ram (at + i) ≡ word / 256 ^ i % 256)
+    → load 4 at ram ≡ word
+unfolding load
+four_bytes ram at word fits each =
+    let byte = λ (i place : ℕ) (few : i < 4) (is : place ≡ at + i). ap ram is ∙ each i few in
+    omega only (fits, byte 0 at (omega only) (omega only),
+      byte 1 (at + 1) (omega only) (omega only), byte 2 (at + 1 + 1) (omega only) (omega only),
+      byte 3 (at + 1 + 1 + 1) (omega only) (omega only))
+
+four_cases : (Is : ℕ → Type 0) → Is 0 → Is 1 → Is 2 → Is 3 → (i : ℕ) → i < 4 → Is i
+four_cases _ a _ _ _ zero _ = a
+four_cases _ _ b _ _ (suc zero) _ = b
+four_cases _ _ _ c _ (suc (suc zero)) _ = c
+four_cases _ _ _ _ d (suc (suc (suc zero))) _ = d
+four_cases _ _ _ _ _ (suc (suc (suc (suc _)))) never = absurd (omega only never)
+
 -- ## In a program
 
 mod _ {objects : List Object} (can : CanStart objects) (image : Loaded.Image objects)
     (start : Definition) (is_listed : IsIn start (definitions_of objects))
-    (is_named : symbol_of start ≡ Runtime Start) (is_code : start.contents ≡ Kinds.Code start_code)
-    (has_tables : can.tables ≡ 4096)
+    (is_named : symbol_of start ≡ Runtime Start)
+    (is_code : start.contents ≡ Kinds.Code (start_code room_symbol main_symbol)) (room : Definition)
+    (room_is_listed : IsIn room (definitions_of objects))
+    (room_is_named : symbol_of room ≡ room_symbol)
+    (room_is_empty : room.contents ≡ Kinds.Zeroed 65536 4096) (has_tables : can.tables ≡ 4096)
     (are_free : All (λ it. pointers_of it.contents ≡ []) (definitions_of objects)) where
   abbrev pub entry : ℕ
   entry = address_in image (Runtime Start)
@@ -61,11 +133,24 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Loaded.Image obj
   abbrev pub settings_at : ℕ
   settings_at = address_in image (Runtime Settings)
 
+  -- Where the table of bound pointers is.
+  abbrev pub table_at : ℕ
+  table_at = address_in image (Marker LocalsEnd)
+
+  abbrev pub room_at : ℕ
+  room_at = address_in image room_symbol
+
+  abbrev pub locals_at : ℕ
+  locals_at = address_in image (Marker FirstLocal)
+
+  abbrev pub main_at : ℕ
+  main_at = address_in image main_symbol
+
   -- The part of the image that this code needs.
   abbrev pub seen : Image
   seen = record {
-    bytes = λ address. cond (in_range (range entry 44) address) (some (image.ram address)) none;
-    code = range entry 44;
+    bytes = λ address. cond (in_range (range entry 172) address) (some (image.ram address)) none;
+    code = range entry 172;
     entry = λ _. none;
     static_address = λ _. 0;
     thread_local_offset = λ _ _ _. none;
@@ -74,117 +159,439 @@ mod _ {objects : List Object} (can : CanStart objects) (image : Loaded.Image obj
     instance = λ _. [];
   }
 
-  gap : ℕ
-  gap = distance (entry + 20) settings_at
-
   own : Item can image start
   own = item can image start is_listed
+
+  its_room : Item can image room
+  its_room = item can image room room_is_listed
 
   is_at : image.base + image.offset (symbol_of start) ≡ entry
   is_at = rw is_named refl
 
-  bytes_are : (i : ℕ) → i < 44 → image.ram (entry + i) ≡ get_or (code_bytes (start_words gap)) i 0
-  unfolding gap
+  abbrev the_words : List ℕ
+  the_words = words_at (address_in image) room_symbol main_symbol entry
+
+  bytes_are : (i : ℕ) → i < 172 → image.ram (entry + i) ≡ get_or (code_bytes the_words) i 0
   bytes_are i within =
       let offset = image.offset in
-      let size : size_of start.contents ≡ 44 = rw is_code start_is_whole in
+      let from = offset (Runtime Start) in
+      let size : size_of start.contents ≡ 172 =
+        rw is_code (start_is_whole room_symbol main_symbol) in
       let initial : initial_bytes offset start
-          ≡ code_bytes (start_words
-              (distance (offset (Runtime Start) + 20) (offset (Runtime Settings)))) =
-        rw (is_named, is_code) (filled_in offset (offset (Runtime Start))) in
-      let same_gap : distance (offset (Runtime Start) + 20) (offset (Runtime Settings)) ≡ gap =
-        grind_qf only tt in
+          ≡ code_bytes (words_at offset room_symbol main_symbol from) =
+        rw (is_named, is_code) (filled_in offset room_symbol main_symbol from) in
+      let same : words_at offset room_symbol main_symbol from ≡ the_words =
+        rw (moves_along image.base from (offset (Runtime Settings)) 20,
+            moves_along image.base from (offset (Marker LocalsEnd)) 64,
+            moves_along image.base from (offset room_symbol) 88,
+            moves_along image.base from (offset (Marker FirstLocal)) 132,
+            moves_along image.base from (offset main_symbol) 164)
+          refl in
       ap image.ram (ap (◌+ i) (sym is_at))
       ∙ own.holds.has_bytes i (omega only (within, size))
-      ∙ ap (λ bytes. get_or bytes i 0) (initial ∙ ap (λ n. code_bytes (start_words n)) same_gap)
+      ∙ ap (λ bytes. get_or bytes i 0) (initial ∙ ap code_bytes same)
 
-  places :
+  pub places :
       (entry % 4 ≡ 0)
-      × (entry + 44 < 2 ^ 47)
-      × (settings_at + 4224 < 2 ^ 47)
-      × (entry + 44 < settings_at + 2 ^ 31)
-      × (settings_at < entry + 2 ^ 31)
+      × (entry + 172 ≤ table_at)
+      × (settings_at + 4224 ≤ table_at)
+      × (room_at + 65536 ≤ table_at)
+      × (room_at % 16 ≡ 0)
+      × (locals_at ≤ table_at)
+      × (main_at ≤ table_at)
+      × (table_at + 4096 ≤ 2 ^ 47)
   places =
       let (settings_listed, settings_named, zeroed) = can.has_settings in
       let settings = item can image can.settings settings_listed in
       let settings_place : image.base + image.offset (symbol_of can.settings) ≡ settings_at =
         rw settings_named refl in
-      let size : size_of start.contents ≡ 44 = rw is_code start_is_whole in
+      let room_place : image.base + image.offset (symbol_of room) ≡ room_at =
+        rw room_is_named refl in
+      let size : size_of start.contents ≡ 172 =
+        rw is_code (start_is_whole room_symbol main_symbol) in
       let whole : image.offset (symbol_of start) % 16 ≡ 0 = elim own.holds.starts_a_slot [
         | inl (_, never) ↦ absurd (cc only (never, is_named))
         | inr is ↦ is
       ] in
-      let close = own.holds.reaches (rw is_code refl) in
+      let room_whole : image.offset (symbol_of room) % 16 ≡ 0 = elim its_room.holds.starts_a_slot [
+        | inl (_, never) ↦ absurd (cc only (never, room_is_named))
+        | inr is ↦ is
+      ] in
       let below = is_below_end can image start.contents _ _ own.holds.is_in_range in
       let settings_below =
         is_below_end can image can.settings.contents _ _ settings.holds.is_in_range in
-      omega only (settings_place, is_at, size, whole, close, below, settings_below,
-        ap size_of zeroed, has_tables, image.has_bounds.is_aligned, image.has_bounds.in_user_space)
+      let room_below = is_below_end can image room.contents _ _ its_room.holds.is_in_range in
+      let bounds = image.has_bounds in
+      (omega only (is_at, whole, bounds.is_aligned), omega only (is_at, size, below),
+        omega only (settings_place, settings_below, ap size_of zeroed, has_tables),
+        omega only (room_place, room_below, ap size_of room_is_empty),
+        omega only (room_place, room_whole, bounds.is_aligned),
+        omega only (bounds.last (Marker FirstLocal) refl),
+        omega only (bounds.last main_symbol refl), omega only bounds.in_user_space)
 
-  are_words : AreWords (start_words gap)
-  unfolding gap
-  are_words = and_word (omega only) (
-      and_word (omega only) (
-        and_word (omega only) (
-          and_word (omega only) (
-            and_word (omega only) (
-              and_word (omega only) (
-                and_word (omega only) (
-                  and_word (omega only) (
-                    and_word (omega only)
-                      (and_word (omega only) (and_word (omega only) no_words))))))))))
+  -- All of the file is within 2 GiB, so each of the distances is right.
+  is_close : (symbol : Symbol) (n : ℕ)
+      → let to = image.base + image.offset symbol in
+        to ≤ table_at → n ≤ 172 → (entry + n < to + 2 ^ 31) × (to < entry + n + 2 ^ 31)
+  is_close symbol n below few =
+      let near = own.holds.reaches (rw is_code refl) in omega only (near, places.1, below, few)
 
-  gap_fits : gap < 2 ^ 32
-  unfolding gap
-  gap_fits = omega only
+  -- ## What lies apart
 
-  has_gap : load 4 (entry + 16) image.ram ≡ gap
-  unfolding load code_bytes little_endian
-  has_gap =
-      let fits : gap < 2 ^ 32 = gap_fits in
-      let at = λ (i place : ℕ) (few : i < 44) (is : place ≡ entry + i).
-        ap image.ram is ∙ bytes_are i few in
-      omega only (fits, at 16 (entry + 16) (omega only) refl,
-        at 17 (entry + 16 + 1) (omega only) (omega only),
-        at 18 (entry + 16 + 1 + 1) (omega only) (omega only),
-        at 19 (entry + 16 + 1 + 1 + 1) (omega only) (omega only))
+  separate : (a b : Definition)
+      → IsIn a (definitions_of objects)
+      → IsIn b (definitions_of objects)
+      → ¬ (symbol_of a ≡ symbol_of b)
+      → (address_in image (symbol_of a) + size_of a.contents ≤ address_in image (symbol_of b))
+        ⊎ (address_in image (symbol_of b) + size_of b.contents ≤ address_in image (symbol_of a))
+  separate a b in_a in_b differ =
+      let one = item can image a in_a in
+      let two = item can image b in_b in
+      let all = definitions_of objects in
+      let cases : (one.at.index ≡ two.at.index) ⊎ ¬ (one.at.index ≡ two.at.index) = omega in
+      elim cases [
+        | inl same ↦
+            let is_same : a ≡ b =
+              sym (one.at.is_at a) ∙ ap (λ k. get_or all k a) same ∙ two.at.is_at a in
+            absurd (differ (ap symbol_of is_same))
+        | inr isnt ↦
+            rw (one.at.is_at a, two.at.is_at a) at
+              (apart can image one.at.index two.at.index a one.at.is_index two.at.is_index isnt)
+      ]
 
-  words : HasWords seen entry (start_words gap)
-  words = words_there seen entry (start_words gap) are_words λ i few.
-      let inside : in_range (range entry 44) (entry + i) ≡ true = grind_qf only few in
-      (rw inside (ap some (bytes_are i few)), inside)
+  settings_and_code : (entry + 172 ≤ settings_at) ⊎ (settings_at + 4224 ≤ entry)
+  settings_and_code =
+      let (listed, named, zeroed) = can.has_settings in
+      let size : size_of start.contents ≡ 172 =
+        rw is_code (start_is_whole room_symbol main_symbol) in
+      let split = separate start can.settings is_listed listed λ same.
+        let never : Runtime Start ≡ Runtime Settings = sym is_named ∙ same ∙ named in
+        cc only never in
+      omega only (rw (is_named, named) at split, size, ap size_of zeroed, has_tables)
 
-  pub starts_program : (readable writable : (address : ℕ) → Bool)
-      → ((i : ℕ) → i < 44 → readable (entry + i) ≡ true)
-      → ((i : ℕ) → i < 16 → writable (settings_at + i) ≡ true)
-      → (now : Cpu Registers) → now.registers.pc ≡ entry
-      → now.bytes ≡ image.ram
+  room_and_code : (entry + 172 ≤ room_at) ⊎ (room_at + 65536 ≤ entry)
+  room_and_code =
+      let size : size_of start.contents ≡ 172 =
+        rw is_code (start_is_whole room_symbol main_symbol) in
+      let split = separate start room is_listed room_is_listed λ same.
+        let never : Runtime Start ≡ room_symbol = sym is_named ∙ same ∙ room_is_named in
+        cc only never in
+      omega only (rw (is_named, room_is_named) at split, size, ap size_of room_is_empty)
+
+  room_and_settings : (settings_at + 4224 ≤ room_at) ⊎ (room_at + 65536 ≤ settings_at)
+  room_and_settings =
+      let (listed, named, zeroed) = can.has_settings in
+      let split = separate can.settings room listed room_is_listed λ same.
+        let never : Runtime Settings ≡ room_symbol = sym named ∙ same ∙ room_is_named in
+        cc only never in
+      omega only (rw (named, room_is_named) at split, ap size_of zeroed, has_tables,
+        ap size_of room_is_empty)
+
+  -- `main`'s stack is no constant, so it may change.
+  still_started : (ram : ℕ → ℕ) (offset word : ℕ)
+      → offset + 8 ≤ 65536
+      → Started can image ram
+      → Started can image (stored 8 (room_at + offset) word ram)
+  still_started ram offset word inside started =
+      let at = room_at + offset in
+      let changes = stored_writes 8 at word ram in
+      record {
+        are_bytes = λ i. stored_is_byte 8 at word ram i (started.are_bytes i);
+        fills = λ it i listed fixed within.
+            let cases = separate it room listed room_is_listed in
+            let place = address_in image (symbol_of it) in
+            let differ : ¬ (symbol_of it ≡ symbol_of room) = λ same.
+              let one = item can image it listed in
+              let two = its_room in
+              let index : (one.at.index ≡ two.at.index) ⊎ ¬ (one.at.index ≡ two.at.index) = omega in
+              elim index [
+                | inl equal ↦
+                    let all = definitions_of objects in
+                    let is_room : it ≡ room =
+                      sym (one.at.is_at it) ∙ ap (λ k. get_or all k it) equal ∙ two.at.is_at it in
+                    cc only (
+                      sym fixed
+                      ∙ ap (λ (a : Definition). is_fixed a.contents) is_room
+                      ∙ ap is_fixed room_is_empty)
+                | inr isnt ↦
+                    let split =
+                      rw (one.at.is_at it, two.at.is_at it) at
+                        (apart can image one.at.index two.at.index it one.at.is_index
+                          two.at.is_index isnt) in
+                    omega only (split, ap (address_in image) same, within, ap size_of room_is_empty)
+              ] in
+            let outside : (place + i < at) ⊎ (at + 8 ≤ place + i) = omega only (cases differ,
+              within, inside, ap size_of room_is_empty, ap (address_in image) room_is_named) in
+            changes.keeps (place + i) outside ∙ started.fills it i listed fixed within;
+        told =
+            (load_unchanged 8 settings_at changes (omega only (room_and_settings, inside))
+                ∙ started.told.0,
+              load_unchanged 8 (settings_at + 8) changes (omega only (room_and_settings, inside))
+                ∙ started.told.1);
+      }
+
+  -- ## The code in memory
+
+  words : HasWords seen entry the_words
+  words =
+      words_there seen entry the_words
+        (these_fit _ _ _ _ _ (fits_a_word (entry + 20) settings_at,
+          fits_a_word (entry + 64) table_at, fits_a_word (entry + 88) room_at,
+          fits_a_word (entry + 132) locals_at, fits_a_word (entry + 164) main_at))
+        λ i few.
+          let inside : in_range (range entry 172) (entry + i) ≡ true = grind_qf only few in
+          (rw inside (ap some (bytes_are i few)), inside)
+
+  distance_there : (k word : ℕ)
+      → k + 4 ≤ 172
+      → ltb word (2 ^ 32) ≡ true
+      → ((i : ℕ) → i < 4 → get_or (code_bytes the_words) (k + i) 0 ≡ word / 256 ^ i % 256)
+      → load 4 (entry + k) image.ram ≡ word
+  distance_there k word inside fits each =
+      four_bytes image.ram (entry + k) word (grind_qf only fits) λ i few.
+        let same : entry + k + i ≡ entry + (k + i) = omega only in
+        ap image.ram same ∙ bytes_are (k + i) (omega only (inside, few)) ∙ each i few
+
+  has_distances :
+      (load 4 (entry + 16) image.ram ≡ distance (entry + 20) settings_at)
+      × (load 4 (entry + 60) image.ram ≡ distance (entry + 64) table_at)
+      × (load 4 (entry + 84) image.ram ≡ distance (entry + 88) room_at)
+      × (load 4 (entry + 128) image.ram ≡ distance (entry + 132) locals_at)
+      × (load 4 (entry + 160) image.ram ≡ distance (entry + 164) main_at)
+  unfolding code_bytes little_endian
+  has_distances =
+      (distance_there 16 _ (omega only) (fits_a_word (entry + 20) settings_at)
+          (four_cases _ (omega only) (omega only) (omega only) (omega only)),
+        distance_there 60 _ (omega only) (fits_a_word (entry + 64) table_at)
+          (four_cases _ (omega only) (omega only) (omega only) (omega only)),
+        distance_there 84 _ (omega only) (fits_a_word (entry + 88) room_at)
+          (four_cases _ (omega only) (omega only) (omega only) (omega only)),
+        distance_there 128 _ (omega only) (fits_a_word (entry + 132) locals_at)
+          (four_cases _ (omega only) (omega only) (omega only) (omega only)),
+        distance_there 160 _ (omega only) (fits_a_word (entry + 164) main_at)
+          (four_cases _ (omega only) (omega only) (omega only) (omega only)))
+
+  -- ## From the entry point to `main`
+
+  abbrev base : ℕ
+  base = entry + 40
+
+  -- Where `main` returns to.
+  abbrev pub back : ℕ
+  back = entry + 40 + 124
+
+  abbrev told : ℕ → ℕ
+  told = told_ram settings_at image.ram
+
+  -- Memory as `main` finds it.
+  abbrev pub ready_ram : ℕ → ℕ
+  ready_ram = stored 8 (room_at + 61432) back told
+
+  -- The registers as `main` finds them. Its own stack is `room_at` and the 61440 bytes from there.
+  abbrev pub ready : (sp leave : ℕ) → List (ℕ × ℕ)
+  ready sp leave = [
+    (4, room_at + 61432),
+    (14, (room_at + 61440 + (2 ^ 64 - locals_at)) % 2 ^ 64),
+    (15, room_at + 4112),
+    (13, leave),
+    (12, sp),
+  ]
+
+  enter_words_there : HasWords seen base (
+      enter_words
+        (distance (base + 24) table_at)
+        (distance (base + 48) room_at)
+        (distance (base + 92) locals_at)
+        (distance (base + 124) main_at))
+  enter_words_there =
+      let to =
+        λ (n m : ℕ) (is : base + n ≡ entry + m) (place : ℕ). ap (λ from. distance from place) is in
+      rw (to 24 64 (omega only) table_at, to 48 88 (omega only) room_at,
+          to 92 132 (omega only) locals_at, to 124 164 (omega only) main_at)
+        (later_words words)
+
+  IsAsWritten : (ram : ℕ → ℕ) → Type 0
+  IsAsWritten ram = (i : ℕ) → i < 172 → ram (entry + i) ≡ image.ram (entry + i)
+
+  told_is_as_written : IsAsWritten told
+  unfolding IsAsWritten
+  told_is_as_written i few =
+      let one = stored 8 settings_at (settings_at + 128) image.ram in
+      let apart = settings_and_code in
+      (stored_writes 8 (settings_at + 8) 4096 one).keeps (entry + i) (omega only (apart, few))
+      ∙ (stored_writes 8 settings_at (settings_at + 128) image.ram).keeps (entry + i)
+          (omega only (apart, few))
+
+  ready_is_as_written : IsAsWritten ready_ram
+  unfolding IsAsWritten
+  ready_is_as_written i few =
+      (stored_writes 8 (room_at + 61432) back told).keeps (entry + i)
+        (omega only (room_and_code, few))
+      ∙ told_is_as_written i few
+
+  keeps_distance : (ram : ℕ → ℕ)
+      → IsAsWritten ram
+      → (offset k n to : ℕ) → (k ≡ offset + 56) × (n ≡ offset + 60) × (offset ≤ 112)
+      → load 4 (entry + k) image.ram ≡ distance (entry + n) to
+      → load 4 (base + (offset + 16)) ram ≡ distance (base + (offset + 20)) to
+  unfolding IsAsWritten
+  keeps_distance ram same offset k n to (is_k, is_n, few) found =
+      let from : base + (offset + 20) ≡ entry + n = omega only is_n in
+      load_cong 4 (entry + k) (base + (offset + 16)) image.ram ram (λ i inside.
+        let one : base + (offset + 16) + i ≡ entry + (offset + 56 + i) = omega only in
+        let two : entry + k + i ≡ entry + (offset + 56 + i) = omega only is_k in
+        rw (one, two) (ap (◌% 256) (same (offset + 56 + i) (omega only (few, inside)))))
+      ∙ found
+      ∙ ap (λ place. distance place to) (sym from)
+
+  mod _ (readable writable : (address : ℕ) → Bool)
+      (can_read : (i : ℕ) → i < 172 → readable (entry + i) ≡ true)
+      (can_read_table : (i : ℕ) → i < 8 → readable (table_at + i) ≡ true)
+      (can_set : (i : ℕ) → i < 16 → writable (settings_at + i) ≡ true)
+      (can_write : (i : ℕ) → i < 65536 → writable (room_at + i) ≡ true) where
+    passes : (allows : (address : ℕ) → Bool) (from size : ℕ)
+        → from + size < 2 ^ 47
+        → ((i : ℕ) → i < size → allows (from + i) ≡ true)
+        → AllPass allows (range from size)
+    passes allows from size low each = record {
+      each = λ address above below.
+          subst (λ at. allows at ≡ true) {x = from + (address - from)} (omega only above)
+            (each (address - from) (omega only (above, below)));
+      is_low = low;
+    }
+
+    in_code : (from k size : ℕ)
+        → (from ≡ entry + k) × (k + size ≤ 172)
+        → AllPass readable (range from size)
+    in_code from k size (is, inside) =
+        passes readable from size (omega only (is, inside, places)) λ i few.
+          let same : from + i ≡ entry + (k + i) = omega only is in
+          rw same (can_read (k + i) (omega only (inside, few)))
+
+    -- What the code needs of the registers at first, and where it stops.
+    pub begins : (leave : ℕ)
+        → load 8 table_at image.ram ≡ leave
+        → (now : Cpu Registers) → now.registers.pc ≡ entry
+        → now.registers.sp < 2 ^ 64
+        → now.bytes ≡ image.ram
+        → Runs arm64_chip seen
+            (plain readable writable)
+            (λ after.
+              Knows main_at now.registers.sp (ready now.registers.sp leave) ready_ram after
+              × Started can image after.bytes)
+            now
+    begins leave has_leave now at sp_is_low same =
+        let sp = now.registers.sp in
+        let Goal : Cpu Registers → Type 0 = λ after.
+          Knows main_at sp (ready sp leave) ready_ram after × Started can image after.bytes in
+        let (aligned, code_below, settings_below, room_below, _, locals_below, main_below, low) =
+          places in
+        let apart = settings_and_code in
+        let sets = λ (offset : ℕ) (few : offset ≤ 8).
+          passes writable (settings_at + offset) 8 (omega only (settings_below, few, low))
+            λ i below.
+              let same : settings_at + offset + i ≡ settings_at + (offset + i) = omega only in
+              rw same (can_set (offset + i) (omega only (few, below))) in
+        let started : Started can image told =
+          subst (Started can image)
+            (rw (has_tables,
+                no_pointers (address_in image) (definitions_of objects) image.ram are_free)
+              refl)
+            (can_be_started can image) in
+        let table_stays : load 8 table_at told ≡ leave =
+          let one = stored 8 settings_at (settings_at + 128) image.ram in
+          load_unchanged 8 table_at (stored_writes 8 (settings_at + 8) 4096 one)
+            (omega only settings_below)
+          ∙ load_unchanged 8 table_at (stored_writes 8 settings_at (settings_at + 128) image.ram)
+              (omega only settings_below)
+          ∙ has_leave in
+        let (_, to_table, to_room, to_locals, to_main) = has_distances in
+        let settings_close =
+          is_close (Runtime Settings) 44 (omega only settings_below) (omega only) in
+        let entry_close = is_close (Runtime Settings) 0 (omega only settings_below) (omega only) in
+        let table_close = is_close (Marker LocalsEnd) 64 (omega only) (omega only) in
+        let room_close = is_close room_symbol 88 (omega only room_below) (omega only) in
+        let locals_close = is_close (Marker FirstLocal) 132 locals_below (omega only) in
+        let main_close = is_close main_symbol 164 main_below (omega only) in
+        then_runs
+          (λ middle ready.
+            enters Goal base sp table_at room_at locals_at main_at leave told enter_words_there
+              (omega only aligned) (omega only (code_below, low)) sp_is_low
+              (omega only (room_below, low))
+              (record {
+                is_aligned = (omega only aligned, refl);
+                are_low = (omega only (code_below, low), omega only low);
+                are_close = (omega only table_close, omega only table_close);
+                has_distance =
+                    keeps_distance told told_is_as_written 4 60 64 table_at
+                      (omega only, omega only, omega only) to_table;
+                can_read = in_code (base + (4 + 16)) 60 4 (omega only, omega only);
+              })
+              (record {
+                is_aligned = (omega only aligned, refl);
+                are_low = (omega only (code_below, low), omega only (room_below, low));
+                are_close = (omega only room_close, omega only room_close);
+                has_distance =
+                    keeps_distance told told_is_as_written 28 84 88 room_at
+                      (omega only, omega only, omega only) to_room;
+                can_read = in_code (base + (28 + 16)) 84 4 (omega only, omega only);
+              })
+              (record {
+                is_aligned = (omega only aligned, refl);
+                are_low = (omega only (code_below, low), omega only (locals_below, low));
+                are_close = (omega only locals_close, omega only locals_close);
+                has_distance =
+                    keeps_distance told told_is_as_written 72 128 132 locals_at
+                      (omega only, omega only, omega only) to_locals;
+                can_read = in_code (base + (72 + 16)) 128 4 (omega only, omega only);
+              })
+              (record {
+                is_aligned = (omega only aligned, refl);
+                are_low = (omega only (code_below, low), omega only (main_below, low));
+                are_close = (omega only main_close, omega only main_close);
+                has_distance =
+                    keeps_distance ready_ram ready_is_as_written 104 160 164 main_at
+                      (omega only, omega only, omega only) to_main;
+                can_read = in_code (base + (104 + 16)) 160 4 (omega only, omega only);
+              })
+              (passes readable table_at 8 (omega only low) can_read_table)
+              (passes writable (room_at + 61432) 8 (omega only (room_below, low)) λ i few.
+                let same : room_at + 61432 + i ≡ room_at + (61432 + i) = omega only in
+                rw same (can_write (61432 + i) (omega only few)))
+              table_stays
+              (record {
+                at = ready.is_there ∙ omega only;
+                has_sp = ready.keeps_stack;
+                has = tt;
+                has_ram = ready.has_ram;
+              })
+              λ after knows.
+                Runs.arrives
+                  (knows, rw knows.has_ram (still_started told 61432 back (omega only) started)))
+          (start_runs aligned (omega only (code_below, low)) (omega only (settings_below, low))
+            (omega only settings_close.0) (omega only entry_close.1) words has_distances.0
+            (in_code (entry + 16) 16 4 (refl, omega only)) sets now at refl same)
+
+  -- ## From `main` to `_exit`
+
+  -- It reads no memory here, so it doesn't matter what `main` did to it.
+  pub ends_at_exit : (readable writable : (address : ℕ) → Bool) (sp leave : ℕ)
+      → sp < 2 ^ 64
+      → (now : Cpu Registers) → now.registers.pc ≡ back
+      → (now.registers.x 12 % 2 ^ 64 ≡ sp) × (now.registers.x 13 % 2 ^ 64 ≡ leave)
       → Runs arm64_chip seen
           (plain readable writable)
-          (λ after. (after.registers.pc ≡ entry + 40) × Started can image after.bytes)
+          (λ last.
+            (last.registers.pc ≡ leave)
+            × (last.registers.sp ≡ sp)
+            × (last.registers.x 0 ≡ now.registers.x 0))
           now
-  unfolding gap
-  starts_program readable writable can_read can_write now at same =
-      let reads : AllPass readable (range (entry + 16) 4) = record {
-        each = λ address low high.
-            subst (λ at. readable at ≡ true) {x = entry + (address - entry)} (omega only low)
-              (can_read (address - entry) (omega only (low, high)));
-        is_low = omega only places.1;
-      } in
-      let writes : (offset : ℕ) → offset ≤ 8 → AllPass writable (range (settings_at + offset) 8) =
-        λ offset few. record {
-          each = λ address low high.
-              subst (λ at. writable at ≡ true) {x = settings_at + (address - settings_at)}
-                (omega only low) (can_write (address - settings_at) (omega only (low, high, few)));
-          is_low = omega only (places.2, few);
-        } in
-      then_also
-        (λ after ready. (ready.is_there,
-          subst⁻¹ (Started can image)
-            (ready.has_ram
-              ∙ rw (has_tables,
-                    no_pointers (address_in image) (definitions_of objects) image.ram are_free)
-                  refl)
-            (can_be_started can image)))
-        (start_runs places.0 places.1 (omega only places) places.3 places.4 words has_gap reads
-          writes now at same)
+  ends_at_exit readable writable sp leave sp_is_low now at keeps =
+      leaves
+        (λ last.
+          (last.registers.pc ≡ leave)
+          × (last.registers.sp ≡ sp)
+          × (last.registers.x 0 ≡ now.registers.x 0))
+        base sp table_at room_at locals_at main_at leave told enter_words_there
+        (omega only places.0) (omega only places) sp_is_low (omega only places) at keeps
+        λ last there same_sp same_status _. Runs.arrives (there, same_sp, same_status)

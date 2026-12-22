@@ -50,6 +50,8 @@ Apache-2.0. Copyright 2026 Anthropic PBC, as its files say.
 - lemmas/Image.antt in compiler/backend/arm64/darwin is adapted from its lemmas about loaded programs, in
   compiler/backend/arm64/over/compiler/backend/link/lemmas/Program.antt.
 - specs/Writing.antt and tests/run.py there follow the layout and the signature that its macho.rt writes.
+- lemmas/Main.antt, Program.antt and Witness.antt there are after the function and the program of its
+  compiler/backend/arm64/witness.
 
 The Unicode Character Database 17.0.0
 Unicode License v3. Copyright © 1991-2024 Unicode, Inc. See library/core/src/third_party/unicode.

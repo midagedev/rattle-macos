@@ -3,15 +3,17 @@
 -- A program that the linker laid out, in a file from `Writing.antt`, is an `Image` once macOS has loaded
 -- it. So `image_implements` is about it.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Dyld use IsLoaded, Process, nowhere
+from Rattle.arm64_darwin.specs.Lemmas.Binding use is_bound, may_read_bound
 from Rattle.arm64_darwin.specs.Lemmas.Image use
     HoldsBody, body, has_image, image_base, image_offset, image_ram
 from Rattle.arm64_darwin.specs.Lemmas.Loading use
     has_body_byte, is_plan, may_execute, may_read, may_write
-from Rattle.arm64_darwin.specs.MachO use page
+from Rattle.arm64_darwin.specs.MachO use Name, page
 from Rattle.arm64_darwin.specs.Writing use IsWritten, Plan, file_of, first_address
 from Rattle.arm64_loading.specs.Image use Image, address_in as address_of
+from Rattle.assembler.specs.Machine use load
 from Rattle.base.specs.Text use Bytes
 from Rattle.limits.specs.TheConstants use MAX_OFFSET
 from Rattle.link.specs.Internal.Contents use IsContentsOf
@@ -30,12 +32,12 @@ from Rattle.link.types use
 from Rattle.object.specs.Code use has_near
 from Rattle.object.specs.Contents use size_of
 from Rattle.object.specs.Object use Definition, Object, symbol_of
-from Rattle.object.types use Runtime, Start, symbol-Symbol as Symbol
+from Rattle.object.types use LocalsEnd, Marker, Runtime, Start, symbol-Symbol as Symbol
 from native.List use get_or, length
 from native.Nat use add_assoc
 from std.Bool use true
 from std.List use List
-from std.Path use ap, refl, ◌∙◌, ◌≡◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- The plan has the linker's sizes, and starts where its `Start` is.
 pub record IsPlanOf (layout : Layout) (plan : Plan) : Type 0 where
@@ -169,3 +171,27 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
         may_write plan whole file process written loaded (address_in layout (symbol_of it) + i)
           (omega only (place, late, is_plan_of.variables))
           (omega only (place, within, last, is_plan_of.end)))
+
+  -- The table of bound pointers is at `LocalsEnd`, just after everything that the linker placed.
+  pub bound_at : (k : ℕ)
+      → linked_image.base + linked_image.offset (Marker LocalsEnd) + 8 * k
+        ≡ process.slide + first_address + (plan.end + 8 * k)
+  unfolding address_in
+  bound_at k =
+      linked_at (Marker LocalsEnd) (8 * k)
+      ∙ ap (λ end. process.slide + first_address + (end + 8 * k)) (sym is_plan_of.end)
+
+  pub import_is_bound : (k : ℕ) (default : Name)
+      → k < length plan.imports
+      → load 8 (linked_image.base + linked_image.offset (Marker LocalsEnd) + 8 * k) process.bytes
+        ≡ process.address_of (get_or plan.imports k default)
+  import_is_bound k default inside =
+      rw (bound_at k) (is_bound plan whole file process written loaded k inside default)
+
+  pub import_may_be_read : (k i : ℕ)
+      → k < length plan.imports
+      → i < 8
+      → process.may_read (linked_image.base + linked_image.offset (Marker LocalsEnd) + 8 * k + i)
+        ≡ true
+  import_may_be_read k i inside few =
+      rw (bound_at k) (may_read_bound plan whole file process written loaded k inside i few)
