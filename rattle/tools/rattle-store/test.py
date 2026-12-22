@@ -58,7 +58,7 @@ def main():
 
     def expect(what, got, wanted):
         print(("ok    " if got == wanted else "WRONG ") + what)
-        if got != wanted: fails.append(what)
+        if got != wanted: print("      got", got); fails.append(what)
 
     one, two = work + "/one", work + "/two"
     lay(one); lay(two)
@@ -136,6 +136,20 @@ def main():
     expect("  and tells of a refusal", compared(REFUSE="1"), (1, ["compared", "DIFFERS: refused now"]))
     expect("  and of another output", compared(OTHER="1"), (1, ["compared", "DIFFERS: --output"]))
     expect("  and the store keeps what it had", (runs(two)[0], open(two + "/out/a.contracts").read()), (0, made))
+
+    # What differs between two results.
+    def why(*names):
+        r = subprocess.run([sys.executable, HERE + "/rattle-store.py", "why", *names], env={**os.environ, "RATTLE_STORE": store}, capture_output=True, text=True)
+        return [l for l in r.stdout.split("\n")[2:] if l]
+    def with_depth(n): runs(two, name="w", extra=["--max-type-depth", n]); shutil.rmtree(two + "/out/a.contracts.cache", ignore_errors=True)
+    with_depth("5"); with_depth("6")
+    differ = sorted(why("w", "contracts"))
+    expect("why names the option that differs", differ, ["+ --max-type-depth 6", "- --max-type-depth 5"])
+    keys = [l.split("\t")[5] for l in open(store + "/log.tsv").read().split("\n")[-3:-1]]
+    expect("  and takes keys from the log", sorted(why(*keys)), differ)
+    was = open(two + "/lib/a/src/m.rt").read(); write(two + "/lib/a/src/m.rt", "fn why() {}\n"); with_depth("6")
+    expect("  or the source", [l.split()[:3] for l in why("w", "contracts")], [[s, "root", "lib/a/src/lib.rt"] for s in "-+"])
+    write(two + "/lib/a/src/m.rt", was); expect("  and nothing for a step with no results", why("nobody", "contracts"), [])
 
     # Damage in the store.
     entry = [e for e in glob.glob(store + "/entries/*/*") if '"--trial' not in open(e + "/entry.json").read()]

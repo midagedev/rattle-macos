@@ -4,14 +4,15 @@
 
     RATTLE_REAL=/path/to/rattle RATTLE_STORE=/path/to/store RATTLE=.../rattle-store.py script-that-runs-$RATTLE
 
-It takes the compiler's own arguments. See README.md for what a result's key covers, and when not to use it."""
-import fcntl, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
+It takes the compiler's own arguments. `rattle-store.py why CRATE STEP`, or `why KEY KEY`, says what differs between two
+results. See README.md for what a result's key covers, and when not to use it."""
+import fcntl, glob, hashlib, json, os, re, resource, shutil, signal, sqlite3, stat, subprocess, sys, tempfile, time
 
 VERSION = "3"
 STEPS = {"logic", "interface", "codegen-interface", "contracts", "theorem"}
 FILES = {"--interface", "--codegen-interface", "--contracts", "--checked-logic", "--records", "--logic-hashes"}
 NAMED = {"--antt", "--logic"}
-PLAIN = {"--target", "--library-crates", "--crate-name", "--only", "--feature", "--no-debug-assertions", "--edition", "--env",
+PLAIN = {"--target", "--max-type-depth", "--library-crates", "--crate-name", "--only", "--feature", "--no-debug-assertions", "--edition", "--env",
          "--axiom", "--processor", "--unproved-module"}
 ALONE = {"--untracked", "--trial", "--no-callees", "--sliced"}
 IGNORED = {"--threads"}  # changes the time only
@@ -273,7 +274,30 @@ def leave(code):
     sys.exit(code)
 
 
+def why(store, one, two):
+    """Prints the lines that differ between the keys of two results. They are named by the start of their keys, as in
+    the log, or as the newest two of a crate and a step."""
+    found, by_key = [], all(re.fullmatch("[0-9a-f]{8,64}", w) for w in (one, two))
+    for path in glob.glob(f"{store}/entries/*/*/entry.json"):
+        key = path.split("/")[-2]
+        try:
+            lines = json.load(open(path))["key"]
+            at = os.path.getmtime(path)
+        except (OSError, ValueError): continue  # just dropped by another run
+        if key.startswith((one, two)) if by_key else {f"--crate-name {one}", f"step {two}"} <= set(lines): found.append((at, key, lines))
+    found.sort(reverse=True)
+    if len(found) < 2: sys.exit(f"the store has {len(found)} results for {one} {two}, and it takes two. A refused step has none")
+    (_, _, new), (_, _, old) = found[:2]
+    for sign, (at, key, _) in (("-", found[1]), ("+", found[0])):
+        print(f"{sign} {key[:16]}, last used {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at))}")
+    for sign, lines, others in (("-", old, set(new)), ("+", new, set(old))):
+        for line in lines:
+            if line not in others: print(sign, re.sub(r"\b([0-9a-f]{12})[0-9a-f]{52}\b", r"\1", line))
+    if sorted(old) == sorted(new): print("the same lines in another order")
+
+
 def main():
+    if len(sys.argv) == 4 and sys.argv[1] == "why": why(os.environ["RATTLE_STORE"], *sys.argv[2:]); return
     real, store, words = os.path.realpath(os.environ["RATTLE_REAL"]), os.environ.get("RATTLE_STORE", ""), sys.argv[1:]
     if not store or not words or words[0] not in STEPS or os.path.realpath(__file__) == real: leave(through(real, words)[0])
     os.makedirs(store + "/entries", exist_ok=True)
