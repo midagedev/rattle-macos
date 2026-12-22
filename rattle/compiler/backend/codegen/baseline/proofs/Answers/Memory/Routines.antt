@@ -79,7 +79,10 @@ memory-routines-compare_routine-returns known =
               ▸ known.order_words.ensures.appends
               ▸ known.emit-3.ensures.appends
               ▸ (rw (← known.label-to_many.ensures.value) at known.bind-3.ensures.appends)
-              ▸ known.pass_many.ensures.appends
+              ▸ elim known.if-not-is_a64.branch [
+                  | inl way ↦ rw way.asm-is way.pass_many.ensures.appends
+                  | inr way ↦ absurd (grind only (known.is_a64.ensures.value, way.if-not-is_a64.is))
+                ]
               ▸ (rw (← known.label-to_blocks.ensures.value) at known.bind-4.ensures.appends)
               ▸ known.pass_block.ensures.appends
               ▸ known.if_block_fits-2.ensures.appends
