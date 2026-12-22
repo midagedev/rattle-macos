@@ -181,7 +181,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. An [ARM64 target](rattle/tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
-    allocation, for integer sums, comparisons and branches. Nothing proves its bytes yet.
+    allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
+    ARM64 words](rattle/tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
     Extend the [arithmetic proofs](rattle/tools/arm64-port/M6-proof/README.md)
     to the emitted instructions. [Assembler examples](rattle/tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
     show how to find a candidate in Clang output and check the corresponding
