@@ -32,8 +32,10 @@ programs. Both are experimental source-build options on macOS.
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
 **What’s verified?** The Mac compiler checks proofs against the program’s intermediate representation (MIR).
-For [one baseline program](rattle/tools/arm64-port/M7-grammar/), a separate AnTT check reads the full MIR and signed Mach-O files,
-follows a call and proves that ARM64 execution in the model returns the MIR result.
+In a source checkout, [`--validate-leaf`](rattle/tools/arm64-port/M7-validate/) also checks
+selected functions in the signed executable. It compares their ARM64 behavior
+with Rattle’s MIR semantics for every input satisfying the stated conditions.
+The first supported cases add or subtract a constant from a `u8`.
 Ordinary builds still trust the ARM64 code generator, linker and runtime.
 
 **[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
@@ -135,6 +137,10 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   The return in X6 agrees with MIR after 30 steps. Changing the permission,
   section offset or literal made the proof fail. Python supplies file bytes,
   checksums, symbol locations and filtered replay records.
+  A separate [translation validator](rattle/tools/arm64-port/M7-validate/)
+  checked eight functions in another signed program. It checks the
+  [symbol table](rattle/tools/arm64-port/M7-symbols/), arithmetic, return
+  and branch to the stack trap for each requested function.
   All eight areas have partial results.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the

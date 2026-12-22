@@ -82,10 +82,15 @@ def item_id(name):
 
 
 def read_verdict(data):
-    reader = Reader(checked(data))
-    limits, main = reader.take(4), reader.take(8)
+    limits, main, items = read_program(data)
     if main != item_id(b"app::main"):
         raise ValueError("wrong verdict entry point")
+    return limits, items
+
+
+def read_program(data):
+    reader = Reader(checked(data))
+    limits, main = reader.take(4), reader.take(8)
     items = {}
     for _ in range(reader.count()):
         reader.unit(items)
@@ -95,7 +100,7 @@ def read_verdict(data):
             or checked(reader.take(9)) != b"\0" or reader.number(8)):
         raise ValueError("unexpected verdict hints")
     reader.finish()
-    return limits, items
+    return limits, main, items
 
 
 def read_crate(data, version, limits):

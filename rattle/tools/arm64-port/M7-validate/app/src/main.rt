@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+fn main() -> u8 {
+    if mylib::small(41) != 42 || mylib::medium(30) != 37 { return 1; }
+    if mylib::high(125) != 255 || mylib::limit(0) != 255 { return 2; }
+    if mylib::down(1) != 0 || mylib::less(37) != 30 { return 3; }
+    if mylib::lower(255) != 125 || mylib::bottom(255) != 0 { return 4; }
+    0
+}

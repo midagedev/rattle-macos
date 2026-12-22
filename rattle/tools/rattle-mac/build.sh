@@ -44,6 +44,8 @@
 #   --prove                prove the Rattle crates with the proof driver (RATTLE_PROVE, default this tree's
 #                          tools/prove/rattle-prove; RATTLE_PROVE_ARGS adds words, e.g. "--threads 4"), and build OUT
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
+#   --validate-leaf NAME   also check one linked ARM64 leaf against the verdict with AnTT (repeatable)
+#                          implies --prove, baseline only. See M7-validate for the supported subset.
 #   --o3, -O3              imply --prove; compile the verdict's exact MIR with the experimental LLVM
 #                          ARM64 backend at O3. Unsupported lowering fails instead of producing a stub.
 # Environment: RATTLE_BIN (default: `rattle` on PATH), RUSTC (default Homebrew's rustc), CARGO, CC, OBJCOPY,
@@ -58,7 +60,7 @@ LIBS=core,os,access,heap,global,alloc,std
 
 usage() { sed -n '5,/^#   RATTLE_PROVE\./p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 crates= out= jobs=2 store= lib=${RATTLE_LIB:-} work= library=$tree/library slot=none self_link=0 check=0 prove=0 quick=0 o3=0 run_args= run_timeout=120
-axioms=() link_options=()
+axioms=() link_options=() validate_leaves=()
 while [ $# -gt 0 ]; do
   case $1 in
     -o) out=$2; shift 2 ;;
@@ -76,6 +78,9 @@ while [ $# -gt 0 ]; do
     --run-timeout) run_timeout=$2; shift 2 ;;
     --quick) quick=1; shift ;;
     --prove) prove=1; shift ;;
+    --validate-leaf)
+      [ $# -ge 2 ] && [[ "$2" == *::* && "$2" != -* ]] || usage
+      prove=1; validate_leaves+=("$2"); shift 2 ;;
     --o3 | -O3) prove=1; o3=1; shift ;;
     -h | --help) usage ;;
     -*) echo "error: unknown option $1" >&2; usage ;;
@@ -208,6 +213,14 @@ if [ $prove = 1 ]; then
   fi
   foreign=0
   [ "$n_rust" = 0 ] && [ "$n_c" = 0 ] && [ -z "$rust_importers" ] || foreign=1
+  if [ ${#validate_leaves[@]} -gt 0 ]; then
+    [ "$o3" = 0 ] || fail_prove "--validate-leaf requires the ARM64 baseline backend"
+    [ "$foreign" = 0 ] || fail_prove "--validate-leaf requires an executable linked by the proof driver"
+    [ -f "$tree/tools/arm64-port/M7-validate/check.py" ] || fail_prove "--validate-leaf needs a source checkout"
+    ANTT=${ANTT:-"$tree/build/cargo-mac/release/antt"}
+    [ -x "$ANTT" ] || fail_prove "--validate-leaf needs ANTT set to an executable checker"
+    export ANTT
+  fi
   if [ "$o3" = 1 ]; then
     [ "$foreign" = 0 ] || die "--o3 cannot link Rust or C crates; use --prove for the baseline build"
     [ "$self_link" = 0 ] || die "--o3 uses LLVM and clang's native linker; --self-link is not supported"
@@ -227,6 +240,9 @@ if [ $prove = 1 ]; then
   # under OUT's name, since an ad hoc signature names the file. OUT is removed first: a refused proof leaves none.
   proved=$pdir/$(basename "$out") proved_objects=$pdir/objects.tsv
   rm -f "$out" "$proved" "$proved_objects"
+  if [ ${#validate_leaves[@]} -gt 0 ]; then
+    rm -f "$proved.mir" || fail_prove "cannot clear the previous verdict"
+  fi
   proof_mode_args=()
   if [ "$o3" = 1 ]; then
     # The successful verdict is the only input to the optimizer. Request MIR
@@ -284,7 +300,26 @@ if [ $prove = 1 ]; then
     std_note=" (std with --feature std/linux-calls: its system calls go through the runtime's shim)"
   if [ $foreign = 0 ]; then
     [ -x "$proved" ] || fail_prove "the driver wrote no executable $proved"
-    cp "$proved" "$out" && codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
+    if [ ${#validate_leaves[@]} -gt 0 ]; then
+      evidence=$(mktemp -d "$work/validation.XXXXXXXX") || fail_prove "cannot create validation directory"
+      python3 -B "$tree/tools/arm64-port/M7-validate/check.py" --proof-dir "$pdir" --work "$evidence/proof" \
+        "$proved" "${validate_leaves[@]}" || fail_prove "linked ARM64 leaf validation failed"
+      # Publish exactly the bytes just checked, even when OUT and the
+      # proof directory are on different volumes.
+      tmp_out=$(mktemp "${out}.tmp.XXXXXXXX") || fail_prove "cannot stage checked output"
+      if ! cp -p "$proved" "$tmp_out" ||
+         ! python3 -c 'import hashlib,json,sys
+with open(sys.argv[1]) as report, open(sys.argv[2], "rb") as image:
+    sys.exit(json.load(report)["executable_sha256"] != hashlib.sha256(image.read()).hexdigest())' \
+           "$evidence/proof/report.json" "$tmp_out" ||
+         ! codesign -v "$tmp_out" 2> "$work/codesign.log" || ! mv -f "$tmp_out" "$out"; then
+        rm -f "$tmp_out"
+        fail_prove "could not publish the validated executable"
+      fi
+      say "leaf validation report $evidence/proof/report.json"
+    else
+      cp "$proved" "$out" && codesign -v "$out" 2> "$work/codesign.log" || { cat "$work/codesign.log" >&2; die "codesign -v rejects $out"; }
+    fi
     say "proved: $out is the driver's executable, compiled from the sources that the verdict holds for$std_note;" \
       "its objects: $proved_objects"
     say "built $out in $(since "$t_all") s"

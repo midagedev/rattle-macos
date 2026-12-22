@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""Check named baseline u8 leaves against the MIR and executable from a proved build."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+PORT = HERE.parent
+for project in ("M7-mir-step", "M7-grammar", "M7-execution", "M7-symbols"):
+    sys.path.insert(0, str(PORT / project))
+
+from boundary import Reader, checked, item_id, read_program
+from coverage_pages import numbers, pages_source
+from execution_source import excerpt, machine_source
+from symbols import symbols
+
+
+def directory(data):
+    """Propose byte boundaries. Directory.antt checks the index from both ends."""
+    reader = Reader(checked(data))
+    reader.take(12)
+    units = []
+    offsets = {}
+    for _ in range(reader.count()):
+        streams = []
+        for kind in ("function", "declaration"):
+            start = reader.pos
+            positions = []
+            for _ in range(reader.count()):
+                pos = reader.pos
+                positions.append(pos)
+                ident = reader.take(8)
+                label = reader.take(reader.count())
+                n = reader.number(4)
+                offsets[ident] = (kind, label, pos, reader.pos)
+                reader.take(n)
+            entries = numbers(positions) if positions else "[]"
+            streams.append(f"({start}, {reader.pos}, {entries})")
+        units.append("(" + ", ".join(streams) + ")")
+    return "[ " + ",\n    ".join(units) + " ]", offsets
+
+
+def inputs(executable, names, proof_dir=None):
+    proof_dir = proof_dir or executable.with_name(executable.name + ".build") / "prove"
+    build = proof_dir / executable.name
+    path = build.with_name(build.name + ".mir")
+    if not path.is_file():
+        raise ValueError("missing proof driver MIR")
+    data = path.read_bytes()
+    binary = executable.read_bytes()
+    if build.read_bytes() != binary:
+        raise ValueError("executable differs from proof driver output")
+    subprocess.run(["codesign", "--verify", executable], check=True)
+    _, main, items = read_program(data)
+    if main not in items or items[main][0] != "function":
+        raise ValueError("verdict has no function for its entry ID")
+    groups, offsets = directory(data)
+    candidates = symbols(binary)
+    if "_overflow" not in candidates:
+        raise ValueError("expected a unique linked stack trap")
+    overflow, trap_row = candidates["_overflow"]
+    selected = []
+    for name in names:
+        label = name.encode()
+        key = item_id(label)
+        if key not in items or items[key][:2] != ("function", label):
+            raise ValueError(f"missing function {name} in the verdict")
+        if sum(entry[1] == label for entry in items.values()) != 1:
+            raise ValueError(f"ambiguous function {name} in the verdict")
+        if name + ".thunk" not in candidates:
+            raise ValueError(f"expected a unique linked thunk for {name}")
+        pc, row = candidates[name + ".thunk"]
+        body = items[key][2]
+        if len(body) != 56 or body[36] not in (0, 1):
+            raise ValueError(f"unsupported body for {name}, expected strict u8 +/- literal")
+        selected.append(dict(name=name, pos=offsets[key][2], payload=offsets[key][3],
+                             pc=pc, row=row, trap=overflow, trap_row=trap_row, minus=body[36] == 1,
+                             literal=int.from_bytes(body[45:53], "little")))
+    if len({s["pc"] for s in selected}) != len(selected):
+        raise ValueError("requested functions must have distinct entry addresses")
+    return data, binary, groups, selected
+
+
+def entry(i, item):
+    path = "[ " + ", ".join(numbers(n.encode()) for n in item["name"].split("::")) + " ]"
+    n = item["pos"]
+    pc = item["pc"]
+    minus = str(item["minus"]).lower()
+    c = item["literal"]
+    args = f"{n} {pc} {item['trap']} {minus} {c}"
+    return f"""
+pub evidence-{i} : Evidence groups {path} {args}
+unfolding child_id
+evidence-{i} = (verified-index, refl, refl, refl, refl, valid-image, omega, omega, refl,
+    omega, omega, (refl, refl), (refl, refl), refl,
+    certify (thunkName {path}) {pc} {item["row"]} refl, trap-site)
+
+pub agreement-{i} : Agreement {args}
+agreement-{i} = sound groups {path} {args} evidence-{i}
+"""
+
+
+def stage(work, data, binary, groups, selected):
+    # Use the two checked-in base modules directly. No pre-existing mounts
+    # or compiler-specific generated types are needed for the external check.
+    base = work / "base/src"
+    (base / "specs").mkdir(parents=True)
+    (base / "Lib.antt").write_text("pub mod specs\n")
+    (base / "specs.antt").write_text("pub mod Text\npub mod Item\n")
+    for f in ("Text.antt", "Item.antt"):
+        shutil.copyfile(PORT.parents[1]/"compiler/base/specs"/f, base/"specs"/f)
+    steps = PORT / "M7-denotation"
+    config = json.loads((steps / "antt-project.json").read_text())
+    config["name"] = "Validate"
+    config["mounts"]["Rattle.base"] = str(work/"base")
+    config["mounts"]["RattleLemmas"] = "../../../compiler/lemmas"
+    config["mounts"]["A64Dispatch"] = "../M7-denotation"
+    config["mounts"]["ValidateLeaf"] = "../M7-validate-leaf"
+    config["mounts"] = {k: str((steps/v).resolve()) for k,v in config["mounts"].items()}
+    (base.parent / "antt-project.json").write_text(json.dumps({
+        "name": "ValidationBase",
+        "mounts": {"Rattle.base": ".", "std": config["mounts"]["std"]},
+        "native-extensions": config["native-extensions"]
+    }, indent=2))
+    (work / "antt-project.json").write_text(json.dumps(config, indent=2))
+    src = work / "src"
+    src.mkdir()
+    (src / "Pages.antt").write_text(pages_source(data))
+    (src / "Image.antt").write_text(pages_source(binary))
+    template = machine_source().replace("Rattle.mir.specs.Image", "Validate.Image")
+    # The validator takes addresses from its input. No fixture addresses.
+    template = template[:template.index("abbrev pub child :")] + template[template.index("abbrev pub checked :"):]
+    (src / "Machine.antt").write_text(template)
+    shutil.copyfile(PORT/"M7-symbols/Symbols.antt", src/"Symbols.antt")
+    cover = "M7-execution/Coverage.antt"
+    page = "\n".join([
+        excerpt(cover, "abbrev pub same :", "-- SHARED DECODERS"),
+        excerpt(cover, "abbrev pub page :", "abbrev pub accepted :"),
+        excerpt(cover, "abbrev pub page-sizes :", "abbrev pub stream :"),
+        excerpt(cover, "abbrev pub trailer :", "-- GROUPS"),
+        excerpt("M7-execution/Wire.antt", "abbrev pub absent-id :", "abbrev pub prefix-ids :"),
+    ])
+    (src / "Directory.antt").write_text((HERE / "Directory.antt").read_text().replace("PAGE_OPERATIONS", page))
+    payload = excerpt("M7-mir-step/Payload.antt", "abbrev pub callee-prefix :", "abbrev pub argument :")
+    (src / "Bridge.antt").write_text((HERE / "Bridge.antt").read_text().replace("PAYLOAD_MODEL", payload))
+    lib = """pub mod Pages
+pub mod Image
+pub mod Machine
+pub mod Directory
+pub mod Symbols
+pub mod Bridge
+from Validate.Symbols use certify, Named, thunkName, overflowName
+from Validate.Directory use Groups, complete
+from Validate.Machine use valid-image
+from Validate.Bridge use Evidence, Agreement, sound
+from Rattle.base.specs.Item use child_id
+from std.List use [], ◌∷◌
+from std.Bool use true, false
+from std.Path use ◌≡◌, refl
+
+abbrev pub groups : Groups
+groups = """ + groups + """
+
+pub verified-index : complete groups ≡ true
+verified-index = refl
+""" + f"""
+pub trap-site : Named overflowName {selected[0]["trap"]}
+trap-site = certify overflowName {selected[0]["trap"]} {selected[0]["trap_row"]} refl
+"""
+    (src / "Lib.antt").write_text(lib + "".join(entry(i, s) for i, s in enumerate(selected)))
+    return src
+
+
+def check(work, exe, names, negative, proof_dir=None):
+    data, binary, groups, selected = inputs(exe, names, proof_dir)
+    src = stage(work, data, binary, groups, selected)
+    compiler = os.environ.get("ANTT", str(PORT.parents[1]/"build/cargo-mac/release/antt"))
+    cmd = [compiler, "check", "--no-cache", "-j", "1", src]
+    output = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(output.stdout, end="", flush=True)
+    output.check_returncode()
+    for path in sorted(src.glob("*.antt")):
+        pattern = re.escape(str(path)) + r": [1-9][0-9]* declaration\(s\) admitted, 0 rejected, 0 with holes"
+        if not re.search("^" + pattern, output.stdout, re.M):
+            raise ValueError(f"missing clean proof result for {path.name}")
+    rejected = 0
+    if negative:
+        from mutations import mutations
+        rejected = mutations(src, cmd, data, binary, selected[0])
+    verdict = (proof_dir or exe.with_name(exe.name + ".build") / "prove") / (exe.name + ".mir")
+    if exe.read_bytes() != binary or verdict.read_bytes() != data:
+        raise ValueError("input changed during validation")
+    report = {
+        "scope": "selected strict u8 leaves, conditional on stack, operand and runtime assumptions",
+        "verdict_sha256": hashlib.sha256(data).hexdigest(),
+        "executable_sha256": hashlib.sha256(binary).hexdigest(),
+        "functions": selected,
+        "rejected_mutations": rejected,
+    }
+    (work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
+    for s in selected:
+        op = "-" if s["minus"] else "+"
+        print(f'Checked {s["name"]} at {s["pc"]:#x}, u8 x {op} {s["literal"]}, MIR offset {s["pos"]}')
+    print(f"Validated {len(selected)} selected function(s). The rest of the program is outside this result.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("functions", nargs="+", help="fully qualified names such as mylib::small")
+    parser.add_argument("--work", type=Path, help="retain the generated proof in a new directory")
+    parser.add_argument("--mutations", action="store_true", help="check that damaged MIR and machine bytes fail")
+    parser.add_argument("--proof-dir", type=Path, help="proof driver directory when using a custom --work")
+    args = parser.parse_args()
+    exe = args.executable.resolve(strict=True)
+    if args.work:
+        args.work.mkdir()
+        check(args.work.resolve(), exe, args.functions, args.mutations, args.proof_dir)
+    else:
+        with tempfile.TemporaryDirectory() as tmp:
+            check(Path(tmp), exe, args.functions, args.mutations, args.proof_dir)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as e:
+        raise SystemExit(f"validation failed for requested leaves: {e}") from e

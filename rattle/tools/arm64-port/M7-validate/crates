@@ -1,0 +1,2 @@
+mylib mylib/src/lib.rt std
+app app/src/main.rt std mylib

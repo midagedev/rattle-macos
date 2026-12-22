@@ -1,0 +1,97 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use leb, ltb
+from native.List use take, drop
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false, ◌&&◌
+from std.Option use some, none, Option
+from std.Path use refl, ap, ◌≡◌, ◌∙◌, sym
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w64
+from RattleIntegers.Integer use pos
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Syntax use add, sub, strict, u8
+from RattleLanguage.Value use Value, int, fits
+from A64Dispatch.Leaves use fn, agree
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Context use Context
+from RattleTrees.Tree use pure
+from Validate.Directory use Groups, complete, member, named, body, same, uint, payload
+from Validate.Symbols use Named, thunkName, overflowName
+from Validate.Machine use image-ok, address, text-size, checked
+from ValidateLeaf use TrapAt, Traps, validateTrap, AcceptedOp, ReturnsOp, validateOp, Safe, Store, run, cpu, result
+
+PAYLOAD_MODEL
+
+-- BinaryOp.Sub has tag 1 and the next byte must still encode Mode.Strict.
+abbrev pub prefix : Bool → List ℕ
+prefix false = callee-prefix
+prefix true = take 36 callee-prefix ++ [ 1 ] ++ drop 37 callee-prefix
+
+abbrev pub packed : Bool → ℕ → List ℕ
+packed minus c = prefix minus ++ [ c, 0, 0, 0, 0, 0, 0, 0, 13, 0, 1 ]
+
+abbrev pub read-op : Bool → List ℕ → Option ℕ
+read-op minus = literal (prefix minus) 45 1
+
+abbrev pub meaning : Bool → ℕ → Option ℕ → Option Value
+meaning _ _ none = none
+meaning minus x (some c) = int_binary (cond minus (sub strict) (add strict)) u8 (pos (x % 256)) (pos c)
+
+pub arithmetic : (minus : Bool) (x c : ℕ) → Safe minus x c →
+    meaning minus x (some c) ≡ some (int u8 (pos (result minus (x % 256) c)))
+arithmetic false x c safe =
+    let ok : fits u8 (pos (x % 256 + c)) ≡ true = grind in
+    rw ok refl
+arithmetic true x zero safe =
+    let ok : fits u8 (pos (x % 256 + 0)) ≡ true = grind in
+    let zeroes : x % 256 + 0 ≡ x % 256 - 0 = omega in
+    rw (ok, zeroes) refl
+arithmetic true x (suc c) safe =
+    let ge : leb (suc c) (x % 256) ≡ true = grind in
+    let ok : fits u8 (pos (x % 256 - suc c)) ≡ true = grind in
+    rw (ge, ok) refl
+
+-- Each step uses the RX reader of the actual image. A failed read cannot
+-- match any accepted 17-word body. No word in the template is zero.
+abbrev pub read-word : Option ℕ → ℕ
+read-word none = 0
+read-word (some n) = n
+
+abbrev pub fetch : ℕ → ℕ → List ℕ
+fetch pc zero = []
+fetch pc (suc left) = read-word (checked pc) ∷ fetch (pc + 4) left
+
+abbrev pub Evidence : Groups → List (List ℕ) → ℕ → ℕ → ℕ → Bool → ℕ → Type 0
+Evidence groups path at pc trap minus c =
+    (complete groups ≡ true) × (member at groups ≡ true) × (named at path ≡ true)
+    × (uint (payload at - 4) ≡ 56) × (read-op minus (body at) ≡ some c)
+    × (image-ok ≡ true) × (address ≤ pc) × (pc + 68 ≤ address + text-size)
+    × (pc % 4 ≡ 0) × (address ≤ trap) × (trap + 4 ≤ address + text-size)
+    × TrapAt (fetch pc 17) pc trap (read-word (checked trap)) × AcceptedOp minus c (fetch pc 17)
+    × (body at ≡ packed minus c)
+    × Named (thunkName path) pc × Named overflowName trap
+
+abbrev pub Agreement : ℕ → ℕ → ℕ → Bool → ℕ → Type 0
+Agreement at pc trap minus c =
+    (body at ≡ packed minus c) ×
+    ReturnsOp minus c (fetch pc 17) ×
+    Traps (fetch pc 17) pc trap (read-word (checked trap)) ×
+    ((s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+     s < 2 ^ 63 → k + 112 ≤ s → Safe minus x c →
+     let v = int u8 (pos (run 16 (fetch pc 17) k (cpu 0 s f l x b g m)).acc) in
+     (meaning minus x (read-op minus (body at)) ≡ some v) ×
+     ((ctx : Context) → run_function ctx (fn minus c) [ int u8 (pos (x % 256)) ] ≡ pure v))
+
+pub sound : (groups : Groups) (path : List (List ℕ)) (at pc trap : ℕ) (minus : Bool) (c : ℕ) →
+    Evidence groups path at pc trap minus c → Agreement at pc trap minus c
+sound groups path at pc trap minus c checked-input =
+    let returns = validateOp minus c (fetch pc 17) checked-input.12 in
+    let short = validateTrap minus c (fetch pc 17) checked-input.12 pc trap
+        (read-word (checked trap)) checked-input.11 in
+    let small : c < 256 = grind (checked-input.12.0) in
+    (checked-input.13, returns, short, λ s k f l x b g m low room safe.
+        let proof = arithmetic minus x c safe ∙
+            sym (ap (λ t. some (int u8 (pos t.acc))) (returns s k f l x b g m low room safe)) in
+        (ap (meaning minus x) checked-input.4 ∙ proof,
+         λ ctx. agree ctx minus x c (int u8 (pos (run 16 (fetch pc 17) k (cpu 0 s f l x b g m)).acc)) small proof))

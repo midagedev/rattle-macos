@@ -61,6 +61,14 @@ An import's parameters are scalars, opaque types (`type T: Drop;`), `&`/`&mut` o
 and `&str` (see `compiler/backend/abi/ffi/README.md#rust`). For a generic or richer Rust API, write a
 small `rust:glue.rs` crate that wraps it; `tests/rattle-mac/zlib/` does that for miniz_oxide.
 
+## Validate selected functions in the signed executable
+
+From a source checkout, add `--validate-leaf mylib::medium` to a build
+to prove the program and check the linked code for that function. Repeat
+the flag to check more functions. The experimental check accepts a small
+set of integer leaf functions and stops the build if a requested function
+is unsupported. It requires AnTT. See the [working example and assumptions](../arm64-port/M7-validate/).
+
 ## Commands
 
 ```sh

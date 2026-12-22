@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A directory is a proposed index. Each count and length is read from
+-- the original verdict, including items the certificate does not use.
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌%◌, ◌/◌
+from native.List use drop, take, get_or, length
+from native.Bool use eqb, leb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w32, w64
+from Rattle.base.specs.Item use item_id
+from Validate.Pages use pages
+
+PAGE_OPERATIONS
+
+abbrev pub byte : ℕ → ℕ
+byte pos = get_or (page (pos / 1024)) (pos % 1024) 256
+
+abbrev pub uint : ℕ → ℕ
+uint pos = read_le w32 (slice pos 4) 0
+
+-- Use the proposed number only if its wire representation is canonical.
+abbrev pub count : ℕ → ℕ → Bool
+count pos n = cond (ltb n 255) (eqb (byte pos) n)
+    (eqb (byte pos) 255 && eqb (uint (pos + 1)) n)
+
+abbrev pub past : ℕ → ℕ
+past pos = pos + cond (eqb (byte pos) 255) 5 1
+
+abbrev pub label : ℕ → ℕ
+label pos = past (pos + 8)
+
+abbrev pub payload : ℕ → ℕ
+payload pos = label pos + byte (pos + 8) + 4
+
+-- The current domain admits short labels. The payload itself can be long.
+abbrev pub records : ℕ → ℕ → List ℕ → Bool
+records pos end [] = eqb pos end
+records pos end (at ∷ rest) =
+    let head = payload at in
+    eqb pos at && ltb (byte (at + 8)) 255 && leb head end &&
+    records (head + uint (head - 4)) end rest
+
+abbrev pub Stream : Type 0
+Stream = ℕ × ℕ × List ℕ
+
+abbrev pub stream : ℕ → Stream → Bool
+stream cursor (pos, end, entries) = eqb cursor pos &&
+    count pos (length entries) && records (past pos) end entries
+
+abbrev pub Groups : Type 0
+Groups = List (Stream × Stream)
+
+abbrev pub chain : ℕ → Groups → Bool
+chain pos [] = trailer pos
+chain pos ((fs, ds) ∷ more) =
+    stream pos fs && stream fs.1 ds && chain ds.1 more
+
+abbrev pub stream-ids : List ℕ → List ℕ
+stream-ids [] = []
+stream-ids (at ∷ rest) = read_le w64 (slice at 8) 0 ∷ stream-ids rest
+
+abbrev pub ids : Groups → List ℕ
+ids [] = []
+ids ((fs, ds) ∷ more) = stream-ids fs.2 ++ stream-ids ds.2 ++ ids more
+
+abbrev pub complete : Groups → Bool
+complete groups = page-sizes pages && count 12 (length groups) && chain (past 12) groups && distinct-ids (ids groups)
+
+abbrev pub contains : ℕ → List ℕ → Bool
+contains pos [] = false
+contains pos (at ∷ more) = cond (eqb pos at) true (contains pos more)
+
+abbrev pub member : ℕ → Groups → Bool
+member pos [] = false
+member pos ((fs, ds) ∷ more) = cond (contains pos fs.2) true (member pos more)
+
+abbrev pub join : List (List ℕ) → List ℕ
+join [] = []
+join [ part ] = part
+join (part ∷ rest) = part ++ [ 58, 58 ] ++ join rest
+
+abbrev pub named : ℕ → List (List ℕ) → Bool
+named at path =
+    let name = join path in
+    eqb (byte (at + 8)) (length name) &&
+    same (slice (label at) (length name)) name &&
+    eqb (read_le w64 (slice at 8) 0) (item_id path)
+
+abbrev pub body : ℕ → List ℕ
+body at = slice (payload at) (uint (payload at - 4))

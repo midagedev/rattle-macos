@@ -18,6 +18,10 @@ def stage_image(work, path):
     if binary != (path / 'p.build/prove/p').read_bytes():
         raise ValueError('executable differs from proved driver output')
     (work / 'Image.antt').write_text(pages_source(binary))
+    (work / 'Machine.antt').write_text(machine_source())
+
+
+def machine_source():
     layout = '\n\n'.join([
         (PORT / 'M7-layout/Lib.antt').read_text(),
         (PORT / 'M7-layout/Segment.antt').read_text(),
@@ -26,7 +30,7 @@ def stage_image(work, path):
         excerpt('M7-execution/Coverage.antt', 'abbrev pub page-sizes :', 'abbrev pub stream :'),
     ])
     template = (PORT / 'M7-grammar/Machine.antt').read_text()
-    (work / 'Machine.antt').write_text(template.replace('LAYOUT_MODEL', layout))
+    return template.replace('LAYOUT_MODEL', layout)
 
 
 def program(path):
