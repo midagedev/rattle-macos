@@ -11,6 +11,11 @@ fn word(bytes: &[u8], index: usize) -> u32 {
 // selector. X0..X15 hold values and X16/X17 are scratch. Register 31
 // is admitted only where the encoding consumes ZR or discards CMP.
 fn data_word(w: u32) -> bool {
+    // Exact BIC W0/X0, W0/X0, W1/X1 and BFI W8, W0/W1, #5, #5.
+    // Keep all other inverted AND and general BFM forms outside this guard.
+    if matches!(w, 0x0a210000 | 0x8a210000 | 0x331b1008 | 0x331b1028) {
+        return true;
+    }
     let d = w & 31;
     let n = (w >> 5) & 31;
     let m = (w >> 16) & 31;
