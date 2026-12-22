@@ -21,7 +21,12 @@
 //! A system call's routine is named as the call, such as `write`, where the x86 runtime has `_write`;
 //! the names are only for people, and this needs no `format!`. The writer names the start `_main`.
 //!
-//! No theorem covers this runtime: the arm64 port builds without proofs.
+//! The theorems about this runtime are that it never panics, so each routine fits its words, each
+//! jump has its label and each relocation lies in its routine. None says what a routine does: the
+//! model runs x86-64 code only.
+
+ghost { from Rattle.runtime.specs.Routines use AreFew };
+ghost { from Rattle.runtime.specs.Words use IsWhole };
 
 mod encode;
 mod routines;
@@ -54,7 +59,9 @@ pub fn object(
     fills: &Fills,
     defaults: RuntimeConfig,
     reserve: u32,
-) -> Object {
+) -> Object
+    requires { AreFew fills.now.ids fills.now.holes }
+{
     let reserve = reserve_for(reserve);
     let tables = crate::table_bytes(defaults.table_space());
     let entry = main.symbol();
@@ -93,7 +100,9 @@ pub fn object(
 }
 
 /// The start's two halves, with the tables between them.
-fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64) -> Code {
+fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64) -> Code
+    requires { AreFew fills.now.ids fills.now.holes }
+{
     let head = start::head(stack, tables, reserve, crate::slots::END as u32);
     let mut asm = Assembler::new();
     asm.append(&code_of(&head, main));
@@ -102,7 +111,9 @@ fn start_code(main: Symbol, fills: &Fills, stack: u64, tables: u64, reserve: u64
     asm.finish_short()
 }
 
-fn routine(symbol: Runtime, name: &str, words: &Words, main: Symbol) -> Definition {
+fn routine(symbol: Runtime, name: &str, words: &Words, main: Symbol) -> Definition
+    requires { IsWhole words.now }
+{
     crate::routine(symbol, name, code_of(words, main))
 }
 
@@ -118,7 +129,10 @@ fn imports(main: Declaration, fills: &Fills) -> Vec<Declaration> {
 
 /// The words as code. Every routine has a fixed size well within `Words`' room, so one that doesn't
 /// fit is a bug here.
-fn code_of(words: &Words, main: Symbol) -> Code {
+fn code_of(words: &Words, main: Symbol) -> Code
+    requires { IsWhole words.now }
+    ensures { length result.bytes ≡ 4 * words.now.count }
+{
     if !words.is_whole() {
         panic!("runtime: a macOS routine doesn't fit its words");
     }

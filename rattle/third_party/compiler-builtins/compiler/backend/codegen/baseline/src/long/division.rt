@@ -4,6 +4,7 @@
 
 ghost { from Rattle.mir.specs.Meaning use mode_of };
 ghost { from Rattle.x64_backend.specs.Emits use Adds };
+ghost { use Rattle.x64_backend.specs.Targets as targets };
 ghost { use Rattle.x64_refinement.specs.Internal.Long as spec };
 
 use crate::codegen::Codegen;
@@ -166,7 +167,9 @@ impl<'a> Codegen<'a> {
     /// and where the divisor fits in `rdx` and the bit that came out of it, it takes the divisor
     /// from `rdx` and sets the bit that came into `rax`. `rdx` stays below the divisor, so after 64
     /// turns `rax` is the quotient. It changes no other register, but the flags.
-    fn divide_wide(&mut self, divisor: Register) {
+    fn divide_wide(&mut self, divisor: Register)
+        ensures { Adds self.old self.new (targets.DivideWideOn divisor) }
+    {
         if !is_a64() {
             self.emit(Div(divisor));
             return;

@@ -109,7 +109,7 @@ def dispatch(raw, start, thunk, body, linked=None):
     units("worker_sources", recipe+70, "3 2 3 10 6 0 14")
     units("runner_header", run, "0 5 7")
     worker = link("worker_pc", run+6, "std::thread::run.thunk")
-    if page_pair(worker+60, "std::thread::run", 1, 0) != run:
+    if page_pair(worker+64, "std::thread::run", 1, 0) != run:
         raise ValueError("different run table at callback")
     units("runner_first", run+14, "8 65 2")
     units("runner_second", run+28, "4 8 81 9")
@@ -214,12 +214,13 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
                 expected.append("0x" + word)
         exact(name, actual, ", ".join(expected))
 
-    slice_words("worker_input", 0x1c, "AA0003E6 F81E83A6 AA0703E6 F85F00C1 F100003F 540000C1 D503201F AA0603E1")
-    slice_words("worker_table", 0x44, "@_table_0 F81F83A6 F85F83A3 F85F0063")
-    slice_words("job_task", 0x13c, """F85E83A6 F81A83A6 F85A83A1 F85B03A0 F85F83A2 F85E8042 F85F8042 @rattle_copy
+    # SUB X17, X6, #16 and LDAR X1, [X17] read the ready slot.
+    slice_words("worker_input", 0x1c, "AA0003E6 F81E83A6 AA0703E6 D10040D1 C8DFFE21 F100003F 540000C1 D503201F AA0603E1")
+    slice_words("worker_table", 0x48, "@_table_0 F81F83A6 F85F83A3 F85F0063")
+    slice_words("job_task", 0x140, """F85E83A6 F81A83A6 F85A83A1 F85B03A0 F85F83A2 F85E8042 F85F8042 @rattle_copy
                 F85B03A1 F85F83A4 F85E8084 F85D0091 AB110021 F85E03A0 F85F83A2 F85F0042 F85F8042 @rattle_copy""")
-    slice_words("work_copy", 0x1a8, "F85E03A1 F85F83A4 F85F0084 F85D0091 AB110021 F85C83A0 F85F83A2 F9401042 F85F8042 @rattle_copy")
-    slice_words("dispatch_call", 0x1f4, """F85E83A6 F81A03A6 F85F83A7 F85E00E7 F85A03A0 @alloc::alloc::deallocate_one.thunk
+    slice_words("work_copy", 0x1ac, "F85E03A1 F85F83A4 F85F0084 F85D0091 AB110021 F85C83A0 F85F83A2 F9401042 F85F8042 @rattle_copy")
+    slice_words("dispatch_call", 0x1f8, """F85E83A6 F81A03A6 F85F83A7 F85E00E7 F85A03A0 @alloc::alloc::deallocate_one.thunk
                 F85D83A6 F81983A6 F85883A0 F85C83A1 F85F83A2 F9401042 F85F8042 @rattle_copy
                 F85F83A6 F85D80C6 AA0603E7 F85883A0 F85F83A8 F9401108 F85F0108 F2670108 54000120 D503201F
                 F85F83A8 F9401108 F85F8108 F100211F 54000068 D503201F F9400000 D10423A1 F85903A8 F85F80E6 D63F00C0""")
@@ -542,7 +543,7 @@ measured_layout = recipe_sizes capture_inputs run_inputs type_closure type_arc t
     for index, (name, desc, slot, length) in enumerate((
             ("task", -16, 32, 32), ("work", 32, 56, 16), ("job", -24, 80, 48),
             ("temp", 24, 112, "size"), ("final", 32, 120, 16))):
-        pc, block = body("std::thread::run.thunk", 0x4c + index * 48, 12, at=worker)
+        pc, block = body("std::thread::run.thunk", 0x50 + index * 48, 12, at=worker)
         output.append(f"\nabbrev pub alloc_{name} : List ℕ\nalloc_{name} = [ {', '.join(map(str, block))} ]\n")
         emit("shape_" + name, f"ReserveShape alloc_{name} {1024 + desc} {slot}",
              "(refl, refl, refl)")

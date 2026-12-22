@@ -12,13 +12,14 @@
 //! `all/empty/65536`, for run.sh to compare with the macOS runtime's (a64/main.rt), and exits 42 if
 //! every pair is the same.
 //!
-//! With the argument `macos`, it asks the edited crate for Starter::MacosArm64 instead, which must
-//! panic (exit status 132, SIGILL) with the x86 assembler.
+//! With the argument `macos`, it asks the edited crate for Starter::MacosArm64 instead with a table to
+//! make. The x86 assembler must give the start x86 relocations, which the Mach-O writer refuses
+//! (exit status 42).
 
 #![dialect(Rust)]
 
 use base::{ItemId, Name};
-use object::{Declaration, Object, Symbol};
+use object::{Declaration, Field, Object, Symbol};
 
 fn fnv(bytes: &[u8], start: u64) -> u64 {
     let mut hash = start;
@@ -53,6 +54,21 @@ fn table_id() -> ItemId {
 
 fn table_import() -> Declaration {
     Declaration::new(Symbol::Static(table_id()), Name::new("app::TABLE"), Vec::new())
+}
+
+/// How many relocations are neither of the two that the macOS runtime's own words have.
+fn refused_by_mach_o(object: &Object) -> usize {
+    let mut refused = 0;
+    for batch in object.batches() {
+        for definition in batch.definitions() {
+            for relocation in definition.contents().relocations() {
+                if !matches!(relocation.field(), Field::Branch26 | Field::AdrpAdd) {
+                    refused += 1;
+                }
+            }
+        }
+    }
+    refused
 }
 
 struct Seen {
@@ -149,9 +165,9 @@ fn kind_name(kind: u32) -> &'static str {
 fn main() -> u8 {
     let arguments: Vec<String> = std::env::args().collect();
     if arguments.len() > 1 && arguments[1] == "macos" {
-        let object = edited(3, 1, false, 65536);
-        println!("macos: returned an object of {} definitions, which it must not", look(&object).definitions);
-        return 1;
+        let refused = refused_by_mach_o(&edited(3, 1, true, 65536));
+        println!("macos: {refused} relocations that a Mach-O object can't have");
+        return if refused > 0 { 42 } else { 1 };
     }
 
     let mut failures = 0;

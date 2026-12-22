@@ -23,13 +23,13 @@ rattle-mac hello.rt -o hello
 ```
 
 The [Homebrew package](https://github.com/punnerud/homebrew-rattle#run-your-first-program)
-uses the prebuilt December 20 compiler and standard library. Single-file builds use Rattle’s own linker.
+uses the prebuilt December 22 compiler and standard library. Single-file builds use Rattle’s own linker.
 Homebrew installs Bash and Python for project builds and proofs. No checkout is needed.
 For everyday builds, use the default baseline compiler. Quick targets shorter
 build times. [Native ARM64 O3](rattle/tools/arm64-port/M6-native/) targets faster
-programs. Both are experimental source-build options on macOS.
+programs. Both are experimental on macOS. Quick is in the prebuilt compiler, and O3 needs a source build.
 
-**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20) · [How the port works](rattle/docs/ARM64-MACOS.md)
+**[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-22) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
 **What’s verified?** Rattle checks proofs against its intermediate representation
 (MIR). For a supported function, you can also check the instructions in the
@@ -47,6 +47,9 @@ demo runs in a separate host. AnTT checks the [migration model](hotswap/README.m
 **[Call Rattle from Python](rattle/tools/python/README.md)** · Build a Rattle file and call it with typed
 arguments. A panic becomes a Python exception. Risky calls can run in a separate process, or twice with
 the answers compared. The package `rattle-native` is experimental, and proves nothing unless you ask for it.
+
+**[Notice flipped bits](rattle/library/redundant/README.md)** · Run a computation two or three times with the
+[`redundant`](rattle/library/redundant/README.md) library and compare the answers. The page lists what it can't catch.
 
 [Compare Apple Silicon ports](rattle/docs/MACOS-PORTS.md#apple-silicon-comparison) · Side-by-side table of installation, code generation, libraries and proof coverage.
 
@@ -181,7 +184,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [ ] **M7.7 — Optimizations.** Prove that Quick and O3 rewrites, instruction selection
     and fallback paths preserve behavior. An [ARM64 target](rattle/tools/arm64-port/M7-o3-target/)
     for the original's O3 passes reuses their proofs unchanged, up to the checked register
-    allocation, for integer sums, comparisons and branches. Nothing proves its bytes yet.
+    allocation, for integer sums, comparisons and branches. Two small functions are [proved down to their
+    ARM64 words](rattle/tools/arm64-port/M7-o3-target/). Nothing proves the emitter yet.
     Extend the [arithmetic proofs](rattle/tools/arm64-port/M6-proof/README.md)
     to the emitted instructions. [Assembler examples](rattle/tools/arm64-port/M6-lookup/#finding-field-insertion-in-the-original-assembler)
     show how to find a candidate in Clang output and check the corresponding

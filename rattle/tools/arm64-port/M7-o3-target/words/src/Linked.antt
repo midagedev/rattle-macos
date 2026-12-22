@@ -1,0 +1,83 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The same without a return address on the stack: BL left it in X30, a leaf doesn't touch it, and RET goes there.
+-- The interface's `AtReturn` has no word for this, so `IsReturned` takes its place. All else is the interface's.
+from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌^◌
+from A64Words.Ends use Told, drawn, gives_back
+from A64Words.Leaf use Exits, Inside, Leaf, Reaches, Steady, does, image, low, scene
+from A64Words.Opened use opened, saved_back
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.assembler.specs.Arm64 use Fetches, Registers, chip, one_act
+from Rattle.assembler.specs.Follows use core_of
+from Rattle.assembler.specs.Steps use now
+from Rattle.assembler.specs.Instructions use Rsp
+from Rattle.o3_interface.specs.Emitted use Runs, arrives, executes
+from Rattle.o3_interface.specs.Frame use CpuOf, Frame, Scene, core, frame_at, space
+from Rattle.o3_interface.specs.Held use Held, memory_of
+from Rattle.o3_interface.specs.Names use word_at
+from Rattle.wide_low.specs.Meaning use word_in
+from Rattle.wide_run.specs.Run use Bytes, Fun, Junk
+from RattleFunction.Processor use Cpu, plain
+from Rattle.x64_refinement.specs.Convention use callee_saved
+from std.List use List, map
+from std.Path use ◌≡◌, ap, refl, sym
+
+mod _ {scene : Scene} (frame : Frame scene) (f : Fun) (link : CpuOf scene → ℕ) where
+  -- The registers are named by the original's convention, and SP is where it was.
+  pub record IsReturned (words : List ℕ) (bytes : Bytes) (cpu : CpuOf scene) : Type 0 where
+    pub is_at : scene.host.chip.program_counter cpu.registers ≡ link frame.start
+    pub keeps_sp : (core scene cpu).register Rsp ≡ (core scene frame.start).register Rsp
+    pub keeps_registers : map (core scene cpu).register callee_saved ≡ map (core scene frame.start).register callee_saved
+    pub has_results : map (word_at (core scene cpu)) scene.names.results ≡ words
+    pub shows : (address : ℕ) → cpu.bytes address ≡ bytes address
+
+  -- `Emitted`, but for the end.
+  pub record EmittedByLink : Type 1 where
+    pub Holds : (rank : ℕ) → f.S → Bytes → CpuOf scene → Type 0
+    pub shows : (rank : ℕ) (s : f.S) (bytes : Bytes) (cpu : CpuOf scene)
+        → Holds rank s bytes cpu → (address : ℕ) → cpu.bytes address ≡ bytes address
+    -- There is no prologue: Low has started when the function has.
+    pub opens : scene.host.chip.program_counter frame.start.registers ≡ scene.entry
+        → (rank : ℕ) × (junk : Junk) × Holds rank
+            (f.enter frame.base (map (word_at (core scene frame.start)) scene.names.parameters) junk)
+            frame.start.bytes frame.start
+    pub performs : (rank : ℕ) (held : Held) (s : f.S) (bytes : Bytes) (cpu : CpuOf scene)
+        → Holds rank s bytes cpu
+        → Reaches frame f IsReturned Holds rank held bytes cpu (f.act s (memory_of (space frame) held bytes))
+
+-- What BL leaves.
+abbrev pub x30 : Cpu Registers → ℕ
+x30 cpu = cpu.registers.x 30 % 2 ^ 64
+
+mod _ (it : Leaf)
+    (has_params : Told it.names.parameters (it.places it.graph.id).params)
+    (has_results : Told it.names.results (it.places it.graph.id).results)
+    (is_ret : (pc : ℕ) → it.IsExit pc → Fetches (image it) pc 0xD65F03C0) (start : CpuOf (scene it)) where
+  abbrev frame : Frame (scene it)
+  frame = frame_at (scene it) start (start.registers.x 31 % 2 ^ 64)
+
+  -- RET goes to X30, and changes PC alone.
+  leaves : Exits it (Unit {0}) start frame (IsReturned frame (low it) x30)
+  leaves regs first bytes cpu exit steady is_restored readable writable grants =
+      let last : CpuOf (scene it) = now cpu.registers cpu.registers.x cpu.registers.flags (cpu.registers.x 30 % 2 ^ 64) cpu.bytes in
+      let run = one_act (image it) (plain readable writable)
+            (Runs (scene it) readable writable
+              (λ _. IsReturned frame (low it) x30 (map (word_in regs regs.ins) (it.places it.graph.id).results) bytes) 1)
+            0xD65F03C0 cpu last (is_ret cpu.registers.pc exit) refl tt
+            (arrives (record {
+              is_at = ap (λ a. a % 2 ^ 64) steady.keeps_link;
+              keeps_sp = ap (λ a. a % 2 ^ 64) steady.keeps_sp;
+              keeps_registers = saved_back it start (Unit {0}) regs first bytes cpu steady is_restored;
+              has_results = gives_back (core_of chip cpu) cpu.registers.x cpu.registers.flags regs (λ _ _. refl) has_results steady.agrees;
+              shows = λ a. ap (λ (b : ℕ → ℕ). b a) (sym steady.is_seen);
+            })) in
+      executes run.0 run.1
+
+  pub emitted_by_link : EmittedByLink frame (low it) x30
+  emitted_by_link = record {
+    Holds = Inside it (Unit {0}) start;
+    shows = λ rank s bytes cpu inside a. ap (λ (b : ℕ → ℕ). b a) (sym inside.steady.is_seen);
+    opens = λ is_at. (suc (it.rank 0), drawn start.registers.x start.registers.flags, opened it has_params start (Unit {0}) tt is_at);
+    performs = λ rank held s bytes cpu inside.
+      does it (Unit {0}) start frame (IsReturned frame (low it) x30) rank held bytes cpu s.regs s.first inside.steady leaves
+        s.lines s.end inside.code;
+  }

@@ -47,7 +47,7 @@ Neither label indicates that we reproduced a build or reran another port’s pro
 **Building and linking.** Both this fork and xymoxy can emit signed Mach-O
 executables with their own linkers. We document a [210-crate local fixed point](../tools/release/CHECK-FIXPOINT.md#local-result) and a [bootstrap compiler
 fixpoint](ARM64-MACOS.md) across Linux and macOS and ship the full compiler
-as a [single native binary with a separate prebuilt standard library](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20).
+as a [single native binary with a separate prebuilt standard library](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-22).
 Xymoxy reports identical stage 3 and 4 **full compiler** binaries and uses
 a separate AnTT facade library. The stage numbers refer to different builds.
 Reproducing a compiler byte for byte does not establish that it generates

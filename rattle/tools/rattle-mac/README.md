@@ -173,6 +173,8 @@ not given to the driver.
   `extern "C"` and of constants with the baseline.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
 - `tests/rattle-mac/library_mir_test.py` checks the store of the library's MIR with a stand-in compiler.
+- `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
+  and LLVM `-O3` don't merge its runs.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large
   array constant, rejects a corrupted verdict MIR, and verifies that an invalid contract fails before a
   reused output is optimized.

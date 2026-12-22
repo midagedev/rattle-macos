@@ -1,0 +1,95 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Low keeps the original's numbers of the registers. This says which X register each one is.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌, ◌<◌
+from Rattle.a64_target.specs.Meaning use Flags, a64
+from Rattle.assembler.specs.Encoding use home
+from Rattle.assembler.specs.Integers use Nzcv, put
+from Rattle.assembler.specs.Instructions use
+    R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
+from Rattle.assembler.specs.Machine use register_number
+from Rattle.wide_low.specs.Meaning use Regs
+from RattleLemmas.Memory use update
+from native.Bool use all_below, eqb, ltb, of_all_below
+from native.List use get_or
+from std.Bool use Bool, cond, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, refl, ◌∙◌
+
+-- The compiler's own map for 0 to 15. The original has no register from 16 to 22, so those can be X9 to X15,
+-- which no callee saves. X16 and X17 are the emitter's, X18 is macOS's and X30 has the return address.
+abbrev table : List ℕ
+table = [ 6, 3, 2, 19, 31, 29, 1, 0, 4, 5, 7, 8, 20, 21, 28, 27, 9, 10, 11, 12, 13, 14, 15 ]
+
+abbrev pub count : ℕ
+count = 23
+
+abbrev pub x_of : ℕ → ℕ
+x_of n = get_or table n 18
+
+-- The assembler's map is the same.
+pub is_home : (r : Register) → x_of (register_number r) ≡ home r
+is_home Rax = refl
+is_home Rcx = refl
+is_home Rdx = refl
+is_home Rbx = refl
+is_home Rsp = refl
+is_home Rbp = refl
+is_home Rsi = refl
+is_home Rdi = refl
+is_home R8 = refl
+is_home R9 = refl
+is_home R10 = refl
+is_home R11 = refl
+is_home R12 = refl
+is_home R13 = refl
+is_home R14 = refl
+is_home R15 = refl
+
+abbrev same : Bool → Bool → Bool
+same a b = cond a b (cond b false true)
+
+is_same : (a b : Bool) → same a b ≡ true → a ≡ b
+is_same true true e = refl
+is_same false false e = refl
+is_same true false e = absurd grind
+is_same false true e = absurd grind
+
+pub apart : (m n : ℕ) → m < count → n < count → eqb (x_of m) (x_of n) ≡ eqb m n
+apart m n a b =
+    is_same (eqb (x_of m) (x_of n)) (eqb m n)
+      (of_all_below count (λ n. same (eqb (x_of m) (x_of n)) (eqb m n))
+        (of_all_below count (λ m. all_below count (λ n. same (eqb (x_of m) (x_of n)) (eqb m n))) refl m a) n b)
+
+-- No number is X16, X17, X18 or X30.
+abbrev is_free : ℕ → Bool
+is_free x = ltb x 16 || (ltb 18 x && ltb x 30) || eqb x 31
+
+pub is_other : (n x : ℕ) → n < count → is_free x ≡ false → eqb (x_of n) x ≡ false
+is_other n x low taken =
+    let free : is_free (x_of n) ≡ true = of_all_below count (λ n. is_free (x_of n)) refl n low in grind
+
+pub in_file : (n : ℕ) → n < count → x_of n < 32
+in_file n low = let it : ltb (x_of n) 32 ≡ true = of_all_below count (λ n. ltb (x_of n) 32) refl n low in grind
+
+-- All but SP.
+pub is_plain : (n : ℕ) → n < count → eqb n 4 ≡ false → x_of n < 31
+is_plain n low other = let it = in_file n low in let no : eqb (x_of n) 31 ≡ false = apart n 4 low omega ∙ other in grind
+
+-- ## The two states
+
+abbrev pub flags_of : Nzcv → Flags
+flags_of f = record { n = f.n; z = f.z; c = f.c; v = f.o }
+
+pub record Agrees (ρ : Regs a64) (x : ℕ → ℕ) (f : Nzcv) : Type 0 where
+  pub gprs : (n : ℕ) → n < count → ρ.gpr n ≡ x (x_of n) % 2 ^ 64
+  pub flags : ρ.flags ≡ flags_of f
+
+pub updates : (gpr x : ℕ → ℕ) (d v w : ℕ) → d < count → v ≡ w % 2 ^ 64
+    → ((n : ℕ) → n < count → gpr n ≡ x (x_of n) % 2 ^ 64)
+    → (n : ℕ) → n < count → update gpr d v n ≡ put x (x_of d) w (x_of n) % 2 ^ 64
+unfolding update
+updates gpr x d v w low is agrees n small = rw (apart n d small low) (by (eqb n d))
+  where
+    by : (k : Bool) → cond k v (gpr n) ≡ cond k w (x (x_of n)) % 2 ^ 64
+    by true = is
+    by false = agrees n small

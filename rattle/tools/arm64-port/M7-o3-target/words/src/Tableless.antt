@@ -1,0 +1,223 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- An empty program needs no tables, so nothing asks the runtime for one: all that is assumed of the table routines
+-- is about tables that no thread can have.
+from Prim.Native.Nat use ℕ, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Arm64 use chip
+from Rattle.assembler.specs.Loaded use Linked
+from Rattle.assembler.specs.Machine use Core
+from Rattle.assembler.specs.Running use From, Goal, Runner, World
+from Rattle.assembler.specs.Theorem use follows
+from Rattle.object.types use symbol-Runtime as Runtime, symbol-Symbol as Symbol
+from Rattle.x64_refinement.specs.Convention use not_passed
+from Rattle.x64_refinement.specs.Internal.TableRuntime use HasTableData, HasTableRuntime, table_runner
+from Rattle.x64_refinement.specs.Linking use Growth, IsLinked, Linking, cache_of, symbol_of
+from RattleDenotation.Program use Program, no_foreign_code
+from RattleFunction.Cache use Updates, no_updates, then_update
+from RattleFunction.Processor use Setting
+use RattleFunction.Simulation
+from RattleLanguage.Bytes use range
+from RattleLanguage.Options use bind
+from RattleLanguage.Target use x86_64
+from RattleLanguage.Value use Provenance, to_c_function
+from RattleTables.Executable use Executable
+from RattleTables.Queries use MayAsk, Asker, Query, constant_query, method_query, scope_query, start_query
+from RattleTables.Reads use AreTables, IsAwaited, first_slot, vtable_part
+from RattleTables.Stored use Tables
+from RattleTables.Table use Table
+from std.Bool use false, true
+from std.List use []
+from std.Option use none, some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+abbrev pub cache_address : ℕ
+cache_address = 2 ^ 29
+
+abbrev pub stack_address : ℕ
+stack_address = 2 ^ 40
+
+abbrev pub stack_bytes : ℕ
+stack_bytes = 2 ^ 24
+
+abbrev pub program : Program
+program = record {
+  declarations = record {
+    target = x86_64;
+    limits = record { max_type_depth = 128 };
+    types = λ _. none;
+    impls = λ _. none;
+    any_trait = 0;
+    thread_locals = λ _. none;
+  };
+  functions = λ _. none;
+  statics = [];
+  system_calls = λ _. none;
+  foreign = no_foreign_code;
+}
+
+abbrev pub no_tables : Tables
+no_tables = record {
+  view = record { word = λ _. none; table_at = λ _. none };
+  used = 0;
+  announced = 0;
+  mark = λ _. none;
+  block_at = λ _. none;
+}
+
+abbrev growth : Growth
+growth = record {
+  first = no_tables;
+  Update = λ before after. before ≡ after;
+  extends = λ before after same. record {
+    word = λ address n is. subst (λ (t : Tables). t.view.word address ≡ some n) same is;
+    table_at = λ address table is. subst (λ (t : Tables). t.view.table_at address ≡ some table) same is;
+  };
+  bytes = λ _ _. 0;
+  is_fixed = λ _ _. false;
+  stays_fixed = λ _ _ _ _ is. (is, refl);
+}
+
+mod _ (linked : Linked) where
+  abbrev executable : Executable
+  executable = record {
+    program = program;
+    needs = λ _. none;
+    recipe_address = λ _. none;
+    globals_address = λ _. none;
+    code_address = λ _. none;
+    descriptor_address = λ _. none;
+    constant_at = λ _. none;
+    static_address = λ _. none;
+    overflow_address = linked.address (Symbol.Runtime Runtime.Overflow);
+    built_in_address = 0;
+    copies = λ _. [];
+    cache = range cache_address 4096;
+    shortcut_words = range cache_address 0;
+    byte = linked.text;
+  }
+
+  abbrev IsConstant : Provenance → Type 0
+  IsConstant (to_c_function origin id) = origin ≡ linked.address (Symbol.Function id)
+  IsConstant _ = ⊥
+
+  abbrev pub linking : Linking
+  linking = record {
+    declared = λ _. record { parameters = []; result = not_passed };
+    executable = executable;
+    growth = growth;
+    IsConstant = IsConstant;
+    system_call_id = λ _. 0;
+    has_thunk = λ _. false;
+  }
+
+  abbrev pub setting : Setting
+  setting = record {
+    program = program;
+    image = record {
+      bytes = linked.text;
+      code = range 0 cache_address;
+      entry = λ routine. bind (symbol_of linking routine) λ symbol. some (linked.address symbol);
+      static_address = λ id. linked.address (Symbol.Static id);
+      thread_local_offset = λ _ _ _. none;
+      cache_words = range cache_address 0;
+      table_space = range cache_address 4096;
+      instance = λ _. [];
+    };
+    stack = range stack_address stack_bytes;
+    thread_pointer = 0;
+  }
+
+  never_grows : {tables : Tables} → Updates (cache_of linking) (λ _. true) no_tables tables → tables ≡ no_tables
+  never_grows no_updates = refl
+  never_grows (then_update reached _ _ same) = sym same ∙ never_grows reached
+
+  no_table : {tables : Tables} (address : ℕ) {table : Table} → tables ≡ no_tables → ¬ (tables.view.table_at address ≡ some table)
+  no_table address same is = absurd (cc only (ap (λ (t : Tables). t.view.table_at address) same, is))
+
+  no_word : {tables : Tables} (address n : ℕ) → tables ≡ no_tables → ¬ (tables.view.word address ≡ some n)
+  no_word address n same is = absurd (cc only (ap (λ (t : Tables). t.view.word address) same, is))
+
+  mod _ (is_low : (address n : ℕ) → linked.text address ≡ some n
+          → (4096 ≤ address) × (address < cache_address) × (n < 256)) (is_not_null : 0 < linked.start) where
+    pub is_linked : IsLinked linking linked setting
+    is_linked = record {
+      has_code = λ address n found. (found, grind (is_low address n found));
+      entry = λ _. refl;
+      static_address = λ _. refl;
+      thread_local_offset = λ _ _ _ _ never. absurd (cc only never);
+      c_pointers = λ _ _. (λ same. same, λ same. same);
+      has_instances = λ _. refl;
+      is_not_null = is_not_null;
+      is_for_x86 = refl;
+    }
+
+    not_awaited : {tables : Tables} (address : ℕ) → tables ≡ no_tables → ¬ IsAwaited executable tables.view address
+    not_awaited address same (first_slot own table needs is_table _ _ _) = no_table own same is_table
+    not_awaited address same (vtable_part own witness impl index is_table _ _ _) = no_table own same is_table
+
+    are_tables : AreTables executable no_tables.view
+    are_tables = record {
+      is_placed = record {
+        is_x86_64 = refl;
+        cache_fits = omega;
+        words_fit = omega;
+        bytes_fit = λ address n found. grind (is_low address n found);
+        are_apart = refl;
+      };
+      words = λ _ _ never. absurd (cc only never);
+      tables = λ _ _ never. absurd (cc only never);
+      has_globals = λ _ _ never. absurd (cc only never);
+      is_unique = λ _ _ _ never. absurd (cc only never);
+    }
+
+    data_agree : HasTableData linking linked setting
+    data_agree = record {
+      are_tables = λ tables reached. subst (λ (t : Tables). AreTables executable t.view) (sym (never_grows reached)) are_tables;
+      has_program = refl;
+      has_cache = refl;
+      has_shortcut_words = refl;
+      has_bytes = refl;
+      are_bytes = λ _ _. omega;
+      filled_word = λ tables address n reached _ is. absurd (no_word address n (never_grows reached) is);
+      awaited_is_shared = λ tables address reached is. absurd (not_awaited address (never_grows reached) is);
+      awaited_word = λ tables address reached is. absurd (not_awaited address (never_grows reached) is);
+      has_overflow = refl;
+      has_statics = λ _ _ never. absurd (cc only never);
+      only_thunks = λ _ _ never. absurd (cc only never);
+      listed_have_thunks = λ _ _ never. absurd (cc only never);
+      constants_have_thunks = λ _ _ never. absurd never;
+      has_pointer = λ _ _ _ _ never. absurd (cc only never);
+    }
+
+    abbrev runner : Runner linked
+    runner = table_runner linked chip follows linking setting is_linked.has_code
+
+    -- Only a state that is valid counts, and in such a state there are no tables.
+    pub from_tables : (goal : Goal runner) (w : World runner) (pc : ℕ) (s : Core) → (w.tables ≡ no_tables → ⊥) → From goal w pc s
+    from_tables goal w pc s never = record {
+      reaches = λ registers steps instructions shows counts. Simulation.assumes λ valid. absurd (never (never_grows valid.1));
+    }
+
+    never_asks : {tables : Tables} (asker : Asker) (query : Query) (a b c d : ℕ) → tables ≡ no_tables
+        → ¬ MayAsk executable tables.view asker query a b c d
+    never_asks asker (start_query table _ _) a b c d same it = no_table b same it.1
+    never_asks asker (method_query _ _ _) a b c d same it = no_table a same it.1
+    never_asks asker (constant_query _ _) a b c d same it = no_table a same it.0
+    never_asks asker (scope_query _ _ _ _ _) a b c d same it = no_table c same it.1
+
+    pub has_table_runtime : HasTableRuntime linked chip follows linking setting is_linked.has_code
+    has_table_runtime = record {
+      data_agree = data_agree;
+      has_constant = λ _ _ _ _ _ never. absurd never;
+      has_word = λ w bytes address n valid is. absurd (no_word address n (never_grows valid.is_reachable) is);
+      is_off_stack = λ w bytes address n valid is _. absurd (no_word address n (never_grows valid.is_reachable) is);
+      answers = λ goal w back s query routine word _ _ _ builds later _ _ asks _.
+          from_tables goal w _ s λ same. never_asks _ query _ _ _ _ same asks;
+      answers_early = λ goal w back s query routine word _ _ _ builds later _ _ asks _.
+          from_tables goal w _ s λ same. never_asks _ query _ _ _ _ same asks;
+      reads_slot = λ goal w base offset has_label from to s into word _ _ _ _ _ awaited _.
+          from_tables goal w from s λ same. not_awaited _ same awaited;
+      reads_variant = λ goal w back s ty variant _ _ laid _ _ _.
+          from_tables goal w _ s λ same. no_table _ same laid.0;
+      writes_tag = λ goal w back s ty _ _ laid _ _ _ _.
+          from_tables goal w _ s λ same. no_table _ same laid.0;
+    }

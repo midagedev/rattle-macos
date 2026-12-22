@@ -1,0 +1,74 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- `let mut s = 0; while n != 0 { s += n; s -= k; n -= 1 } s`: its checked Low and its words, as the passes and the
+-- demo's emitter give them.
+from Prim.Native.Nat use ℕ, suc, zero, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from A64Words.Code use At, Laid, branches, exits, falls, jumps, nop, op
+from A64Words.Loaded use LiesAt, each_lies
+from A64Words.Operations use does_cmp_imm, does_const, does_sum, does_sum_imm
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.a64_target.types use Cond, Op, SumOp
+from Rattle.assembler.specs.Arm64 use Fetches
+from Rattle.machine.types use Reg, Size
+from Rattle.wide_low.specs.Graph use Graph, jcc, jmp, ret
+from Rattle.wide_low.types use Inst
+from RattleFunction.Processor use Image
+from native.List use get_elem?, get_or
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌, refl
+
+abbrev reg : ℕ → Reg
+reg n = record { n = n }
+
+abbrev pub low : Graph a64
+low = record {
+  id = 0;
+  blocks = [
+    ([ Inst.Nop, Inst.Nop, Inst.Nop, Inst.Nop, Inst.Nop, Inst.Nop, Inst.Nop, Inst.Nop,
+      Inst.Op (Op.Const (reg 0) 0) ], jmp 1),
+    ([ Inst.Op (Op.CmpImm Size.S64 (reg 7) 0) ], jcc Cond.Ne 2 3),
+    ([ Inst.Op (Op.Sum SumOp.Add Size.S64 (reg 0) (reg 0) (reg 7)),
+      Inst.Op (Op.Sum SumOp.Sub Size.S64 (reg 0) (reg 0) (reg 6)),
+      Inst.Op (Op.SumImm SumOp.Sub Size.S64 (reg 7) (reg 7) 1) ], jmp 1),
+    ([], ret) ];
+  outgoing = 0;
+  area = 0;
+}
+
+-- All but the return.
+abbrev pub body : List ℕ
+body = [ 3531603974, 335544324, 2334154950, 3407962310, 3506439168, 4043309087, 1426063233 ]
+
+mod _ (image : Image) (IsExit : (pc : ℕ) → Type 0) (after : List ℕ) (entry : ℕ) (is_near : entry + 32 < 2 ^ 47)
+    (word : (k pc : ℕ) → k < 7 → entry + 4 * k ≡ pc → Fetches image pc (get_or (body ++ after) k 0)) (exit : IsExit (entry + 28)) where
+  abbrev pub home : ℕ → ℕ
+  home l = get_or [ entry, entry + 20, entry + 8, entry + 28 ] l 0
+
+  abbrev pub rank : ℕ → ℕ
+  rank l = get_or [ 9, 1, 1, 1 ] l 0
+
+  pub lies : (l : ℕ) → LiesAt image home rank IsExit low l (get_elem? low.blocks l)
+  lies zero =
+      nop {next = 8} omega (nop {next = 7} omega (nop {next = 6} omega (nop {next = 5} omega (nop {next = 4} omega (nop {next = 3} omega
+        (nop {next = 2} omega (nop {next = 1} omega
+          (op {next = 1} (word 0 entry omega omega) omega (does_const 0 0 (omega, refl) omega)
+            (jumps 1 (word 1 (entry + 4) omega omega) refl grind)))))))))
+  lies (suc zero) =
+      op {next = 1} (word 5 (entry + 20) omega omega) omega (does_cmp_imm 7 0 omega omega)
+        (branches {next = 2} 2 3 (word 6 (entry + 20 + 4) omega omega) omega refl refl grind
+          (falls 3 omega omega))
+  lies (suc (suc zero)) =
+      op {next = 1} (word 2 (entry + 8) omega omega) omega (does_sum SumOp.Add 0 0 7 (omega, refl) omega (omega, refl))
+        (op {next = 1} (word 3 (entry + 8 + 4) omega omega) omega (does_sum SumOp.Sub 0 0 6 (omega, refl) omega (omega, refl))
+          (op {next = 2} (word 4 (entry + 8 + 4 + 4) omega omega) omega (does_sum_imm SumOp.Sub 7 7 1 (omega, refl) omega omega)
+            (falls 1 omega omega)))
+  lies (suc (suc (suc zero))) = exits exit
+  lies (suc (suc (suc (suc l)))) = tt
+
+  abbrev pub laid : Laid image home rank IsExit low
+  laid = record {
+    entry = entry;
+    starts = refl;
+    blocks = each_lies image home rank IsExit low lies;
+    has_no_area = refl;
+    has_no_outgoing = refl;
+  }

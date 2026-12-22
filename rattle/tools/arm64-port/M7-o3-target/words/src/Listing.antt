@@ -1,0 +1,325 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Instructions and labels in a list, their bytes, and a test that they are what a `Fragment` asks for. It is what
+-- the original's `o3_witness` has for x86.
+from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.assembler.specs.Assembler use Binds, Fragment, HasFragment, HasLabels, Is, Nothing, Placement, RefersToLabel, ◌▹◌
+from Rattle.assembler.specs.Encoding use InRange, IsOperand, IsPaired, IsShort, IsWord, encode, is_plain
+from Rattle.assembler.specs.Instructions use
+    Add, Address, Alu, Bits, ClearHighHalves, Cmov, Cmp, EqualWide, Float, FromXmm, Imm, Imul, Instruction, Jump, JumpIf,
+    Lea, Load, LoadWide, Mem, Mov, MovAbs, Reg, Relative, RelativeOp, Ret, Set, Shift, ShiftImm, SignsWide, Source, SpreadWide,
+    Store, StoreWide, Sub, ToXmm, Ucomis, ZeroExtend
+from Rattle.assembler.specs.Loaded use HasText, Linked, Text, displace, sign_extend
+from Rattle.object.specs.Code use distance
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLanguage.Options use all
+from native.Bool use eqb, ltb
+from native.List use get_elem?, get_or, length, length-append
+from std.Bool use Bool, cond, false, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, ap, refl, subst, sym, ◌∙◌
+
+pub data Line : Type 0 where
+  Emit : Instruction → Line
+  Goto : RelativeOp → (name : ℕ) → Line
+  Bind : (name : ℕ) → Line
+
+abbrev pub IsListed : Line → Fragment
+IsListed (Emit i) = Is i
+IsListed (Goto op name) = RefersToLabel op name
+IsListed (Bind name) = Binds name
+
+abbrev pub AreListed : List Line → Fragment
+AreListed [] = Nothing
+AreListed (first ∷ rest) = IsListed first ▹ AreListed rest
+
+-- ## The forms that the routines use
+
+abbrev is_short : ℤ → Bool
+is_short (pos n) = ltb n (2 ^ 31)
+is_short (negsuc n) = ltb n (2 ^ 31)
+
+abbrev is_word : ℤ → Bool
+is_word (pos n) = ltb n (2 ^ 64)
+is_word (negsuc n) = ltb n (2 ^ 64)
+
+abbrev is_paired : ℤ → Bool
+is_paired (pos n) = eqb (n % 16) 0 && ltb n 1024
+is_paired (negsuc n) = eqb ((n + 1) % 16) 0 && ltb n 1024
+
+abbrev is_operand : Source → Bool
+is_operand (Reg _) = true
+is_operand (Mem a) = is_short a.offset
+is_operand (Imm n) = is_short n
+
+abbrev reaches : (distance far : ℕ) → Bool
+reaches distance far = ltb distance (2 ^ 32) && eqb (distance % 4) 0 && ltb ((distance + 4 + far) % 2 ^ 32) (far + far)
+
+abbrev is_in_range : Instruction → Bool
+is_in_range (Mov _ (Reg _)) = true
+is_in_range (Mov _ (Mem a)) = is_short a.offset
+is_in_range (Mov r (Imm n)) = is_plain r && is_word n
+is_in_range (MovAbs r n) = is_plain r && ltb n (2 ^ 64)
+is_in_range (Load _ _ a) = is_short a.offset
+is_in_range (Store _ a _) = is_short a.offset
+is_in_range (Lea _ a) = is_short a.offset
+is_in_range (Alu _ r from) = is_plain r && is_operand from
+is_in_range (Imul r from) = is_plain r && is_operand from
+is_in_range (ZeroExtend r _) = is_plain r
+is_in_range (Set _ r) = is_plain r
+is_in_range (Shift _ r) = is_plain r
+is_in_range (ShiftImm _ r count) = is_plain r && ltb count 256
+is_in_range (Bits _ r from) = is_plain r && is_plain from
+is_in_range (Cmov _ r from) = is_plain r && is_plain from
+is_in_range (Relative Jump distance) = reaches distance (2 ^ 27)
+is_in_range (Relative (JumpIf _) distance) = reaches distance (2 ^ 20)
+is_in_range Ret = true
+is_in_range (ToXmm _ r) = is_plain r
+is_in_range (FromXmm _ r _) = is_plain r
+is_in_range (Float _ _ _ _) = true
+is_in_range (Ucomis _ _ _) = true
+is_in_range (LoadWide a) = is_plain a.base && is_paired a.offset
+is_in_range (StoreWide a) = is_plain a.base && is_paired a.offset
+is_in_range (EqualWide a) = is_plain a.base && is_paired a.offset
+is_in_range (SignsWide r) = is_plain r
+is_in_range (SpreadWide _) = true
+is_in_range ClearHighHalves = true
+is_in_range _ = false
+
+short_fits : (n : ℤ) → is_short n ≡ true → IsShort n
+short_fits (pos _) passes = grind (passes)
+short_fits (negsuc _) passes = grind (passes)
+
+word_fits : (n : ℤ) → is_word n ≡ true → IsWord n
+word_fits (pos _) passes = grind (passes)
+word_fits (negsuc _) passes = grind (passes)
+
+pair_fits : (n : ℤ) → is_paired n ≡ true → IsPaired n
+pair_fits (pos _) passes = grind (passes)
+pair_fits (negsuc _) passes = grind (passes)
+
+operand_fits : (from : Source) → is_operand from ≡ true → IsOperand from
+operand_fits (Reg _) _ = tt
+operand_fits (Mem a) passes = short_fits a.offset passes
+operand_fits (Imm n) passes = short_fits n passes
+
+left : (a b : Bool) → a && b ≡ true → a ≡ true
+left true _ _ = refl
+left false _ never = absurd grind
+
+right : (a b : Bool) → a && b ≡ true → b ≡ true
+right true _ passes = passes
+right false _ never = absurd grind
+
+instruction_fits : (i : Instruction) → is_in_range i ≡ true → InRange i
+instruction_fits (Mov _ (Reg _)) _ = tt
+instruction_fits (Mov _ (Mem a)) passes = short_fits a.offset passes
+instruction_fits (Mov r (Imm n)) passes = (left (is_plain r) _ passes, word_fits n (right (is_plain r) _ passes))
+instruction_fits (MovAbs r n) passes = grind (passes)
+instruction_fits (Load _ _ a) passes = short_fits a.offset passes
+instruction_fits (Store _ a _) passes = short_fits a.offset passes
+instruction_fits (Lea _ a) passes = short_fits a.offset passes
+instruction_fits (Alu Add r from) passes = operand_fits from (right (is_plain r) _ passes)
+instruction_fits (Alu Sub r from) passes = operand_fits from (right (is_plain r) _ passes)
+instruction_fits (Alu Cmp r from) passes = operand_fits from (right (is_plain r) _ passes)
+instruction_fits (Alu _ r from) passes = (left (is_plain r) _ passes, operand_fits from (right (is_plain r) _ passes))
+instruction_fits (Imul r from) passes = (left (is_plain r) _ passes, operand_fits from (right (is_plain r) _ passes))
+instruction_fits (ZeroExtend _ _) passes = passes
+instruction_fits (Set _ _) passes = passes
+instruction_fits (Shift _ _) passes = passes
+instruction_fits (ShiftImm _ r count) passes = grind (passes)
+instruction_fits (Bits _ r from) passes = grind (passes)
+instruction_fits (Cmov _ r from) passes = grind (passes)
+instruction_fits (Relative Jump _) passes = grind (passes)
+instruction_fits (Relative (JumpIf _) _) passes = grind (passes)
+instruction_fits Ret _ = tt
+instruction_fits (ToXmm _ _) passes = passes
+instruction_fits (FromXmm _ _ _) passes = passes
+instruction_fits (Float _ _ _ _) _ = tt
+instruction_fits (Ucomis _ _ _) _ = tt
+instruction_fits (LoadWide a) passes = (left (is_plain a.base) _ passes, pair_fits a.offset (right (is_plain a.base) _ passes))
+instruction_fits (StoreWide a) passes = (left (is_plain a.base) _ passes, pair_fits a.offset (right (is_plain a.base) _ passes))
+instruction_fits (EqualWide a) passes = (left (is_plain a.base) _ passes, pair_fits a.offset (right (is_plain a.base) _ passes))
+instruction_fits (SignsWide _) passes = passes
+instruction_fits (SpreadWide _) _ = tt
+instruction_fits ClearHighHalves _ = tt
+instruction_fits _ never = absurd grind
+
+-- ## Bytes
+
+-- These are the original's. Its `Appends.antt` has them beside lemmas about x86's jumps.
+get_or-front : (xs ys : List ℕ) (i : ℕ) → i < length xs → get_or (xs ++ ys) i 0 ≡ get_or xs i 0
+get_or-front [] _ _ never = absurd (omega never)
+get_or-front (_ ∷ _) _ zero _ = refl
+get_or-front (_ ∷ xs) ys (suc i) low = get_or-front xs ys i (omega (low))
+
+get_or-back : (xs ys : List ℕ) (i : ℕ) → get_or (xs ++ ys) (length xs + i) 0 ≡ get_or ys i 0
+get_or-back [] ys i = ap (λ n. get_or ys n 0) (let same : 0 + i ≡ i = omega in same)
+get_or-back (x ∷ xs) ys i =
+    ap (λ n. get_or (x ∷ (xs ++ ys)) n 0) (let same : suc (length xs) + i ≡ suc (length xs + i) = omega in same)
+    ∙ get_or-back xs ys i
+
+pub split_text : {p : Text} {address : ℕ} (xs ys : List ℕ)
+    → HasText p address (xs ++ ys)
+    → HasText p address xs × HasText p (address + length xs) ys
+split_text {p} {address} xs ys text =
+    let size = length-append xs ys in
+    (record {
+      in_user_space = omega (text.in_user_space, size);
+      byte = λ i inside. text.byte i (omega (inside, size)) ∙ ap some (get_or-front xs ys i inside);
+    },
+      record {
+        in_user_space = omega (text.in_user_space, size);
+        byte = λ i inside.
+            ap p (let same : address + length xs + i ≡ address + (length xs + i) = omega in same)
+            ∙ text.byte (length xs + i) (omega (inside, size))
+            ∙ ap some (get_or-back xs ys i);
+      })
+
+displace-distance : (base from to : ℕ)
+    → (base + from < 2 ^ 47) × (from < to + 2 ^ 31) × (to < from + 2 ^ 31)
+    → displace (base + from) (distance from to) ≡ base + to
+unfolding sign_extend
+displace-distance base from to are_near = grind_qf
+
+abbrev size_of : Line → ℕ
+size_of (Emit i) = length (encode i)
+size_of (Goto op _) = length (encode (Relative op 0))
+size_of (Bind _) = 0
+
+abbrev binds : (name : ℕ) → Line → Bool
+binds name (Bind other) = eqb other name
+binds _ _ = false
+
+abbrev total_size : List Line → ℕ
+total_size [] = 0
+total_size (first ∷ rest) = size_of first + total_size rest
+
+-- Where a label is, from the first line on.
+abbrev place_of : (name : ℕ) → List Line → (from : ℕ) → ℕ
+place_of _ [] from = from
+place_of name (first ∷ rest) from = cond (binds name first) from (place_of name rest (from + size_of first))
+
+is_inside : (name : ℕ) (lines : List Line) (from : ℕ)
+    → (from ≤ place_of name lines from) × (place_of name lines from ≤ from + total_size lines)
+is_inside _ [] _ = omega
+is_inside name (first ∷ rest) from = grind (is_inside name rest (from + size_of first))
+
+mod _ (place : ℕ → ℕ) where
+  abbrev way : RelativeOp → (name from : ℕ) → Instruction
+  way op name from = Relative op (distance (from + length (encode (Relative op 0))) (place name))
+
+  abbrev bytes_of : Line → (from : ℕ) → List ℕ
+  bytes_of (Emit i) _ = encode i
+  bytes_of (Goto op name) from = encode (way op name from)
+  bytes_of (Bind _) _ = []
+
+  abbrev is_fine : Line → (from : ℕ) → Bool
+  is_fine (Emit i) _ = is_in_range i
+  is_fine (Goto op name) from =
+      is_in_range (way op name from) && eqb (length (encode (way op name from))) (length (encode (Relative op 0)))
+  is_fine (Bind name) from = eqb (place name) from
+
+  abbrev all_bytes : List Line → (from : ℕ) → List ℕ
+  all_bytes [] _ = []
+  all_bytes (first ∷ rest) from = bytes_of first from ++ all_bytes rest (from + size_of first)
+
+  abbrev are_fine : List Line → (from : ℕ) → Bool
+  are_fine [] _ = true
+  are_fine (first ∷ rest) from = is_fine first from && are_fine rest (from + size_of first)
+
+  same_size : (line : Line) (from : ℕ) → is_fine line from ≡ true → length (bytes_of line from) ≡ size_of line
+  same_size (Emit _) _ _ = refl
+  same_size (Goto op name) from fine = grind (right (is_in_range (way op name from)) _ fine)
+  same_size (Bind _) _ _ = refl
+
+  mod _ (image : Linked) (base : ℕ) (has_label : HasLabels image base place) (low : base + 2 ^ 30 < 2 ^ 47)
+      (labels : (name : ℕ) → place name < 2 ^ 30) where
+    abbrev at : Placement
+    at = record { image = image; base = base; offset = place; has_label = has_label }
+
+    is_listed : (line : Line) (from : ℕ) → from + size_of line < 2 ^ 30 → is_fine line from ≡ true
+        → HasText image.text (base + from) (bytes_of line from)
+        → IsListed line at (base + from) (base + (from + size_of line))
+    is_listed (Emit i) from _ fine text = record { has_text = text; ends = omega; in_range = instruction_fits i fine }
+    is_listed (Goto op name) from small fine text =
+        (distance (from + length (encode (Relative op 0))) (place name),
+          record {
+            has_text = text;
+            ends = let same = same_size (Goto op name) from fine in omega (same);
+            in_range = instruction_fits (way op name from) (left _ _ fine);
+          },
+          displace-distance base (from + length (encode (Relative op 0))) (place name) (omega (small, low, labels name)))
+    is_listed (Bind name) from _ fine _ = let same : place name ≡ from = grind (fine) in (omega, omega (same))
+
+    are_listed : (lines : List Line) (from : ℕ) → from + total_size lines < 2 ^ 30 → are_fine lines from ≡ true
+        → HasText image.text (base + from) (all_bytes lines from)
+        → AreListed lines at (base + from) (base + (from + total_size lines))
+    are_listed [] from _ _ _ = omega
+    are_listed (first ∷ rest) from small fine text =
+        let own = left _ _ fine in
+        let parts = split_text (bytes_of first from) (all_bytes rest (from + size_of first)) text in
+        let same = same_size first from own in
+        let middle : base + from + length (bytes_of first from) ≡ base + (from + size_of first) = omega (same) in
+        let ends : base + (from + size_of first + total_size rest) ≡ base + (from + (size_of first + total_size rest)) = omega in
+        record {
+          middle = base + (from + size_of first);
+          first = is_listed first from (omega (small)) own parts.0;
+          rest = subst (AreListed rest at (base + (from + size_of first))) ends
+              (are_listed rest (from + size_of first) (omega (small)) (right _ _ fine)
+                (subst (λ a. HasText image.text a (all_bytes rest (from + size_of first))) middle parts.1));
+        }
+
+abbrev places : List Line → ℕ → ℕ
+places lines name = place_of name lines 0
+
+unfoldable pub assembled : List Line → List ℕ
+assembled lines = all_bytes (places lines) lines 0
+
+unfoldable pub passes : List Line → Bool
+passes lines =
+    are_fine (places lines) lines 0 && (ltb (total_size lines) (2 ^ 20) && eqb (length (assembled lines)) (total_size lines))
+
+pub has_listing : (image : Linked) (lines : List Line) (base : ℕ) → passes lines ≡ true → base + 2 ^ 30 < 2 ^ 47
+    → base + length (assembled lines) ≤ image.end
+    → HasText image.text base (assembled lines)
+    → HasFragment image base (AreListed lines)
+unfolding assembled passes
+has_listing image lines base fine low ends text =
+    let is_short = ltb (total_size lines) (2 ^ 20) in
+    let has_size = eqb (length (assembled lines)) (total_size lines) in
+    let own : are_fine (places lines) lines 0 ≡ true = left (are_fine (places lines) lines 0) (is_short && has_size) fine in
+    let checks : is_short && has_size ≡ true = right (are_fine (places lines) lines 0) (is_short && has_size) fine in
+    let short : total_size lines < 2 ^ 20 = grind (left is_short has_size checks) in
+    let size : length (all_bytes (places lines) lines 0) ≡ total_size lines = grind (right is_short has_size checks) in
+    let labels = λ (name : ℕ). is_inside name lines 0 in
+    let start : base + 0 ≡ base = omega in
+    let has_label : HasLabels image base (places lines) = λ name. omega (labels name, short, size, ends) in
+    record {
+      offset = places lines;
+      has_label = has_label;
+      to = base + (0 + total_size lines);
+      meets = subst (λ a. AreListed lines (record { image = image; base = base; offset = places lines; has_label = has_label })
+          a (base + (0 + total_size lines))) start
+        (are_listed (places lines) image base has_label low (λ name. omega (labels name, short)) lines 0 (omega (short)) own
+          (subst (λ a. HasText image.text a (all_bytes (places lines) lines 0)) (sym start) text));
+    }
+
+-- Few bytes, and bytes they are.
+abbrev pub are_tidy : List ℕ → Bool
+are_tidy bytes = ltb (length bytes) (2 ^ 20) && all (λ n. ltb n 256) bytes
+
+pub is_byte : (bytes : List ℕ) (i n : ℕ) → all (λ b. ltb b 256) bytes ≡ true → get_elem? bytes i ≡ some n → n < 256
+is_byte [] _ _ _ never = absurd (cc only never)
+is_byte (b ∷ _) zero n fine is = grind (fine, is)
+is_byte (b ∷ rest) (suc i) n fine is = is_byte rest i n (right (ltb b 256) _ fine) is
+
+pub few : (bytes : List ℕ) → are_tidy bytes ≡ true → length bytes < 2 ^ 20
+few bytes fine = grind (left (ltb (length bytes) (2 ^ 20)) _ fine)
+
+pub all_joined : (xs ys : List ℕ) → all (λ b. ltb b 256) xs ≡ true → all (λ b. ltb b 256) ys ≡ true → all (λ b. ltb b 256) (xs ++ ys) ≡ true
+all_joined [] _ _ last = last
+all_joined (x ∷ xs) ys first last = grind (first, all_joined xs ys (right (ltb x 256) _ first) last)
+
+pub are_bytes : (bytes : List ℕ) → are_tidy bytes ≡ true → all (λ b. ltb b 256) bytes ≡ true
+are_bytes bytes fine = right (ltb (length bytes) (2 ^ 20)) _ fine

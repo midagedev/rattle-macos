@@ -1,0 +1,128 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What `macos_arm64/words.rt` keeps of a routine besides its words' values, and what each step does to
+-- that. A step that runs out of room is no longer whole, as in the code.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌^◌, ◌≤◌
+from Rattle.runtime.types use
+    AdrpAdd, Branch26,
+    macos_arm64-words-Field as Field, macos_arm64-words-Fixup as Fixup,
+    macos_arm64-words-Jump as Jump, macos_arm64-words-Reference as Reference,
+    macos_arm64-words-Target as Target, macos_arm64-words-Words as Words
+from RattleLemmas.Quantifiers use All
+from native.Bool use eqb, ltb
+from native.List use get_or, length, replicate, set, take
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use ◌⊎◌
+from std.Path use ◌≡◌
+
+abbrev pub unbound : ℕ
+unbound = 2 ^ 64 - 1
+
+-- What each `Words` keeps to.
+abbrev pub Fits : (count references : ℕ) (labels : List ℕ) (label_count fixups : ℕ) → Type 0
+Fits count references labels label_count fixups =
+    count ≤ 192 × references ≤ 24 × label_count ≤ 8 × fixups ≤ 16
+    × All (λ label. (label ≡ unbound) ⊎ (label ≤ 192)) labels
+
+pub record View : Type 0 where
+  pub count : ℕ
+  pub references : List Reference
+  pub labels : List ℕ
+  pub label_count : ℕ
+  pub fixups : List Fixup
+  pub whole : Bool
+
+abbrev pub view : Words → View
+view it = record {
+  count = it.count;
+  references = take it.reference_count it.references;
+  labels = it.labels;
+  label_count = it.label_count;
+  fixups = take it.fixup_count it.fixups;
+  whole = it.whole;
+}
+
+abbrev pub fresh : View
+fresh = record {
+  count = 0;
+  references = [];
+  labels = replicate 8 unbound;
+  label_count = 0;
+  fixups = [];
+  whole = true;
+}
+
+abbrev pub spoiled : View → View
+spoiled it = record it { whole = false }
+
+abbrev pub put : View → View
+put it = cond (ltb it.count 192) (record it { count = it.count + 1 }) (spoiled it)
+
+abbrev pub puts : ℕ → View → View
+puts zero it = it
+puts (suc n) it = put (puts n it)
+
+abbrev pub make_label : View → View
+make_label it =
+    cond (ltb it.label_count 8) (record it { label_count = it.label_count + 1 }) (spoiled it)
+
+abbrev pub last_label : View → ℕ
+last_label it = it.label_count - 1
+
+abbrev pub bind : (label : ℕ) → View → View
+bind label it = cond (ltb label 8) (record it { labels = set it.labels label it.count }) it
+
+abbrev pub jump : Jump → (label : ℕ) → View → View
+jump kind label it = put (
+    cond (ltb (length it.fixups) 16)
+      (record it {
+        fixups = it.fixups ++ [ record { at = it.count; label = label; jump = kind } ];
+      })
+      (spoiled it))
+
+abbrev pub refer : Field → Target → View → View
+refer field target it =
+    cond (ltb (length it.references) 24)
+      (record it {
+        references =
+            it.references ++ [ record { offset = 4 * it.count; field = field; target = target } ];
+      })
+      (spoiled it)
+
+abbrev pub call : Target → View → View
+call target it = put (refer Branch26 target it)
+
+abbrev pub address : Target → View → View
+address target it = puts 2 (refer AdrpAdd target it)
+
+-- Its label is bound.
+abbrev pub lands : (labels : List ℕ) (count : ℕ) → Fixup → Bool
+lands labels count it =
+    ltb it.label 8 && not (eqb (get_or labels it.label unbound) unbound) && ltb it.at count
+
+abbrev pub all_land : (labels : List ℕ) (count : ℕ) → List Fixup → Bool
+all_land _ _ [] = true
+all_land labels count (first ∷ rest) = lands labels count first && all_land labels count rest
+
+abbrev pub finish : View → View
+finish it = record it {
+  fixups = [];
+  whole = it.whole && all_land it.labels it.count it.fixups;
+}
+
+-- How many bytes of code a reference changes.
+abbrev pub extent : Field → ℕ
+extent Branch26 = 4
+extent AdrpAdd = 8
+
+-- The routine can be used: nothing ran out of room, each jump lands on a label that is bound, and each
+-- reference lies in the routine.
+abbrev pub IsWholeView : View → Type 0
+IsWholeView it =
+    (it.whole ≡ true) × All (λ r. r.offset + extent r.field ≤ 4 * it.count) it.references
+
+abbrev pub IsWhole : Words → Type 0
+IsWhole it = IsWholeView (view it)

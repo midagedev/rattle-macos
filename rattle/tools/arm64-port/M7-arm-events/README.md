@@ -8,7 +8,7 @@ It requires Apple Silicon, `nm`, `otool` and `clang`. To check an existing
 object without compiling or running the probe, use
 `ANTT=/path/to/antt python3 -B check.py --no-probe /path/to/quick.o`.
 Add `--linked /path/to/quick` for the matching arm64 executable and
-eighteen additional negative checks (167 total). This mode reads the two
+twenty-two additional negative checks (171 total). This mode reads the two
 Mach-O files without executing them.
 
 The checker runs all mutations in one AnTT invocation. Each mutation
@@ -97,7 +97,7 @@ executable before any process slide.
 | 0x1000235f0 | BL to the `_pthread_create` stub at 0x100030088 | Successful creation supplies the synchronization contract |
 | 0x100023674 | Callback entry | Calls pthread_self, pthread_detach and pthread_setspecific before dispatch |
 | 0x100023798–0x1000237a4 | Load X7 and X0 from the header, LDUR X6 from X7−8, BLR X6 | Ordinary descriptor and Job reads |
-| 0x10000f008 | LDUR X1 from X6−16 after MOV X6,X7 | Tests the ready slot without an acquire |
+| worker + 40 | SUB X17,X6,#16; LDAR X1,[X17] after MOV X6,X7 | Tests the ready slot with an acquire |
 
 The successful generated launch and callback path has no explicit
 DMB or lock around the header handoff. No ordering is inferred from
@@ -118,22 +118,20 @@ through consumption, an older read would produce a forbidden cycle.
 The graph prefix ends before deallocation or subsequent mutation.
 
 For a fresh private root, `linked_fresh` applies the same argument to
-two parent-initialized zero slots. It proves fallthrough of B.NE at
-0x10000f010 and supplies the cold interpreter proof. This does not
+two parent-initialized zero slots. It proves fallthrough of the B.NE after
+the ready test and supplies the cold interpreter proof. This does not
 cover a different thread publishing that root after creation. In that
-case the last-writer premise can fail. `ordinary_ready` rules out treating
-the LDUR as an acquire in the current model. Cross-thread reuse needs a
-separate synchronization argument or a proof that the competing path
-cannot occur. This observation alone does not establish a runtime bug.
+case the last-writer premise can fail, and the acquire load below is what
+orders the two reads.
 
 ### Reusing a worker table
 
-In the retained Quick executable, [start_unless_ready](../../../compiler/backend/codegen/baseline/src/generic.rt#L102)
-tests ready with an ordinary LDUR at root − 16. The taken B.NE at
-`0x10000f010` jumps to `0x10000f028`, bypassing table construction.
+[start_unless_ready](../../../compiler/backend/codegen/baseline/src/generic.rt#L102)
+reads ready with SUB X17, X6, #16 and LDAR X1, [X17]. The taken B.NE jumps
+past the table construction.
 The DMB ISH checked in `_table_6` and the starter's LDAR are on other paths.
 The worker saves X6 at FP − 8 and reloads that root into X3 before reading
-Job at root − 24 (`0x10000f090`). The ready value controls the branch
+Job at root − 24. The ready value controls the branch
 but does not supply the Job address. `hot_address` checks this byte-level
 spill and reload with separated stack and table ranges.
 
@@ -142,21 +140,27 @@ If the creator published both nonzero pointers before thread creation,
 the creation and final-writer assumptions above. Concurrent installation
 after creation needs a separate argument.
 
-To reproduce the gap, run the linked check above. `ReuseCode` checks the
-64-bit CASAL installer and worker access words. The [Arm projection](../M7-arm-ob/)
-uses the same acquire/release class as CASALB for the two CASAL pairs,
-with separate locations. In `stale_reuse`, events 0 and 1 initialize Job
-and ready to zero. One writer installs Job (3–4) then ready (5–6).
-The worker reads ready from 6 at event 7 then reads Job from 0 at event 2.
-Event numbers give a topological order for every derived ob edge, even
-though worker program order runs from 7 to 2. External and Atomicity hold.
-Making event 7 acquire adds 7 → 2, closing 2 → 4 → 6 → 7 → 2.
-`acquired_impossible` rules out this candidate.
+The linked check reads both words of the test and the 64-bit CASAL installer.
+`linked_guard` shows that they are a load-acquire of root − 16, and
+`linked_fresh_job` that the graph below, where a worker sees the task but
+the old Job, breaks External.
+The [Arm projection](../M7-arm-ob/) knows one LDAR and one CASAL, so
+`access_class` maps every LDAR to the first; any other word stands for itself.
 
-This counterexample concerns the sufficiency of the projected ordering
-rules. It omits intervening private accesses, other table operations and
-full control flow. Whether concurrent installation is reachable in the
-fixture and whether this outcome is possible on hardware remain open.
+In the graph `reuse`, events 0 and 1 initialize Job and ready to zero. One
+writer installs Job (3–4) then ready (5–6). The worker reads ready from 6
+at event 7 then reads Job from 0 at event 2. The acquire at event 7 gives
+7 → 2, closing the cycle 2 → 4 → 6 → 7 → 2, so External fails.
+
+An earlier compiler tested ready with an ordinary LDUR. `stale_reuse` keeps
+that case: with the LDUR, External and Atomicity both hold for this graph,
+so the rules allow the new task with the old Job. The check must reject the
+LDUR in the worker's words, in `linked_guard` and in `linked_fresh_job`, and
+also a plain LDXR.
+
+Both graphs concern the projected ordering rules. They omit intervening
+private accesses, other table operations and full control flow. Whether
+concurrent installation is reachable in the fixture remains open.
 
 ## Selecting the generic worker
 
@@ -287,8 +291,8 @@ premises of `linked_chain`.
 This is a sequential projection of a cold, uncontended installation.
 The values returned by construct and method calls, the layout helper's
 writes and the visibility of the four root reads are still premises.
-The worker tests the ready word using an ordinary LDUR. The proof
-does not infer acquire semantics from that check. It does not establish
+The worker tests the ready word with an acquire load, which this part
+doesn't use. It does not establish
 cross-thread publication, the hot path, or continuous execution of every
 instruction inside the runtime helpers.
 

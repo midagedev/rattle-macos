@@ -37,6 +37,14 @@ ANSWER(5, W, H, >=) ANSWER(6, I, J, <) ANSWER(7, I, J, <=) ANSWER(8, I, J, >) AN
 """
 
 
+# The result comes back in X6. The second way of calling is the interface's: the return address is at SP.
+CALLS = {"link": r"bl 1f", "stack": r"adr x17, 2f\n sub sp, sp, #8\n mov x16, sp\n str x17, [x16]\n b 1f"}
+CALLER = r"""__asm__(".text\n.p2align 2\n_{name}:\n stp x29, x30, [sp, #-16]!\n {call}\n2: mov x0, x6\n"
+  " ldp x29, x30, [sp], #16\n ret\n1: .long {words}\n");
+extern W {name}(W, W);
+"""
+
+
 def crates(output):
     """The crates file of the demo, from the BUILD files."""
     rows = {}
@@ -76,17 +84,19 @@ def main(work):
     asm, table, answers, spilled = [], [], 0, {}
     for line in out.splitlines():
         name, *numbers = line.split()
+        if name == "low":
+            continue
         if name in ("product", "spoiled"):
             print(line)
             continue
         if name == "answer":
             name, answers = f"answer{answers}", answers + 1
         spilled[name] = int(numbers[0])
-        words = ",".join(numbers[1:])
-        asm.append(f'__asm__(".text\\n.p2align 2\\n_code_{name}:\\n.long {words}\\n");\n'
-                   f"extern W code_{name}(W, W);\n")
-        table.append(f'  {{"{name}", {name}, code_{name}}},\n')
-        print(f"{name}: {len(numbers) - 1} words, {spilled[name]} moves to or from the stack")
+        kinds = [part.split() for part in line.split("|")[1:]]
+        for kind, words in zip(("link", "stack"), kinds):
+            asm.append(CALLER.format(name=f"{kind}_{name}", words=",".join(words), call=CALLS[kind]))
+            table.append(f'  {{"{name}", {name}, {kind}_{name}}},\n')
+        print(f"{name}: {len(kinds[0])} words, {spilled[name]} moves to or from the stack")
     source = work / "check.c"
     source.write_text(ORACLE + "".join(asm) + "static struct { const char *n; W (*c)(W, W), (*r)(W, W); }"
                       " all[] = {\n" + "".join(table) + r"""};

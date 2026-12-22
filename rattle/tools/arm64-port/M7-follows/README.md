@@ -55,6 +55,12 @@ V29, X16 and X17 are free to use.
 `Fence`, `PushFrame`, `PopFrame`, LDAR and STLR with an offset or RSP, the YMM15 forms at
 other offsets or based on RSP, and a branch, call or ADR out of reach.
 
+**Don't use this theorem for the original's runtime yet.** `Is` contains `InRange`, and the runtime's
+routines use forms from that list. So on this target no program meets a premise that says that
+those routines are in memory, and anything follows from it. A theorem on top of `follows` that assumes one is
+empty, though AnTT accepts it with no hole and may still refuse wrong words. Such a theorem needs a witness: a program
+that meets all of its premises.
+
 **One decoder for each word.** `act` in `src/Arm64.antt` asks the parts in turn: loads and
 stores, wide moves, `perform`, `linking`, `ordering`, `floating` (by its top bytes),
 `further` (the integer words, in `src/Integers.antt`), and `helping` (a few words that only the float

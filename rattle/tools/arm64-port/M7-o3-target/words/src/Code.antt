@@ -1,0 +1,135 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- How the words of a function lie: the lines of each block one after the other, and what ends it. There are no calls,
+-- no spills and no area yet.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌/◌, ◌+◌, ◌^◌, ◌<◌
+from A64Words.Numbers use flags_of
+from A64Words.Operations use Does
+from Rattle.a64_target.specs.Meaning use a64, asks
+from Rattle.a64_target.types use Cond, Op
+from Rattle.assembler.specs.Arm64 use Fetches, act, branch_if_to, branch_to, holds, is_calm, is_transfer, Registers
+use Rattle.assembler.specs.Integers as Chip
+from Rattle.assembler.specs.Integers use Nzcv
+from Rattle.assembler.specs.Steps use now, unordered
+from Rattle.assembler.specs.FloatWords use is_pair
+from Rattle.assembler.specs.Ordered use is_ordered
+from Rattle.wide_low.specs.Graph use End, Graph, jcc, jmp, ret
+from Rattle.wide_low.types use Inst
+from RattleFunction.Processor use Image
+from RattleLemmas.Tests use differ
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, refl
+
+abbrev pub code_of : Cond → ℕ
+code_of Cond.Eq = 0
+code_of Cond.Ne = 1
+code_of Cond.Hs = 2
+code_of Cond.Lo = 3
+code_of Cond.Hi = 8
+code_of Cond.Ls = 9
+code_of Cond.Ge = 10
+code_of Cond.Lt = 11
+code_of Cond.Gt = 12
+code_of Cond.Le = 13
+
+-- The processor finds what Low asks.
+pub finds : (c : Cond) (f : Nzcv) → holds (code_of c) f ≡ asks c (flags_of f)
+finds Cond.Eq f = refl
+finds Cond.Ne f = refl
+finds Cond.Hs f = refl
+finds Cond.Lo f = refl
+finds Cond.Hi f = refl
+finds Cond.Ls f = by f.c f.z
+  where
+    by : (c z : Bool) → not (c && not z) ≡ (not c || z)
+    by true true = refl
+    by true false = refl
+    by false true = refl
+    by false false = refl
+finds Cond.Ge f = by f.n f.o
+  where
+    by : (a b : Bool) → not (Chip.differ a b) ≡ not (differ a b)
+    by true true = refl
+    by true false = refl
+    by false true = refl
+    by false false = refl
+finds Cond.Lt f = by f.n f.o
+  where
+    by : (a b : Bool) → Chip.differ a b ≡ differ a b
+    by true true = refl
+    by true false = refl
+    by false true = refl
+    by false false = refl
+finds Cond.Gt f = grind
+finds Cond.Le f = grind
+
+pub small : (c : Cond) → code_of c < 16
+small Cond.Eq = omega
+small Cond.Ne = omega
+small Cond.Hs = omega
+small Cond.Lo = omega
+small Cond.Hi = omega
+small Cond.Ls = omega
+small Cond.Ge = omega
+small Cond.Lt = omega
+small Cond.Gt = omega
+small Cond.Le = omega
+
+pub record Goes (word : ℕ) (f : Nzcv) (pc to : ℕ) : Type 0 where
+  pub is_calm : is_transfer word ≡ false
+  pub is_free : (is_ordered word ≡ false) × (is_pair word ≡ false)
+  pub goes : (r : Registers) (x : ℕ → ℕ) (bytes : ℕ → ℕ) → act word (now r x f pc bytes) ≡ some (now r x f to bytes)
+
+pub goes_always : (word pc : ℕ) (f : Nzcv) → word / 2 ^ 26 ≡ 5 → Goes word f pc (branch_to pc word)
+goes_always word pc f high =
+    let calm = is_calm word omega omega omega in
+    record { is_calm = calm.0; is_free = unordered word omega omega; goes = λ r x bytes. rw (calm.0, calm.1, high) refl }
+
+pub goes_if : (word pc c : ℕ) (f : Nzcv) → word / 2 ^ 24 ≡ 0x54 → word % 32 ≡ c → c < 16
+    → Goes word f pc (cond (holds c f) (branch_if_to pc word) ((pc + 4) % 2 ^ 64))
+goes_if word pc c f high low small =
+    let calm = is_calm word omega omega omega in
+    let no : eqb (word / 2 ^ 26) 5 ≡ false = grind in
+    let not_inverting : eqb word 0xD500401F ≡ false = grind in
+    let is_code : ltb c 16 ≡ true = grind in
+    record { is_calm = calm.0; is_free = unordered word omega omega;
+      goes = λ r x bytes. rw (calm.0, calm.1, no, not_inverting, high, low, is_code) refl }
+
+-- `home` has the address of each block's first word. Where Low takes a step and the processor none, `rank` falls.
+mod _ (image : Image) (home rank : ℕ → ℕ) (IsExit : (pc : ℕ) → Type 0) where
+  pub data At : (weight pc : ℕ) → List (Inst Op) → End Cond → Type 0 where
+    op : {weight pc next word : ℕ} {op : Op} {lines : List (Inst Op)} {end : End Cond}
+        → Fetches image pc word → pc + 4 < 2 ^ 47
+        → Does op word
+        → At next (pc + 4) lines end
+        → At weight pc (Inst.Op op ∷ lines) end
+    nop : {weight next pc : ℕ} {lines : List (Inst Op)} {end : End Cond}
+        → next < weight
+        → At next pc lines end
+        → At weight pc (Inst.Nop ∷ lines) end
+    falls : {weight pc : ℕ} (l : ℕ) → home l ≡ pc → rank l < weight → At weight pc [] (jmp l)
+    jumps : {weight pc word : ℕ} (l : ℕ)
+        → Fetches image pc word
+        → word / 2 ^ 26 ≡ 5
+        → branch_to pc word ≡ home l
+        → At weight pc [] (jmp l)
+    -- The other way is the code that follows.
+    branches : {weight pc next word : ℕ} {c : Cond} (yes no : ℕ)
+        → Fetches image pc word → pc + 4 < 2 ^ 47
+        → word / 2 ^ 24 ≡ 0x54 → word % 32 ≡ code_of c
+        → branch_if_to pc word ≡ home yes
+        → At next (pc + 4) [] (jmp no)
+        → At weight pc [] (jcc c yes no)
+    exits : {weight pc : ℕ} → IsExit pc → At weight pc [] ret
+
+  pub record Laid (graph : Graph a64) : Type 0 where
+    pub entry : ℕ
+    pub starts : home 0 ≡ entry
+    pub blocks : (l : ℕ) (code : List (Inst Op) × End Cond)
+        → get_elem? graph.blocks l ≡ some code
+        → At (rank l) (home l) code.0 code.1
+    pub has_no_area : graph.area ≡ 0
+    pub has_no_outgoing : graph.outgoing ≡ 0

@@ -51,8 +51,8 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
 
     for pc, n in regions:
         unchanged(pc, n)
-    unchanged(worker, 60)
-    unchanged(worker+68, 0x230)
+    unchanged(worker, 64)
+    unchanged(worker+72, 0x230)
     unchanged(symbol("rattle_copy"), 644)
     if min(const_size, sections[1][3]) < 192 or (
             exe[c_off:c_off+192] != raw[sections[1][4]:sections[1][4]+192]):
@@ -74,11 +74,11 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     fill = symbol("_table_22")
     reader = symbol("_table_6")
     pair("loaded_starter", start+0x70, 0, text+recipe)
-    pair("loaded_runner", worker+60, 0, text+run)
+    pair("loaded_runner", worker+64, 0, text+run)
     for i, delta in enumerate((0x48, 0x128, 0x178)):
         pair(f"loaded_cache_{i}", start+delta, 1 if not i else 3, cache)
     pair("loaded_builtin", reader+0x174, 3, const)
-    for name, pc in (("starter", start+0x78), ("runner", worker+68)):
+    for name, pc in (("starter", start+0x78), ("runner", worker+72)):
         emit("loaded_bl_" + name, f"Calls {text+pc} {code(pc, 1)[0]} {text+entry}",
              "(refl, omega, refl)")
 
@@ -128,27 +128,23 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
          f"{keep} {req} {cb} {inv}", "(refl, refl, refl, refl, refl)")
     block("linked_job_stores", start+0xfc, """F94007E8 F9000268 F9400BE8 F9000668
           F9400FE8 F9000A68 F94013E8 F9000E68 F9001274 D2800030 F9001670""")
-    block("linked_ready", worker+36, "AA0703E6 F85F00C1 F100003F 540000C1 D503201F AA0603E1")
-    read, _, cond = code(worker+40, 3)
-    emit("linked_guard", f"""(memory_op {read} ≡ scalar_op true 8 6 1 1008)
-        × (bt {text+worker+48} {cond} ≡ {text+worker+72})
-        × ((g : Graph) (r : ℕ) → g.opcode r ≡ {read} → ¬ A g r)""",
-         "(refl, refl, ordinary_ready)")
+    block("linked_ready", worker+36, "AA0703E6 D10040D1 C8DFFE21 F100003F 540000C1 D503201F AA0603E1")
+    # SUB X17, X6, #16; LDAR X1, [X17]; CMP; B.NE.
+    address, read, _, cond = code(worker+40, 4)
+    emit("linked_guard", f"""AcquireLoad {address} {read}
+        × (bt {text+worker+52} {cond} ≡ {text+worker+76})""",
+         "((refl, refl, refl, refl, refl, refl, refl), refl)")
 
     # Reuse branches directly to the root spill, bypassing _table_0.
     # The third allocation reloads Job via FP-8, not via the ready value.
-    save, = code(worker+72, 1)
-    reload, job_read = code(worker+0xac, 2)
+    save, = code(worker+76, 1)
+    reload, job_read = code(worker+0xb0, 2)
     cas, = code(assign+0x110, 1)
-    emit("reuse_code", f"ReuseCode {cas} {read} {save} {reload} {job_read}",
-         "(" + ", ".join(["refl"] * 13) + ")")
+    emit("reuse_code", f"ReuseCode {cas} {save} {reload} {job_read}",
+         "(" + ", ".join(["refl"] * 11) + ")")
     block("runtime_barrier", reader+0x48, "F9400063 D5033BBF")
-    emit("linked_stale", f"""(j t : ℕ) → 0 < j → 0 < t →
-        let words = reuse_data j t in
-        External hot × Atomicity hot × ReuseShape hot
-        × (ready_branch {text+worker+48} {cond} (words (hot.source 7)) ≡ {text+worker+72})
-        × (words (hot.source 2) ≡ 0) × (words 4 ≡ j) × ¬ (words (hot.source 2) ≡ words 4)""",
-         f"λ j t. stale_reuse j t {text+worker+48}")
+    # The reader can't see the new task and then the old Job.
+    emit("linked_fresh_job", f"NeverStale {read}", "never_stale _ refl")
     block("loaded_entry", entry, """A9BF7BFD 910003FD D10023BD D14007FF D10043FF F11643BD
           F81F03A0 F81E83A1 F81E03A2 F81D83A3 AA1D03E8 D2800002 D10023BD 10000087 D503201F F90003A7""")
     branch("dispatch_builder", entry+64, top)
@@ -161,8 +157,8 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
             × (load 8 ram (fp - 8 - 16) ≡ root) × (load 8 ram (fp - 8) ≡ {ret} + slide)""",
              f"""λ m fp root x2 x3 slide.
             dispatch_inputs m fp ({actual} + slide) root x2 x3 ({ret} + slide)""")
-    block("runner_enter", worker+56, "AA0603E1")
-    block("runner_spill", worker+72, "F81F83A6")
+    block("runner_enter", worker+60, "AA0603E1")
+    block("runner_spill", worker+76, "F81F83A6")
     block("builder_result", top+0x180, "F85F03A3 AA0303E6 F94003A7 910023BD D61F00E0")
     block("loaded_return", entry+68, "B11643BD 910023BD 910003BF A8C17BFD D65F03C0")
     block("recipe_guard", top, "F85F83A3 79401C63 F100007F 540000E1")
@@ -197,4 +193,4 @@ def linked_tables(exe, raw, sections, defined, start, recipe, run, worker, short
     block("builtin_math", reader+0x17c, "F85E83A1 D28000D1 9B117C21 B1001421 D2800111 9B117C21 AB010063")
     sizes = [get("Q", c_off + 48*i + 32)[0] for i in range(4)]
     exact("builtin_sizes", sizes, "0, 1, 8, 8")
-    return const + 40, sizes[0], text + worker + 48
+    return const + 40, sizes[0], text + worker + 52

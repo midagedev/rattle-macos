@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Runs that an optimizer would like to do once: they have no effect, and one uses nothing that it can't see.
+//!
+//! The result says nothing of that. `tests/rattle-mac/redundant.sh` counts the calls in the machine code.
+
+#![total]
+
+use redundant::{three, two};
+
+/// Nothing is captured, and the loop is too long to be computed at build time.
+fn from_nothing() -> bool {
+    two(|| {
+        let mut state = 0x1234u32;
+        for _ in 0..5000u32 {
+            state = (state ^ state >> 7).wrapping_mul(0x9e37_79b9);
+        }
+        state
+    })
+    .is_ok()
+}
+
+fn from_a_word(word: u32) -> bool {
+    two(move || word.wrapping_mul(0x5851_f42d)).is_ok()
+}
+
+fn from_an_array(words: [u32; 16]) -> bool {
+    three(move || words[0].wrapping_mul(words[1]) ^ words[15].wrapping_mul(0x5851_f42d)).is_ok()
+}
+
+fn main() -> u8 {
+    let word = core::hint::black_box(7);
+    if from_nothing() && from_a_word(word) && from_an_array([word; 16]) { 42 } else { 1 }
+}
