@@ -23,8 +23,8 @@ also emits the following fields.
 | 14 | Branch26OrStub | little-endian u32 gap |
 | 15 | Cond19OrStub | little-endian u32 gap |
 
-The isolated project stages the existing format table twice, once unchanged
-and once extended. [Field.antt](Field.antt) uses the upstream `one_of`
+The isolated project stages the compiler's own format table twice: once with
+only the eight fields that upstream has, and once whole. [Field.antt](Field.antt) uses the upstream `one_of`
 and `little_endian` combinators. It shows that the original decoder rejects
 8, both tables read 0 through 7 identically on encoded inputs, and all
 16 extended cases return the expected constructor and leave an arbitrary
