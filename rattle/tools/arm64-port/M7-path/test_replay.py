@@ -1,11 +1,35 @@
 # SPDX-License-Identifier: Apache-2.0
 """Replay arguments must refer to the current checkout and proof cache."""
+import hashlib
 import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from check import check_call_records, replay_arg
+from check import check_call_records, check_validation, replay_arg
+
+
+class ReportTest(unittest.TestCase):
+    def test_scope_and_files(self):
+        image = hashlib.sha256(b"p").hexdigest()
+        verdict = hashlib.sha256(b"mir").hexdigest()
+        report = dict(executable_sha256=image, verdict_sha256=verdict, relink=dict(sha256=image),
+                      framed_functions=2, framed_declarations=1,
+                      wire_checks=dict(verdict_sha256=verdict, records=3, functions=2, declarations=1),
+                      entry=dict(name="app::main", result=42, darwin_stack_suffix=False),
+                      functions=[dict(name="mylib::next", pos=7)],
+                      crates=[dict(name="mylib", positions=[7])],
+                      proof_artifacts=dict.fromkeys(["VTyped", "VCrates", "VReplay", "VParsed",
+                                                     "VObjectCall", "VObjectIndex", "VObjectChecks", "VPreserve",
+                                                     "VStartup", "VStartupMemory"], image))
+        check_validation(report, b"p", b"mir")
+        for key, value in (("executable_sha256", verdict), ("verdict_sha256", image),
+                           ("framed_functions", 1), ("framed_declarations", 2),
+                           ("functions", []), ("crates", []), ("proof_artifacts", {}),
+                           ("entry", dict(report["entry"], result=41)),
+                           ("entry", dict(report["entry"], darwin_stack_suffix=True))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                check_validation(dict(report, **{key: value}), b"p", b"mir")
 
 
 class CallTest(unittest.TestCase):

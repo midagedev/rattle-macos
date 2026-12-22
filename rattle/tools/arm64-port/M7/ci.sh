@@ -5,6 +5,10 @@ set -eu
 cd "$(dirname "$0")/.."
 export ANTT=${ANTT:-"$PWD/../../build/cargo-mac/release/antt"}
 python3 -B M7-path/test_replay.py
+python3 -B M7-replay/test_retained.py
+python3 -B M7-validate/test_prelude.py
+python3 -B M7-validate/test_validation.py
+python3 -B M7-relocation-format/check.py --mutations
 python3 -B M6-layout/check.py
 env -u RATTLE_BIN python3 -B M7-arguments/check.py
 for suite in inventory flags count shift-machine bitfield insert shifts immediate \

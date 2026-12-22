@@ -7,6 +7,13 @@ and checker. Use the [bootstrap mounts](../M7-branches/README.md), generated
 The first run can take several minutes to prove the standard library.
 Run on an unchanged checkout with a trusted compiler and proof cache.
 
+Pass `--typed` to run the same test as the Darwin CI workflow on macOS
+15 and 26. This combines `--validate-entry` and `--validate-crate mylib`
+in one build, verifies the [validation report](../M7-validate/) against the
+published file and verdict, then repeats the link with freshly compiled
+Darwin objects. Negative controls include a modified runtime instruction
+with a new ad hoc signature. The modified file is never executed.
+
 The [fixture](../M4.3/crates/) calls `mylib::next(41)` from `app::main`.
 The precondition requires an input below 42 and the contract bounds the
 result by 42. The expected exact result comes from the implementation.

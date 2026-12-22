@@ -91,20 +91,51 @@ def replay_arg(word):
     return word
 
 
-def check(work):
+def check_validation(report, image, verdict):
+    """Require the proof driver to have validated this exact two-crate example."""
+    wire = report["wire_checks"]
+    if (report["executable_sha256"] != hashlib.sha256(image).hexdigest()
+            or report["relink"]["sha256"] != report["executable_sha256"]
+            or report["verdict_sha256"] != hashlib.sha256(verdict).hexdigest()
+            or wire["verdict_sha256"] != report["verdict_sha256"]):
+        raise ValueError("validation report refers to different files")
+    if (wire["records"] != report["framed_functions"] + report["framed_declarations"]
+            or wire["functions"] != report["framed_functions"]
+            or wire["declarations"] != report["framed_declarations"]):
+        raise ValueError("incomplete MIR record checks")
+    if (report["entry"]["name"] != "app::main" or report["entry"]["result"] != 42
+            or [f["name"] for f in report["functions"]] != ["mylib::next"]
+            or [c["name"] for c in report["crates"]] != ["mylib"]
+            or report["crates"][0]["positions"] != [report["functions"][0]["pos"]]):
+        raise ValueError("missing entry or library coverage")
+    expected = {"VTyped", "VCrates", "VReplay", "VParsed", "VObjectCall", "VObjectIndex",
+                "VObjectChecks", "VPreserve", "VStartup", "VStartupMemory"}
+    if report["entry"]["darwin_stack_suffix"]:
+        expected.add("VStartupHelper")
+    if not expected.issubset(report["proof_artifacts"]):
+        raise ValueError("missing native proof artifacts")
+
+
+def check(work, typed=False):
     compiler = os.environ["RATTLE_BIN"]
     exe = work/"p"
     proof = work/"p.build/prove"
     if not exe.exists():
+        mode = ["--validate-entry", "--validate-crate", "mylib"] if typed else ["--prove"]
         subprocess.run(["/opt/homebrew/bin/bash", root/"tools/rattle-mac/build.sh",
-                        root/"tests/rattle-mac/prove-std.crates", "--prove", "-o", exe], check=True)
+                        root/"tests/rattle-mac/prove-std.crates", *mode, "-o", exe], check=True)
     if exe.read_bytes() != (proof/"p").read_bytes() or not (proof/"p.mir").stat().st_size:
         raise ValueError("missing verdict MIR or changed driver executable")
+    if typed:
+        report, = (work/"p.build").glob("validation.*/proof/report.json")
+        check_validation(json.loads(report.read_text()), exe.read_bytes(), (proof/"p.mir").read_bytes())
+        subprocess.run([sys.executable, "-B", here.parent/"M7-validate/check_relink.py",
+                        "--compiler", compiler, exe], check=True)
     objects = replay(work)
     obj = work/"linked.o"
     subprocess.run([compiler, "link", "--unproved", "--crate-name", "app", "--target",
                     "aarch64-macos", "--output", obj, *objects], check=True)
-    check_artifacts(work)
+    check_artifacts(work, typed=typed)
 
 
 def replay(work):
@@ -126,7 +157,7 @@ def replay(work):
     return objects
 
 
-def check_artifacts(work):
+def check_artifacts(work, typed=False):
     exe, obj = work/"p", work/"linked.o"
     proof, end = work/"p.build/prove", work/"end"
     check_call_records((work/"app.mir").read_bytes(), (work/"mylib.mir").read_bytes(),
@@ -161,8 +192,9 @@ def check_artifacts(work):
     subprocess.run([sys.executable, "-B", here.parent/"M7-compose/check.py",
                     exe, proof/"p.mir"], check=True)
     subprocess.run([sys.executable, "-B", here.parent/"M7-execution/check.py", work], check=True)
-    subprocess.run([sys.executable, "-B", here.parent/"M7-validate/check.py",
-                    "--validate-entry", exe], check=True)
+    if not typed:  # The typed build already ran the portable proof for this file.
+        subprocess.run([sys.executable, "-B", here.parent/"M7-validate/check.py",
+                        "--validate-entry", exe], check=True)
     check_execution(exe, end)
 
 
@@ -199,9 +231,9 @@ def check_literal(work, n):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        if len(sys.argv) == 1:
-            check(Path(tmp))
+        if sys.argv[1:] in ([], ["--typed"]):
+            check(Path(tmp), typed="--typed" in sys.argv)
         elif len(sys.argv) == 3 and sys.argv[1] == "--literal":
             check_literal(Path(tmp), int(sys.argv[2]))
         else:
-            raise SystemExit("usage: check.py [--literal N]")
+            raise SystemExit("usage: check.py [--typed | --literal N]")
