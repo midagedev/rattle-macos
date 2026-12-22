@@ -9,6 +9,14 @@ unsafe extern "C" {
     safe fn call_back(f: extern "C" fn(i64) -> i8, x: i64) -> i64;
     safe fn tenth(x: i64) -> i8;
     safe fn getpid() -> i32;
+    safe fn digits(count: i32, variadic: (), a: i64, b: f64) -> i64;
+    safe fn get_digits() -> extern "C" fn(i32, (), i64, f64) -> i64;
+    safe fn boxed(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: Byte, j: i8) -> i64;
+}
+
+#[repr(C)]
+struct Byte {
+    value: i8,
 }
 
 extern "C" fn low_byte(x: i64) -> i8 {
@@ -34,4 +42,6 @@ fn main() {
     println!("imported {}", call_back(tenth, -70));
     println!("static {} {}", call_back(IN_STATIC, 0x1FC), IN_STATIC(0x1FB));
     println!("libSystem {}", getpid() > 0);
+    println!("variadic {} {}", digits(2, (), 3, 4.0), get_digits()(2, (), 5, 6.0));
+    println!("boxed {}", boxed(1, 2, 3, 4, 5, 6, 7, 8, Byte { value: black_box(-9) }, black_box(-10)));
 }

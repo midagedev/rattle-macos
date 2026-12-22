@@ -43,6 +43,8 @@ exported -3
 imported -7
 static -4 -5
 libSystem true
+variadic 234 256
+boxed -874
 END
 build app || { tail -20 "$work/app.log" "$work/app-llvm.log" >&2; echo 'FAIL: LLVM build' >&2; exit 1; }
 for program in app app-llvm; do

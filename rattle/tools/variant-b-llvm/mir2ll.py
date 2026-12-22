@@ -1264,14 +1264,20 @@ class Fn:
             if rlay["size"]:
                 args.append("ptr " + self.slot(dest))
             rt = "void"
+        fixed = None   # the types before a variadic call's `...`
         for op in operands:
             c = self.operand_type(op)
             t = llty(c)
             lay = self.p.layout(c)
             inner = self.m.c_scalar(c, callee) if is_c else c
             if inner != c:
-                v = self.load_scalar(inner, self.operand_ptr(op, c), lay["align"])
-                args.append(" ".join(x for x in (llty(inner), extension(inner), v) if x))
+                t, v = llty(inner), self.load_scalar(inner, self.operand_ptr(op, c), lay["align"])
+                if t in ("i1", "i8", "i16", "i32"):
+                    # A struct takes 8 bytes of the stack, where a scalar takes only its own.
+                    word = self.tmp()
+                    self.emit_line("%s = zext %s %s to i64" % (word, t, v))
+                    t, v = "i64", word
+                args.append("%s %s" % (t, v))
             elif t is None:
                 if lay["size"]:
                     # A fresh copy, which the callee owns.
@@ -1283,9 +1289,15 @@ class Fn:
             elif t != "void":
                 _, v = self.scalar(op)
                 args.append(" ".join(x for x in (t, extension(c) if is_c else "", v) if x))
+            elif is_c:
+                # A `()` marks where the variadic arguments start (compiler/backend/abi/ffi/foreign/src/c.rt).
+                fixed = [a.split(" ")[0] for a in args]
         cc = ""
+        types = ", ".join([a.split(" ")[0] for a in args] if fixed is None else fixed + ["..."])
         if is_import:
-            self.m.imported[callee] = "declare %s %s(%s)" % (rt, callee, ", ".join(a.split(" ")[0] for a in args))
+            self.m.imported[callee] = "declare %s %s(%s)" % (rt, callee, types)
+        if fixed is not None:
+            callee = "(%s) %s" % (types, callee)
         if rt == "void":
             self.emit_line("call %svoid %s(%s)" % (cc, callee, ", ".join(args)))
         else:
