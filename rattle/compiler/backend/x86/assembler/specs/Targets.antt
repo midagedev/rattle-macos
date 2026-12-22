@@ -26,6 +26,10 @@ writes_a64 = false
 abbrev pub load_acquire : Register → Width → Address → Instruction
 load_acquire r width from = Load r width from
 
+-- A word that another thread may be storing.
+abbrev pub load_shared : Register → Address → Instruction
+load_shared r from = Mov r (Mem from)
+
 abbrev pub store_release : Width → Address → Register → Instruction
 store_release width to r = Store width to r
 

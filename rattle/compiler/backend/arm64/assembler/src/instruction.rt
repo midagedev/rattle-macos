@@ -249,6 +249,13 @@ impl Instruction {
         Instruction::LoadAcquire(r, width, from)
     }
 
+    /// Loads a word that another thread may be storing, with ldar. The address is a multiple of 8.
+    pub fn load_shared(r: Register, from: Address) -> Instruction
+        ensures { result ≡ targets.load_shared r from }
+    {
+        Instruction::LoadAcquire(r, Width::Bits64, from)
+    }
+
     pub fn store_release(width: Width, to: Address, r: Register) -> Instruction
         ensures { result ≡ targets.store_release width to r }
     {

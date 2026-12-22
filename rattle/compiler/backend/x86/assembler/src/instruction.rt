@@ -236,6 +236,14 @@ impl Instruction {
         Instruction::Load(r, width, from)
     }
 
+    /// Loads a word that another thread may be storing: a `Mov` that is also an acquire. x86 orders
+    /// every load so.
+    pub fn load_shared(r: Register, from: Address) -> Instruction
+        ensures { result ≡ targets.load_shared r from }
+    {
+        Instruction::Mov(r, Source::Mem(from))
+    }
+
     /// A `Store` that is also a release: no earlier load or store comes after it. x86 orders every
     /// store so.
     pub fn store_release(width: Width, to: Address, r: Register) -> Instruction
