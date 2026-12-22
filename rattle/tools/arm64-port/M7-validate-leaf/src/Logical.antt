@@ -1,0 +1,245 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, bit_and, bit_xor, bit_or, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_or
+from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, test_bit, test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false, beq, not, ◌&&◌, ◌||◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+from ValidateLeaf use Store, cpu, saved, write, same, dispatch, TrapAt, event
+from ValidateLeaf.Pair use PairCpu, pair, pairStep, supportedPair, byWidth, mask, fuelPair, inputs, input, inputEq, addPc
+
+-- Local tags 0 AND, 1 XOR, 2 OR. Acceptance rules out all other tags.
+abbrev pub logicalResult : ℕ → ℕ → ℕ → ℕ
+logicalResult zero = bit_and
+logicalResult (suc zero) = bit_xor
+logicalResult (suc (suc n)) = bit_or
+
+pub bitLaw : (x y i : ℕ) →
+    (test_bit (logicalResult 0 x y) i ≡ (test_bit x i && test_bit y i)) ×
+    (test_bit (logicalResult 1 x y) i ≡ not (beq (test_bit x i) (test_bit y i))) ×
+    (test_bit (logicalResult 2 x y) i ≡ (test_bit x i || test_bit y i))
+bitLaw x y i = (test_bit-bit_and x y i, test_bit-bit_xor x y i, test_bit-bit_or x y i)
+
+pub fits : (op bits x y : ℕ) → x < 2 ^ bits → y < 2 ^ bits → logicalResult op x y < 2 ^ bits
+fits zero bits x y a b = omega (bit_and-le_left x y)
+fits (suc zero) bits x y a b = bit_xor-lt-two-pow bits x y a b
+fits (suc (suc n)) bits x y a b = bit_or-lt-two-pow bits x y a b
+
+-- ANDS sets GE by itself. ORR/EOR preserve flags until ANDS XZR,X6,X6.
+abbrev pub alu : ℕ → List ℕ
+alu zero = [ 0xea1100c6 ]
+alu (suc zero) = [ 0xca1100c6, 0xea0600df ]
+alu (suc (suc n)) = [ 0xaa1100c6, 0xea0600df ]
+
+abbrev pub advance : ℕ → ℕ → ℕ
+advance bits zero = addPc bits + 4
+advance bits (suc n) = addPc bits + 8
+
+abbrev pub fuel : ℕ → ℕ → ℕ
+fuel bits zero = fuelPair bits
+fuel bits (suc n) = suc (fuelPair bits)
+
+abbrev pub body : ℕ → ℕ → ℕ → List ℕ
+body bits op trap = [
+    0xa9bf7bfd, 0x910003fd, 0xd10183a6, 0xeb1b00df, 0x5400004a,
+    0x14000000 + trap, 0x910000df, 0xaa0003e6 ] ++ mask bits ++
+    [ 0xf81e83a6, 0xaa0103e6 ] ++ mask bits ++
+    [ 0xf81e03a6, 0xf85e83a6, 0xf85e03b1 ] ++ alu op ++
+    [ 0xf81d83a6, 0xf85d83a6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub AcceptedLogical : ℕ → ℕ → List ℕ → Type 0
+AcceptedLogical bits op words =
+    (supportedPair bits ≡ true) × (ltb op 3 ≡ true) ×
+    (words ≡ body bits op (get_or words 5 0 % 67108864))
+
+abbrev pub logicalStep : ℕ → PairCpu → ℕ → PairCpu
+logicalStep k t w =
+    let m = t.base in
+    let move : ℕ → Bool → PairCpu = λ b g.
+        pair (cpu (m.pc + 4) m.sp m.fp m.lr m.arg b g m.mem) t.second t.temp in
+    let a = bit_and m.acc t.temp in
+    cond (eqb w 0xea1100c6) (move a (ltb a (2 ^ 63)))
+    (cond (eqb w 0xca1100c6) (move (bit_xor m.acc t.temp) m.ge)
+    (cond (eqb w 0xaa1100c6) (move (bit_or m.acc t.temp) m.ge)
+    (cond (eqb w 0xea0600df) (move m.acc (ltb m.acc (2 ^ 63)))
+    (pairStep k t w))))
+
+abbrev pub runLogical : ℕ → List ℕ → ℕ → PairCpu → PairCpu
+runLogical zero words k t = t
+runLogical (suc n) words k t = runLogical n words k (logicalStep k t (get_or words (t.base.pc / 4) 0))
+
+abbrev pub finalLogical : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+finalLogical bits op s f l x y m =
+    let a = x % (2 ^ bits) in
+    let b = y % (2 ^ bits) in
+    write (inputs s a b (saved s f l m)) (s - 56) (logicalResult op a b)
+
+abbrev pub ReturnsLogical : ℕ → ℕ → List ℕ → Type 0
+ReturnsLogical bits op words =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = logicalResult op v z in
+    runLogical (fuel bits op) words k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu l s f l x r (ltb r (2 ^ 63)) (finalLogical bits op s f l x y m)) y z
+
+abbrev pub Stage : ℕ → ℕ → Type 0
+Stage bits op =
+    (trap k u l x y t : ℕ) (m : Store) →
+    let xs = body bits op trap in
+    let left = u + 488 - 512 in
+    let right = u + 480 - 512 in
+    let mem = write (write m left (input bits x)) right (input bits y) in
+    let start = pair (cpu 16 u u l x (u - 96) true m) y t in
+    let r = logicalResult op (mem left) (mem right) in
+    let ready = pair (cpu (advance bits op) (u - 96) u l x r (ltb r (2 ^ 63)) mem) y (mem right) in
+    runLogical (fuel bits op - 4) xs k start ≡
+    runLogical 5 xs k ready
+
+pub stage : (bits : ℕ) → supportedPair bits ≡ true → (op : ℕ) → Stage bits op
+stage bits good zero = byWidth (λ b. Stage b zero)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    bits good
+stage bits good (suc zero) = byWidth (λ b. Stage b (suc zero))
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    bits good
+stage bits good (suc (suc n)) = byWidth (λ b. Stage b (suc (suc n)))
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    (λ trap k u l x y t m. refl) (λ trap k u l x y t m. refl)
+    bits good
+
+abbrev pub Tail : ℕ → ℕ → Type 0
+Tail bits op =
+    (trap k u l x y z r : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits op trap in
+    let addr = u + 472 - 512 in
+    let mem = write m addr r in
+    let after = pair (cpu (advance bits op) (u - 96) u l x r g m) y z in
+    runLogical 5 xs k after ≡ pair (cpu (mem (u + 8)) (u + 16) (mem u) (mem (u + 8)) x (mem addr) g mem) y z
+
+pub tail : (bits : ℕ) → supportedPair bits ≡ true → (op : ℕ) → Tail bits op
+tail bits good zero = byWidth (λ b. Tail b zero)
+    (λ trap k u l x y z r g m. refl) (λ trap k u l x y z r g m. refl)
+    (λ trap k u l x y z r g m. refl) (λ trap k u l x y z r g m. refl)
+    bits good
+tail bits good (suc zero) = byWidth (λ b. Tail b (suc zero))
+    (λ trap k u l x y z r g m. refl) (λ trap k u l x y z r g m. refl)
+    (λ trap k u l x y z r g m. refl) (λ trap k u l x y z r g m. refl)
+    bits good
+tail bits good (suc (suc n)) = byWidth (λ b. Tail b (suc (suc n)))
+    (λ trap k u l x y z r g m. refl) (λ trap k u l x y z r g m. refl)
+    (λ trap k u l x y z r g m. refl) (λ trap k u l x y z r g m. refl)
+    bits good
+
+abbrev pub Prefix : ℕ → ℕ → Type 0
+Prefix bits op = (xs : List ℕ) (k : ℕ) (t : PairCpu) →
+    runLogical (fuel bits op) xs k t ≡ runLogical (fuel bits op - 4) xs k (runLogical 4 xs k t)
+
+pub prefix : (bits : ℕ) → supportedPair bits ≡ true → (op : ℕ) → Prefix bits op
+prefix bits good zero = byWidth (λ b. Prefix b zero)
+    (λ xs k t. refl) (λ xs k t. refl)
+    (λ xs k t. refl) (λ xs k t. refl)
+    bits good
+prefix bits good (suc zero) = byWidth (λ b. Prefix b (suc zero))
+    (λ xs k t. refl) (λ xs k t. refl)
+    (λ xs k t. refl) (λ xs k t. refl)
+    bits good
+prefix bits good (suc (suc n)) = byWidth (λ b. Prefix b (suc (suc n)))
+    (λ xs k t. refl) (λ xs k t. refl)
+    (λ xs k t. refl) (λ xs k t. refl)
+    bits good
+
+pub traceLogical : (bits : ℕ) (op : ℕ) (trap : ℕ) →
+    supportedPair bits ≡ true → ReturnsLogical bits op (body bits op trap)
+traceLogical bits op trap good s k f l x y b t g m low room fitsX fitsY =
+    let xs = body bits op trap in
+    let u = s - 16 in
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = logicalResult op v z in
+    let q = ltb r (2 ^ 63) in
+    let save = saved s f l m in
+    let first = inputs s v z save in
+    let last = finalLogical bits op s f l x y m in
+    let yes : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let arg : u + 488 - 512 ≡ s - 40 = omega in
+    let other : u + 480 - 512 ≡ s - 48 = omega in
+    let out : u + 472 - 512 ≡ s - 56 = omega in
+    let left : first (s - 40) ≡ v = grind in
+    let right : first (s - 48) ≡ z = grind in
+    let fp : last u ≡ f = grind in
+    let lr : last (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let entry = pair (cpu 0 s f l x b g m) y t in
+    let start = pair (cpu 16 u u l x (u - 96) true save) y t in
+    let after = pair (cpu (advance bits op) (u - 96) u l x r q first) y z in
+    let head : runLogical 4 xs k entry ≡ start = rw yes refl in
+    let middle : runLogical (fuel bits op - 4) xs k start ≡ runLogical 5 xs k after =
+        stage bits good op trap k u l x y t save ∙
+        (rw (inputEq bits x good fitsX, inputEq bits y good fitsY, arg, other, left, right) refl) in
+    let done : runLogical 5 xs k after ≡ pair (cpu l s f l x r q last) y z =
+        tail bits good op trap k u l x y z r q first ∙
+        (rw (out, same first (s - 56) r, fp, lr, sp) refl) in
+    prefix bits good op xs k entry ∙ ap (runLogical (fuel bits op - 4) xs k) head ∙ middle ∙ done
+
+pub validateLogical : (bits : ℕ) (op : ℕ) (words : List ℕ) →
+    AcceptedLogical bits op words → ReturnsLogical bits op words
+validateLogical bits op words ok s k f l x y b t g m low room fitsX fitsY =
+    ap (λ ws. runLogical (fuel bits op) ws k (pair (cpu 0 s f l x b g m) y t)) ok.2 ∙
+    traceLogical bits op (get_or words 5 0 % 67108864) ok.0 s k f l x y b t g m low room fitsX fitsY
+
+pub frameLogical : (bits : ℕ) (op : ℕ) (words : List ℕ) →
+    AcceptedLogical bits op words →
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 →
+    (i : ℕ) → s ≤ i →
+    (runLogical (fuel bits op) words k (pair (cpu 0 s f l x b g m) y t)).base.mem i ≡ m i
+frameLogical bits op words ok s k f l x y b t g m low room fitsX fitsY i caller =
+    ap (λ state. state.base.mem i)
+       (validateLogical bits op words ok s k f l x y b t g m low room fitsX fitsY) ∙ grind
+
+abbrev pub TrapsLogical : List ℕ → ℕ → ℕ → ℕ → Type 0
+TrapsLogical words base target ins =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    let stopped = runLogical 5 words k (pair (cpu 0 s f l x b g m) y t) in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    (stopped ≡ pair guarded y t) × (dispatch words base target ins stopped.base ≡ event true target guarded)
+
+pub guardLogical : (bits : ℕ) (op : ℕ) (trap s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    runLogical 5 (body bits op trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu 20 u u l x (u - 96) false (saved s f l m)) y t
+guardLogical bits op trap s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let no : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ false = grind in
+    let head : runLogical 4 (body bits op trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+        pair (cpu 16 u u l x (u - 96) false (saved s f l m)) y t = rw no refl in
+    ap (runLogical 1 (body bits op trap) k) head
+
+pub isLogicalBranch : (bits : ℕ) (op : ℕ) (words : List ℕ) → AcceptedLogical bits op words →
+    get_or words 5 0 / 67108864 ≡ 5
+isLogicalBranch bits op words ok =
+    let field = get_or words 5 0 % 67108864 in
+    let kind : (0x14000000 + field) / 67108864 ≡ 5 = omega in
+    ap (λ ws. get_or ws 5 0 / 67108864) ok.2 ∙ kind
+
+pub validateTrapLogical : (bits : ℕ) (op : ℕ) (words : List ℕ) → AcceptedLogical bits op words →
+    (base target ins : ℕ) → TrapAt words base target ins → TrapsLogical words base target ins
+validateTrapLogical bits op words ok base target ins site s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    let start = pair (cpu 0 s f l x b g m) y t in
+    let failed : runLogical 5 words k start ≡ pair guarded y t =
+        ap (λ ws. runLogical 5 ws k start) ok.2 ∙
+        guardLogical bits op (get_or words 5 0 % 67108864) s k f l x y b t g m room low top short in
+    let samePC : eqb target target ≡ true = grind in
+    let hit : dispatch words base target ins guarded ≡ event true target guarded =
+        rw (isLogicalBranch bits op words ok, site.0, samePC, site.1) refl in
+    (failed, ap (λ state. dispatch words base target ins state.base) failed ∙ hit)
