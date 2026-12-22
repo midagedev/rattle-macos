@@ -60,3 +60,33 @@ compiled module. It relies on the original contracts check and the
 integrity of the retained files. The Apple Silicon entry fixture yielded
 297 function witnesses covering 66,976 payload bytes, 50 declaration
 witnesses and eight controls.
+
+## Strict recursive shapes
+
+Run the independent check with the retained standalone validator project
+(containing `antt-project.json` and `src/Directory.antt`) and the verdict.
+
+```sh
+python3 -B canonical.py /path/to/validator/project /path/to/entry.mir
+```
+
+[canonical.py](canonical.py) stages the upstream MIR parser, variant
+tables and recursive soundness test in a temporary project. Four guarded
+changes to [Shape](../../../compiler/mir/specs/Internal/Shape.antt)
+require minimal compact u32 encodings, boolean bytes 0 or 1, minimal
+u128 widths and an empty suffix at the end of **each** counted list.
+These rules follow [Pack::write](../../../compiler/mir/src/pack.rt).
+Unrecognized variants fail the upstream shape test. AnTT checks each
+row and both entire position lists against the verified directory.
+The controls in [Canonical.antt](Canonical.antt) include the 254/255/256
+boundary, invalid tags, truncation, trailing bytes and a reduced argument
+count inside a call.
+
+The 347-row entry, 340-row call and 373-row pairs fixtures passed.
+Replacing the entry caller's integer type tag with 255 and recomputing
+the file checksum failed at `strict-14`. The checker trusts source staging,
+the validator mounts and Python's file checksum check. This separate
+result concerns wire encodings only. It does not establish type safety
+or a universal inverse theorem for the writer. Encoding a packed item
+via [packed.rt](../../../compiler/mir/src/packed.rt) copies its stored
+bytes and would preserve redundant encodings.

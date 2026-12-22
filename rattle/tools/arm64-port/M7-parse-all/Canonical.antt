@@ -1,0 +1,68 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from std.Path use ◌≡◌, refl
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, ◌&&◌
+from native.List use length, take, drop
+from native.Bool use eqb
+from Validate.Directory use Groups, complete, body
+
+abbrev pub groups : Groups
+groups = GROUPS
+
+pub verified-index : complete groups ≡ true
+verified-index = refl
+
+abbrev pub checked : Shape.Shape → List ℕ → Bool
+checked s xs = Sound.accepts s xs && eqb (length (s.rest xs)) 0
+
+abbrev pub function-positions : Groups → List ℕ
+function-positions [] = []
+function-positions ((fs, ds) ∷ rest) = fs.2 ++ function-positions rest
+
+abbrev pub declaration-positions : Groups → List ℕ
+declaration-positions [] = []
+declaration-positions ((fs, ds) ∷ rest) = ds.2 ++ declaration-positions rest
+
+abbrev pub Every : Shape.Shape → List ℕ → Type 0
+Every _ [] = Unit {0}
+Every s (p ∷ ps) = (checked s (body p) ≡ true) × Every s ps
+
+pub compact :
+    (checked Shape.u32 [ 254 ] ≡ true) ×
+    (checked Shape.u32 [ 255, 255, 0, 0, 0 ] ≡ true) ×
+    (checked Shape.u32 [ 255, 0, 1, 0, 0 ] ≡ true) ×
+    (checked Shape.u32 [ 255, 254, 0, 0, 0 ] ≡ false) ×
+    (checked Shape.u32 [ 255, 255, 0, 0 ] ≡ false) ×
+    (checked Shape.bool [ 2 ] ≡ false)
+UNFOLD
+compact = (refl, refl, refl, refl, refl, refl)
+
+-- A fixed caller tests rejection independently of the input directory.
+abbrev pub sample : List ℕ
+sample = [ 0, 0, 0, 6, 0, 10, 11, 0, 0, 0, 6, 0, 5, 5, 2, 6, 2, 0, 4, 5, 5, 0, 3,
+           31, 0, 0, 0, 4, 0, 0, 33, 251, 152, 204, 113, 47, 166, 104, 0, 2, 11, 0, 0, 0,
+           1, 6, 0, 172, 0, 0, 0, 0, 0, 0, 0, 13, 0, 0 ]
+
+pub frames :
+    (checked Shapes.function sample ≡ true) ×
+    (checked Shapes.function (take 57 sample) ≡ false) ×
+    (checked Shapes.function (sample ++ [ 99 ]) ≡ false) ×
+    (checked Shapes.function (take 4 sample ++ [ 255 ] ++ drop 5 sample) ≡ false) ×
+    (checked Shapes.function ([ 255, 0, 0, 0, 0 ] ++ drop 1 sample) ≡ false) ×
+    (checked Shapes.function (take 22 sample ++ [ 2 ] ++ drop 23 sample) ≡ false) ×
+    (checked Shapes.function (take 39 sample ++ [ 1 ] ++ drop 40 sample) ≡ false) ×
+    (checked Shapes.declaration [ 2, 0, 0 ] ≡ true) ×
+    (checked Shapes.declaration [ 2, 0 ] ≡ false) ×
+    (checked Shapes.declaration [ 4, 0, 0 ] ≡ false)
+UNFOLD
+frames = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+
+pub wide :
+    (checked Shape.u128 [ 0, 255, 255, 255, 255, 255 ] ≡ true) ×
+    (checked Shape.u128 [ 1, 255, 255, 255, 255, 0, 0, 0, 0 ] ≡ false) ×
+    (checked Shape.u128 [ 1, 0, 0, 0, 0, 1, 0, 0, 0 ] ≡ true) ×
+    (checked Shape.u128 [ 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ] ≡ false) ×
+    (checked Shape.u128 [ 2, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0 ] ≡ true)
+UNFOLD
+wide = (refl, refl, refl, refl, refl)
