@@ -5,7 +5,7 @@ with a retained proof-driver build at `entry.build/prove`. The checker
 verifies the signature, requires the executable to equal the proof driver's
 copy and stages the same complete image used by [M7-validate](../M7-validate).
 The AnTT module is also available as `render(binary, top, symbols)`.
-The seven negative tests change only temporary image pages.
+The ten negative tests alter temporary image pages and a proposed instruction path.
 
 [Startup.antt](Startup.antt) locates the unique LC_MAIN in the load
 command chain, checks its size and stack size, and translates its offset
@@ -51,3 +51,27 @@ X22 and the saved slots available. The validator connects the thunk's
 actual control flow and X6 to that handoff. Darwin and libSystem are
 responsible for entering at LC_MAIN and converting main's W0 to the
 process exit status. AnTT checks the return to C.
+
+## X22 and the saved C frame
+
+[Preserve.antt](Preserve.antt) checks the successful path through the
+caller and child. It uses their actual instruction words. It validates
+the proposed sequence of word indices from entry through BL, both
+returns and, where applicable, the selected arm of the min/max branch.
+The two stack guards follow their successful edges under the existing
+caller's room precondition. Branch decisions use the MOVZ operands
+and the CSET condition. The code pools are checked under a common slide.
+
+`writes` is a register effect decoder for these validated instruction
+families. Unknown classes fail the check. It deliberately overestimates
+writes to register 31 when the architecture would discard a result.
+`keeps22` proves preservation for arbitrary values written at each
+instruction. `retains` also covers any ordering or repetition of the
+words, including both arms. This projection only models register
+destinations. The caller proof supplies control-flow and value semantics.
+
+`finish` uses the actual X22 on return and loads twelve words from
+post-call bytes. It consumes the caller's byte snapshot, a separated
+C frame and the initial saved words. Separation permits the frame to
+lie either below or above the caller's write interval. Negative tests
+include writes to X22 from either body and skipping an instruction.

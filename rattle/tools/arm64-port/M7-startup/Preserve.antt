@@ -1,0 +1,256 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_or, length
+from ValidateLeaf use branch
+from ValidateLeaf.Compare use compareResult
+from std.Bool use Bool, true, false, cond, not, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, ◌∙◌, ap₂, refl, sym, subst, ap
+from RattleLemmas.Tests use if◌then◌else◌
+from Validate.Startup use Bank, put, State, Sent, Exited, begin, entry, exit-state, run
+from Validate.FetchSlide use shiftedFetch, sameFetch
+from Validate.Bridge use fetch
+from ValidateLeaf.Bytes use Snapshot
+from DarwinMemory use load
+
+-- GPR destinations, including the SP writeback of the two frame pairs.
+-- Unknown words fail closed. A store here must be STUR without writeback.
+abbrev pub writes : ℕ → Option (List ℕ)
+writes w =
+    let rd = w % 32 in
+    let tag = w / 16777216 in
+    if eqb w 0xa9bf7bfd then some [ 31 ]
+    else if eqb w 0xa8c17bfd then some [ 29, 30, 31 ]
+    else if eqb (w / 67108864) 37 then some [ 30 ]
+    else if eqb (w / 67108864) 5 || eqb tag 0x54 || eqb w 0xd65f03c0
+        || eqb w 0xd503201f then some []
+    else if eqb (w / 2097152) 0x7c0 && eqb (w / 1024 % 4) 0 then some []
+    else if eqb (w / 2097152) 0x7c2 && eqb (w / 1024 % 4) 0 then some [ rd ]
+    else if eqb tag 0x91 || eqb tag 0xd1 || eqb tag 0xf1 || eqb tag 0xb1 ||
+            eqb tag 0xeb || eqb tag 0xab || eqb tag 0xaa || eqb tag 0xd3 ||
+            eqb tag 0xb3 || eqb tag 0x1a || eqb tag 0xea || eqb tag 0xca || eqb (w / 8388608) 0x1a5
+        then some [ rd ]
+    else none
+
+abbrev pub avoids : List ℕ → Bool
+avoids [] = true
+avoids (d ∷ rest) = not (eqb 22 d) && avoids rest
+
+abbrev pub allowed : Option (List ℕ) → Bool
+allowed none = false
+allowed (some ds) = avoids ds
+
+abbrev pub safe : List ℕ → Bool
+safe [] = true
+safe (w ∷ rest) = allowed (writes w) && safe rest
+
+abbrev pub update : List ℕ → Bank → Bank → Bank
+update [] old new = old
+update (d ∷ rest) old new = put (update rest old new) d (new d)
+
+pub stable : (ds : List ℕ) (old new : Bank) → avoids ds ≡ true →
+    update ds old new 22 ≡ old 22
+stable [] old new ok = refl
+stable (d ∷ ds) old new ok =
+    let no : eqb 22 d ≡ false = grind in
+    let next : avoids ds ≡ true = grind in
+    let h = stable ds old new next in
+    grind (no, h)
+
+pub data In (w : ℕ) : List ℕ → Type 0 where
+    here : (ws : List ℕ) → In w (w ∷ ws)
+    later : (x : ℕ) (ws : List ℕ) → In w ws → In w (x ∷ ws)
+
+pub selected : (w : ℕ) (ws : List ℕ) → safe ws ≡ true → In w ws → allowed (writes w) ≡ true
+selected w _ ok (here ws) = grind
+selected w _ ok (later x ws h) = selected w ws (grind) h
+
+-- Each step can take any word from either checked body, as often as
+-- desired. The values written to its destinations are arbitrary.
+pub data Trace (ws : List ℕ) (initial : Bank) : Bank → Type 0 where
+    empty : Trace ws initial initial
+    more : (w : ℕ) (ds : List ℕ) (before values : Bank) →
+        In w ws → writes w ≡ some ds → Trace ws initial before →
+        Trace ws initial (update ds before values)
+
+pub retains : (ws : List ℕ) (initial final : Bank) → safe ws ≡ true →
+    Trace ws initial final → final 22 ≡ initial 22
+retains ws initial _ ok empty = refl
+retains ws initial _ ok (more w ds before values inside decoded tail) =
+    stable ds before values (subst (λ x. allowed x ≡ true) decoded (selected w ws ok inside))
+    ∙ retains ws initial before ok tail
+
+abbrev pub pool : ℕ → List ℕ
+pool z = shiftedFetch z (CALLER_PC + z) CALLER_N ++ shiftedFetch z (LEAF_PC + z) LEAF_N
+
+pub clean : safe (fetch CALLER_PC CALLER_N ++ fetch LEAF_PC LEAF_N) ≡ true
+clean = refl
+
+pub preserved : (z : ℕ) (initial final : Bank) → z % 4 ≡ 0 →
+    Trace (pool z) initial final → final 22 ≡ initial 22
+preserved z initial final even = retains (pool z) initial final
+    (subst (λ ws. safe ws ≡ true)
+        (sym (ap₂ (λ a b. a ++ b) (sameFetch CALLER_PC CALLER_N z even)
+            (sameFetch LEAF_PC LEAF_N z even))) clean)
+
+abbrev pub Separate : ℕ → ℕ → ℕ → Type 0
+Separate base lo hi = (base + 96 ≤ lo) ⊎ (hi ≤ base)
+
+pub identical : (n : ℕ) (before after : Bank) (a : ℕ) →
+    ((i : ℕ) → a ≤ i → i < a + n → after i ≡ before i) →
+    load n after a ≡ load n before a
+unfolding load
+identical zero before after a h = refl
+identical (suc n) before after a h =
+    ap₂ (λ x y. x + 256 * y) (h a omega omega)
+        (identical n before after (a + 1) (λ i l u. h i omega omega))
+
+abbrev pub Saved : ℕ → Bank → Bank → Type 0
+Saved base slots bytes = (off : ℕ) → off % 8 ≡ 0 → off + 8 ≤ 96 →
+    load 8 bytes (base + off) ≡ slots off
+
+pub slots : (base lo hi : ℕ) (before after words frame : Bank) →
+    Snapshot before lo hi after words → Separate base lo hi →
+    Saved base frame before → Saved base frame after
+slots base lo hi before after words frame snap (inl below) saved off aligned bound =
+    identical 8 before after (base + off) (λ i l u. snap.below i omega) ∙ saved off aligned bound
+slots base lo hi before after words frame snap (inr above) saved off aligned bound =
+    identical 8 before after (base + off) (λ i l u. snap.above i omega) ∙ saved off aligned bound
+
+-- Consume the actual post-call X22 and bytes rather than restoring them
+-- by definition. The main trace supplies its return PC and X6 result.
+abbrev pub back : State → Bank → Bank → ℕ → State
+back s after bytes result = record s {
+    pc = s.regs 30; regs = put after 6 result;
+    slots = λ off. load 8 bytes (after 22 + off)
+}
+
+pub finish : (target z : ℕ) (r : Bank) (top limit : ℕ) (s : State) (after : Bank)
+    (v lo hi : ℕ) (before bytes words : Bank) → z % 4 ≡ 0 → 96 ≤ r 31 →
+    Sent target z r top limit s → Trace (pool z) s.regs after →
+    Snapshot before lo hi bytes words → Separate (r 31 - 96) lo hi →
+    Saved (r 31 - 96) s.slots before →
+    Exited r v (exit-state z (back s after bytes v))
+finish target z r top limit s after v lo hi before bytes words even room sent trace snap sep initial =
+    let base : after 22 ≡ r 31 - 96 = preserved z s.regs after even trace ∙ sent.2 in
+    let keep = slots (r 31 - 96) lo hi before bytes words s.slots snap sep initial in
+    let frame = sent.7 ∙ ap (λ ws. (run ws (begin z r)).slots) (sameFetch (entry + 0) 21 z even) in
+    let read = λ (off : ℕ) (align : off % 8 ≡ 0) (bound : off + 8 ≤ 96).
+        ap (λ a. load 8 bytes (a + off)) base ∙ keep off align bound ∙ ap (λ bank. bank off) frame in
+    subst (λ ws. Exited r v (run ws (back s after bytes v))) (sym (sameFetch (entry + 204) 9 z even))
+        (read 8 refl omega, refl, omega (base), read 16 refl omega, read 24 refl omega,
+         read 32 refl omega, read 40 refl omega, read 48 refl omega, read 56 refl omega,
+         read 64 refl omega, read 72 refl omega, read 80 refl omega, read 88 refl omega,
+         read 0 refl omega, read 8 refl omega)
+
+-- Candidate normal-path indices into caller ++ child. The two B.GE
+-- guards take the successful edge by the caller's stack precondition.
+abbrev pub route : List ℕ
+route = PATH_INDICES
+
+abbrev pub pc-of : ℕ → ℕ
+pc-of i = cond (ltb i CALLER_N) (CALLER_PC + 4 * i) (LEAF_PC + 4 * (i - CALLER_N))
+
+abbrev pub argument : List ℕ → ℕ → ℕ
+argument code i = get_or code i 0 / 32 % 65536
+
+abbrev pub goes-left : List ℕ → Bool
+goes-left code =
+    let op = get_or code (CALLER_N + 16) 0 in
+    let tag = cond (eqb op 0x1a9f27f1) 2 4 in
+    compareResult tag (argument code 7) (argument code 8)
+
+abbrev pub edge : List ℕ → ℕ → ℕ → Bool
+edge code i j =
+    let w = get_or code i 0 in
+    let pc = pc-of i in
+    let dest = pc-of j in
+    let kind = w / 67108864 in
+    if eqb kind 37 then eqb i (CALLER_N - 7) && eqb j CALLER_N && eqb (branch pc 0 w) dest
+    else if eqb kind 5 then eqb (branch pc 0 w) dest
+    else if eqb w 0xd65f03c0 then eqb i (CALLER_N + LEAF_N - 1) && eqb j (CALLER_N - 6)
+    else if eqb w 0x5400004a then eqb (pc + 8) dest
+    else if eqb w 0x540000a0 then (
+        let op = get_or code (CALLER_N + 16) 0 in
+        (eqb op 0x1a9f27f1 || eqb op 0x1a9f97f1) &&
+        eqb (pc + cond (goes-left code) 4 20) dest)
+    else not (eqb (w / 16777216) 0x54) && eqb (pc + 4) dest
+
+abbrev pub edges : List ℕ → ℕ → List ℕ → Bool
+edges code i [] = eqb i (CALLER_N - 1) && eqb (get_or code i 0) 0xd65f03c0
+edges code i (j ∷ rest) = edge code i j && edges code j rest
+
+abbrev pub complete : List ℕ → List ℕ → Bool
+complete code [] = false
+complete code (i ∷ rest) = eqb i 0 && edges code i rest
+
+abbrev pub valid : List ℕ → List ℕ → Bool
+valid code [] = true
+valid code (i ∷ rest) = ltb i (length code) && valid code rest
+
+abbrev pub text : List ℕ
+text = fetch CALLER_PC CALLER_N ++ fetch LEAF_PC LEAF_N
+
+pub edges-checked : complete text route ≡ true
+edges-checked = refl
+
+pub bounds : valid text route ≡ true
+bounds = refl
+
+pub relocated : (z : ℕ) → z % 4 ≡ 0 → pool z ≡ text
+relocated z even = ap₂ (λ a b. a ++ b)
+    (sameFetch CALLER_PC CALLER_N z even) (sameFetch LEAF_PC LEAF_N z even)
+
+pub member : (i : ℕ) (code : List ℕ) → ltb i (length code) ≡ true → In (get_or code i 0) code
+member i [] h = absurd (grind)
+member zero (w ∷ ws) h = here ws
+member (suc i) (w ∷ ws) h = later w ws (member i ws (grind))
+
+abbrev pub apply : Option (List ℕ) → Bank → Bank → Bank
+apply none old values = old
+apply (some ds) old values = update ds old values
+
+pub next : (code : List ℕ) (w : ℕ) (initial old values : Bank) (out : Option (List ℕ)) →
+    In w code → writes w ≡ out → Trace code initial old →
+    Trace code initial (apply out old values)
+next code w initial old values none inside decoded t = t
+next code w initial old values (some ds) inside decoded t =
+    more w ds old values inside decoded t
+
+abbrev pub replay : List ℕ → List ℕ → Bank → (ℕ → Bank) → ℕ → Bank
+replay code [] old values k = old
+replay code (i ∷ rest) old values k =
+    replay code rest (apply (writes (get_or code i 0)) old (values k)) values (k + 1)
+
+pub follow : (code path : List ℕ) (initial old : Bank) (values : ℕ → Bank) (k : ℕ) →
+    valid code path ≡ true → Trace code initial old →
+    Trace code initial (replay code path old values k)
+follow code [] initial old values k ok t = t
+follow code (i ∷ rest) initial old values k ok t =
+    let w = get_or code i 0 in
+    let hereOK : ltb i (length code) ≡ true = grind in
+    let laterOK : valid code rest ≡ true = grind in
+    follow code rest initial (apply (writes w) old (values k)) values (k + 1) laterOK
+        (next code w initial old (values k) (writes w) (member i code hereOK) refl t)
+
+abbrev pub live : ℕ → Bank → (ℕ → Bank) → Bank
+live z initial values = replay (pool z) route initial values 0
+
+pub certified : (z : ℕ) (initial : Bank) (values : ℕ → Bank) → z % 4 ≡ 0 →
+    (complete (pool z) route ≡ true) × Trace (pool z) initial (live z initial values)
+certified z initial values even =
+    (subst (λ code. complete code route ≡ true) (sym (relocated z even)) edges-checked,
+     follow (pool z) route initial initial values 0
+        (subst (λ code. valid code route ≡ true) (sym (relocated z even)) bounds) empty)
+
+pub trace : (z : ℕ) (initial : Bank) (values : ℕ → Bank) → z % 4 ≡ 0 →
+    Trace (pool z) initial (live z initial values)
+trace z initial values even = (certified z initial values even).1
+
+pub keeps22 : (z : ℕ) (initial : Bank) (values : ℕ → Bank) → z % 4 ≡ 0 →
+    live z initial values 22 ≡ initial 22
+keeps22 z initial values even =
+    preserved z initial (live z initial values) even (trace z initial values even)

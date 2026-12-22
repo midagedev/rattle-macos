@@ -43,6 +43,28 @@ def render(binary, top, symbols):
     return src
 
 
+def preserve(top, child):
+    """Restrict register writes to the complete caller and leaf bodies."""
+    pair = 'second' in top
+    expected = 33 if 'select' in child else 21 + int(bool(child.get('logical'))) if pair else 17
+    bindings = {'CALLER_PC': top['pc'], 'CALLER_N': 16 if pair else 15,
+                'LEAF_PC': child['pc'], 'LEAF_N': top.get('leaf_words', expected)}
+    n = bindings['CALLER_N']
+    leaf = [i for i in range(bindings['LEAF_N']) if i != 5]
+    if 'select' in child:
+        a, b = top['argument'], top['second']
+        left = a > b if child['select'] else a < b
+        skip = (27, 28) if left else (23, 24, 25, 26)
+        leaf = [i for i in leaf if i not in skip]
+    route = [i for i in range(n - 6) if i != 5]
+    route += [n + i for i in leaf] + list(range(n - 6, n))
+    bindings['PATH_INDICES'] = '[ ' + ', '.join(map(str, route)) + ' ]'
+    src = (HERE / 'Preserve.antt').read_text()
+    for marker, value in bindings.items():
+        src = src.replace(marker, str(value))
+    return src
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('exe', type=Path)
@@ -52,16 +74,19 @@ def main():
     sys.path.insert(0, str(HERE.parent/'M7-validate'))
     from check import inputs, stage, symbols, pages_source
     data, binary, groups, selected, top = inputs(a.exe.resolve(), [], None, True)
-    with TemporaryDirectory() as temp:
+    with TemporaryDirectory(suffix='.noindex') as temp:
         root = a.work.resolve() if a.work else Path(temp)
         root.mkdir(exist_ok=True)
         src = stage(root, data, binary, groups, selected, top)
         module = render(binary, top, symbols)
         (src/'Startup.antt').write_text(module)
+        child = next(s for s in selected if s['name'] == top['callee'])
+        (src/'Preserve.antt').write_text(preserve(top, child))
         (src/'Lib.antt').write_text(''.join(f'pub mod {path.stem}\n'
             for path in sorted(src.glob('*.antt')) if path.stem != 'Lib'))
         command = [os.environ['ANTT'], 'check', '-j', '1', '--no-advice', 'src/Startup.antt']
-        subprocess.run(command + ['--no-cache'], cwd=root, check=True)
+        full = command[:-1] + ['src/Preserve.antt']
+        subprocess.run(full + ['--no-cache'], cwd=root, check=True)
         print('Checked startup through', top['name'], hex(top['pc']), flush=True)
         if a.mutations:
             # Only the staged pages change. The signed binary and the proposal
@@ -70,6 +95,7 @@ def main():
             while struct.unpack_from('<I', binary, cmd)[0] != 0x80000028:
                 cmd += struct.unpack_from('<I', binary, cmd+4)[0]
             start = struct.unpack_from('<Q', binary, cmd+8)[0]
+            vm = symbols(binary)['_main'][0] - start
             for label, pos, bit, proof in (
                 ('entry offset', cmd+8, 4, 'header'),
                 ('C helper BL', start+80, 1, 'arguments'),
@@ -78,16 +104,29 @@ def main():
                 ('main BL', start+200, 1, 'call'),
                 ('status register', start+204, 32, 'shape'),
                 ('frame restore', start+232, 1, 'shape'),
+                ('caller writes X22', top['pc']-vm+28, 22, 'clean'),
+                ('callee writes X22', child['pc']-vm+28, 6 ^ 22, 'clean'),
             ):
                 changed = bytearray(binary)
                 changed[pos] ^= bit
                 (src/'Image.antt').write_text(pages_source(changed))
-                result = subprocess.run(command, cwd=root, text=True, capture_output=True)
+                result = subprocess.run(full if proof == 'clean' else command, cwd=root,
+                                        text=True, capture_output=True)
                 log = result.stdout + result.stderr
                 if result.returncode != 1 or f'in `{proof}`' not in log:
                     raise ValueError(label, log[:800])
                 print('Rejected', label, 'in', proof, flush=True)
             (src/'Image.antt').write_text(pages_source(binary))
+            file = src/'Preserve.antt'
+            original = file.read_text()
+            try:
+                file.write_text(original.replace('route = [ 0, 1,', 'route = [ 0, 2,'))
+                result = subprocess.run(full, cwd=root, text=True, capture_output=True)
+                if result.returncode != 1 or 'in `edges-checked`' not in result.stdout + result.stderr:
+                    raise ValueError('invalid route', (result.stdout + result.stderr)[:800])
+                print('Rejected skipped caller instruction')
+            finally:
+                file.write_text(original)
 
 
 if __name__ == '__main__':
