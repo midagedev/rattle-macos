@@ -25,11 +25,14 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has 87 files, only those that these proofs need, and is meant to shrink. Its optimizing generator, runtime gate, launcher and Mach-O
+- `over/` has 97 files, only those that these proofs need, and is meant to shrink. Its optimizing generator, runtime gate, launcher and Mach-O
   writer aren't here.
-- Our compiler has changed the linker, the baseline generator and the runtime for macOS. Those changes don't fit
+- Our compiler has changed the linker, the object format, the baseline generator and the runtime for macOS. Those changes don't fit
   these proofs, so `over/` has the original's files in their place, and `absent` leaves out some of ours:
-  - in `link/src`: `lib.rt`, `layout.rt` and `reach.rt`,
+  - in `link`: `src/lib.rt`, `src/layout.rt`, `src/reach.rt`, `src/references.rt`, `lemmas/Owners.antt`,
+    `lemmas/References.antt` and the `References.antt` of `proofs/Answers` and `proofs/Invariants`,
+  - in `object`: `lemmas/Stubs.antt`, `specs/Lemmas.antt`, `proofs/Invariants.antt` and the `Stubs.antt` of
+    `proofs/Answers` and `proofs/Invariants`,
   - in `codegen/baseline`: `proofs/Answers/Memory/Routines.antt` and `specs/Lib.antt`,
   - in `codegen/baseline/src`: `lib.rt`, `generic.rt`, `intrinsic.rt`, `prologue.rt`, `thunks.rt`,
     `call/results.rt`, `long/division.rt` and `statics/main_thunk.rt`,
