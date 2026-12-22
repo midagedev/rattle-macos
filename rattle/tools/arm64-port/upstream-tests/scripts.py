@@ -23,50 +23,66 @@ WRAPPER = r"""#!/opt/homebrew/bin/bash
 # Runs the real compiler. When build, link or verdict wrote a Mach-O object, it links that as an executable.
 real={rattle}
 # The machine is shared, so every step gets one thread, whatever the script asks for.
-words=() output= server= previous=
+words=() output= at= server= previous=
 for word; do
-  case $previous in
-    --threads) previous=; continue ;;
-    --output) [ "$word" = /dev/null ] || {{ output=$word; word=$word.unlinked; }} ;;
-  esac
+  if [ "$previous" = --threads ]; then previous=; continue; fi
+  if [ "$previous" = --output ]; then output=$word at=${{#words[@]}}; fi
+  case $word in --incremental | --watch) server=1 ;; esac
   previous=$word
-  [ "$word" != --threads ] || continue
-  [ "$word" != --incremental ] && [ "$word" != --watch ] || server=1
-  words+=("$word")
+  [ "$word" = --threads ] || words+=("$word")
 done
 words+=(--threads 1)
 if [ "${{1-}}" = logic ] && [ -n "$output" ]; then
   # Most scripts check the same logic first, which takes minutes, so its output is kept by the step's words.
-  key={logic}/$(printf '%s\n' "${{words[@]/#"$output".unlinked/OUTPUT}}" | sha256sum | cut -c 1-20)
+  key=("${{words[@]}}") && key[at]=OUTPUT
+  key={logic}/$(printf '%s\n' "${{key[@]}}" | sha256sum | cut -c 1-20)
   if [ ! -e "$key.done" ]; then
-    "$real" "${{words[@]/%.unlinked/}}" || exit
+    "$real" "${{words[@]}}" || exit
     mkdir -p {logic} && rm -rf "$key" && /bin/cp -Rc "$output" "$key" && : > "$key.done"
     exit
   fi
   rm -rf "$output" && exec /bin/cp -Rc "$key" "$output"
 fi
-case ${{1-}} in build | link | verdict) ;; *) exec "$real" "${{words[@]/%.unlinked/}}" ;; esac
-[ -n "$output" ] || exec "$real" "${{words[@]}}"
+case ${{1-}} in build | link | verdict) ;; *) exec "$real" "${{words[@]}}" ;; esac
+[ -n "$output" ] && [ "$output" != /dev/null ] || exec "$real" "${{words[@]}}"
+
+# The object lies outside the script's folder, since scripts list that.
+folder=$(mktemp -d {folder}/object.XXXXXXXX)
+trap 'rm -rf "$folder"' EXIT
+object=$folder/$(basename "$output")
+words[at]=$object
+[ ! -e "$output.axioms" ] || cp "$output.axioms" "$object.axioms"  # the compiler removes a stale list
 
 # finish: publishes what the compiler wrote, or takes away the last build as it did.
 finish() {{
-  if [ ! -e "$output.unlinked" ]; then rm -f "$output"; return; fi
-  if [ "$(od -An -tx1 -N16 "$output.unlinked" | tr -d ' \n')" = cffaedfe0c0000010000000001000000 ]; then
-    cc -arch arm64 "$output.unlinked" "{shim}" "{threads}" -o "$output"
+  if [ -e "$object.axioms" ]; then cp "$object.axioms" "$output.axioms"; else rm -f "$output.axioms"; fi
+  if [ ! -e "$object" ]; then rm -f "$output"; return; fi
+  if [ "$(od -An -tx1 -N16 "$object" | tr -d ' \n')" = cffaedfe0c0000010000000001000000 ]; then
+    # A fixed name, since the signature holds it, and then a rename, since builds may race.
+    mkdir -p "$folder/linked" && cc -arch arm64 "$object" "{shim}" "{threads}" -o "$folder/linked/program" &&
+      mv -f "$folder/linked/program" "$output"
   else
-    cp -p "$output.unlinked" "$output"
+    cp -p "$object" "$output"
   fi
 }}
 if [ -z "$server" ]; then
   "$real" "${{words[@]}}"
   status=$?
   finish || exit
-  rm -f "$output.unlinked"
   exit $status
 fi
 "$real" "${{words[@]}}" | while read -r answer; do finish; echo "$answer"; done
 exit "${{PIPESTATUS[0]}}"
 """
+
+# Lines that state a fact about ELF. The original still runs. A second row, `darwin`, runs the script without them.
+ADAPTED = {
+    # An ELF executable is patched in place. A signed Mach-O file has to be a new one.
+    "tests/unproved:incremental_test": "cmp app - <&3\n",
+    "tests/unproved:incremental.baseline_test": "cmp app - <&3\n",
+    # The imports step describes an ELF image, and Mach-O has none.
+    "tests/unproved:damaged_test": "imports\ncp low.rts whole\ntry imports low.rts no mix_index low.rts\n",
+}
 
 
 def main():
@@ -89,7 +105,7 @@ def main():
                              ("rtb", "bodies"), ("rtg", "export"), ("rts", "dev"), ("rtm", "mir")]:
             shutil.copy(core / f"core.{kind}", top / "library/core" / f"core.{ending}")
     wrapper = out / "rattle-linked"
-    wrapper.write_text(WRAPPER.format(rattle=rattle, logic=out / "logic-cache", shim=runner.runtime[0], threads=runner.runtime[1]))
+    wrapper.write_text(WRAPPER.format(rattle=rattle, logic=out / "logic-cache", folder=out, shim=runner.runtime[0], threads=runner.runtime[1]))
     wrapper.chmod(0o755)
     hashes, roots = Path("/dev/null"), []
     if args.logic:
@@ -103,25 +119,31 @@ def main():
             continue
         if suite.excluded(t, "-")[0] == "skip":
             continue
-        work = out / "cases" / re.sub(r"[^\w.]", "-", label)
-        shutil.rmtree(work, ignore_errors=True)
-        work.mkdir(parents=True)
-        env = dict(os.environ, RATTLE=str(wrapper), LOGIC_HASHES=str(hashes), TEST_TMPDIR=str(work),
-                   PATH=f"{GNU}:/opt/homebrew/bin:{os.environ['PATH']}")
-        script = (t["folder"] / t["program"]).relative_to(top)
-        with (work / "log").open("wb") as log:
-            try:
-                code = subprocess.run([suite.BASH, script, work / "cache", *roots, *t.get("args", [])], cwd=top, env=env,
-                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                      timeout=args.timeout).returncode
-            except subprocess.TimeoutExpired:
-                code = f"timeout after {args.timeout} s"
-        last = ((work / "log").read_text(errors="replace").strip().splitlines() or [""])[-1][:160]
-        verdict = ("pass", "exit 0") if code == 0 else ("fail", f"exit {code}: {last}")
-        failed += code != 0
-        print(label, *verdict, flush=True)
-        with (out / "scripts.tsv").open("a") as stream:
-            print(label.split("/")[1].split(":")[0], label, "logic_test", "-", *verdict, sep="\t", file=stream)
+        for variant in ["-", "darwin"] if label in ADAPTED else ["-"]:
+            work = out / "cases" / re.sub(r"[^\w.]", "-", label + variant)
+            shutil.rmtree(work, ignore_errors=True)
+            work.mkdir(parents=True)
+            env = dict(os.environ, RATTLE=str(wrapper), LOGIC_HASHES=str(hashes), TEST_TMPDIR=str(work),
+                       PATH=f"{GNU}:/opt/homebrew/bin:{os.environ['PATH']}")
+            script = (t["folder"] / t["program"]).relative_to(top)
+            if variant == "darwin":
+                text = (top / script).read_text()
+                assert ADAPTED[label] in text, label
+                script = script.with_name("darwin-" + script.name)
+                (top / script).write_text(text.replace(ADAPTED[label], ""))
+            with (work / "log").open("wb") as log:
+                try:
+                    code = subprocess.run([suite.BASH, script, work / "cache", *roots, *t.get("args", [])], cwd=top, env=env,
+                                          stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                          timeout=args.timeout).returncode
+                except subprocess.TimeoutExpired:
+                    code = f"timeout after {args.timeout} s"
+            last = ((work / "log").read_text(errors="replace").strip().splitlines() or [""])[-1][:160]
+            verdict = ("pass", "exit 0") if code == 0 else ("fail", f"exit {code}: {last}")
+            failed += code != 0
+            print(label, variant, *verdict, flush=True)
+            with (out / "scripts.tsv").open("a") as stream:
+                print(label.split("/")[1].split(":")[0], label, "logic_test", variant, *verdict, sep="\t", file=stream)
     return int(bool(failed))
 
 

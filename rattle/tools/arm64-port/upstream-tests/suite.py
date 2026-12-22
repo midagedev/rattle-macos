@@ -28,7 +28,8 @@ BASH = "/opt/homebrew/bin/bash"
 PANICKED, OVERFLOWED = 132, 133
 DARWIN = Path(__file__).resolve().parent / "darwin"
 # Tests that state a fact about Linux. The original still runs and gets its own verdict. The extra variant
-# `darwin` runs the same Rattle program with the attribute replaced, or with C sources from darwin/.
+# `darwin` runs the same Rattle program with the attribute replaced, or with C sources from darwin/, and
+# `darwin-dev` does that with the other code generator.
 ADAPTED = {
     "tests/ffi/callbacks:callbacks": {},
     "tests/ffi/environment:cleared": {},
@@ -120,6 +121,8 @@ def rows(targets):
         suite = label.split("/")[1].split(":")[0]
         if label in ADAPTED:
             yield suite, label, kind, "darwin"
+            if kind == "program_test":
+                yield suite, label, kind, "darwin-dev"
         if kind != "program_test":
             yield suite, label, kind, "-"
             continue
@@ -482,7 +485,7 @@ class Runner:
     def __call__(self, row):
         _, label, kind, variant = row
         t = self.targets[label]
-        if variant == "darwin":
+        if variant.startswith("darwin"):
             t = t | {"darwin": True} | ADAPTED[label]
         reason = excluded(t, variant)
         if reason:
@@ -506,7 +509,7 @@ class Runner:
                 assert old in text, label
                 root.write_text(text.replace(old, new))
                 t["root"] = root
-            exe = self.program(t, "baseline" if variant == "darwin" else variant, work)
+            exe = self.program(t, {"darwin": "baseline", "darwin-dev": "dev"}.get(variant, variant), work)
             detail = self.run_program(t, exe, work)
             exe.unlink()  # The sources, objects and logs say how to make it again.
             return "pass", detail
