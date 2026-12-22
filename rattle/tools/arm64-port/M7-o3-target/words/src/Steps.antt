@@ -34,37 +34,37 @@ run (suc fuel) cpu = cond (eqb cpu.registers.pc back)
 abbrev above : ℕ
 above = 2 ^ 40 + 2 ^ 24
 
-ends_at : List ℕ → (first second : ℕ) → Option (List ℕ)
-ends_at words first second = run 99 (cpu_at words first second)
+ends_at : List ℕ → (sp first second : ℕ) → Option (List ℕ)
+ends_at words sp first second = run 99 (cpu_at words sp first second)
 
-difference_up : ends_at (Difference.body ++ stack_return) 3 10 ≡ some [ 7, above ]
+difference_up : ends_at (Difference.body ++ stack_return) (above - 8) 3 10 ≡ some [ 7, above ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 difference_up = refl
 
-difference_up_by_link : ends_at (Difference.body ++ link_return) 3 10 ≡ some [ 7, above - 8 ]
+difference_up_by_link : ends_at (Difference.body ++ link_return) (above - 16) 3 10 ≡ some [ 7, above - 16 ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 difference_up_by_link = refl
 
-difference_down : ends_at (Difference.body ++ stack_return) 10 3 ≡ some [ 7, above ]
+difference_down : ends_at (Difference.body ++ stack_return) (above - 8) 10 3 ≡ some [ 7, above ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 difference_down = refl
 
-difference_down_by_link : ends_at (Difference.body ++ link_return) 10 3 ≡ some [ 7, above - 8 ]
+difference_down_by_link : ends_at (Difference.body ++ link_return) (above - 16) 10 3 ≡ some [ 7, above - 16 ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 difference_down_by_link = refl
 
-sums_down : ends_at (SumDown.body ++ stack_return) 4 2 ≡ some [ 2, above ]
+sums_down : ends_at (SumDown.body ++ stack_return) (above - 8) 4 2 ≡ some [ 2, above ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 sums_down = refl
 
-sums_down_by_link : ends_at (SumDown.body ++ link_return) 4 2 ≡ some [ 2, above - 8 ]
+sums_down_by_link : ends_at (SumDown.body ++ link_return) (above - 16) 4 2 ≡ some [ 2, above - 16 ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 sums_down_by_link = refl
 
-sums_nothing : ends_at (SumDown.body ++ stack_return) 0 2 ≡ some [ 0, above ]
+sums_nothing : ends_at (SumDown.body ++ stack_return) (above - 8) 0 2 ≡ some [ 0, above ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 sums_nothing = refl
 
-sums_nothing_by_link : ends_at (SumDown.body ++ link_return) 0 2 ≡ some [ 0, above - 8 ]
+sums_nothing_by_link : ends_at (SumDown.body ++ link_return) (above - 16) 0 2 ≡ some [ 0, above - 16 ]
 unfolding ends_at run load stored text assembled encode little_endian copy_lines fill_lines compare_lines remainder_lines
 sums_nothing_by_link = refl

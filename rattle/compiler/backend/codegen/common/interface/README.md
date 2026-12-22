@@ -10,6 +10,8 @@
 - **Either side may stand still for a while.** A step of Low may take no instruction, and a call of Mid no step of MIR.
 - **Shared generic code has a wrapper,** which is part of lowering's half.
 
+- **The return address has a place.** `Return` says where a call leaves it: `pushed`, as x86 does, or `linked`, in a register, as ARM64's BL does. The files in `At` state the boundary for either. `Frame`, `Boundary` and `Emitted` are those files for `pushed`, and only x86's halves use them.
+
 ## Reading order
 
 | Read | What it has |
@@ -17,10 +19,12 @@
 | `Compiled` | The theorem, and what each half ensures |
 | `Instance` | What the code asks of its table, and finds there |
 | `Names`, `Held`, `Frame`, `Boundary` | What a graph's numbers mean, the bytes that Mid may touch, the stack, and the states at calls |
+| `Scene`, `Return`, `At` | One call's scene, where the return address is, and the boundary for either place |
 | `Emitted` | The back end's half |
 | `Lowered` | Lowering's half |
 
 ## Limits
 
+- Lowering's half is only stated for `pushed`, since MIR's convention has the return address on the stack.
 - A function's frame can't grow while it runs, so the variables of a `with_witness` have no place.
 - The theorem doesn't bound the stack. It allows an abort wherever MIR asks for stack or tables. The back end's half allows one only as a function starts, or in place of a call of a function.

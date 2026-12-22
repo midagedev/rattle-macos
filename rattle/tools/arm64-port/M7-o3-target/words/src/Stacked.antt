@@ -3,8 +3,8 @@
 -- it from there, a leaf is `Emitted`.
 from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from A64Words.Ends use Told, drawn, gives_back, is_real, no_stack
-from A64Words.Opened use opened, saved_back
-from A64Words.Leaf use Exits, Inside, Leaf, Reaches, Steady, does, low, scene
+from A64Words.Opened pushed use opened, saved_back
+from A64Words.Leaf pushed use Exits, Inside, Leaf, Reaches, Steady, does, low, scene
 from A64Words.Numbers use Agrees, count, is_home, x_of
 from Rattle.a64_target.specs.Meaning use a64
 from Rattle.assembler.specs.Arm64 use Leaves, chip, returns
@@ -22,6 +22,7 @@ from Rattle.o3_interface.specs.Frame use
     AvoidsSpills, CpuOf, Frame, GrantsFrame, GrantsSpills, IsPlaced, IsSane, Shows, frame_at, is_spill, space, top
 from Rattle.o3_interface.specs.Held use Held, memory_of
 from Rattle.o3_interface.specs.Names use stack_words
+from Rattle.o3_interface.specs.Return use pushed
 from Rattle.wide_low.specs.Graph use ret
 from Rattle.wide_low.specs.Meaning use Regs, State, restored, word_in
 from Rattle.wide_run.specs.Run use Act, Bytes, call, go, stuck
@@ -100,7 +101,7 @@ mod _ (it : Leaf)
         keeps_registers = ap (λ (f : Register → ℕ). map f callee_saved) shows.register ∙ saved_back it start (IsAtEntry frame) regs first bytes cpu steady is_restored;
       };
       has_results =
-        gives_back (core_of chip last) cpu.registers.x cpu.registers.flags regs
+        gives_back 8 (core_of chip last) cpu.registers.x cpu.registers.flags regs
           (λ r plain. ap (λ (f : Register → ℕ). f r) shows.register ∙ rw plain refl) has_results steady.agrees ∙ sym are;
     }
 

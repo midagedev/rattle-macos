@@ -53,4 +53,5 @@ x86_chip host = record {
   wide = λ registers. (bare registers).wide;
   HasFlags =
       λ registers flags. (status : Status) × Known registers.flags status × Agrees status flags;
+  link = λ _. 0;
 }

@@ -4,7 +4,6 @@ from Prim.Native.Nat use ℕ, suc, zero, ◌%◌, ◌+◌, ◌-◌, ◌/◌, ◌
 use A64Words.Difference
 use A64Words.SumDown
 from A64Words.Host use scene_of
-from A64Words.Linked use EmittedByLink, x30
 from A64Words.Listing use are_tidy
 from A64Words.Program use entry, host, is_low, linked, loaded, text
 from A64Words.Tableless use setting, stack_address, stack_bytes
@@ -16,11 +15,14 @@ from Rattle.assembler.specs.Arm64 use Registers
 from Rattle.assembler.specs.Encoding use in_memory
 from Rattle.assembler.specs.Lemmas.Bytes use load-stored, load_cong
 from Rattle.assembler.specs.Machine use load, stored
+from Rattle.o3_interface.specs.At.Boundary by_link use IsAtEntry as IsAtEntryByLink
+from Rattle.o3_interface.specs.At.Emitted by_link use Emitted as EmittedByLink
 from Rattle.o3_interface.specs.Boundary use IsAtEntry
 from Rattle.o3_interface.specs.Emitted use Emitted
 from Rattle.o3_interface.specs.Frame use AreMapped, CpuOf, Frame, GrantsFrame, GrantsSpills, IsSane, IsWithin, Scene, frame_at, space
 from Rattle.o3_interface.specs.Held use memory_of
 from Rattle.object.specs.Code use little_endian
+from Rattle.o3_interface.specs.Return use linked as by_link
 from Rattle.wide_low.specs.Graph use Graph
 from Rattle.wide_low.specs.Meaning use meaning
 from Rattle.wide_run.specs.Run use Floats, ok
@@ -41,17 +43,21 @@ abbrev or_else : Option ℕ → ℕ → ℕ
 or_else (some n) _ = n
 or_else none n = n
 
+-- SP as the function starts. A return address on the stack takes the last word.
 abbrev top : ℕ
 top = stack_address + stack_bytes - 8
+
+abbrev pub top_by_link : ℕ
+top_by_link = stack_address + stack_bytes - 16
 
 -- It returns to the program's first instruction, whether it looks on the stack or in X30.
 abbrev pub back : ℕ
 back = 65536
 
-abbrev pub cpu_at : (words : List ℕ) (first second : ℕ) → Cpu Registers
-cpu_at words first second = record {
+abbrev pub cpu_at : (words : List ℕ) (sp first second : ℕ) → Cpu Registers
+cpu_at words sp first second = record {
   registers = record {
-    x = λ n. cond (eqb n 31) top (cond (eqb n 30) back (cond (eqb n 27) (stack_address + 4112)
+    x = λ n. cond (eqb n 31) sp (cond (eqb n 30) back (cond (eqb n 27) (stack_address + 4112)
         (cond (eqb n 0) first (cond (eqb n 1) second 0))));
     pc = entry words;
     v = λ _. 0;
@@ -71,7 +77,10 @@ mod _ (words : List ℕ) (tidy : are_tidy (in_memory words) ≡ true) (graph : G
   scene = scene_of (host words tidy) names floats (entry words) 0 graph
 
   abbrev pub start : CpuOf scene
-  start = cpu_at words first second
+  start = cpu_at words top first second
+
+  abbrev pub start_by_link : CpuOf scene
+  start_by_link = cpu_at words top_by_link first second
 
   -- The stack is above the program, so its bytes are those that were stored.
   above : (address : ℕ) → stack_address ≤ address → start.bytes address ≡ stored 8 top back (λ _. 0) address
@@ -114,6 +123,20 @@ mod _ (words : List ℕ) (tidy : are_tidy (in_memory words) ≡ true) (graph : G
     is_at = refl;
     is_called = record {
       can_return = returns_low;
+      is_aligned = refl;
+      has_thread_pointer = refl;
+      has_limit = refl;
+      is_above_limit = omega;
+    };
+    is_on_stack = omega;
+  }
+
+  -- And as the interface wants it if the return address is in X30.
+  pub is_at_entry_by_link : IsAtEntryByLink (frame_at scene start_by_link top_by_link)
+  is_at_entry_by_link = record {
+    is_at = refl;
+    is_called = record {
+      can_return = omega;
       is_aligned = refl;
       has_thread_pointer = refl;
       has_limit = refl;
@@ -169,8 +192,8 @@ Holds code tidy graph =
 abbrev pub HoldsByLink : (code : List ℕ) (tidy : are_tidy (in_memory code) ≡ true) (graph : Graph a64) → Type 1
 HoldsByLink code tidy graph =
     (first second : ℕ)
-    → (base : ℕ) × EmittedByLink (frame_at (scene code tidy graph first second) (start code tidy graph first second) base)
-        (meaning places graph) x30
+    → (base : ℕ) × EmittedByLink (frame_at (scene code tidy graph first second) (start_by_link code tidy graph first second) base)
+        (meaning places graph)
 
 pub difference_is_tidy : are_tidy (in_memory (Difference.body ++ stack_return)) ≡ true
 unfolding little_endian
@@ -190,7 +213,7 @@ pub difference_holds_by_link : HoldsByLink (Difference.body ++ link_return) diff
 difference_holds_by_link first second =
     let code = Difference.body ++ link_return in
     difference_is_emitted_by_link floats (linked code difference_by_link_is_tidy) (host code difference_by_link_is_tidy) (entry code) 0
-      (loaded code difference_by_link_is_tidy) (start code difference_by_link_is_tidy Difference.low first second)
+      (loaded code difference_by_link_is_tidy) (start_by_link code difference_by_link_is_tidy Difference.low first second)
 
 pub sum_down_is_tidy : are_tidy (in_memory (SumDown.body ++ stack_return)) ≡ true
 unfolding little_endian
@@ -210,4 +233,4 @@ pub sum_down_holds_by_link : HoldsByLink (SumDown.body ++ link_return) sum_down_
 sum_down_holds_by_link first second =
     let code = SumDown.body ++ link_return in
     sum_down_is_emitted_by_link floats (linked code sum_down_by_link_is_tidy) (host code sum_down_by_link_is_tidy) (entry code) 0
-      (loaded code sum_down_by_link_is_tidy) (start code sum_down_by_link_is_tidy SumDown.low first second)
+      (loaded code sum_down_by_link_is_tidy) (start_by_link code sum_down_by_link_is_tidy SumDown.low first second)

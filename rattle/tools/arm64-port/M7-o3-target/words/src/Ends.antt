@@ -10,7 +10,7 @@ from Rattle.assembler.specs.Integers use Nzcv, put
 from Rattle.assembler.specs.Instructions use
     R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
 from Rattle.assembler.specs.Machine use Core, register_number
-from Rattle.o3_interface.specs.Names use Place, in_register, stack_words, word_at
+from Rattle.o3_interface.specs.Names use Place, in_register, stack_words, word_above
 from Rattle.wide_low.specs.Graph use Graph
 from Rattle.wide_low.specs.Meaning use Regs, any_regs, initial, put as set, receive, receive_all, word_in
 from Rattle.wide_low.types use Loc
@@ -52,14 +52,14 @@ no_stack done = refl
 no_stack (told r plain rest) = no_stack rest
 
 -- The words that arrive are those that the registers hold already.
-pub receives : (it : Core) (x : ℕ → ℕ) (f : Nzcv) {places : List Place} {others : List Where} (ρ : Regs a64)
+pub receives : (size : ℕ) (it : Core) (x : ℕ → ℕ) (f : Nzcv) {places : List Place} {others : List Where} (ρ : Regs a64)
     → ((r : Register) → eqb (register_number r) 4 ≡ false → it.register r ≡ x (home r) % 2 ^ 64)
     → Told places others → Agrees ρ x f
-    → Agrees (receive_all ρ others (map (word_at it) places)) x f
+    → Agrees (receive_all ρ others (map (word_above size it) places)) x f
 unfolding update
-receives it x f ρ holds done agrees = agrees
-receives it x f ρ holds (told r plain rest) agrees =
-    receives it x f (receive ρ (gpr (register_number r)) (it.register r)) holds rest
+receives size it x f ρ holds done agrees = agrees
+receives size it x f ρ holds (told r plain rest) agrees =
+    receives size it x f (receive ρ (gpr (register_number r)) (it.register r)) holds rest
       (record { gprs = same; flags = agrees.flags })
   where
     same : (n : ℕ) → n < count → (receive ρ (gpr (register_number r)) (it.register r)).gpr n ≡ x (x_of n) % 2 ^ 64
@@ -71,14 +71,14 @@ receives it x f ρ holds (told r plain rest) agrees =
             holds r plain ∙ ap (λ a. x a % 2 ^ 64) (sym (is_home r)) ∙ ap (λ m. x (x_of m) % 2 ^ 64) (sym same_n)
         by false e = agrees.gprs n low
 
-pub gives_back : (it : Core) (x : ℕ → ℕ) (f : Nzcv) {places : List Place} {others : List Where} (ρ : Regs a64)
+pub gives_back : (size : ℕ) (it : Core) (x : ℕ → ℕ) (f : Nzcv) {places : List Place} {others : List Where} (ρ : Regs a64)
     → ((r : Register) → eqb (register_number r) 4 ≡ false → it.register r ≡ x (home r) % 2 ^ 64)
     → Told places others → Agrees ρ x f
-    → map (word_at it) places ≡ map (word_in ρ ρ.ins) others
-gives_back it x f ρ holds done agrees = refl
-gives_back it x f ρ holds (told r plain rest) agrees = λ i.
+    → map (word_above size it) places ≡ map (word_in ρ ρ.ins) others
+gives_back size it x f ρ holds done agrees = refl
+gives_back size it x f ρ holds (told r plain rest) agrees = λ i.
     (holds r plain ∙ ap (λ a. x a % 2 ^ 64) (sym (is_home r)) ∙ sym (agrees.gprs (register_number r) (is_real r))) i
-      ∷ gives_back it x f ρ holds rest agrees i
+      ∷ gives_back size it x f ρ holds rest agrees i
 
 -- ## The start
 
