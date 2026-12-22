@@ -144,6 +144,50 @@ def call_table(tree):
             parent += "/" + part
 
 
+def fits_together(tree):
+    """Finds, in seconds, files of ours beside a source from over/ that they don't fit: each name that a proof file takes
+    from a crate has to be in that crate's sources, and each module has to have a file."""
+    sources, wrong = {}, []
+    def words(crate):
+        if crate not in sources:
+            at = f"{tree}/rattle/{CRATES[crate][0]}/src"
+            its = [f for f in files(at) if f.endswith((".rt", ".rs"))]
+            reached, todo = set(), ["lib.rt"]
+            while todo:  # only what `mod` lines lead to, as a file that no line names isn't in the crate
+                f = todo.pop()
+                if f in reached or f not in its: continue
+                reached.add(f)
+                folder = "" if f == "lib.rt" else f.rsplit(".", 1)[0] + "/"
+                for m in re.findall(r"^\s*(?:pub(?:\([^)]*\))? )?mod (\w+)\s*[;{]", open(f"{at}/{f}").read(), re.M):
+                    todo += [f"{folder}{m}.rt", f"{folder}{m}.rs", f"{folder}{m}/mod.rt"]
+            text = "\n".join(open(f"{at}/{f}").read() for f in reached)
+            sources[crate] = set(re.findall(r"\w+", text))
+        return sources[crate]
+    for crate, (folder, *_) in CRATES.items():
+        if crate in LIBRARY or crate in ("std_lemmas", "goal_lemmas"): continue
+        for part in ("specs", "lemmas", "proofs"):
+            at = f"{tree}/rattle/{folder}/{part}"
+            for f in files(at, ".antt"):
+                if crate == "x64_linking" and set(re.findall(r"\w+", f)) & set(WAITS): continue
+                text = re.sub(r"--.*", "", open(f"{at}/{f}").read())
+                for other, block in re.findall(r"^(?:pub )?from Rattle\.(\w+)\.types(?: \{[^}]*\})? use\s+((?:[^\n]+,\s+)*[^\n]+)", text, re.M):
+                    if other not in CRATES or other in LIBRARY: continue
+                    for name in re.split(r",\s+", block.strip()):
+                        name = name.split(" as ")[0].strip()
+                        gone = [w for w in name.split("-") if w not in ("impl",) and re.fullmatch(r"\w+", w) and w not in words(other)]
+                        if gone: wrong.append(f"{folder}/{part}/{f}: {other} has no {name}")
+                for other, module in re.findall(r"^(?:pub )?(?:from|use) Rattle\.(\w+)\.specs\.([\w.]+)", text, re.M):
+                    if other not in CRATES: continue
+                    path = module.replace(".", "/")
+                    base = f"{tree}/rattle/{CRATES[other][0]}"
+                    places = [f"{base}/specs/{path}"] + [f"{base}/lemmas/{path[7:]}"] * path.startswith("Lemmas/")
+                    if path != "Lemmas" and not any(os.path.exists(p + ".antt") or os.path.isdir(p) for p in places):
+                        wrong.append(f"{folder}/{part}/{f}: there is no {other}.specs.{module}")
+    if wrong:
+        raise Surprise("over/ and the compiler's files don't fit together. Leave ours out in over/absent, or bring over/ "
+                       "up to date:\n  " + "\n  ".join(sorted(set(wrong))))
+
+
 def libraries():
     text = open(REPO + "/rattle/bazel/BUILD.bazel").read()
     known = dict(re.findall(r'name = "([^"]+)",\s*folder = "([^"]+)"', open(REPO + "/rattle/antt/BUILD.bazel").read()))
@@ -381,6 +425,7 @@ def main():
     tree = OUT + "/tree"
     for old in ("proved", "wrong", "wrong-tree"): shutil.rmtree(f"{OUT}/{old}", ignore_errors=True)  # no cache
     lay_out(tree)
+    fits_together(tree)
     proof = Proof(tree, OUT + "/proved")
     proof.logic()
     crates = prove(proof)

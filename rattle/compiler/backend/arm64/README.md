@@ -25,14 +25,16 @@ Anthropic's originals, and keep their header.
 Our changes:
 
 - `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
-- `over/` has only the files that these proofs need. Its optimizing generator, runtime gate, launcher and Mach-O
+- `over/` has 87 files, only those that these proofs need, and is meant to shrink. Its optimizing generator, runtime gate, launcher and Mach-O
   writer aren't here.
-- Our compiler has changed the linker and the baseline generator for macOS. Those changes don't
-  fit these proofs, so `over/` has the original's files in their place, and `absent` leaves out two of ours:
+- Our compiler has changed the linker, the baseline generator and the runtime for macOS. Those changes don't fit
+  these proofs, so `over/` has the original's files in their place, and `absent` leaves out some of ours:
   - in `link/src`: `lib.rt`, `layout.rt` and `reach.rt`,
   - in `codegen/baseline`: `proofs/Answers/Memory/Routines.antt` and `specs/Lib.antt`,
   - in `codegen/baseline/src`: `lib.rt`, `generic.rt`, `intrinsic.rt`, `prologue.rt`, `thunks.rt`,
-    `call/results.rt`, `long/division.rt` and `statics/main_thunk.rt`.
+    `call/results.rt`, `long/division.rt` and `statics/main_thunk.rt`,
+  - in `runtime`: the lists `specs/Lib.antt`, `specs/Lemmas.antt`, `proofs/Answers.antt` and
+    `proofs/Invariants.antt`, without our macOS runtime's proofs.
 
   So what is proved is the original's generator with roscopeco's changes, not the one our compiler uses.
   `division.rt` is adapted from compiler-builtins, whose license is in `third_party/compiler-builtins`.
@@ -43,6 +45,7 @@ Our changes:
 
     RATTLE=... ANTT=... compiler/backend/arm64/check.sh OUT
 
+It first sees, in seconds, whether `over/` still fits the rest of the compiler, and names the files that don't.
 It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
 
 - the five crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
