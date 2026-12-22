@@ -26,8 +26,11 @@ How MIR maps to LLVM:
     Rattle's own backends; the other aborts are a breakpoint (SIGTRAP).
   - System calls go to the C runtime (rt/), which answers them per OS.
 
+  - A table, which is how a `dyn` names its witness at run time, holds that witness's number. A method,
+    constant or part of it is in a constant array by that number, and with_witness is a switch over it.
+
 What is not lowered (the function gets a trap and a note on stderr, and --strict makes it an error):
-dyn tables opened at run time (WithWitness, FromTable/TablePart), coroutines (Entry::Resume), most of
+coroutines (Entry::Resume), most of
 the vector operations, and a few rare operators. See README.md.
 """
 import argparse
@@ -49,7 +52,41 @@ class Unsupported(Exception):
 SIGNED = {"I8", "I16", "I32", "I64", "I128"}
 FLOAT = {"F32": "float", "F64": "double", "MN32": "float", "MN64": "double"}
 MAX_TYPE_DEPTH = 128
+# Every function is specialized, so one that calls itself with a deeper type each time has no end.
+MAX_NESTING = 512
 ABORTS = ["UserAbort", "StackOverflow", "HeapOverflow", "TypeOverflow", "TableOverflow"]
+
+
+class Concrete(tuple):
+    """A type, a const or a witness: ("inst", id, arguments) and so on. There is one object of each, made by
+    `concrete`, and it keeps its hash and its digest: a witness names its parts again and again, so walking
+    a deep one takes time exponential in its depth."""
+
+    def __hash__(self):
+        return self.hash
+
+    def __eq__(self, other):
+        return self is other or (type(other) is not Concrete and tuple.__eq__(self, other))
+
+    def __ne__(self, other):
+        return not self == other
+
+    def __repr__(self):  # what `mangle` reads
+        return self.digest
+
+
+CONCRETES = {}
+
+
+def concrete(*parts):
+    c = CONCRETES.get(parts)
+    if c is None:
+        c = CONCRETES[parts] = Concrete(parts)
+        c.hash = hash(parts)
+        inner = parts[-1] if type(parts[-1]) is tuple else parts[1:]
+        c.nesting = 1 + max((part.nesting for part in inner if type(part) is Concrete), default=0)
+        c.digest = hashlib.sha256(repr(parts).encode()).hexdigest()[:24]
+    return c
 
 
 def ty_scalar(t):
@@ -70,20 +107,22 @@ def ty_scalar(t):
     return None
 
 
-def show_c(c):
+def show_c(c, depth=4):
     if c is None:
         return "?"
+    if not depth:
+        return "..."
     if c[0] == "s":
         return c[1]
     if c[0] == "arr":
-        return "[%s; %d]" % (show_c(c[1]), c[2])
+        return "[%s; %d]" % (show_c(c[1], depth - 1), c[2])
     if c[0] == "simd":
-        return "simd<%s, %d>" % (show_c(c[1]), c[2])
+        return "simd<%s, %d>" % (show_c(c[1], depth - 1), c[2])
     if c[0] == "mu":
-        return "mu<%s>" % show_c(c[1])
+        return "mu<%s>" % show_c(c[1], depth - 1)
     if c[0] == "const":
         return str(c[1])
-    return "%s#%x<%s>" % (c[0], c[1] & 0xffff, ", ".join(show_c(a) for a in c[2]))
+    return "%s#%x<%s>" % (c[0], c[1] & 0xffff, ", ".join(show_c(a, depth - 1) for a in c[2]))
 
 
 class Program:
@@ -170,30 +209,30 @@ class Program:
         if k == "Type":
             return self.concrete_type(env, term[1])
         if k == "FixedArray":
-            return ("arr", self.concrete_type(env, term[1]), term[2])
+            return concrete("arr", self.concrete_type(env, term[1]), term[2])
         if k == "FixedSimd":
-            return ("simd", self.concrete_type(env, term[1]), term[2])
+            return concrete("simd", self.concrete_type(env, term[1]), term[2])
         if k == "MaybeUninit":
-            return ("mu", self.concrete_type(env, term[1]))
+            return concrete("mu", self.concrete_type(env, term[1]))
         if k == "Named":
-            return ("inst", term[1], tuple(self.look(env, i) for i in term[2]))
+            return concrete("inst", term[1], tuple(self.look(env, i) for i in term[2]))
         if k == "Const":
-            return ("const", term[1])
+            return concrete("const", term[1])
         if k == "Array":
             n = self.look(env, term[2])
-            return ("arr", self.look(env, term[1]), n[1])
+            return concrete("arr", self.look(env, term[1]), n[1])
         if k == "Simd":
             n = self.look(env, term[2])
-            return ("simd", self.look(env, term[1]), n[1])
+            return concrete("simd", self.look(env, term[1]), n[1])
         if k == "Impl":
-            return ("wit", term[1], tuple(self.look(env, i) for i in term[2]))
+            return concrete("wit", term[1], tuple(self.look(env, i) for i in term[2]))
         if k == "Part":
             return self.part_of(self.look(env, term[1]), term[2], depth)
         if k == "Apply":
             w = self.look(env, term[1])
             if w is None or w[0] != "wit":
                 return None
-            return ("wit", w[1], w[2] + tuple(self.look(env, i) for i in term[2]))
+            return concrete("wit", w[1], w[2] + tuple(self.look(env, i) for i in term[2]))
         raise Unsupported("term " + k)
 
     def look(self, env, i):
@@ -343,7 +382,10 @@ class Module:
         self.tls = {}
         self.cfuncs = {}
         self.notes = []
-        self.strings = {}
+        self.tables = {}      # Concrete -> the global that a table pointer to it names; its place is its number
+        self.rows = {}        # what each table answers to one question: key -> (global, function, entries)
+        self.openers = {}     # a function with a with_witness -> how many tables its text knows
+        self.key = None       # the function that is being lowered
         self.unsupported = {}
         self.imported = {}
         self.wasm = args.target.startswith("wasm")
@@ -364,10 +406,16 @@ class Module:
         if key not in self.done:
             if fid in self.p.entries:
                 self.check_c_signature(fid)
+            self.check_nesting(args, self.p.names.get(fid))
             name = mangle(self.p.names.get(fid, "fn%d" % fid), key)
             self.done[key] = name
             self.queue.append(key)
         return self.done[key]
+
+    def check_nesting(self, args, name):
+        if any(type(c) is Concrete and c.nesting > MAX_NESTING for c in args):
+            sys.exit("mir2ll: unsupported: %s of a type more than %d levels deep, as of a recursion that nests it" % (
+                name, MAX_NESTING))
 
     def check_c_signature(self, fid):
         """For a function of ours that C calls."""
@@ -422,6 +470,11 @@ class Module:
         a, b = (inside, outside) if outward else (outside, inside)
         if b == "i1":
             return ["%s = icmp ne i32 %s, 0" % (new, value)], new
+        if outward and a in ("i64", "ptr"):
+            # Aborts if the value doesn't fit.
+            fn = "rattle_rt_narrow" + ("_address" if a == "ptr" else "")
+            self.declare("declare i32 @%s(%s)" % (fn, a))
+            return ["%s = call i32 @%s(%s %s)" % (new, fn, a, value)], new
         if "ptr" in (a, b):
             op = "ptrtoint" if a == "ptr" else "inttoptr"
         elif int(a[1:]) > int(b[1:]):
@@ -595,6 +648,9 @@ class Module:
         if kind == "Static":
             out.append((at, ("ptr", "getelementptr (i8, ptr %s, i64 %d)" % (self.static(k[1]), k[2]))))
             return
+        if kind == "Table":
+            out.append((at, ("ptr", self.table(self.p.look(env, k[1])))))
+            return
         if kind == "Function":
             args = [self.p.look(env, i) for i in k[2]]
             out.append((at, ("ptr", "@" + self.function(k[1], args))))
@@ -641,6 +697,82 @@ class Module:
         flush()
         return "<{ %s }> <{ %s }>" % (", ".join(tys), ", ".join(elems))
 
+    # ---- tables (Tables.antt). Every function is specialized, so a table only has to say which type or
+    # witness it is. What depends on that is a row: an array with an entry for each table of the program.
+    # The rows are filled when no more tables turn up.
+
+    def table(self, c):
+        """A table as a value: a unique, never freed global per witness or type (so equal tables have
+        equal addresses, as `is_same` needs). It holds the size, the alignment and the table's number."""
+        if c not in self.tables:
+            self.check_nesting([c], "a table")
+            name = "@" + mangle("table", ("table", c))
+            try:
+                lay = self.p.layout(c) if c[0] not in ("wit", "const") else dict(size=0, align=1)
+            except (NoLayout, Unsupported, KeyError):
+                lay = dict(size=0, align=1)
+            self.globals.append("%s = internal constant [3 x i64] [i64 %d, i64 %d, i64 %d], align 8" % (
+                name, lay["size"], lay["align"], len(self.tables)))
+            self.tables[c] = name
+        return self.tables[c]
+
+    def row(self, key, answer):
+        """The global with answer(concrete), a constant pointer or None, for each table."""
+        if key not in self.rows:
+            self.rows[key] = ("@" + mangle("row", key), answer, [])
+        return self.rows[key][0]
+
+    def part_table(self, c, index):
+        """The table of a witness's part, or None if it has none."""
+        if c[0] != "wit":
+            return None
+        part = self.p.part_of(c, index, self.p.max_type_depth)
+        return None if part is None else self.table(part)
+
+    def method_of(self, c, trait, index, more):
+        """The function that is a witness's method, or None if it has none."""
+        if c[0] != "wit":
+            return None
+        impl = self.p.impls[c[1]]
+        if impl["trait_id"] != trait or index >= len(impl["methods"]) \
+                or len(c[2]) != impl["generics"]["parameter_count"]:
+            return None
+        env = self.p.environment(impl["generics"], list(c[2]))
+        method = impl["methods"][index]
+        args = [env[i] if i < len(env) else None for i in method["arguments"]]
+        if None in args:
+            return None
+        return "@" + self.function(method["function"], args + list(more))
+
+    def constant_of(self, c, trait, index):
+        """The address of a witness's constant, or None if it has none."""
+        while True:
+            if c is None or c[0] != "wit":
+                return None
+            impl = self.p.impls[c[1]]
+            if impl["trait_id"] != trait or index >= len(impl["constants"]):
+                return None
+            held = impl["constants"][index]
+            if held[0] == "InStatic":
+                return self.static(held[1])
+            env = self.p.environment(impl["generics"], list(c[2]))
+            if held[0] == "ConstParameter":
+                name = "@" + mangle("const", ("const", env[held[1]][1]))
+                line = "%s = internal constant i64 %d, align 8" % (name, env[held[1]][1])
+                if line not in self.globals:
+                    self.globals.append(line)
+                return name
+            c, trait, index = env[held[1]], held[2], held[3]
+
+    def fill_rows(self):
+        """Asks each row about the tables that it doesn't know yet. That may need more functions and tables."""
+        grown = False
+        for name, answer, entries in list(self.rows.values()):
+            for c in list(self.tables)[len(entries):]:
+                entries.append(answer(c) or "null")
+                grown = True
+        return grown
+
     # ---- driving
 
     def run(self, main_id):
@@ -656,9 +788,30 @@ class Module:
             self.queue.append((fid, ()))
             self.exported.add(cname)
         entry = self.function(main_id, []) if main_id is not None else None
-        while self.queue:
-            key = self.queue.pop()
-            Fn(self, key).emit()
+        texts = {}
+        while True:
+            while self.queue:
+                self.key = self.queue.pop()
+                before, self.out = self.out, []
+                Fn(self, self.key).emit()
+                texts[self.key], self.out = self.out, before
+            try:
+                if self.fill_rows() or self.queue:
+                    continue
+            except (Unsupported, NoLayout, KeyError, IndexError) as e:
+                # A trap in place of one function wouldn't do: its row would have a wrong answer.
+                sys.exit("mir2ll: unsupported: a dyn's method or constant: %s: %s" % (type(e).__name__, e))
+            # A with_witness has one body for each table, so its function is lowered again if there are more.
+            self.queue = [key for key, known in self.openers.items() if known < len(self.tables)]
+            if not self.queue:
+                break
+            for key in self.queue:
+                del self.openers[key]
+        for text in texts.values():
+            self.out += text
+        for name, _, entries in self.rows.values():
+            self.globals.append("%s = internal constant [%d x ptr] [%s], align 8" % (
+                name, len(entries), ", ".join("ptr " + e for e in entries)))
         return entry
 
 
@@ -677,6 +830,7 @@ class Fn:
         self.targets = []
         self.terminated = False
         self.proved = mod.args.proved
+        self.names = set()
         self.lanes = {}   # while a vector operation runs lane by lane: local -> (lane type, lane pointer)
 
     def tmp(self):
@@ -769,6 +923,7 @@ class Fn:
         self.local_types = params + [self.p.concrete_type(self.env, t) if self.tyok(t) else None
                                      for t in f["variables"]]
         self.slots = {}
+        self.scope = len(self.local_types)   # the locals of the scopes around: a vector operation adds more
         self.sret = None
         incoming = []
         rt = llty(result)
@@ -820,6 +975,11 @@ class Fn:
             raise Unsupported("local %d has no type" % i)
         lay = self.p.layout(c)
         name = "%%l%d" % i
+        if name in self.names:
+            # Another variable of this number, in another with_witness.
+            self.n += 1
+            name += ".%d" % self.n
+        self.names.add(name)
         self.entry_lines.append("  %s = alloca [%d x i8], align %d" % (name, max(lay["size"], 1), lay["align"]))
         self.slots[i] = name
         return name
@@ -1132,9 +1292,78 @@ class Fn:
         elif k == "Vector":
             self.vector(s[1], s[2])
         elif k == "WithWitness":
-            raise Unsupported("with_witness (a dyn opened at run time)")
+            self.with_witness(s[1], s[2], s[3], s[4], s[5])
         else:
             raise Unsupported("statement " + k)
+
+    # ---- tables
+
+    def table_number(self, table):
+        p, v = self.gep(table, 16), self.tmp()
+        self.emit_line("%s = load i64, ptr %s, align 8" % (v, p))
+        return v
+
+    def ask(self, table, key, answer, null_kind):
+        """What a row says about a table. If that is nothing, the program aborts."""
+        row = self.m.row(key, answer)
+        at, v = self.tmp(), self.tmp()
+        self.emit_line("%s = getelementptr ptr, ptr %s, i64 %s" % (at, row, self.table_number(table)))
+        self.emit_line("%s = load ptr, ptr %s, align 8" % (v, at))
+        none, bad, ok = self.tmp(), self.label("none"), self.label("some")
+        self.emit_line("%s = icmp eq ptr %s, null" % (none, v))
+        self.term("br i1 %s, label %%%s, label %%%s" % (none, bad, ok))
+        self.start_block(bad)
+        self.trap(null_kind)
+        self.start_block(ok)
+        return v
+
+    def table_of(self, g):
+        """A pointer to the table of a GenericArg."""
+        if g[0] == "Known":
+            return self.m.table(self.p.look(self.env, g[1]))
+        _, table = self.scalar(g[1])
+        if g[0] == "TablePart":
+            # A part is only missing if it is too deep (Expressions.antt, part_too_deep).
+            index = g[2]
+            table = self.ask(table, ("part", index), lambda c: self.m.part_table(c, index), "TypeOverflow")
+        return table
+
+    def with_witness(self, table, trait, terms, variables, body):
+        """One body for each table of the trait, since the whole program is here."""
+        number = self.table_number(self.scalar(table)[1])
+        known = [(i, c) for i, c in enumerate(self.m.tables)
+                 if c[0] == "wit" and self.p.impls[c[1]]["trait_id"] == trait]
+        self.m.openers.setdefault(self.key, len(self.m.tables))
+        self.m.openers[self.key] = min(self.m.openers[self.key], len(self.m.tables))
+        end, other = self.label("closed"), self.label("nowitness")
+        arms = [(self.label("open"), i, c) for i, c in known]
+        self.term("switch i64 %s, label %%%s [%s]" % (
+            number, other, " ".join("i64 %d, label %%%s" % (i, lab) for lab, i, _ in arms)))
+        for lab, _, c in arms:
+            self.lines.append("%s:" % lab)
+            self.terminated = False
+            env, types, slots = self.env, self.local_types, dict(self.slots)
+            # The witness is the next term, and then come the body's own (Denotation.antt, with_terms).
+            self.env = list(env) + [c]
+            for term in terms:
+                try:
+                    self.env.append(self.p.concrete_term(self.env, term, self.p.max_type_depth))
+                except Unsupported:
+                    self.env.append(None)
+            self.local_types = types[:self.scope] + [self.p.concrete_type(self.env, t) for t in variables]
+            self.slots = {i: slot for i, slot in slots.items() if i < self.scope}
+            outer, self.scope = self.scope, len(self.local_types)
+            self.body(body)
+            self.scope = outer
+            # A local that the body was the first to use has its alloca in the entry block, for later code too.
+            self.slots = {i: slot for i, slot in self.slots.items() if i < outer}
+            self.env, self.local_types = env, types[:outer]
+            if not self.terminated:
+                self.term("br label %%%s" % end)
+        self.start_block(other)
+        self.trap("UserAbort")
+        self.lines.append("%s:" % end)
+        self.terminated = False
 
     # ---- vectors, a lane at a time (Vectors.antt). LLVM's SLP vectorizer may put them back together;
     # this keeps the prototype small, and each lane's meaning is the scalar operation's.
@@ -1337,6 +1566,11 @@ class Fn:
         if k == "Function":
             args = [self.generic_arg(g) for g in fref[2]]
             return "@" + self.m.function(fref[1], args), (fref[1], args)
+        if k == "Method" and fref[1][0] != "Known":
+            trait, index = fref[2], fref[3]
+            more = tuple(self.generic_arg(g) for g in fref[4])
+            return self.ask(self.table_of(fref[1]), ("method", trait, index, more),
+                            lambda c: self.m.method_of(c, trait, index, more), "TypeOverflow"), None
         if k == "Method":
             w = self.generic_arg(fref[1])
             if w is None or w[0] != "wit":
@@ -1461,26 +1695,19 @@ class Fn:
         return r
 
     def read_constant(self, dest, garg, trait, index):
-        w = self.generic_arg(garg)
         c = self.local_types[dest]
-        while True:
-            impl = self.p.impls[w[1]]
-            ienv = self.p.environment(impl["generics"], list(w[2]))
-            ic = impl["constants"][index]
-            if ic[0] == "InStatic":
-                ptr = self.m.static(ic[1])
-                lay = self.p.layout(c)
-                if llty(c) is not None:
-                    self.set_local(dest, c, self.load_scalar(c, ptr, lay["align"]))
-                else:
-                    self.memcpy(self.slot(dest), ptr, lay["size"], lay["align"])
-                return
-            if ic[0] == "ConstParameter":
-                n = self.p.look(ienv, ic[1])[1]
-                self.set_local(dest, c, str(n))
-                return
-            w = self.p.look(ienv, ic[1])
-            index = ic[3]
+        lay = self.p.layout(c)
+        if garg[0] == "Known":
+            ptr = self.m.constant_of(self.generic_arg(garg), trait, index)
+            if ptr is None:
+                raise Unsupported("no constant %d" % index)
+        else:
+            ptr = self.ask(self.table_of(garg), ("constant", trait, index),
+                           lambda w: self.m.constant_of(w, trait, index), "TypeOverflow")
+        if llty(c) is None:
+            self.memcpy(self.slot(dest), ptr, lay["size"], lay["align"])
+        elif lay["size"]:
+            self.set_local(dest, c, self.load_scalar(c, ptr, lay["align"]))
 
     # ---- rvalues
 
@@ -1553,12 +1780,23 @@ class Fn:
             lay = self.p.layout(self.ctype(rv[1]))
             self.set_local(dest, dc, str(lay["size"] if k == "SizeOf" else lay["align"]))
             return
+        if k in ("SizeFrom", "AlignFrom") and rv[1][0] != "Known":
+            v = self.tmp()
+            p = self.gep(self.table_of(rv[1]), 0 if k == "SizeFrom" else 8)
+            self.emit_line("%s = load i64, ptr %s, align 8" % (v, p))
+            self.set_local(dest, dc, v)
+            return
         if k in ("SizeFrom", "AlignFrom"):
             lay = self.p.layout(self.generic_arg(rv[1]))
             self.set_local(dest, dc, str(lay["size"] if k == "SizeFrom" else lay["align"]))
             return
         if k == "ConstValue":
             self.set_local(dest, dc, str(self.p.look(self.env, rv[1])[1]))
+            return
+        if k == "IsSame" and "Known" not in (rv[1][0], rv[2][0]) or k == "IsSame" and rv[1][0] != rv[2][0]:
+            a, b, v = self.table_of(rv[1]), self.table_of(rv[2]), self.tmp()
+            self.emit_line("%s = icmp eq ptr %s, %s" % (v, a, b))
+            self.set_local(dest, dc, v)
             return
         if k == "IsSame":
             a, b = self.generic_arg(rv[1]), self.generic_arg(rv[2])
@@ -1582,7 +1820,7 @@ class Fn:
             self.set_local(dest, dc, v)
             return
         if k == "TablePointer":
-            self.set_local(dest, dc, self.table(self.p.look(self.env, rv[1])))
+            self.set_local(dest, dc, self.m.table(self.p.look(self.env, rv[1])))
             return
         if k == "Intrinsic":
             self.intrinsic(dest, dc, rv[1], rv[2])
@@ -1599,21 +1837,6 @@ class Fn:
         name = self.p.names.get(cid, "c%d" % cid).split("::")[-1]
         self.m.declare("declare void @%s()" % name)
         return "@" + name
-
-    def table(self, c):
-        """A table as a value: a unique, never freed global per witness or type (so equal tables have
-        equal addresses, as MIR's `is_same` and `TypeId` need). It holds the size and alignment."""
-        key = ("table", c)
-        if key not in self.m.strings:
-            name = "@" + mangle("table", key)
-            try:
-                lay = self.p.layout(c) if c[0] != "wit" else dict(size=0, align=1)
-            except (NoLayout, Unsupported, KeyError):
-                lay = dict(size=0, align=1)
-            self.m.globals.append("%s = internal constant [2 x i64] [i64 %d, i64 %d], align 8" % (
-                name, lay["size"], lay["align"]))
-            self.m.strings[key] = name
-        return self.m.strings[key]
 
     def read_variant(self, c, ptr, align):
         lay = self.p.layout(c)
