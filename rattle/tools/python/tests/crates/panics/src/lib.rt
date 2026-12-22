@@ -94,6 +94,13 @@ pub extern "C" fn rest(milliseconds: u64) -> u64 {
     milliseconds
 }
 
+/// The same, while it borrows the bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn rest_with(bytes: &[u8], milliseconds: u64) -> usize {
+    rest(milliseconds);
+    bytes.len()
+}
+
 /// Calls C code, which may call back. The bindings have no function types, so it takes an address.
 ///
 /// # Safety

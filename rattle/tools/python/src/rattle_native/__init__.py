@@ -20,9 +20,12 @@ __all__ = [
     "BuildError",
     "Handle",
     "Isolation",
+    "Mismatch",
+    "MismatchWarning",
     "RattleCrashed",
     "RattleError",
     "RattlePanic",
+    "ResultMismatch",
     "Struct",
     "ToolError",
     "__version__",
@@ -30,6 +33,7 @@ __all__ = [
     "doctor",
     "isolated",
     "install_import_hook",
+    "mismatch_count",
     "uninstall_import_hook",
 ]
 
@@ -40,7 +44,11 @@ _LATER = {
     "ToolError": "_toolchain",
     "doctor": "_toolchain",
     "Isolation": "_isolation",
+    "Mismatch": "_isolation",
+    "MismatchWarning": "_isolation",
+    "ResultMismatch": "_isolation",
     "isolated": "_isolation",
+    "mismatch_count": "_isolation",
     "install_import_hook": "_importer",
     "uninstall_import_hook": "_importer",
 }

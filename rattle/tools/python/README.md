@@ -181,6 +181,40 @@ The functions, their checks and their errors are the same. To switch a program w
   state and gets the environment and folder of the moment that it starts.
 - A worker that crashes can still make macOS show a crash dialog.
 
+#### Checksums and copies
+
+These settings look for random errors, such as a flipped bit, while a call runs. They cost time and memory:
+
+```python
+settings = rattle_native.Isolation(timeout=5, copies=3, repeatable=["digest"], on_mismatch=print)
+kit = rattle_native.isolated("kit", settings)
+```
+
+| Setting | What it does |
+|---|---|
+| `checksums=True` | A CRC-32 of the arguments and the result, checked on the other side of each copy. Your arguments are checked again after the call. |
+| `copies=2` | Two workers run the call at the same time, each with its own copy of the arguments. If the answers aren't the same, bit for bit, the call raises `ResultMismatch`. |
+| `copies=3` | The same, and if they differ, or one crashes or is late, a third worker decides. The answer that two agree on is returned. Checksums are on. |
+| `repeatable=[...]` | The functions that `copies` is for, or `True` for all. |
+| `on_mismatch=f` | `f` gets a `Mismatch` with the function, the time, the copy that was wrong, the reason and the count. It has no arguments or results. If `f` raises, your call raises that. |
+| `max_corrections=N` | After N corrections, raise `ResultMismatch` instead. With 0, never correct. |
+
+- **`copies` is wrong for a function that does anything but compute.** It would write, send or count twice.
+  Nothing checks this, so you name the functions. Those with handles or raw pointers are refused. The others
+  run once, in a worker of their own.
+- A correction gives a `MismatchWarning`. `warnings.simplefilter("error", rattle_native.MismatchWarning)`
+  makes it an exception. By default Python shows a warning only once for each line of code.
+- **If a wrong answer matters, set `on_mismatch` or `max_corrections`,** and don't let corrections pass
+  unseen. Repeated ones suggest bad memory or a function that doesn't always give the same answer.
+  `mismatch_count(kit)` tells how many there were.
+- After a mismatch the worker that was wrong is replaced. `&mut` buffers are part of the answer: yours is
+  written only after the copies agree.
+
+What this finds is an error that hits one worker, or one copy of the data. It doesn't find a bug, which all
+copies share, an argument that was wrong before the call, an error in your own process while it compares, or
+an attack that aims at several copies. CRC-32 is for random errors only. macOS decides which cores run the
+workers. It normally spreads them, and there is no way to ask for it.
+
 ### Which one to use
 
 1. `#[never_panics]` in Rattle, where the prover accepts it.
@@ -193,7 +227,7 @@ What stays:
 - `#[never_panics]` doesn't rule out that the stack or the heap runs out. Every proof assumes that the
   hardware, macOS and the C code work.
 - Proved code may have no checks at run time, so a flipped bit can give a wrong answer and no error. Neither
-  `RattlePanic` nor a worker process detects that. It takes checksums, or computing twice.
+  `RattlePanic` nor a plain worker process detects that. It takes checksums, or computing twice.
 - On arm64 the proofs reach the MIR, and not the machine code.
 
 ## Put a crate in a wheel

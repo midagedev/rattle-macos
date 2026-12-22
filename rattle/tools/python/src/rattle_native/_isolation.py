@@ -19,11 +19,14 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 import types
+import warnings
 import weakref
+import zlib
 from dataclasses import dataclass
 from multiprocessing.connection import Connection, wait
-from typing import Optional
+from typing import Callable, Iterable, Optional, Union
 
 from . import _runtime, _types
 from ._runtime import RattleCrashed
@@ -37,18 +40,89 @@ START = (
 )
 
 
+class ResultMismatch(_runtime.RattleError):
+    """A checksum was wrong, or copies of a call didn't agree. The call gives no result.
+
+    `reason` is "input" (what the worker got), "result" (what it answered, or no agreement), "caller"
+    (an argument in this process changed during the call) or "limit" (more than max_corrections).
+    """
+
+    def __init__(self, text, reason):
+        super().__init__(text)
+        self.reason = reason
+
+
+class MismatchWarning(RuntimeWarning):
+    """One of three copies was wrong, and the call gave the answer of the other two."""
+
+
+@dataclass(frozen=True)
+class Mismatch:
+    """What on_mismatch gets. It has nothing of the arguments or the results."""
+
+    function: str
+    time: float  # as time.time()
+    copy: Optional[int]  # 1, 2 or 3, or None if nobody can tell which was wrong
+    reason: str  # "input", "result", "caller", "crash" or "timeout"
+    count: int  # of this module, with this one
+
+
 @dataclass(frozen=True)
 class Isolation:
     """How isolated() runs the calls.
 
-    timeout: the seconds that a call may take. Then its worker is killed.
+    timeout          the seconds that a call may take. Then its worker is killed.
+    checksums        a CRC-32 of the arguments and results, checked on both sides of each copy
+    copies           1, 2 or 3. With 2, two workers run the call, and the call raises ResultMismatch
+                     if the answers differ. With 3, a third worker then decides, and checksums are on.
+    repeatable       the functions that copies is for, or True for all of them. They must give the same
+                     answer each time and have no other effect. Nothing checks that. Others run once.
+    on_mismatch      called with a Mismatch each time, before the call returns or raises. If it raises,
+                     the caller gets that.
+    max_corrections  after this many mismatches, raise instead of correcting. 0 never corrects.
     """
 
     timeout: Optional[float] = None
+    checksums: bool = False
+    copies: int = 1
+    repeatable: Union[bool, Iterable[str]] = ()
+    on_mismatch: Optional[Callable[[Mismatch], object]] = None
+    max_corrections: Optional[int] = None
 
     def __post_init__(self):
         if self.timeout is not None and not self.timeout > 0:
             raise ValueError("timeout is a number of seconds above 0, or None")
+        if self.copies not in (1, 2, 3):
+            raise ValueError("copies is 1, 2 or 3")
+        if isinstance(self.repeatable, str):
+            raise TypeError("repeatable is a list of names, or True")
+        if self.copies > 1 and not self.repeatable:
+            raise ValueError("copies above 1 needs repeatable: the functions that may run twice")
+        if self.copies < 3 and self.max_corrections is not None:
+            raise ValueError("max_corrections is for copies=3: nothing else corrects")
+        if not isinstance(self.repeatable, bool):
+            object.__setattr__(self, "repeatable", frozenset(self.repeatable))
+        object.__setattr__(self, "checksums", bool(self.checksums or self.copies == 3))
+
+
+def _memory(address, size):
+    return (ctypes.c_char * size).from_address(address)
+
+
+def _seal(message, checksums):
+    """The bytes to send, with their checksum in front if there are any."""
+    data = marshal.dumps(message, MARSHAL)
+    return zlib.crc32(data).to_bytes(4, "little") + data if checksums else data
+
+
+def _unseal(data, checksums):
+    """What _seal() got, as bytes, or None if the checksum is wrong."""
+    if not checksums:
+        return data
+    data = memoryview(data)
+    return (
+        data[4:].tobytes() if zlib.crc32(data[4:]) == int.from_bytes(data[:4], "little") else None
+    )
 
 
 # ------------------------------------------------------------------------------ the caller's process
@@ -67,7 +141,13 @@ class _Worker:
             self.process = subprocess.Popen(command, pass_fds=(theirs.fileno(),), env=env)
         self.connection = Connection(ours.detach())
         self.owner = os.getpid()
-        self.send(marshal.dumps((library.module_file, library.module, library.signatures), MARSHAL))
+        about = (
+            library.module_file,
+            library.module,
+            library.signatures,
+            library.settings.checksums,
+        )
+        self.send(marshal.dumps(about, MARSHAL))
 
     def send(self, message):
         with contextlib.suppress(OSError):  # it has ended, which the answer's absence tells
@@ -94,7 +174,7 @@ class _Worker:
     def kill(self):
         if self.owner == os.getpid():
             self.process.kill()
-        self.stop()
+        return self.stop()
 
 
 def _crashed(name, code):
@@ -115,7 +195,10 @@ def _late(name, seconds):
 
 
 class _Pool:
-    """The worker of one module, and the calls to it, one at a time.
+    """The workers of one module, and the calls to them, one at a time.
+
+    The first worker has the handles and whatever else the library remembers. The others run only the
+    copies of repeatable calls, each in its own process.
 
     It is also what handles see as their library: `state`, `poisoned`, `lock` and `live`.
     """
@@ -129,7 +212,11 @@ class _Pool:
         self.calls = threading.Lock()
         self.lock = threading.Lock()
         self.live = set()
-        self.workers = [None]
+        self.workers = [None] * (1 if settings.copies == 1 else 1 + settings.copies)
+        self.mismatches = 0
+        # Only for the tests: what goes wrong in which worker. It is "input", "result", "buffer",
+        # "message", "crash" or "hang".
+        self.faults = {}
         self.closed = False
         # A handle's address is its worker's generation and its number there.
         self.generation = 1
@@ -140,11 +227,12 @@ class _Pool:
 
     def after_fork(self):
         self.calls, self.lock = threading.Lock(), threading.Lock()
+        _stop(self.workers)
         self.drop("the process was forked")
 
     def drop(self, why):
-        """Give up the worker, and with it every handle."""
-        _stop(self.workers)
+        """Give up the first worker, and with it every handle."""
+        self.stop(0)
         self.lost[self.generation] = why
         self.generation += 1
         self.unfreed.clear()
@@ -154,7 +242,15 @@ class _Pool:
     def close(self):
         with self.calls:
             self.closed = True
+            _stop(self.workers)
             self.drop("its `with` block has ended")
+
+    def stop(self, *indexes):
+        """End these workers now, whatever they are doing. The next call to one starts it again."""
+        for index in indexes:
+            worker, self.workers[index] = self.workers[index], None
+            if worker:
+                worker.kill()
 
     def number(self, address):
         """A handle's number in the worker."""
@@ -191,53 +287,159 @@ class _Pool:
                 self.run("freeing a handle", ("free", address & 0xFFFFFFFF))
 
     def call(self, name, make):
-        with self.calls:
-            if self.closed:
-                raise _runtime.RattleError(f"{name}(): the isolated module is closed")
-            self.flush()
-            return [*self.run(name + "()", make()), self.generation]
-
-    def run(self, name, request):
-        """Send one request and wait for its answer. Nothing is sent twice."""
-        request = marshal.dumps(request, MARSHAL)
+        """Run a call in the first worker. This gives the value, the changed memory and a generation."""
         try:
-            if self.workers[0] is None:
-                self.start()
-            worker = self.workers[0]
-            worker.send(request)
-            answer = self.receive(worker, name)
+            with self.calls:
+                self.check_open(name)
+                self.flush()
+                return [*self.run(name + "()", make()), self.generation]
+        except ResultMismatch as error:
+            self.tell(name, None, error.reason, error)
+
+    def check_open(self, name):
+        if self.closed:
+            raise _runtime.RattleError(f"{name}(): the isolated module is closed")
+
+    def run(self, label, request):
+        try:
+            (answer,) = self.ask(label, request, 0)
+            if isinstance(answer, Exception):
+                raise answer
         except BaseException as error:
-            # Even after a KeyboardInterrupt the worker is busy, and its answer would be the next one's.
-            if self.workers[0]:
-                self.workers[0].process.kill()
             self.drop(str(error) or type(error).__name__)
             raise
-        kind, *rest = answer
-        if kind == "done":
-            return rest
-        if kind == "panic":
+        if marshal.loads(answer)[0] == "panic":
             # The library in the worker can't be used again. A new worker has a new one.
             self.drop("a panic")
-            raise _runtime.RattlePanic(rest[0])
-        raise ERRORS.get(kind, _runtime.RattleError)(rest[0])
+        return _open(answer)
 
-    def start(self):
-        worker = self.workers[0] = _Worker(self.library)
+    def ask(self, label, request, *indexes):
+        """Send a request to some workers at once. This gives an answer or an exception for each.
+
+        A worker that didn't answer well is ended. Nothing is sent twice to one worker.
+        """
+        checksums = self.settings.checksums
+        answers = {}
+        try:
+            for index in indexes:
+                if self.workers[index] is None:
+                    self.start(index)
+            for index in indexes:
+                fault = (self.faults[index],) if index in self.faults else ()
+                self.workers[index].send(_seal(request + fault, checksums))
+            waiting = {self.workers[index].connection: index for index in indexes}
+            end = self.settings.timeout and time.monotonic() + self.settings.timeout
+            while waiting:
+                ready = wait(waiting, end and max(0, end - time.monotonic()))
+                for connection in ready or list(waiting):
+                    index = waiting.pop(connection)
+                    answers[index] = (
+                        self.receive(label, index) if ready else self.late(label, index)
+                    )
+        except BaseException:
+            # Even after a KeyboardInterrupt a worker is busy, and its answer would be the next one's.
+            self.stop(*indexes)
+            raise
+        return [answers[index] for index in indexes]
+
+    def start(self, index):
+        worker = self.workers[index] = _Worker(self.library)
         if worker.receive() is None:
             code = worker.stop()
-            self.workers[0] = None
+            self.workers[index] = None
             raise _runtime.RattleError(f"the worker process didn't start: exit code {code}")
 
-    def receive(self, worker, name):
-        timeout = self.settings.timeout
-        if not wait([worker.connection], timeout):
-            raise _late(name, timeout)
-        answer = worker.receive()
+    def late(self, label, index):
+        self.stop(index)
+        return _late(label, self.settings.timeout)
+
+    def receive(self, label, index):
+        """A worker's answer as bytes, or the exception for it."""
+        answer = self.workers[index].receive()
         if answer is None:
-            code = worker.stop()
-            self.workers[0] = None
-            raise _crashed(name, code)
-        return marshal.loads(answer)
+            code = self.workers[index].stop()
+            self.workers[index] = None
+            return _crashed(label, code)
+        data = _unseal(answer, self.settings.checksums)
+        if data is not None and marshal.loads(data)[0] != "input":
+            return data
+        self.stop(index)
+        if data is None:
+            return ResultMismatch(f"{label}: the checksum of the answer is wrong", "result")
+        return ResultMismatch(f"{label}: the checksum of what the worker got is wrong", "input")
+
+    def tell(self, function, copy, reason, error=None):
+        """Count a mismatch and tell the caller: through the callback, and an exception or a warning."""
+        limit = self.settings.max_corrections
+        with self.lock:
+            self.mismatches += 1
+            count = self.mismatches
+        if self.settings.on_mismatch:
+            self.settings.on_mismatch(Mismatch(function, time.time(), copy, reason, count))
+        if error:
+            raise error
+        if limit is not None and count > limit:
+            raise ResultMismatch(
+                f"{function}(): {count} mismatches, and the limit is {limit}. Repeated ones suggest "
+                "bad memory, or a function that doesn't always give the same answer",
+                "limit",
+            )
+        # The caller of the module's function: this, repeat() or call(), the function.
+        warnings.warn(
+            f"{function}(): copy {copy} was wrong ({reason}), and the other two agree",
+            MismatchWarning,
+            stacklevel=4,
+        )
+
+    def repeat(self, name, make):
+        """Run a call in two workers, and in a third if they disagree. This gives what two agree on."""
+        label, wrong, error = name + "()", None, None
+        everyone = range(1, len(self.workers))
+        with self.calls:
+            self.check_open(name)
+            answers = self.ask(label, make(), 1, 2)
+            good = [a for a in answers if isinstance(a, bytes)]
+            if len(good) == 2 and good[0] == good[1]:
+                answer = good[0]
+            elif good and self.settings.copies == 3:
+                # make() copies the arguments again, and the worker checks them.
+                (answer,) = self.ask(label, make(), 3)
+                answers.append(answer)
+                if answer in good:
+                    wrong = next(i for i, a in enumerate(answers, 1) if a != answer)
+                    self.stop(wrong)
+                else:
+                    error = ResultMismatch(f"{label}: no two of three copies agree", "result")
+            else:
+                failed = [a for a in answers if a not in good]
+                text = f"{label}: the two copies gave different answers"
+                error = failed[0] if failed else ResultMismatch(text, "result")
+            if error or marshal.loads(answer)[0] == "panic":
+                self.stop(*everyone)
+        # The callback may call this module, so it runs without the lock.
+        if wrong:
+            self.tell(name, wrong, _reason(answers[wrong - 1]))
+        elif isinstance(error, ResultMismatch):
+            self.tell(name, None, error.reason, error)
+        elif error:
+            raise error
+        return _open(answer)
+
+
+def _reason(answer):
+    if isinstance(answer, RattleCrashed):
+        return "timeout" if answer.timed_out else "crash"
+    return getattr(answer, "reason", "result")
+
+
+def _open(answer):
+    """The value and the changed memory in an answer, or the error that it tells."""
+    kind, *rest = marshal.loads(answer)
+    if kind == "done":
+        return rest
+    if kind == "panic":
+        raise _runtime.RattlePanic(rest[0])
+    raise ERRORS.get(kind, _runtime.RattleError)(rest[0])
 
 
 _pools = weakref.WeakSet()
@@ -278,6 +480,13 @@ class RemoteHandle(_runtime.Handle):
         return self
 
 
+def _changed(name, when):
+    text = (
+        f"{name}(): an argument in this process changed {when}. Another thread may have written it"
+    )
+    return ResultMismatch(text, "caller")
+
+
 def _has_pointer(struct):
     return any(
         t is ctypes.c_void_p or (isinstance(t, type(ctypes.Structure)) and _has_pointer(t))
@@ -290,7 +499,8 @@ class IsolatedLibrary(_runtime.Library):
 
     def _connect(self, path):
         self.signatures = {}
-        return _Pool(self, _wanted.settings if wants(self.module) else Isolation())
+        self.settings = _wanted.settings if wants(self.module) else Isolation()
+        return _Pool(self, self.settings)
 
     def handle(self, name, free=None, doc=""):
         namespace = {"__doc__": doc or None, "__module__": self.module, "__slots__": ()}
@@ -298,10 +508,14 @@ class IsolatedLibrary(_runtime.Library):
         self.types[name] = type(name, (RemoteHandle,), namespace)
         return self.types[name]
 
+    def _is_handle(self, ty):
+        cls = self.types.get(ty.name)
+        return cls is not None and issubclass(cls, _runtime.Handle)
+
     def _cannot_cross(self, ty):
         """Why a value of this type can't go to another process, or None."""
         cls = self.types.get(ty.name)
-        if ty.kind == "ptr" and not (cls and issubclass(cls, _runtime.Handle)):
+        if ty.kind == "ptr" and not self._is_handle(ty):
             return "a raw pointer means nothing in another process"
         if cls and issubclass(cls, _runtime.Struct) and _has_pointer(cls):
             return f"{ty.name} has a raw pointer, which means nothing in another process"
@@ -314,7 +528,15 @@ class IsolatedLibrary(_runtime.Library):
         out = _types.parse(result)
         names = tuple(p for p, _ in parsed)
         bind = _runtime.binder(name, names)
-        refusal = next(filter(None, map(self._cannot_cross, [t for _, t in parsed] + [out])), None)
+        everything = [t for _, t in parsed] + [out]
+        refusal = next(filter(None, map(self._cannot_cross, everything)), None)
+        settings = pool.settings
+        named = settings.repeatable is True or name in settings.repeatable
+        repeated = settings.copies > 1 and named
+        if repeated and not refusal and any(map(self._is_handle, everything)):
+            refusal = "each copy would have a handle of its own"
+        if refusal and settings.repeatable is not True and named:
+            raise ValueError(f"{name}() can't be repeatable: {refusal}")
         senders = [] if refusal else [self._sender(ty) for _, ty in parsed]
         read = None if refusal else self._reader(out)
 
@@ -332,21 +554,30 @@ class IsolatedLibrary(_runtime.Library):
                     except _runtime._REFUSALS as error:
                         raise _runtime._named(f"{name}(), argument {parameter!r}", error) from None
 
+                changed = [(a, s) for a, s, mutable in memory if mutable]
+                sums = (
+                    [zlib.crc32(_memory(a, s)) for a, s, _ in memory] if settings.checksums else []
+                )
+
                 def request():
                     # A handle's number holds only for the worker that is there when the call begins.
                     items = [
                         pool.number(i.address) if type(i) is _runtime._Owned else i for i in wire
                     ]
                     inputs = [ctypes.string_at(address, size) for address, size, _ in memory]
-                    return ("call", name, items, inputs)
+                    return ("call", name, items, inputs, sums, repeated)
 
-                value, outputs, generation = pool.call(name, request)
-                changed = [(a, s) for a, s, mutable in memory if mutable]
+                run = pool.repeat if repeated else pool.call
+                value, outputs, result_sums, *generation = run(name, request)
+                if [zlib.crc32(_memory(a, s)) for a, s, _ in memory if sums] != sums:
+                    pool.tell(name, None, "caller", _changed(name, "during the call"))
                 for (address, size), data in zip(changed, outputs):
                     ctypes.memmove(address, data, size)
+                if [zlib.crc32(_memory(a, s)) for a, s in changed if sums] != result_sums:
+                    pool.tell(name, None, "caller", _changed(name, "while the result was copied"))
             finally:
                 frame.release()
-            return read(value, generation) if read else value
+            return read(value, *generation) if read else value
 
         return self._finish(call, name, names, doc)
 
@@ -394,9 +625,9 @@ class IsolatedLibrary(_runtime.Library):
     def _reader(self, ty):
         cls = self.types.get(ty.name)
         if ty.kind == "scalar" and ty.name == "char":
-            return lambda code, _: chr(code)
+            return lambda code, *_: chr(code)
         if ty.kind == "named":
-            return lambda data, _: cls.from_buffer_copy(data)
+            return lambda data, *_: cls.from_buffer_copy(data)
         if ty.kind == "ptr":
             pool = self.native
             return lambda number, worker: number and cls._adopt(pool, worker << 32 | number)
@@ -412,6 +643,7 @@ class _Server:
         self.types = module._library.types
         self.handles = {}
         self.count = 0
+        self.masks = {}
         self.calls = {
             name: ([_types.parse(p) for p in params], _types.parse(result))
             for name, (params, result) in signatures.items()
@@ -420,15 +652,47 @@ class _Server:
     def answer(self, request):
         if request[0] == "free":
             self.handles.pop(request[1]).close()
-            return ("done", None, [])
-        _, name, items, inputs = request
+            return ("done", None, [], [])
+        _, name, items, inputs, sums, repeated, *fault = request
+        fault = fault[0] if fault else None
         params, result = self.calls[name]
         memory = [bytearray(data) for data in inputs]
+        if fault == "input":
+            memory[0][0] ^= 4
+        if [zlib.crc32(m) for m in memory if sums] != sums:
+            return ("input",)
         left = iter(memory)
         arguments = [self.argument(ty, item, left) for ty, item in zip(params, items)]
         value = self.result(result, getattr(self.module, name)(*arguments))
-        mutable = [ty.mutable for ty, item in zip(params, items) if self.has_memory(ty, item)]
-        return ("done", value, [bytes(m) for m, changed in zip(memory, mutable) if changed])
+        borrowed = [ty for ty, item in zip(params, items) if self.has_memory(ty, item)]
+        changed = [(ty, m) for ty, m in zip(borrowed, memory) if ty.mutable]
+        if repeated:
+            value = self.without_padding(result, value)
+            for ty, data in changed:
+                data[:] = self.without_padding(ty, data)
+        if fault == "result":
+            value += 1
+        if fault == "buffer":
+            changed[0][1][-1] ^= 4
+        if fault in ("crash", "hang"):
+            time.sleep(60 if fault == "hang" else 0)
+            os._exit(9)
+        result_sums = [zlib.crc32(m) for _, m in changed if sums]
+        return ("done", value, [bytes(m) for _, m in changed], result_sums)
+
+    def without_padding(self, ty, data):
+        """The same, with zeros between the fields of structs. C leaves anything there."""
+        cls = self.types.get(ty.name)
+        if not data or cls is None:
+            return data
+        if cls not in self.masks:
+            self.masks[cls] = bytes(_mask(cls))
+        mask = self.masks[cls]
+        if 0 not in mask:
+            return data
+        mask *= len(data) // len(mask)
+        both = int.from_bytes(data, "little") & int.from_bytes(mask, "little")
+        return both.to_bytes(len(data), "little")
 
     def is_handle(self, ty):
         cls = self.types.get(ty.name)
@@ -454,7 +718,9 @@ class _Server:
         if ty.kind == "slice":
             if ty.name == "char":
                 return data.decode("utf-32-le")
-            return (cls * item).from_buffer(data) if item else (cls * 0)()
+            if item or ty.name in self.types:
+                return (cls * item).from_buffer(data) if item else (cls * 0)()
+            return memoryview((cls * 1)())[:0]
         box = cls.from_buffer(data)
         if ty.name in self.types or ty.mutable:
             return box
@@ -472,12 +738,22 @@ class _Server:
         return ord(value) if ty.name == "char" else value
 
 
+def _mask(struct):
+    """255 for each byte that a field has, and 0 for padding."""
+    mask = bytearray(ctypes.sizeof(struct))
+    for name, kind in struct._fields_:
+        start, size = getattr(struct, name).offset, ctypes.sizeof(kind)
+        inner = isinstance(kind, type(ctypes.Structure))
+        mask[start : start + size] = _mask(kind) if inner else b"\xff" * size
+    return mask
+
+
 def serve(descriptor):
     """The worker's whole life. It ends when the caller closes the connection or ends."""
     # Ctrl-C is for the caller, which then ends this process.
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     connection = Connection(descriptor)
-    path, name, signatures = marshal.loads(connection.recv_bytes())
+    path, name, signatures, checksums = marshal.loads(connection.recv_bytes())
     spec = _file_spec(path, name)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -488,13 +764,18 @@ def serve(descriptor):
             request = connection.recv_bytes()
         except (EOFError, OSError):
             os._exit(0)
+        request = _unseal(request, checksums)
+        request = marshal.loads(request) if request else ()
         try:
-            answer = server.answer(marshal.loads(request))
+            answer = server.answer(request) if request else ("input",)
         except _runtime.RattlePanic as error:
             answer = ("panic", str(error))
         except Exception as error:
             answer = (type(error).__name__, str(error))
-        connection.send_bytes(marshal.dumps(answer, MARSHAL))
+        answer = _seal(answer, checksums)
+        if request and request[-1] == "message":
+            answer = answer[:-1] + bytes([answer[-1] ^ 4])
+        connection.send_bytes(answer)
 
 
 # ------------------------------------------------------------------------------------------- loading
@@ -528,6 +809,11 @@ class IsolatedModule(types.ModuleType):
         self._library.native.close()
 
 
+def mismatch_count(module):
+    """How many mismatches the calls of an isolated module have had."""
+    return module._library.native.mismatches
+
+
 def isolated(module, settings=None):
     """Load a module that build() made so that its calls run in a worker process.
 
@@ -558,5 +844,9 @@ def isolated(module, settings=None):
         _wanted.name = _wanted.settings = None
     if not isinstance(getattr(new, "_library", None), IsolatedLibrary):
         raise TypeError(f"{new.__name__} is not a module that rattle-native made")
+    if settings.copies > 1 and settings.repeatable is not True:
+        unknown = settings.repeatable - set(new._library.signatures)
+        if unknown:
+            raise ValueError(f"{new.__name__} has no function {sorted(unknown)[0]!r} to repeat")
     new.__class__ = IsolatedModule
     return new

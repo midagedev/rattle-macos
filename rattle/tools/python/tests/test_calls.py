@@ -7,6 +7,7 @@ import ctypes
 import gc
 import inspect
 import math
+import os
 import struct
 import threading
 import unittest
@@ -37,6 +38,9 @@ class Calls(unittest.TestCase):
 
         cls.kit = rattle_native.build(support.KIT).load()
         cls.types = rattle_native.build(support.TYPES).load()
+        if os.environ.get("RATTLE_NATIVE_TEST_COPIES") == "1":
+            settings = rattle_native.Isolation(copies=2, checksums=True, repeatable=True)
+            cls.types = rattle_native.isolated(rattle_native.build(support.TYPES), settings)
 
     # ------------------------------------------------------------------------------ scalars
 
@@ -145,8 +149,11 @@ class Calls(unittest.TestCase):
         self.assertEqual(self.kit.kit_fill(bytearray(), 0), 0)
         self.assertEqual(self.types.char_sum(""), 0)
         self.assertEqual(self.types.total([]), 0)
-        address = self.types.slice_address(array.array("Q"))
-        self.assertTrue(address and address % 8 == 0)
+        if (
+            os.environ.get("RATTLE_NATIVE_TEST_COPIES") != "1"
+        ):  # an address differs between processes
+            address = self.types.slice_address(array.array("Q"))
+            self.assertTrue(address and address % 8 == 0)
 
     def test_refused_buffers(self):
         fill, count = self.kit.kit_fill, self.kit.kit_count

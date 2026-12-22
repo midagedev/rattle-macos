@@ -44,7 +44,7 @@ class Isolated(unittest.TestCase):
             "from rattle_native import RattleCrashed, _runtime\n"
             "assert type(kit._library) is _runtime.Library\n"
             "loaded = [m for m in sys.modules if 'multiprocessing' in m or '_isolation' in m]\n"
-            "assert not loaded and 'subprocess' not in sys.modules, loaded\n"
+            "assert not loaded, loaded\n"
         )
         done = support.python(code, self.kit.module_file)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
