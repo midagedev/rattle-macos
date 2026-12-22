@@ -1,0 +1,64 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from Rattle.mir.specs.VDirectory use uint, slice, body
+from Rattle.mir.specs.VStatics use groups, positions, expected, read-all, decoded
+from Rattle.mir.specs.Internal.Grammar use declaration, term, ty, int_ty, type_definition, generics,
+    repr, impl, method, impl_constant, thread_local, static, constant
+from Rattle.mir.specs.Internal.Parser use one_of, byte, return, ◌>>=◌, u32, u64, take_bytes,
+    list, items, raw, counted_bytes, four_bytes, option, pair, i64 as signed, u128
+from Rattle.mir.specs.Types.Items.ItemDeclaration use Declaration
+from Rattle.mir.specs.Items use type_definition_of, impl_of, thread_local_of
+from Rattle.mir.types use item-Declaration as D
+from RattleContracts.Proofs.Loading {0} use statics_load, can_load
+from RattleGuarantees.Verified use LoadsAlone
+from RattleGuarantees.Crates use link, CrateCode
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Static
+from RattleLanguage.Target use Target, bits64, little_endian
+from RattleLemmas.Digits use read_le
+from RattleLemmas.Widths use w64
+from RattleMachine.Statics use Placement
+from std.Bool use true, false
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Option use none
+from std.Path use ◌≡◌, refl, subst, sym
+
+abbrev pub insert : ℕ → Declaration → CrateCode → CrateCode
+insert id (D.«Type» t) cs = record cs { types = (id, type_definition_of t) ∷ cs.types }
+insert id (D.Impl i) cs = record cs { impls = (id, impl_of i) ∷ cs.impls }
+insert id (D.ThreadLocal t) cs = record cs { thread_locals = (id, thread_local_of t) ∷ cs.thread_locals }
+insert id (D.Static _) cs = cs
+
+abbrev pub collect : List ℕ → CrateCode
+collect [] = record { types = []; impls = []; functions = []; statics = []; thread_locals = [] }
+collect (p ∷ ps) = insert (read_le w64 (slice p 8) 0) (declaration.run (body p)).0 (collect ps)
+
+abbrev pub rests : List ℕ → List ℕ
+rests [] = []
+rests (p ∷ ps) = (declaration.run (body p)).1 ++ rests ps
+
+pub consumed : rests (positions groups) ≡ []
+unfolding declaration term ty int_ty type_definition generics repr impl method impl_constant thread_local static constant one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes option pair signed u128
+consumed = refl
+
+abbrev pub model : Target
+model = record {
+    pointer_size = bits64; pointer_align = 8; int_max_align = 16;
+    are_powers = (3, 4, refl, refl); endianness = little_endian;
+    max_atomic_size = 8; has_fetch = λ _ _. false; page_size = 16384;
+    has_system_calls = true; has_mapping = true; has_threads = true; has_thread_locals = true;
+}
+
+abbrev pub base : List Static → Program
+base ss = link model (record { max_type_depth = uint 0 }) (λ _. none)
+    [ record (collect (positions groups)) { statics = ss } ]
+
+pub fits : (at : Placement model) → can_load (base expected) at ≡ true
+unfolding declaration term ty int_ty type_definition generics repr impl method impl_constant thread_local static constant one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes option pair signed u128
+fits at = refl
+
+abbrev pub program : Program
+program = base (read-all (positions groups))
+
+pub loaded : LoadsAlone program
+loaded = subst (λ ss. LoadsAlone (base ss)) (sym decoded) (statics_load (base expected) fits).somewhere
