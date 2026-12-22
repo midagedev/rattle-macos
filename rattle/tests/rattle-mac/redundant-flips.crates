@@ -1,0 +1,2 @@
+redundant ../../library/redundant/src/lib.rt core
+flips ../../library/redundant/tests/flips/src/main.rt std redundant
