@@ -58,4 +58,5 @@ arm64_chip = record {
   wide = λ registers. registers.q 16 % 2 ^ 128 + 2 ^ 128 * (registers.q 17 % 2 ^ 128);
   HasFlags = λ registers flags.
       (c : Condition) → is_known c flags ≡ true → holds (condition_code c) registers ≡ test c flags;
+  link = λ registers. registers.x 30 % 2 ^ 64;
 }

@@ -73,6 +73,7 @@ pub record Chip : Type 1 where
   pub xmm : Registers → Xmm → ℕ
   pub wide : Registers → ℕ
   pub HasFlags : Registers → Flags → Type 0
+  pub link : Registers → ℕ  -- the register that a call leaves the return address in, if there is one
 
 mod _ (chip : Chip) (image : Image) (rights : Rights) (Then : Cpu chip.Registers → Type 0) where
   -- However the processor goes, it gets to such a state in a few steps, and keeps to its rights.
