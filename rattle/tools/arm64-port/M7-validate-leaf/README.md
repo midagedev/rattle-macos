@@ -133,3 +133,37 @@ The native fixture completed 114 calls covering boundaries, high signed
 bits and shifted immediates. AnTT accepted all 24 linked return and trap
 certificates and rejected 68 changes of words or claims. These include
 a shifted literal representable in ADDS and SUBS but outside u16.
+
+## Two unsigned arguments
+
+Run `python3 -B pair.py` to build and execute eight baseline leaves of
+the form `x + y` and `x - y` for u8, u16, u32 and u64. The test checks
+the linked instruction words, then runs those same words in small
+assembly wrappers with arbitrary high bits on narrower arguments. The
+wrapper gives the stack guard exactly 112 bytes. It checks X0, X1, X6,
+X17, GE, SP, FP and the X27 floor on return.
+
+[ValidateLeaf.Pair](src/Pair.antt) uses `pair (cpu ...) y t` for the
+original projected machine plus X1 and X17. For
+`ok : AcceptedPair bits sub words`, `validatePair bits sub words ok`
+proves `ReturnsPair bits sub words`. A concrete certificate uses
+`(refl, refl)`. Both inputs must fit 64 bits and their low `bits` values
+must satisfy the corresponding strict unsigned operation. No upper-bit
+normalization by the caller is required. The narrow forms mask both
+operands and execute 20 of 21 words. The u64 forms execute 18 of 19.
+
+The proof follows the two spills to SP − 40 and SP − 48, the reloads
+into X6 and X17, the register ADDS or SUBS, and the result spill and
+reload at SP − 56. X0 and X1 are preserved. X17 contains the normalized
+second operand on return. `validateGE` connects GE to the sign of the
+mathematical sum or difference of signed 64-bit register interpretations,
+including signed overflow. `framePair` protects caller memory.
+`validateTrapPair` also shows the second argument and scratch register
+are unchanged before dispatch to BRK.
+
+All 32 calls from the generated Rattle program passed. The wrappers
+checked 16,633 additional direct calls. The proof check admitted 40
+concrete declarations and rejected 96 altered instruction lists. These
+standalone tests use nm and otool to select words and exercise the ABI.
+The separate [symbol proof](../M7-symbols/) and MIR binding are required
+to associate that evidence with a particular verdict.

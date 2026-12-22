@@ -1,0 +1,302 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb, leb
+from native.List use get_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false, beq, not, ◌&&◌, ◌||◌
+from std.Path use refl, ap, subst, ◌≡◌, ◌∙◌
+from ValidateLeaf use Cpu, Store, cpu, saved, write, same, result, dispatch, TrapAt, event
+from ValidateLeaf.Wide use wideStep
+
+abbrev pub supportedPair : ℕ → Bool
+supportedPair bits = eqb bits 8 || eqb bits 16 || eqb bits 32 || eqb bits 64
+
+pub byWidth : (P : ℕ → Type 0) → P 8 → P 16 → P 32 → P 64 →
+    (bits : ℕ) → supportedPair bits ≡ true → P bits
+byWidth P a b c d bits ok =
+    let p : 8 ≡ bits → P bits = λ h. subst P h a in
+    let q : 16 ≡ bits → P bits = λ h. subst P h b in
+    let r : 32 ≡ bits → P bits = λ h. subst P h c in
+    let s : 64 ≡ bits → P bits = λ h. subst P h d in
+    grind (p, q, r, s)
+
+abbrev pub mask : ℕ → List ℕ
+mask bits = cond (eqb bits 64) [] [
+    cond (eqb bits 8) 0xd3401cc6 (cond (eqb bits 16) 0xd3403cc6 0xd3407cc6) ]
+
+abbrev pub opcode : Bool → ℕ
+opcode sub = cond sub 0xeb1100c6 0xab1100c6
+
+abbrev pub body : ℕ → Bool → ℕ → List ℕ
+body bits sub trap = [
+    0xa9bf7bfd, 0x910003fd, 0xd10183a6, 0xeb1b00df, 0x5400004a,
+    0x14000000 + trap, 0x910000df, 0xaa0003e6 ] ++ mask bits ++
+    [ 0xf81e83a6, 0xaa0103e6 ] ++ mask bits ++
+    [ 0xf81e03a6, 0xf85e83a6, 0xf85e03b1, opcode sub,
+      0xf81d83a6, 0xf85d83a6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub AcceptedPair : ℕ → Bool → List ℕ → Type 0
+AcceptedPair bits sub words =
+    (supportedPair bits ≡ true) × (words ≡ body bits sub (get_or words 5 0 % 67108864))
+
+abbrev pub SafePair : ℕ → Bool → ℕ → ℕ → Type 0
+SafePair bits true x y = y % (2 ^ bits) ≤ x % (2 ^ bits)
+SafePair bits false x y = x % (2 ^ bits) + y % (2 ^ bits) < 2 ^ bits
+
+pub record PairCpu : Type 0 where
+    pub base : Cpu
+    pub second : ℕ
+    pub temp : ℕ
+
+abbrev pub pair : Cpu → ℕ → ℕ → PairCpu
+pair t y z = record { base = t; second = y; temp = z }
+
+-- The two full-width operands may each have the sign bit set. V is
+-- determined by input signs and the sign of the low 64 result bits.
+abbrev pub flag : Bool → ℕ → ℕ → ℕ → Bool
+flag sub x y r =
+    let a = not (ltb x (2 ^ 63)) in
+    let b = not (ltb y (2 ^ 63)) in
+    let n = not (ltb r (2 ^ 63)) in
+    let overflow = not (beq a n) && not (beq (beq a b) sub) in
+    beq n overflow
+
+abbrev pub pairStep : ℕ → PairCpu → ℕ → PairCpu
+pairStep k t w =
+    let m = t.base in
+    let y = t.second in
+    let z = t.temp in
+    let addr = m.fp + (w / 4096 % 512) - 512 in
+    let move : ℕ → ℕ → Bool → Store → PairCpu = λ b temp g mem.
+        pair (cpu (m.pc + 4) m.sp m.fp m.lr m.arg b g mem) y temp in
+    let alu : Bool → PairCpu = λ sub.
+        let r = cond sub ((m.acc + 2 ^ 64 - z) % (2 ^ 64)) ((m.acc + z) % (2 ^ 64)) in
+        move r z (flag sub m.acc z r) m.mem in
+    cond (eqb w 0xaa0103e6) (move y z m.ge m.mem)
+    (cond (eqb w 0xf85e03b1) (move m.acc (m.mem addr) m.ge m.mem)
+    (cond (eqb w 0xab1100c6) (alu false)
+    (cond (eqb w 0xeb1100c6) (alu true)
+    (cond (eqb w 0xf81d83a6) (move m.acc z m.ge (write m.mem addr m.acc))
+    (cond (eqb w 0xf85d83a6) (move (m.mem addr) z m.ge m.mem)
+    (pair (wideStep k m w) y z))))))
+
+abbrev pub runPair : ℕ → List ℕ → ℕ → PairCpu → PairCpu
+runPair zero words k t = t
+runPair (suc n) words k t = runPair n words k (pairStep k t (get_or words (t.base.pc / 4) 0))
+
+abbrev pub fuelPair : ℕ → ℕ
+fuelPair bits = cond (eqb bits 64) 18 20
+
+abbrev pub inputs : ℕ → ℕ → ℕ → Store → Store
+inputs s a b m = write (write m (s - 40) a) (s - 48) b
+
+abbrev pub finalPair : ℕ → Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+finalPair bits sub s f l x y m =
+    let a = x % (2 ^ bits) in
+    let b = y % (2 ^ bits) in
+    write (inputs s a b (saved s f l m)) (s - 56) (result sub a b)
+
+abbrev pub ReturnsPair : ℕ → Bool → List ℕ → Type 0
+ReturnsPair bits sub words =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 → SafePair bits sub x y →
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = result sub v z in
+    runPair (fuelPair bits) words k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu l s f l x r (flag sub v z r) (finalPair bits sub s f l x y m)) y z
+
+pub bounded : (bits : ℕ) → supportedPair bits ≡ true → (x : ℕ) →
+    (x % (2 ^ bits) < 2 ^ 64) × (2 ^ bits ≤ 2 ^ 64)
+bounded = byWidth (λ b. (x : ℕ) → (x % (2 ^ b) < 2 ^ 64) × (2 ^ b ≤ 2 ^ 64))
+    (λ x. (omega, omega)) (λ x. (omega, omega)) (λ x. (omega, omega)) (λ x. (omega, omega))
+
+pub compute : (bits : ℕ) (sub : Bool) (x y k p s f l : ℕ) (m : Store) →
+    supportedPair bits ≡ true → SafePair bits sub x y →
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = result sub v z in
+    pairStep k (pair (cpu p s f l x v true m) y z) (opcode sub) ≡
+    pair (cpu (p + 4) s f l x r (flag sub v z r) m) y z
+compute bits false x y k p s f l m size safe =
+    let sum = x % (2 ^ bits) + y % (2 ^ bits) in
+    let exact : sum % (2 ^ 64) ≡ sum = omega ((bounded bits size x).1) in
+    rw exact refl
+compute bits true x y k p s f l m size safe =
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let exact : (v + 2 ^ 64 - z) % (2 ^ 64) ≡ v - z = omega ((bounded bits size x).0) in
+    rw exact refl
+
+abbrev pub addPc : ℕ → ℕ
+addPc bits = cond (eqb bits 64) 52 60
+
+abbrev pub input : ℕ → ℕ → ℕ
+input bits x = cond (eqb bits 64) x (x % (2 ^ bits))
+
+pub inputEq : (bits x : ℕ) → supportedPair bits ≡ true → x < 2 ^ 64 → input bits x ≡ x % (2 ^ bits)
+inputEq bits x good fits = grind
+
+abbrev pub Stage : ℕ → Type 0
+Stage bits =
+    (sub : Bool) (trap k u l x y t : ℕ) (m : Store) →
+    let xs = body bits sub trap in
+    let left = u + 488 - 512 in
+    let right = u + 480 - 512 in
+    let mem = write (write m left (input bits x)) right (input bits y) in
+    let start = pair (cpu 16 u u l x (u - 96) true m) y t in
+    let ready = pair (cpu (addPc bits) (u - 96) u l x (mem left) true mem) y (mem right) in
+    runPair (fuelPair bits - 4) xs k start ≡
+    runPair 5 xs k (pairStep k ready (opcode sub))
+
+pub stage : (bits : ℕ) → supportedPair bits ≡ true → Stage bits
+stage = byWidth Stage (λ sub trap k u l x y t m. refl) (λ sub trap k u l x y t m. refl)
+    (λ sub trap k u l x y t m. refl) (λ sub trap k u l x y t m. refl)
+
+abbrev pub Tail : ℕ → Type 0
+Tail bits =
+    (sub : Bool) (trap k u l x y z r : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits sub trap in
+    let addr = u + 472 - 512 in
+    let mem = write m addr r in
+    let after = pair (cpu (addPc bits + 4) (u - 96) u l x r g m) y z in
+    runPair 5 xs k after ≡ pair (cpu (mem (u + 8)) (u + 16) (mem u) (mem (u + 8)) x (mem addr) g mem) y z
+
+pub tail : (bits : ℕ) → supportedPair bits ≡ true → Tail bits
+tail = byWidth Tail
+    (λ sub trap k u l x y z r g m. refl) (λ sub trap k u l x y z r g m. refl)
+    (λ sub trap k u l x y z r g m. refl) (λ sub trap k u l x y z r g m. refl)
+
+pub prefix : (bits : ℕ) → supportedPair bits ≡ true → (xs : List ℕ) (k : ℕ) (t : PairCpu) →
+    runPair (fuelPair bits) xs k t ≡ runPair (fuelPair bits - 4) xs k (runPair 4 xs k t)
+prefix = byWidth (λ b. (xs : List ℕ) (k : ℕ) (t : PairCpu) →
+    runPair (fuelPair b) xs k t ≡ runPair (fuelPair b - 4) xs k (runPair 4 xs k t))
+    (λ xs k t. refl) (λ xs k t. refl) (λ xs k t. refl) (λ xs k t. refl)
+
+pub tracePair : (bits : ℕ) (sub : Bool) (trap : ℕ) →
+    supportedPair bits ≡ true → ReturnsPair bits sub (body bits sub trap)
+tracePair bits sub trap good s k f l x y b t g m low room fitsX fitsY safe =
+    let xs = body bits sub trap in
+    let u = s - 16 in
+    let v = x % (2 ^ bits) in
+    let z = y % (2 ^ bits) in
+    let r = result sub v z in
+    let q = flag sub v z r in
+    let save = saved s f l m in
+    let first = inputs s v z save in
+    let last = finalPair bits sub s f l x y m in
+    let yes : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let arg : u + 488 - 512 ≡ s - 40 = omega in
+    let other : u + 480 - 512 ≡ s - 48 = omega in
+    let out : u + 472 - 512 ≡ s - 56 = omega in
+    let left : first (s - 40) ≡ v = grind in
+    let right : first (s - 48) ≡ z = grind in
+    let fp : last u ≡ f = grind in
+    let lr : last (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let entry = pair (cpu 0 s f l x b g m) y t in
+    let start = pair (cpu 16 u u l x (u - 96) true save) y t in
+    let after = pair (cpu (addPc bits + 4) (u - 96) u l x r q first) y z in
+    let head : runPair 4 xs k entry ≡ start = rw yes refl in
+    let op : runPair (fuelPair bits - 4) xs k start ≡ runPair 5 xs k after =
+        stage bits good sub trap k u l x y t save ∙
+        (rw (inputEq bits x good fitsX, inputEq bits y good fitsY, arg, other, left, right)
+            (ap (runPair 5 xs k) (compute bits sub x y k (addPc bits) (u - 96) u l first good safe))) in
+    let done : runPair 5 xs k after ≡ pair (cpu l s f l x r q last) y z =
+        tail bits good sub trap k u l x y z r q first ∙
+        (rw (out, same first (s - 56) r, fp, lr, sp) refl) in
+    prefix bits good xs k entry ∙ ap (runPair (fuelPair bits - 4) xs k) head ∙ op ∙ done
+
+pub validatePair : (bits : ℕ) (sub : Bool) (words : List ℕ) →
+    AcceptedPair bits sub words → ReturnsPair bits sub words
+validatePair bits sub words ok s k f l x y b t g m low room fitsX fitsY safe =
+    ap (λ ws. runPair (fuelPair bits) ws k (pair (cpu 0 s f l x b g m) y t)) ok.1 ∙
+    tracePair bits sub (get_or words 5 0 % 67108864) ok.0 s k f l x y b t g m low room fitsX fitsY safe
+
+pub framePair : (bits : ℕ) (sub : Bool) (words : List ℕ) →
+    AcceptedPair bits sub words →
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 → SafePair bits sub x y →
+    (i : ℕ) → s ≤ i →
+    (runPair (fuelPair bits) words k (pair (cpu 0 s f l x b g m) y t)).base.mem i ≡ m i
+framePair bits sub words ok s k f l x y b t g m low room fitsX fitsY safe i caller =
+    ap (λ state. state.base.mem i)
+       (validatePair bits sub words ok s k f l x y b t g m low room fitsX fitsY safe) ∙ grind
+
+abbrev pub TrapsPair : List ℕ → ℕ → ℕ → ℕ → Type 0
+TrapsPair words base target ins =
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    let stopped = runPair 5 words k (pair (cpu 0 s f l x b g m) y t) in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    (stopped ≡ pair guarded y t) × (dispatch words base target ins stopped.base ≡ event true target guarded)
+
+pub guardPair : (bits : ℕ) (sub : Bool) (trap s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    runPair 5 (body bits sub trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+    pair (cpu 20 u u l x (u - 96) false (saved s f l m)) y t
+guardPair bits sub trap s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let no : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ false = grind in
+    let head : runPair 4 (body bits sub trap) k (pair (cpu 0 s f l x b g m) y t) ≡
+        pair (cpu 16 u u l x (u - 96) false (saved s f l m)) y t = rw no refl in
+    ap (runPair 1 (body bits sub trap) k) head
+
+pub isPairBranch : (bits : ℕ) (sub : Bool) (words : List ℕ) → AcceptedPair bits sub words →
+    get_or words 5 0 / 67108864 ≡ 5
+isPairBranch bits sub words ok =
+    let field = get_or words 5 0 % 67108864 in
+    let kind : (0x14000000 + field) / 67108864 ≡ 5 = omega in
+    ap (λ ws. get_or ws 5 0 / 67108864) ok.1 ∙ kind
+
+pub validateTrapPair : (bits : ℕ) (sub : Bool) (words : List ℕ) → AcceptedPair bits sub words →
+    (base target ins : ℕ) → TrapAt words base target ins → TrapsPair words base target ins
+validateTrapPair bits sub words ok base target ins site s k f l x y b t g m room low top short =
+    let u = s - 16 in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    let start = pair (cpu 0 s f l x b g m) y t in
+    let failed : runPair 5 words k start ≡ pair guarded y t =
+        ap (λ ws. runPair 5 ws k start) ok.1 ∙
+        guardPair bits sub (get_or words 5 0 % 67108864) s k f l x y b t g m room low top short in
+    let samePC : eqb target target ≡ true = grind in
+    let hit : dispatch words base target ins guarded ≡ event true target guarded =
+        rw (isPairBranch bits sub words ok, site.0, samePC, site.1) refl in
+    (failed, ap (λ state. dispatch words base target ins state.base) failed ∙ hit)
+
+-- Signed GE after a nonwrapping unsigned operation. A sign-set operand
+-- contributes its unsigned value minus 2^64 to the mathematical result.
+abbrev pub bias : ℕ → ℕ
+bias x = cond (ltb x (2 ^ 63)) 0 (2 ^ 64)
+
+pub signedSum : (x y : ℕ) → x + y < 2 ^ 64 →
+    flag false x y (x + y) ≡ leb (bias x + bias y) (x + y)
+signedSum x y safe = grind
+
+pub signedDifference : (x y : ℕ) → x < 2 ^ 64 → y ≤ x →
+    flag true x y (x - y) ≡ leb (y + bias x) (x + bias y)
+signedDifference x y fit safe = grind
+
+abbrev pub signedGE : Bool → ℕ → ℕ → Bool
+signedGE sub x y = cond sub (leb (y + bias x) (x + bias y)) (leb (bias x + bias y) (x + y))
+
+pub flagLaw : (bits : ℕ) (sub : Bool) (x y : ℕ) → supportedPair bits ≡ true → SafePair bits sub x y →
+    let a = x % (2 ^ bits) in
+    let b = y % (2 ^ bits) in
+    flag sub a b (result sub a b) ≡ signedGE sub a b
+flagLaw bits false x y size safe =
+    signedSum (x % (2 ^ bits)) (y % (2 ^ bits)) (omega ((bounded bits size x).1))
+flagLaw bits true x y size safe =
+    signedDifference (x % (2 ^ bits)) (y % (2 ^ bits)) (bounded bits size x).0 safe
+
+pub validateGE : (bits : ℕ) (sub : Bool) (words : List ℕ) →
+    AcceptedPair bits sub words →
+    (s k f l x y b t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → y < 2 ^ 64 → SafePair bits sub x y →
+    (runPair (fuelPair bits) words k (pair (cpu 0 s f l x b g m) y t)).base.ge ≡
+    signedGE sub (x % (2 ^ bits)) (y % (2 ^ bits))
+validateGE bits sub words ok s k f l x y b t g m low room fitsX fitsY safe =
+    ap (λ state. state.base.ge)
+       (validatePair bits sub words ok s k f l x y b t g m low room fitsX fitsY safe) ∙
+    flagLaw bits sub x y ok.0 safe
