@@ -183,7 +183,7 @@ mod _ (plan : Plan) where
   TableOf (from_table pointer) = LoadScalar plan Rax pointer
   TableOf (table_part pointer index) =
       LoadScalar plan Rax pointer
-      ▹ Is (Mov Rax (Mem (above Rax (32 + 8 * index))))
+      ▹ Is (load_shared Rax (above Rax (32 + 8 * index)))
       ▹ OverflowIf Rax 0
 
   abbrev pub LoadWitness : GenericArg → Fragment
