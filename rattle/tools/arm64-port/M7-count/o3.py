@@ -34,7 +34,9 @@ def inspect(obj, code, words):
             for index, (op, i) in enumerate(zip(ops, indices)):
                 w = body[i]
                 d, n = w % 32, w >> 5 & 31
-                if (d, n) != (1, index):
+                # The first reads the argument, a second one the first result.
+                source = body[indices[0]] % 32 if index else 0
+                if n != source or d > 17:
                     raise ValueError((name, "review argument and scratch mapping", d, n))
                 opcode, expected = words[width, op, d, n]
                 if expected != w:

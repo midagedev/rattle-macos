@@ -31,7 +31,11 @@ NARROW = {"shifted32", "mask32", "minus", "signedmask"}
 SIGNED = {"minus", "signedmask"}
 
 
-def oracle(work, old):
+def lead(name, d):
+    return name in NARROW and (d == 1 or name not in SIGNED)
+
+
+def oracle(work, old, d):
     parts = {}
     for name, (literal, short) in CASES.items():
         moves = []
@@ -41,9 +45,11 @@ def oracle(work, old):
                 op = "movk" if shift else "movz"
                 moves.append(f"{op} x16, #{value}, lsl #{shift}")
         words = moves if old or not short else short.splitlines()
-        if name in NARROW:
+        # M6-tidy computes the result in X0 instead of X1. A W addition
+        # doesn't need its argument extended first.
+        if lead(name, d):
             words.insert(0, "mov w0, w0")
-        words.append("add w1, w0, w16" if name in SIGNED else "add x1, x0, x16")
+        words.append(f"add w{d}, w0, w16" if name in SIGNED else f"add x{d}, x0, x16")
         parts[name] = words
     source = work / "oracle.s"
     obj = work / "oracle.o"
@@ -61,7 +67,7 @@ def oracle(work, old):
     return result
 
 
-def inspect(path, expected, skip):
+def inspect(path, expected, skip, d):
     symbols = subprocess.check_output(["nm", "-n", path], text=True)
     code = bytes(section(path.read_bytes()))
     base = int(re.search(r"^([0-9a-f]+) [Tt] app::main$", symbols, re.M)[1], 16)
@@ -81,12 +87,13 @@ def inspect(path, expected, skip):
             continue
         if not code.startswith(expected[name], offset+28):
             raise ValueError((path, name, expected[name].hex(), code[offset+28:offset+52].hex()))
-        addresses[name] = offset+28+4*(name in NARROW)
+        addresses[name] = offset+28+4*lead(name, d)
     return addresses
 
 
 def test(compiler, mode, work):
-    expected = oracle(work, mode == "old")
+    d = 0 if mode == "short" else 1
+    expected = oracle(work, mode == "old", d)
     skip = {name for name, (_, asm) in CASES.items()
             if mode == "guard" and asm and asm.startswith(("movn", "orr"))}
     for label, flags in [("baseline", ["--baseline"]), ("native", ["-O3", "--whole-program"])]:
@@ -101,13 +108,13 @@ def test(compiler, mode, work):
             decisions = {n: "frame" if n in skip else "selected" for n in CASES}
             if trace != {**decisions, "fallback": "mid", "main": "arity"}:
                 raise ValueError(result.stderr)
-            positions = inspect(obj, expected, skip)
+            positions = inspect(obj, expected, skip, d)
         elif "native-arm64 " in result.stderr:
             raise ValueError(result.stderr)
         exe = work / label
         subprocess.run(["cc", "-arch", "arm64", obj, RUNTIME/"shim.c", RUNTIME/"threads.c",
                         "-o", exe], check=True)
-        if label == "native" and inspect(exe, expected, skip) != positions:
+        if label == "native" and inspect(exe, expected, skip, d) != positions:
             raise ValueError("linker moved functions")
         run = subprocess.run([exe], timeout=15, capture_output=True)
         if run.returncode != 42 or run.stdout or run.stderr:
@@ -126,7 +133,7 @@ def test(compiler, mode, work):
                         "-o", probe], check=True)
         if subprocess.run([probe], timeout=15).returncode != status:
             raise ValueError("missed damaged constant in "+name)
-    words = sum(len(expected[n])//4 - 1 - (n in NARROW) for n in positions)
+    words = sum(len(expected[n])//4 - 1 - lead(n, d) for n in positions)
     print(f"{mode}: {len(positions)} selected leaves, {words} literal words, "
           f"{len(skip)} adapter refusals, division fallback and both executions passed")
 

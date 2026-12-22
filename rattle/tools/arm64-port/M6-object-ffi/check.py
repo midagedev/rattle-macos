@@ -43,7 +43,7 @@ def check(compiler, work, check_imports=False):
             raise ValueError(('unexpected import set', symbols))
         if label.startswith('o3-'):
             listing = run('otool', '-tvV', obj).stdout
-            if not re.search(r'ledger::fee(?:\.thunk)?:\n(?:[^\n]+\n){7}\w+\s+lsl\s+x1, x0, #4\b', listing):
+            if not re.search(r'ledger::fee(?:\.thunk)?:\n(?:[^\n]+\n){7}\w+\s+lsl\s+x0, x0, #4\b', listing):
                 raise ValueError('selected export lost its shift')
         objects = ['shim.o', 'threads.o'] + ([client] if client else [])
         run('cc', '-arch', 'arm64', obj, *objects, '-o', label)

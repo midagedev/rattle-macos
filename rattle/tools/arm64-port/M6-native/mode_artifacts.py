@@ -107,7 +107,7 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
                     'native selection, 1 optimized machine functions' not in log):
                 raise ValueError((mode, log))
             asm = run('otool', '-tvV', obj).stdout
-            if not re.search(r'helper::scale(?:\.thunk)?:\n(?:[^\n]+\n){7}[0-9a-f]+\s+lsl\s+x1, x0, #4\b', asm):
+            if not re.search(r'helper::scale(?:\.thunk)?:\n(?:[^\n]+\n){7}[0-9a-f]+\s+lsl\s+x0, x0, #4\b', asm):
                 raise ValueError('missing cross-crate scale shift in ' + mode)
             if (work/obj).read_bytes() != (work/'native.o').read_bytes():
                 raise ValueError('native object differs for ' + mode)
@@ -184,7 +184,7 @@ pub fn quotient(x: u64, y: u64) -> u64 { x / y }
             step('link', 'app', obj, *inputs)
             if lower == 'opt':
                 asm = run('otool', '-tvV', obj).stdout
-                if not re.search(r'helper::scale(?:\.thunk)?:\n(?:[^\n]+\n){7}[0-9a-f]+\s+lsl\s+x1, x0, #4\b', asm):
+                if not re.search(r'helper::scale(?:\.thunk)?:\n(?:[^\n]+\n){7}[0-9a-f]+\s+lsl\s+x0, x0, #4\b', asm):
                     raise ValueError('separately selected shift missing in ' + prefix)
             apple(obj)
             step('link', 'app', prefix+'-signed', '--executable', '--native-object', shims[0],
