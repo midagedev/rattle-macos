@@ -149,10 +149,10 @@ def parse(text):
 
 
 CONSTRUCTORS = {
-    'Ty': 'int non_null usize unit raw_pointer', 'IntTy': 'u8 u32',
-    'Body': 'seq skip', 'Statement': 'call assign return', 'Operand': 'constant copy',
-    'FunctionRef': 'function', 'BinaryOp': 'add sub', 'Mode': 'strict',
-    'Rvalue': 'binary',
+    'Ty': 'int non_null usize unit raw_pointer bool', 'IntTy': 'u8 u32',
+    'Body': 'seq skip', 'Statement': 'call assign return cond', 'Operand': 'constant copy',
+    'FunctionRef': 'function', 'BinaryOp': 'add sub gt lt bit_or bit_and bit_xor', 'Mode': 'strict',
+    'Rvalue': 'binary operand',
 }
 
 
@@ -176,7 +176,8 @@ def literal(t):
         if m[2] == 'seq':
             a, b = args
             return f'({a} ⨾ {b})'
-        name = ('Ty.' if m[1] == 'Ty' else '') + m[2]
+        prefix = 'Ty.' if m[1] == 'Ty' else 'Statement.' if m[2] == 'cond' else ''
+        name = prefix + m[2]
         return '(' + ' '.join([name, *args]) + ')'
     values = []
     while isinstance(t[0][0], list):
@@ -197,6 +198,9 @@ from std.Path use ◌≡◌, refl, ap, ◌∙◌
 """
 
 
+PAIR_HEADER = "from RattleLanguage.Syntax use Statement, operand, lt, gt, bit_and, bit_or, bit_xor\n"
+
+
 def selected(verdict, checker, units=None):
     data = verdict.read_bytes()
     depth, key, items = read_program(data)
@@ -209,11 +213,12 @@ def selected(verdict, checker, units=None):
     text = printed(cache, 'Program', checker)
     main = int.from_bytes(key, 'little')
     refs = match_verdict(text, names, int.from_bytes(depth, 'little'), main, crate)
-    require(len(top) in (58, 79), 'only one or two direct u8 calls supported')
-    at = 30 if len(top) == 58 else 32
+    require(len(top) in (58, 69, 79), 'only one or two direct u8 calls supported')
+    at = 32 if len(top) == 79 else 30
     target = top[at:at+8]
     kind, leaf, body = items[target]
-    require(kind == 'function' and target == item_id(leaf) and len(body) == 56,
+    require(kind == 'function' and target == item_id(leaf) and
+            len(body) in ((48, 49, 72) if len(top) == 69 else (56,)),
             'expected direct u8 leaf')
     for stem, module in refs.items():
         if main not in keys[stem] and int.from_bytes(target, 'little') not in keys[stem]:
@@ -235,19 +240,27 @@ def declarations(out):
 
 def supports(report):
     top = report.get('entry')
-    if not top or 'second' in top:
+    if not top:
         return False
-    return any(s['name'] == top['callee'] and s['bits'] == 8 and type(s['minus']) is bool
-               for s in report['functions'])
+    child = next((s for s in report['functions'] if s['name'] == top['callee']), None)
+    if not child or child['bits'] != 8:
+        return False
+    arithmetic = type(child['minus']) is bool
+    if 'second' not in top:
+        return arithmetic and child['literal'] is not None
+    return (not top.get('twice') and child['literal'] is None and
+            (arithmetic or type(child.get('select')) is bool or
+             (type(child.get('logical')) is int and child['logical'] in range(3))))
 
 
 def render(verdict, report, checker, *, units=None):
-    require(supports(report), 'expected one or two direct arithmetic u8 calls')
+    require(supports(report), 'expected supported direct u8 calls')
     out = selected(verdict, checker, units)
     top = report['entry']
     i, child = next((n, s) for n, s in enumerate(report['functions']) if s['name'] == top['callee'])
     require(type(top['result']) is int and 0 <= top['result'] < 256, 'invalid status')
-    proof = HEADER + f"""from Rattle.mir.specs.VLib use groups, verified-index, entry-evidence
+    header = HEADER + (PAIR_HEADER if 'second' in top else '')
+    proof = header + f"""from Rattle.mir.specs.VLib use groups, verified-index, entry-evidence
 from Rattle.mir.specs.VLoad use program
 from Rattle.mir.specs.VBundle use same
 from Rattle.mir.specs.VLookup use resolved
