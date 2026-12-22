@@ -20,13 +20,36 @@ typedef uint64_t u64;
 
 // ---- aborts
 
-IMPORT("abort") __attribute__((noreturn)) void host_abort(int32_t kind);
+// The host throws, so neither function returns. If one does, the trap ends the call.
+#ifdef LIBRARY
+#ifndef PANIC_MODULE
+#define PANIC_MODULE "rattle"
+#endif
+__attribute__((import_module(PANIC_MODULE), import_name("panic"))) void host_panic(uint32_t at, uint32_t size);
 
-// The host throws, so this doesn't return. If it does, the trap ends the call.
+// A panic writes its message with system calls named `report` before it aborts. A longer one is cut.
+static char message[4096];
+static uint32_t message_size;
+int64_t rattle_sys_report(int64_t at, int64_t size) {
+    for (int64_t i = 0; i < size && message_size < sizeof message; i++) message[message_size++] = ((const char *)at)[i];
+    return size;
+}
+__attribute__((noreturn, cold)) void rattle_rt_abort(int32_t kind) {
+    static const char *const kinds[] = {"aborted",       "stack overflow", "heap overflow",
+                                        "type overflow", "table overflow", "deadlock"};
+    if (!message_size)
+        for (const char *it = kinds[kind]; *it; it++) message[message_size++] = *it;
+    while (message_size && message[message_size - 1] == '\n') message_size--;
+    host_panic((uint32_t)(u64)message, message_size);
+    __builtin_trap();
+}
+#else
+IMPORT("abort") __attribute__((noreturn)) void host_abort(int32_t kind);
 __attribute__((noreturn, cold)) void rattle_rt_abort(int32_t kind) {
     host_abort(kind);
     __builtin_trap();
 }
+#endif
 
 // ---- pages
 
@@ -100,12 +123,32 @@ void *rattle_rt_remappages3(void *p, u64 old_size, u64 new_size) {
 void rattle_rt_wait2(uint32_t *p, uint32_t expected) {
     if (__atomic_load_n(p, __ATOMIC_SEQ_CST) == expected) rattle_rt_abort(5);
 }
-// A wait may end early, and the library then looks at the clock again.
-void rattle_rt_wait3(uint32_t *p, uint32_t expected, u64 nanoseconds) { (void)p, (void)expected, (void)nanoseconds; }
+// Only time can end this one.
+__attribute__((import_module("sys"), import_name("clock_gettime"))) int64_t host_clock(u64 clock, u64 to);
+static u64 now(void) {
+    u64 time[2] = {0, 0};
+    host_clock(1, (u64)time);  // CLOCK_MONOTONIC
+    return time[0] * 1000000000 + time[1];
+}
+void rattle_rt_wait3(uint32_t *p, uint32_t expected, u64 nanoseconds) {
+    if (__atomic_load_n(p, __ATOMIC_SEQ_CST) != expected) return;
+    u64 start = now();
+    while (now() - start < nanoseconds) {}
+}
 void rattle_rt_wake1(uint32_t *p) { (void)p; }
 void rattle_rt_wake2(uint32_t *p, uint32_t count) { (void)p, (void)count; }
 
 // ---- what LLVM calls
+
+u64 strlen(const char *text) {
+    u64 size = 0;
+    while (text[size]) size++;
+    return size;
+}
+
+// Some builds of compiler-rt check their stack.
+u64 __stack_chk_guard = 0x5bd1e995a3c59ac3;
+__attribute__((noreturn)) void __stack_chk_fail(void) { __builtin_trap(); }
 
 // Word by word, then the first byte that differs.
 int memcmp(const void *a0, const void *b0, u64 size) {

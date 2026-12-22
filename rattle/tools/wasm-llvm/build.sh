@@ -9,7 +9,8 @@
 #   --traps    compile what mir2ll.py can't lower to a trap, instead of refusing the program
 # Environment: LLVM (the folder of LLVM's programs, 20 or later; default: from PATH), WASM_OPT (Binaryen's
 #   wasm-opt, 120 or later), BUILTINS (compiler-rt's libclang_rt.builtins for wasm64), STACK (bytes, default 1 MiB),
-#   MAX_MEMORY (bytes, default 1 GiB), FEATURES, INLINE (LLVM's inline threshold), KEEP (a folder for each stage), NAMES
+#   MAX_MEMORY (bytes, default 1 GiB), FEATURES, PANIC_MODULE (the module that a library
+#   imports `panic` from; default: rattle), INLINE (LLVM's inline threshold), KEEP (a folder for each stage), NAMES
 #   (1 keeps the functions' names, for a profile).
 #
 # Rattle's layouts have pointers of 64 bits, and std relies on it: Weak::new() is the address usize::MAX. So LLVM
@@ -39,7 +40,7 @@ mkdir -p "$work"
 
 options=(--target wasm64-unknown-unknown "--features=$features" $strict)
 c_options=()
-if [ $library = 1 ]; then options+=(--library); c_options+=(-DLIBRARY); fi
+if [ $library = 1 ]; then options+=(--library); c_options+=(-DLIBRARY "-DPANIC_MODULE=\"${PANIC_MODULE:-rattle}\""); fi
 python3 -I "$here/../variant-b-llvm/mir2ll.py" "${options[@]}" -o "$work/program.ll" --report "$work/report.json" "${mir[@]}"
 c_features=()
 for it in ${features//,/ }; do c_features+=(-Xclang -target-feature -Xclang "$it"); done
@@ -49,7 +50,7 @@ for it in ${features//,/ }; do c_features+=(-Xclang -target-feature -Xclang "$it
 # One module, where only the exports are visible, so LLVM sees every use of everything else. The names that LLVM
 # itself may call stay until the link.
 "${bin}opt" -passes='internalize,default<O3>' -inline-threshold="${INLINE:-600}" \
-  -internalize-public-api-list=memcmp,bcmp,fmod,fmodf,fma,fmaf,round,roundf "$work/linked.bc" -o "$work/optimized.bc"
+  -internalize-public-api-list=memcmp,bcmp,strlen,__stack_chk_guard,__stack_chk_fail,fmod,fmodf,fma,fmaf,round,roundf "$work/linked.bc" -o "$work/optimized.bc"
 "${bin}llc" -O3 -filetype=obj "$work/optimized.bc" -o "$work/program.o"
 names=--strip-debug
 [ -z "${NAMES:-}" ] || names=

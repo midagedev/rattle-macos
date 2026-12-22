@@ -24,6 +24,9 @@ A crate without a `main` that exports functions, and that names its allocator:
 `module.mjs` says how values cross. A panic is a `RattleError` with the message, and ends that instance: load another.
 There are no threads, so the page needs no cross-origin isolation.
 
+Without `module.mjs`: the module imports `rattle.panic(address, length)`, which gets the message and must throw, and
+nothing else unless the crate asks for more. `PANIC_MODULE` names another module than `rattle`.
+
 ## Pointers
 
 Rattle's pointers have 64 bits and stay so. Binaryen makes the memory an ordinary 32-bit one at the end, so the engine

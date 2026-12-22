@@ -16,7 +16,7 @@
 //   write    (descriptor, bytes) => {}: what print! and eprint! write; by default nothing is done with it
 
 export class RattleError extends Error {
-  // `kind` says which abort it was: 'panic', 'stack overflow', and so on, or 'trap'.
+  // `kind` is 'panic' for a panic and any other abort of Rattle's, 'trap', or 'stack overflow' for the engine's stack.
   constructor(kind, message, cause) {
     super(message, cause ? { cause } : undefined);
     this.name = 'RattleError';
@@ -24,7 +24,6 @@ export class RattleError extends Error {
   }
 }
 
-const KINDS = ['panic', 'stack overflow', 'heap overflow', 'type overflow', 'table overflow', 'deadlock'];
 const ENOSYS = 38n;
 
 export async function load(source, { env = {}, write = () => {} } = {}) {
@@ -35,21 +34,17 @@ export async function load(source, { env = {}, write = () => {} } = {}) {
       ? await WebAssembly.compileStreaming(source) : await WebAssembly.compile(source);
   }
   let memory;
-  let report = '';
   let dead = null;
   const bytes = (at, size) => new Uint8Array(memory.buffer, Number(at), Number(size));
 
   const rattle = {
-    abort(kind) {
-      throw new RattleError(KINDS[kind] ?? 'abort', report.trimEnd() || `aborted: ${KINDS[kind] ?? kind}`);
-    },
+    // The only import of a library that makes no system calls.
+    panic(at, size) { throw new RattleError('panic', new TextDecoder().decode(bytes(at >>> 0, size))); },
     remainder: (a, b) => a % b,
     fused() { throw new RattleError('trap', 'mul_add is not provided'); },
     fused_single() { throw new RattleError('trap', 'mul_add is not provided'); },
   };
   const calls = {
-    // A panic's message, before the abort.
-    report(at, size) { report += new TextDecoder().decode(bytes(at, size)); return size; },
     write(fd, at, size) { write(Number(fd), bytes(at, size).slice()); return size; },
     getrandom(at, size) {
       for (let done = 0; done < Number(size); done += 65536) {

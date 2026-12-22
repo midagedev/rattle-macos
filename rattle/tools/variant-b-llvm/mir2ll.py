@@ -49,6 +49,11 @@ class Unsupported(Exception):
     pass
 
 
+class Aborts(Exception):
+    """What the statement does whenever it runs, by the semantics: abort with this kind. A body that is lowered
+    for a witness that it never gets may have such statements."""
+
+
 SIGNED = {"I8", "I16", "I32", "I64", "I128"}
 FLOAT = {"F32": "float", "F64": "double", "MN32": "float", "MN64": "double"}
 MAX_TYPE_DEPTH = 128
@@ -722,20 +727,26 @@ class Module:
             self.rows[key] = ("@" + mangle("row", key), answer, [])
         return self.rows[key][0]
 
+    def is_whole(self, c, trait=None):
+        """Whether this is a witness, of this trait, with all of its arguments."""
+        if c is None or c[0] != "wit":
+            return False
+        impl = self.p.impls[c[1]]
+        return len(c[2]) == impl["generics"]["parameter_count"] and trait in (None, impl["trait_id"])
+
     def part_table(self, c, index):
         """The table of a witness's part, or None if it has none."""
-        if c[0] != "wit":
+        if not self.is_whole(c):
             return None
         part = self.p.part_of(c, index, self.p.max_type_depth)
         return None if part is None else self.table(part)
 
     def method_of(self, c, trait, index, more):
         """The function that is a witness's method, or None if it has none."""
-        if c[0] != "wit":
+        if not self.is_whole(c, trait):
             return None
         impl = self.p.impls[c[1]]
-        if impl["trait_id"] != trait or index >= len(impl["methods"]) \
-                or len(c[2]) != impl["generics"]["parameter_count"]:
+        if index >= len(impl["methods"]):
             return None
         env = self.p.environment(impl["generics"], list(c[2]))
         method = impl["methods"][index]
@@ -747,10 +758,10 @@ class Module:
     def constant_of(self, c, trait, index):
         """The address of a witness's constant, or None if it has none."""
         while True:
-            if c is None or c[0] != "wit":
+            if not self.is_whole(c, trait):
                 return None
             impl = self.p.impls[c[1]]
-            if impl["trait_id"] != trait or index >= len(impl["constants"]):
+            if index >= len(impl["constants"]):
                 return None
             held = impl["constants"][index]
             if held[0] == "InStatic":
@@ -1183,7 +1194,10 @@ class Fn:
 
     def body(self, stmts):
         for s in stmts:
-            self.statement(s)
+            try:
+                self.statement(s)
+            except Aborts as e:
+                self.trap(str(e))
 
     def statement(self, s):
         k = s[0]
@@ -1328,11 +1342,21 @@ class Fn:
             table = self.ask(table, ("part", index), lambda c: self.m.part_table(c, index), "TypeOverflow")
         return table
 
+    def can_enter(self, variables):
+        """Whether every term has a value and every variable a layout (Denotation.antt)."""
+        if None in self.env:
+            return False
+        try:
+            for t in variables:
+                self.p.layout(self.p.concrete_type(self.env, t))
+        except NoLayout:
+            return False
+        return True
+
     def with_witness(self, table, trait, terms, variables, body):
         """One body for each table of the trait, since the whole program is here."""
         number = self.table_number(self.scalar(table)[1])
-        known = [(i, c) for i, c in enumerate(self.m.tables)
-                 if c[0] == "wit" and self.p.impls[c[1]]["trait_id"] == trait]
+        known = [(i, c) for i, c in enumerate(self.m.tables) if self.m.is_whole(c, trait)]
         self.m.openers.setdefault(self.key, len(self.m.tables))
         self.m.openers[self.key] = min(self.m.openers[self.key], len(self.m.tables))
         end, other = self.label("closed"), self.label("nowitness")
@@ -1350,6 +1374,10 @@ class Fn:
                     self.env.append(self.p.concrete_term(self.env, term, self.p.max_type_depth))
                 except Unsupported:
                     self.env.append(None)
+            if not self.can_enter(variables):
+                self.env = env
+                self.trap("TypeOverflow")
+                continue
             self.local_types = types[:self.scope] + [self.p.concrete_type(self.env, t) for t in variables]
             self.slots = {i: slot for i, slot in slots.items() if i < self.scope}
             outer, self.scope = self.scope, len(self.local_types)
@@ -1573,13 +1601,12 @@ class Fn:
                             lambda c: self.m.method_of(c, trait, index, more), "TypeOverflow"), None
         if k == "Method":
             w = self.generic_arg(fref[1])
-            if w is None or w[0] != "wit":
-                raise Unsupported("method on a non-witness")
-            impl = self.p.impls[w[1]]
-            ienv = self.p.environment(impl["generics"], list(w[2]))
-            meth = impl["methods"][fref[3]]
-            args = [self.p.look(ienv, i) for i in meth["arguments"]] + [self.generic_arg(g) for g in fref[4]]
-            return "@" + self.m.function(meth["function"], args), (meth["function"], args)
+            callee = self.m.method_of(w, fref[2], fref[3], [self.generic_arg(g) for g in fref[4]])
+            if callee is None:
+                # Too deep to have a value if the impl declares it (Expressions.antt, callee_too_deep), or a fault.
+                declared = self.m.is_whole(w, fref[2]) and fref[3] < len(self.p.impls[w[1]]["methods"])
+                raise Aborts("TypeOverflow" if declared else "UserAbort")
+            return callee, None
         if k in ("Indirect", "IndirectC"):
             _, v = self.scalar(fref[1])
             return v, None
@@ -1700,7 +1727,7 @@ class Fn:
         if garg[0] == "Known":
             ptr = self.m.constant_of(self.generic_arg(garg), trait, index)
             if ptr is None:
-                raise Unsupported("no constant %d" % index)
+                raise Aborts("UserAbort")   # a fault
         else:
             ptr = self.ask(self.table_of(garg), ("constant", trait, index),
                            lambda w: self.m.constant_of(w, trait, index), "TypeOverflow")
@@ -1882,7 +1909,9 @@ class Fn:
                     v = r
                 vals.append("i64 " + v)
             fn = "rattle_sys_" + name
-            where = " " + self.m.import_from("sys", name) if self.m.wasm else ""
+            # A library has one import for a panic, which rt.c calls (tools/wasm-llvm).
+            ours = self.m.args.library and name == "report"
+            where = " " + self.m.import_from("sys", name) if self.m.wasm and not ours else ""
             self.m.declare("declare i64 @%s(%s) nounwind%s" % (fn, ", ".join(["i64"] * len(vals)), where))
             self.m.syscalls = getattr(self.m, "syscalls", set()) | {(name, len(vals))}
             v = self.tmp()

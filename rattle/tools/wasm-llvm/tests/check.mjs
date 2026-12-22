@@ -115,7 +115,7 @@ await test('library: a stack that is full is an error too', async () => {
 
 await test('library: nothing but the engine\'s memory, and no imports that were not asked for', async () => {
   const names = WebAssembly.Module.imports(new WebAssembly.Module(readFileSync(wasm))).map((it) => `${it.module}.${it.name}`);
-  assert.deepEqual(names.sort(), ['env.ask', 'rattle.abort', 'sys.report']);
+  assert.deepEqual(names.sort(), ['env.ask', 'rattle.panic']);
 });
 
 await test('library: a signature without a meaning is refused', () => {
