@@ -19,7 +19,7 @@ from Rattle.runtime.specs.Object use breakpoint
 from Rattle.runtime.specs.Routines use
     MapCode, RemapCode, ReportCode, SpawnCode, UnmapCode, WaitCode, WakeCode
 from Rattle.runtime.specs.Vdso use CallCode
-from Rattle.runtime_theory.specs.Linux use HasClock, IsLinux
+from Rattle.runtime_theory.specs.Linux use HasClock, IsLinux, IsSystem
 from Rattle.x64_refinement.specs.Convention use CountsAgree, HasDescriptor, reserved_stack
 from Rattle.x64_refinement.specs.Interface use Interface, abi_for, symbol_in
 from RattleDenotation.Operations use Builtin
@@ -150,6 +150,8 @@ mod _ (chip : Chip) (interface : Interface) (linked : Linked)
 
   pub record IsBuilt : Type 0 where
     pub follows : Follows chip
+    pub is_system : IsSystem chip (abi_for chip interface) build.host.kernel build.host.image
+    -- Only what makes threads needs this.
     pub is_linux : IsLinux chip (abi_for chip interface) build.host.kernel build.host.image
     pub is_for_x86 : build.source.program.declarations.target ≡ x86_64
     pub has_calls : build.source.program.system_calls ≡ linux_calls

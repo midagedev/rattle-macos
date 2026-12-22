@@ -42,7 +42,8 @@ from Rattle.runtime_theory.specs.Lemmas.Claiming use usual_size
 from Rattle.runtime_theory.specs.Lemmas.Environment use
     bounds_of, has_strings, lists_start, ram_has_bytes, ram_of, strings_start
 from Rattle.runtime_theory.specs.Lemmas.Linux use
-    linux_kernel, model_has_clock, model_is_linux, same_resuming, same_services_in, stack_pointer
+    linux_is_system, linux_kernel, model_has_clock, model_is_linux, same_resuming, same_services_in,
+    stack_pointer
 from Rattle.runtime_theory.specs.Lemmas.Memory.File use
     clock_of, code_stays, has_no_writable_code, image_has_bytes, image_has_code, is_loaded_as,
     is_only_given, loading_of
@@ -233,6 +234,9 @@ mod _ (given : Behavior.Source) {host : Processor.Host} {mapped : Mapped}
         let in_image = settings_are_in_image mapped space symbol_for in
         record {
           follows = follows;
+          is_system =
+              linux_is_system
+                (model_is_linux host (abi_at space cache_at) clock build_in.host.image);
           is_linux = model_is_linux host (abi_at space cache_at) clock build_in.host.image;
           is_for_x86 = compiled.is_for_x86;
           has_calls = compiled.has_calls;

@@ -5,6 +5,7 @@
 
 from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌
 from Rattle.assembler.specs.Encoding use encode, head, opcode_bytes, rex_prefix
+from Rattle.assembler.specs.Follows use Chip, finished
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Lemmas.Running use processor_of
 from Rattle.assembler.specs.Loaded use IsUserAddress
@@ -22,9 +23,9 @@ from Rattle.runtime.specs.Object use ignore_action
 from Rattle.runtime_theory.specs.Lemmas.Runs use passes
 from Rattle.runtime_theory.specs.Lemmas.Words use sign_of
 from Rattle.runtime_theory.specs.Linux use
-    HasClock, IsAt, IsLinux, Means, survives_call, to_advise, to_claim_stack, to_clone, to_discard,
-    to_end_thread, to_exit, to_map, to_map_stack, to_read_limit, to_read_memory, to_remap,
-    to_transfer, to_unmap, to_use_list, to_wait, to_wake, to_yield
+    HasClock, IsAt, IsLinux, IsSystem, Means, survives_call, to_advise, to_claim_stack, to_clone,
+    to_discard, to_end_thread, to_exit, to_map, to_map_stack, to_read_limit, to_read_memory,
+    to_remap, to_transfer, to_unmap, to_use_list, to_wait, to_wake, to_yield
 use Rattle.x86_processor.specs.Instruction as Processor
 from RattleFunction.Processor use Cpu, Image, Rights
 from RattleIntegers.Integer use pos, ℤ
@@ -321,6 +322,26 @@ plain_is_linux host _ image = record {
         keeps_register host forks R8 refl ∙ rw Table.get_set,
         keeps_register host forks R9 refl ∙ rw Table.get_set,
         keeps_register host forks Rsi refl ∙ rw Table.get_set));
+}
+
+-- On Linux the service is due at the call, and the thread comes back right after it.
+pub linux_is_system :
+    {chip : Chip} {abi : Running.Abi chip} {kernel : Kernel (processor_of chip abi)} {image : Image}
+    → IsLinux chip abi kernel image
+    → IsSystem chip abi kernel image
+linux_is_system it = record {
+  is_not_run = it.is_not_run;
+  panics = it.panics;
+  overflows = it.overflows;
+  calls = λ _ _ before pc words service call _ _ is_at names means. finished (record {
+    is_due = it.serves before.registers pc words service call is_at names means;
+    same_bytes = refl;
+    comes_back = λ _ _ result after _ resumes _.
+        let (is_next, has_result, keeps) =
+          it.resumes before.registers after.registers pc result call is_at resumes in
+        finished
+          (record { is_next = is_next; has_result = has_result; keeps = keeps; same_bytes = refl });
+  });
 }
 
 runs_elsewhere :

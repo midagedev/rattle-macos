@@ -5,7 +5,7 @@
 
 from Prim.Native.Nat use ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.assembler.specs.Assembler use Is, Placement
-from Rattle.assembler.specs.Follows use Chip, HasCode
+from Rattle.assembler.specs.Follows use Chip, Finishes, HasCode
 use Rattle.assembler.specs.Lemmas.Running
 from Rattle.assembler.specs.Loaded use HasText, IsUserAddress, Linked
 from Rattle.assembler.specs.Running use processor_of
@@ -19,10 +19,10 @@ from Rattle.linux.specs.Observe use is_page_advice
 from Rattle.runtime.specs.Object use breakpoint, ignore_action
 from Rattle.x64_refinement.specs.Convention use callee_saved
 from RattleBehavior.Behavior use exited, overflowed, panicked
-from RattleFunction.Processor use Cpu, Image, Rights
+from RattleFunction.Processor use Cpu, Image, Rights, plain
 from RattleIntegers.Integer use ℤ
 from RattleLanguage.Bytes use range
-from RattleLanguage.Options use only_if
+from RattleLanguage.Options use is_some, only_if
 from RattleLanguage.Syntax use i32, i64
 from RattleLanguage.Value use from_bits
 from RattleLinux.Proofs use Indirect, Row, indirect_row, rows
@@ -100,6 +100,75 @@ survives_call Rax = false
 survives_call Rcx = false
 survives_call R11 = false
 survives_call _ = true
+
+-- ## Any system
+
+-- The code runs in the image under rights that are at least these.
+abbrev pub CanReadAll : Image → (readable : ℕ → Bool) → Type 0
+CanReadAll image readable =
+    (address : ℕ) → is_some (image.bytes address) ≡ true → readable address ≡ true
+
+-- Memory is bytes, and has the image.
+abbrev pub IsMemoryOf : Image → (bytes : ℕ → ℕ) → Type 0
+IsMemoryOf image bytes =
+    ((address : ℕ) → bytes address < 256)
+    × ((address n : ℕ) → image.bytes address ≡ some n → bytes address ≡ n)
+
+-- The code has come back from a call that the registers `before` made.
+pub record HasComeBack (chip : Chip) (before : chip.Registers) (next : ℕ) (result : ℤ)
+    (bytes : ℕ → ℕ) (last : Cpu chip.Registers) : Type 0 where
+  pub is_next : chip.program_counter last.registers ≡ next
+  pub has_result : from_bits i64 (chip.register last.registers Rax) ≡ result
+  pub keeps : (r : Register)
+      → survives_call r ≡ true
+      → chip.register last.registers r ≡ chip.register before r
+  pub same_bytes : last.bytes ≡ bytes
+
+-- The service is due here. With any result of it, the code goes on to come back from the call.
+pub record IsDue (chip : Chip) (abi : Running.Abi chip) (kernel : Kernel (processor_of chip abi))
+    (image : Image) (service : Service) (before : Cpu chip.Registers) (next : ℕ)
+    (due : Cpu chip.Registers) : Type 0 where
+  pub is_due : kernel.service_at due.registers ≡ some service
+  pub same_bytes : due.bytes ≡ before.bytes
+  pub comes_back : (readable writable : ℕ → Bool) (result : ℤ) (after : Cpu chip.Registers)
+      → CanReadAll image readable
+      → kernel.Resumes due.registers result after.registers
+      → IsMemoryOf image after.bytes
+      → Finishes chip image
+          (plain readable writable)
+          (HasComeBack chip before.registers next result after.bytes)
+          after
+
+-- What the routines need of a system, whose services need not be due at the call itself.
+pub record IsSystem (chip : Chip) (abi : Running.Abi chip) (kernel : Kernel (processor_of chip abi))
+    (image : Image) : Type 0 where
+  pub is_not_run : (rights : Rights) (cpu : Cpu chip.Registers)
+      → chip.MayRun image rights cpu
+      → kernel.service_at cpu.registers ≡ none
+  pub panics : (registers : chip.Registers) (pc : ℕ)
+      → IsAt image Ud2 pc
+      → chip.program_counter registers ≡ pc
+      → kernel.service_at registers ≡ some (ends_process panicked)
+  pub overflows : (registers : chip.Registers) (pc : ℕ) (linked : Linked)
+      → HasCode image linked
+      → HasText linked.text pc breakpoint.bytes
+      → chip.program_counter registers ≡ pc
+      → kernel.service_at registers ≡ some (ends_process overflowed)
+  -- From a call the code runs to where the service is due, and changes no memory.
+  pub calls :
+      (readable writable : ℕ → Bool) (before : Cpu chip.Registers) (pc : ℕ) (words : List ℕ)
+      (service : Service) (call : IsAt image Syscall pc)
+      → CanReadAll image readable
+      → IsMemoryOf image before.bytes
+      → chip.program_counter before.registers ≡ pc
+      → Names words (chip.register before.registers)
+      → Means words service
+      → Finishes chip image
+          (plain readable writable)
+          (IsDue chip abi kernel image service before call.next)
+          before
+
+-- ## Linux
 
 pub record IsLinux (chip : Chip) (abi : Running.Abi chip) (kernel : Kernel (processor_of chip abi))
     (image : Image) : Type 0 where
