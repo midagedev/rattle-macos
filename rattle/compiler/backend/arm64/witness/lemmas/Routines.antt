@@ -359,16 +359,16 @@ remainder_routine = with_label 0 (
     ▸ remainder binary32 5
     ▸ emit)
 
-pub copy_lines : List Line
+unfoldable pub copy_lines : List Line
 copy_lines = copy_routine.before []
 
-pub fill_lines : List Line
+unfoldable pub fill_lines : List Line
 fill_lines = fill_routine.before []
 
-pub compare_lines : List Line
+unfoldable pub compare_lines : List Line
 compare_lines = compare_routine.before []
 
-pub remainder_lines : List Line
+unfoldable pub remainder_lines : List Line
 remainder_lines = remainder_routine.before []
 
 -- ## They have code

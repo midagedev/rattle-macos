@@ -1,1 +1,3 @@
 compiler/backend/x86/assembler/lemmas/Stubs.antt
+compiler/backend/codegen/baseline/specs/Targets.antt
+compiler/backend/codegen/baseline/src/target.rt

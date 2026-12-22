@@ -28,6 +28,14 @@ Unlicense or MIT. Copyright (c) 2015 Andrew Gallant. See library/core/src/third_
 - two_way.rt there is adapted from its src/arch/all/twoway.rs.
 - library/core/src/cmp/blocks.rt isn't a port, but has the outline of its search for a byte.
 
+roscopeco/rattle (https://github.com/roscopeco/rattle), commit da0d20e225849c26dda5ea91d905639adae91786
+Apache-2.0. It is a port of this toolchain to ARM64. Its files have an SPDX line, and those that it changed from
+ours keep our header.
+- compiler/backend/arm64/{model,theory,linking,loading,witness} are its folders of those names.
+- compiler/backend/arm64/over is a part of its folder of that name, with some more of the original's own files. One of
+  those, compiler/backend/codegen/baseline/src/long/division.rt, has its terms in third_party/compiler-builtins.
+- prove.py beside them is ours, after its prove.py and layer.py.
+
 equivalent 1.0.3
 Apache-2.0 or MIT. See library/std/src/third_party/equivalent.
 - The two traits there, and their impls for a reference, are adapted from its src/lib.rs.

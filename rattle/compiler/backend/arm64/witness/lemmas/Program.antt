@@ -50,7 +50,7 @@ from std.Logic use inl, inr
 from std.Option use Option, none, some, some-injective
 from std.Path use ap, refl, subst⁻¹, sym, ◌≡◌
 
-abbrev declarations : Declarations
+abbrev pub declarations : Declarations
 declarations = record {
   target = x86_64;
   limits = sample_limits;
@@ -60,7 +60,7 @@ declarations = record {
   thread_locals = λ _. none;
 }
 
-abbrev sample_program : Program
+abbrev pub sample_program : Program
 sample_program = record {
   declarations = declarations;
   functions = λ id. only_if (eqb id 0) add_checked;
@@ -69,7 +69,7 @@ sample_program = record {
   foreign = no_foreign_code;
 }
 
-abbrev source : Behavior.Source
+abbrev pub source : Behavior.Source
 source = record {
   program = sample_program;
   main = call (record { id = 0; generic_args = [] }) [] (scalar unit);
@@ -82,11 +82,11 @@ source = record {
   };
 }
 
-abbrev needs_of : Item → Option Needs
+abbrev pub needs_of : Item → Option Needs
 needs_of (function_item id) = only_if (eqb id 0) no_needs
 needs_of _ = none
 
-abbrev choices : Choices
+abbrev pub choices : Choices
 choices = record {
   declared = λ _. record { parameters = []; result = not_passed };
   tables = record {
@@ -155,7 +155,7 @@ holds_function = record {
 only_one : (id : FunctionId) → is_some (sample_program.functions id) ≡ true → id ≡ 0
 only_one id exists = grind_qf only exists
 
-holds : HoldsCode sample_program choices (items add_checked_code is_compiled.0)
+pub holds : HoldsCode sample_program choices (items add_checked_code is_compiled.0)
 holds = record {
   function = λ id exists.
       subst⁻¹ (HoldsFunction sample_program choices (items add_checked_code is_compiled.0))
@@ -203,10 +203,10 @@ holds = record {
         absurd (
           not_listed local id (subst⁻¹ (λ (it : Function). IsIn pointer (body_uses it.body)) same listed))
 
-fits : FitsBackend source
+pub fits : FitsBackend source
 fits = record { is_for_x86 = refl; depth_fits = omega only }
 
-abbrev region : Region
+abbrev pub region : Region
 region = record { stack = range (2 ^ 40) (2 ^ 24); locals = 2 ^ 41; first_local = 2 ^ 41 }
 
 abbrev laid_out : HoldsCode source.program choices (Items.items (mapped add_checked_code is_compiled.0))

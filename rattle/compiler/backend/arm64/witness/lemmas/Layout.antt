@@ -78,7 +78,7 @@ slot_of _ = 1  -- and all that nothing defines
 abbrev pub address_of : Symbol → ℕ
 address_of symbol = slot_size * slot_of symbol
 
-is_own_slot : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → slot_of (symbol_in slot) ≡ slot
+pub is_own_slot : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → slot_of (symbol_in slot) ≡ slot
 is_own_slot slot inside =
     let cases : (slot ≡ 1) ⊎ (slot ≡ 2) ⊎ (slot ≡ 3) ⊎ (slot ≡ 4) ⊎ (slot ≡ function_slot)
         ⊎ (slot ≡ trap_slot) ⊎ (slot ≡ settings_slot) ⊎ ((5 ≤ slot) × (slot < function_slot)) =

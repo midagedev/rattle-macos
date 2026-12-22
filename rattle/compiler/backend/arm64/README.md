@@ -1,0 +1,91 @@
+# A proved ARM64 baseline
+
+`assembler/` and `encode/` are what the compiler uses. **Everything else here is an experiment beside
+it: no build reads it, and the compiler's output doesn't depend on it.**
+
+The original proves its baseline generator over a [small machine](../x86/assembler/specs/Machine.antt), for any
+processor that [follows](../x86/assembler/specs/Follows.antt) it. Here each instruction of that machine is a few
+words of A64, and AnTT checks that an ARM64 processor follows them.
+
+## Where it is from
+
+Copied from [roscopeco/rattle](https://github.com/roscopeco/rattle), `rattle/compiler/backend/arm64`, commit
+`da0d20e225849c26dda5ea91d905639adae91786`, under Apache-2.0. Many files under `over/` are changed copies of
+Anthropic's originals, and keep their header.
+
+| Folder | What it has |
+| --- | --- |
+| `model/` | What A64 instructions do. `tests/compare.py` compares it with this Mac |
+| `theory/` | The model as a processor, and `arm64_follows` |
+| `linking/` | `arm64_implements` |
+| `loading/` | `linked_implements`, and `can_be_started` |
+| `witness/` | A program that meets the premises of `arm64_implements` |
+| `over/` | Files that stand in for the compiler's at the same path, in a tree of links that `prove.py` makes. `over/absent` names files to leave out |
+
+Our changes:
+
+- `prove.py` and `check.sh` are ours, written after its `prove.py` and `layer.py`.
+- `over/` has only the files that these proofs need. Its optimizing generator, runtime gate, launcher and Mach-O
+  writer aren't here.
+- Our compiler has changed the linker and the baseline generator for macOS. Those changes don't
+  fit these proofs, so `over/` has the original's files in their place, and `absent` leaves out two of ours:
+  - in `link/src`: `lib.rt`, `layout.rt` and `reach.rt`,
+  - in `codegen/baseline`: `proofs/Answers/Memory/Routines.antt` and `specs/Lib.antt`,
+  - in `codegen/baseline/src`: `lib.rt`, `generic.rt`, `intrinsic.rt`, `prologue.rt`, `thunks.rt`,
+    `call/results.rt`, `long/division.rt` and `statics/main_thunk.rt`.
+
+  So what is proved is the original's generator with roscopeco's changes, not the one our compiler uses.
+  `division.rt` is adapted from compiler-builtins, whose license is in `third_party/compiler-builtins`.
+- `#![targets]` in `theory` and in `over/`'s `lib.rt` files names both targets, as in the rest of our compiler.
+- Some names in `witness/lemmas` are `pub` now, for proofs about macOS.
+
+## Checking it
+
+    RATTLE=... ANTT=... compiler/backend/arm64/check.sh OUT
+
+It writes only in OUT, which needs 5 GB, and takes one core unless `THREADS` says more. It fails unless
+
+- the five crates below pass `contracts` and `theorem`, with no axiom and no module marked unproved,
+- each of 8 wrong encodings is refused, in the lemma about it, and a change to a comment is accepted,
+- the model agrees with this Mac on 6,000 random instructions, 1,500 of them for the optimizer's code,
+- this Mac disagrees with each of 6 wrong models.
+
+With `--slow` it also puts those six errors in the model at once, and sees the proofs refuse each.
+
+A refusal shows that the proof depends on what was changed. It doesn't prove that the changed encoding is wrong.
+
+## What is proved
+
+- `arm64_follows`: the model follows every instruction of the small machine but `Syscall`, which the machine itself doesn't run.
+- The assembler in `over/` writes exactly the words that its specification says.
+- `arm64_implements`: in a program in memory that has what the generator's specification asks, laid out as
+  `linking/specs` says, every function's code does what its MIR says.
+- `linked_implements`: the same for a file from the linker, once it is loaded and started.
+- `can_be_started`: for any loaded image, memory can be as `Started` asks.
+- `add_checked_implements`: a program meets every premise of `arm64_implements`, so that theorem isn't empty. It
+  has no foreign function.
+
+## What is assumed
+
+- **The model.** `model/` is trusted. The comparison with this Mac runs one thread, so it says
+  nothing about the order of memory.
+- **Memory order.** Plain LDUR and STUR stand for atomic accesses, and threads see each other's writes as on x86.
+  ARM64 doesn't give that. Until LDAR and STLR take their place, nothing here holds for memory that threads share.
+- **Alignment.** The model makes an atomic access in one step at any address. ARM64 promises that only for aligned
+  ones, and no premise here asks for it.
+- **The loader** is the original's model of Linux on x86, with an ELF file.
+- **The start code** has to fill in the constants' pointers and say where the tables go (`Started`). No code is
+  shown to.
+- Foreign functions have to come with a proof.
+- The target in the MIR is still `x86_64`, as its layouts and rules for pointers are.
+
+## What isn't shown
+
+- **That `linked_implements` isn't empty.** No program is shown to meet `CanStart` or to give an `Image`. The witness has
+  no start routine, which `CanStart` asks for.
+- Anything about the whole process, and so about `main`'s contract. The result is about each function.
+- The original's proofs about a process of x86's Linux: 14 modules of `codegen/common/linking` are left out
+  (`WAITS` in `prove.py`), and nothing here uses them. `runtime/theory` isn't here at all.
+- That other crates in `over/` pass `theorem`. `object`, `link`, `runtime`, the tables and the generator pass
+  `contracts`, which checks their specifications and lemmas. Their code isn't proved here.
+- The optimizing generator, and macOS's files and calls.
