@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{float, Cond, Float};
+
+fn main() -> u8 {
+    for size in 0u32..2 {
+        let f = if size == 1 { Float::D } else { Float::S };
+        let base = 0x1e200000 + size * 4194304;
+        for n in 0u32..32 {
+            for m in 0u32..32 {
+                for flags in 0u32..4 {
+                    let zero = flags % 2 != 0;
+                    let second = if zero { 0 } else { m * 65536 };
+                    let expected = base + 8192 + second + n * 32 + flags * 8;
+                    if float::float_compare(f,flags >= 2,n,m,zero) != expected { return 1; }
+                }
+                for c in 0u32..16 {
+                    let cond = match c {
+                        0 => Cond::Eq, 1 => Cond::Ne, 2 => Cond::Hs, 3 => Cond::Lo,
+                        4 => Cond::Mi, 5 => Cond::Pl, 6 => Cond::Vs, 7 => Cond::Vc,
+                        8 => Cond::Hi, 9 => Cond::Ls, 10 => Cond::Ge, 11 => Cond::Lt,
+                        12 => Cond::Gt, 13 => Cond::Le, 14 => Cond::Al, _ => Cond::Nv,
+                    };
+                    for d in 0u32..32 {
+                        let expected = base + 3072 + m * 65536 + c * 4096 + n * 32 + d;
+                        if float::float_select(f,d,n,m,cond) != expected { return 2; }
+                    }
+                }
+            }
+        }
+    }
+    0
+}

@@ -1,0 +1,80 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌<◌
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, beq, false, true, not, ◌&&◌, ◌||◌
+from std.Path use refl, ◌≡◌
+
+abbrev pub cmp : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+cmp size n m sig z = 0x1e202000 + size * 4194304 + n * 32 +
+    cond (eqb z 1) 0 (m * 65536) + sig * 16 + z * 8
+
+abbrev pub sel : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+sel size d n m c = 0x1e200c00 + size * 4194304 + d + n * 32 + m * 65536 + c * 4096
+
+pub registers : (size n m sig : ℕ) → size < 2 → n < 32 → m < 32 → sig < 2 →
+    let w = cmp size n m sig 0 in
+    (w / 4194304 % 2 ≡ size) × (w / 32 % 32 ≡ n) × (w / 65536 % 32 ≡ m) ×
+    (w / 16 % 2 ≡ sig) × (w % 16 ≡ 0)
+registers size n m sig s a b e = (omega, omega, omega, omega, omega)
+
+pub literal : (size n m sig : ℕ) → size < 2 → n < 32 → sig < 2 →
+    let w = cmp size n m sig 1 in
+    (w / 4194304 % 2 ≡ size) × (w / 32 % 32 ≡ n) × (w / 65536 % 32 ≡ 0) ×
+    (w / 16 % 2 ≡ sig) × (w % 16 ≡ 8)
+literal size n m sig s a e = (omega, omega, omega, omega, omega)
+
+pub selectFields : (size d n m c : ℕ) → size < 2 → d < 32 → n < 32 → m < 32 → c < 16 →
+    let w = sel size d n m c in
+    (w / 4194304 % 2 ≡ size) × (w % 32 ≡ d) × (w / 32 % 32 ≡ n) ×
+    (w / 65536 % 32 ≡ m) × (w / 4096 % 16 ≡ c)
+selectFields size d n m c s r a b f = (omega, omega, omega, omega, omega)
+
+-- Sign-magnitude order including signed zeros and infinity. Nontrapping
+-- comparison returns NZCV and the invalid-operation status bit.
+abbrev pub flags : ℕ → ℕ → ℕ → ℕ → ℕ
+flags top inf x y =
+    let a = x % top in
+    let b = y % top in
+    let nx = ltb x top in
+    let ny = ltb y top in
+    let equal = eqb x y || (eqb a 0 && eqb b 0) in
+    let less = cond (beq nx ny) (cond nx (ltb a b) (ltb b a)) ny in
+    cond (ltb inf a || ltb inf b) 3 (cond equal 6 (cond less 8 2))
+
+abbrev pub invalid : ℕ → ℕ → ℕ → ℕ → Bool
+invalid inf quiet sig a = ltb inf a && (eqb sig 1 || ltb a (inf + quiet))
+
+abbrev pub runCmp : ℕ → ℕ → ℕ → ℕ × Bool
+runCmp w x y =
+    let wide = eqb (w / 4194304 % 2) 1 in
+    let top = cond wide 0x8000000000000000 0x80000000 in
+    let inf = cond wide 0x7ff0000000000000 0x7f800000 in
+    let quiet = cond wide 0x8000000000000 0x400000 in
+    let sig = w / 16 % 2 in
+    let b = cond (eqb (w / 8 % 2) 1) 0 y in
+    (flags top inf x b, invalid inf quiet sig (x % top) || invalid inf quiet sig (b % top))
+
+abbrev pub holds : ℕ → ℕ → Bool
+holds c f =
+    let n = eqb (f / 8) 1 in
+    let z = eqb (f / 4 % 2) 1 in
+    let carry = eqb (f / 2 % 2) 1 in
+    let v = eqb (f % 2) 1 in
+    let k = c / 2 in
+    let pos = cond (eqb k 0) z (cond (eqb k 1) carry (cond (eqb k 2) n
+        (cond (eqb k 3) v (cond (eqb k 4) (carry && not z)
+        (cond (eqb k 5) (beq n v) (cond (eqb k 6) (not z && beq n v) true)))))) in
+    cond (eqb (c % 2) 1 && not (eqb c 15)) (not pos) pos
+
+abbrev pub choose : ℕ → ℕ → ℕ → ℕ → ℕ
+choose w f x y = cond (holds (w / 4096 % 16) f) x y
+
+pub unordered : (x y : ℕ) →
+    (choose (sel 0 0 1 2 6) 3 x y ≡ x) × (choose (sel 0 0 1 2 11) 3 x y ≡ x) ×
+    (choose (sel 0 0 1 2 4) 3 x y ≡ y) × (choose (sel 0 0 1 2 12) 3 x y ≡ y)
+unordered x y = (refl, refl, refl, refl)
+
+pub signedZero :
+    (runCmp (cmp 0 1 2 0 0) 0x80000000 0 ≡ (6, false)) ×
+    (runCmp (cmp 1 1 2 1 0) 0 0x8000000000000000 ≡ (6, false))
+signedZero = (refl, refl)
