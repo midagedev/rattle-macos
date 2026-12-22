@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: Apache-2.0
+use arm64_encode::{float, imm, Float};
+
+fn main() -> u8 {
+    // Exhaust all exponent, sign and high fraction fields. Remaining bits
+    // must be zero. A single set bit in any position invalidates a match.
+    for top in 0u32..65536 {
+        let exponent = (top / 16) % 2048;
+        let bits = (top as u64) << 48;
+        let actual = imm::float8(bits);
+        if exponent >= 1020 && exponent <= 1027 {
+            let code = (top / 32768) * 128 + (top % 128);
+            if actual != Some(code) { return 1; }
+            for i in 0u32..48 {
+                if imm::float8(bits | (1u64 << i)) != None { return 2; }
+            }
+        } else if actual != None { return 3; }
+    }
+    for top in 0u32..8192 {
+        let exponent = (top / 16) % 256;
+        let bits = top << 19;
+        let actual = imm::float8_single(bits);
+        if exponent >= 124 && exponent <= 131 {
+            let code = (top / 4096) * 128 + (top % 128);
+            if actual != Some(code) { return 4; }
+            for i in 0u32..19 {
+                if imm::float8_single(bits | (1u32 << i)) != None { return 5; }
+            }
+        } else if actual != None { return 6; }
+    }
+    for i in 0u32..256 {
+        for d in 0u32..32 {
+            let w = 0x1e201000 + i * 8192 + d;
+            if float::float_imm(Float::S,d,i) != w { return 7; }
+            if float::float_imm(Float::D,d,i) != w + 0x400000 { return 8; }
+        }
+    }
+    0
+}

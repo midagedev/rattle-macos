@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Path use ◌≡◌
+
+abbrev pub word : ℕ → ℕ → ℕ → ℕ
+word size d i = 0x1e201000 + size * 4194304 + i * 8192 + d
+
+pub fields : (size d i : ℕ) → size < 2 → d < 32 → i < 256 →
+    let w = word size d i in
+    (w / 4194304 % 2 ≡ size) × (w % 32 ≡ d) × (w / 8192 % 256 ≡ i)
+fields size d i s r b = (omega, omega, omega)
+
+-- Exponent is NOT(b) followed by copies of b then the low two bits.
+abbrev pub expandS : ℕ → ℕ
+expandS i = i / 128 * 2147483648 + (128 - (i / 64 % 2) * 4 + i / 16 % 4) * 8388608 +
+            i % 16 * 524288
+
+abbrev pub expandD : ℕ → ℕ
+expandD i = i / 128 * 9223372036854775808 + (1024 - (i / 64 % 2) * 4 + i / 16 % 4) * 4503599627370496 +
+            i % 16 * 281474976710656
+
+abbrev pub codeS : ℕ → ℕ
+codeS x = x / 2147483648 * 128 + ((x / 8388608 % 256 - 124 + 4) % 8) * 16 +
+          x / 524288 % 16
+
+abbrev pub codeD : ℕ → ℕ
+codeD x = x / 9223372036854775808 * 128 + ((x / 4503599627370496 % 2048 - 1020 + 4) % 8) * 16 +
+          x / 281474976710656 % 16
+
+pub single : (i : ℕ) → i < 256 →
+    let x = expandS i in
+    (x < 2 ^ 32) × (x % 524288 ≡ 0) × (124 ≤ x / 8388608 % 256) ×
+    (x / 8388608 % 256 ≤ 131) × (codeS x ≡ i)
+single i ok = (omega, omega, omega, omega, omega)
+
+pub double : (i : ℕ) → i < 256 →
+    let x = expandD i in
+    (x < 2 ^ 64) × (x % 281474976710656 ≡ 0) × (1020 ≤ x / 4503599627370496 % 2048) ×
+    (x / 4503599627370496 % 2048 ≤ 1027) × (codeD x ≡ i)
+double i ok = (omega, omega, omega, omega, omega)
+
+pub acceptedS : (x : ℕ) → x < 2 ^ 32 → x % 524288 ≡ 0 →
+    124 ≤ x / 8388608 % 256 → x / 8388608 % 256 ≤ 131 →
+    (codeS x < 256) × (expandS (codeS x) ≡ x)
+acceptedS x width low lo hi = (omega, omega)
+
+pub acceptedD : (x : ℕ) → x < 2 ^ 64 → x % 281474976710656 ≡ 0 →
+    1020 ≤ x / 4503599627370496 % 2048 → x / 4503599627370496 % 2048 ≤ 1027 →
+    (codeD x < 256) × (expandD (codeD x) ≡ x)
+acceptedD x width low lo hi = (omega, omega)
