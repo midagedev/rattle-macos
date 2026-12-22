@@ -1,0 +1,153 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from native.List use length, get_or, take, drop, replicate
+from native.Bool use eqb, ltb, leb
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌
+from std.Path use ◌≡◌, refl, ◌∙◌
+from RattleLemmas.Digits use read_le, to_le_bytes
+from RattleLemmas.Widths use w32, w64
+from Validate.Directory use Groups, member, named, join, slice
+from Validate.Machine use word, wide, address, text-size, commands-end, file, vm, vm-size
+from Validate.Symbols use named as symbol-named, next, defined, thunkName, value, count
+from Validate.Bridge use fetch
+from Validate.FetchSlide use shiftedFetch, sameFetch, Span, span
+from ValidateLeaf use branch
+
+abbrev pub identifier : ℕ → ℕ
+identifier p = read_le w64 (slice p 8) 0
+
+COMMON
+
+pub record Object : Type 0 where
+    pub owner : List ℕ
+    pub pages : List (List ℕ)
+    pub lengths : List ℕ
+    pub imports : List ℕ
+
+abbrev pub Indexed : Object → Type 0
+Indexed f =
+    let p = f.pages in
+    let index = start p + total f.lengths in
+    let raw = directory p f.imports f.lengths in
+    (pages-ok p ≡ true) × (part p 0 7 ≡ [ 114, 97, 116, 116, 108, 101, 32 ]) ×
+    (part p 23 8 ≡ [ 32, 111, 98, 106, 101, 99, 116, 10 ]) ×
+    (index + length raw + 20 ≡ without-listing p) ×
+    (part p (index + length raw + 8) 4 ≡ to_le_bytes w32 (length raw + 8)) ×
+    (part p index (length raw) ≡ raw)
+
+abbrev pub Index : List Object → Type 0
+Index [] = true ≡ true
+Index (f ∷ fs) = Indexed f × Index fs
+
+abbrev pub Refs : Type 0
+Refs = List (ℕ × ℕ)
+
+pub record Batch : Type 0 where
+    pub object : ℕ
+    pub block : ℕ
+    pub at : ℕ
+    pub path : List (List ℕ)
+    pub interface : List ℕ
+    pub pc : ℕ
+    pub row : ℕ
+    pub raw : List ℕ
+    pub refs : Refs
+
+abbrev pub footprint : Batch → ℕ
+footprint b = 16 + room (length b.raw * 4 + 4)
+
+abbrev pub absent : ℕ → List Batch → Bool
+absent k [] = true
+absent k (b ∷ bs) = cond (eqb k (identifier b.at)) false (absent k bs)
+
+abbrev pub root : List Batch → ℕ
+root [] = 0
+root [ b ] = identifier b.at
+root (b ∷ bs) = root bs
+
+abbrev pub sorted : ℕ → ℕ → ℕ → List Batch → Bool
+sorted file-number block-number pc [] = eqb pc (entry + 16)
+sorted file-number block-number pc (b ∷ bs) =
+    (ltb file-number b.object || (eqb file-number b.object && leb block-number b.block)) &&
+    eqb b.pc pc && absent (identifier b.at) bs && sorted b.object (b.block + 1) (pc + footprint b) bs
+
+abbrev pub text : ℕ
+text = 0x100000000 + (commands-end + 16383) / 16384 * 16384
+
+abbrev pub ref-bytes : List Batch → Batch → Refs → List ℕ
+ref-bytes rows b [] = []
+ref-bytes rows b ((i, j) ∷ more) =
+    to_le_bytes w32 (4 * i) ++ [ 8, 0 ] ++ to_le_bytes w64 (identifier (get_or rows j b).at) ++
+    ref-bytes rows b more
+
+abbrev pub definition : List Batch → Batch → List ℕ
+definition rows b =
+    leading b.at b.path b.interface ++
+    record-bytes b.at b.path b.interface b.raw
+        ([ 1 + length b.refs ] ++ overflow ++ ref-bytes rows b b.refs) ++
+    trailing b.at b.path b.interface
+
+abbrev pub valid-branch : ℕ → ℕ → ℕ → ℕ → Bool
+valid-branch pc i dst opcode =
+    let pos = pc + 4 * i in
+    leb pos (dst + 134217728) && ltb dst (pos + 134217728) &&
+    eqb (branch pc (4 * i) (fix pos dst opcode)) dst
+
+abbrev pub valid-refs : List Batch → Batch → ℕ → Refs → Bool
+valid-refs rows b lo [] = true
+valid-refs rows b lo ((i, j) ∷ more) =
+    leb lo i && ltb j (length rows) && eqb (get_or b.raw i 0) 0x94000000 &&
+    valid-branch b.pc i (get_or rows j b).pc 0x94000000 && valid-refs rows b (i + 1) more
+
+-- Consume each call site once, copying every span in between.
+abbrev pub apply-refs : List Batch → Batch → ℕ → Refs → List ℕ
+apply-refs rows b lo [] = drop lo b.raw
+apply-refs rows b lo ((i, j) ∷ more) =
+    take (i - lo) (drop lo b.raw) ++
+    [ fix (b.pc + 4 * i) (get_or rows j b).pc 0x94000000 ] ++
+    apply-refs rows b (i + 1) more
+
+abbrev pub linked : List Batch → ℕ → Batch → List ℕ
+linked rows trap b =
+    take 5 b.raw ++ [ fix (b.pc + 20) trap 0x14000000 ] ++ apply-refs rows b 6 b.refs
+
+abbrev pub valid : Groups → List Batch → ℕ → Batch → Bool
+valid groups rows trap b =
+    member b.at groups && named b.at b.path && ltb (length (join b.path)) 255 &&
+    ltb b.row count && symbol-named (thunkName b.path) b.row &&
+    defined b.row b.pc && eqb (value b.row) b.pc &&
+    eqb (get_or b.raw 5 0) 0x14000000 && valid-branch b.pc 5 trap 0x14000000 &&
+    ltb (1 + length b.refs) 255 && valid-refs rows b 6 b.refs
+
+abbrev pub Evidence : Groups → List Object → List Batch → ℕ → Batch → Type 0
+Evidence groups files rows trap b =
+    let fallback : Object = record { owner = []; pages = []; lengths = []; imports = [] } in
+    let f = get_or files b.object fallback in
+    let p = start f.pages + total (take b.block f.lengths) in
+    let raw = definition rows b in
+    let n = length b.raw in
+    (valid groups rows trap b ≡ true) ×
+    (get_or b.path 0 [] ≡ f.owner) ×
+    (get_or f.lengths b.block 0 ≡ length raw + 8) ×
+    (part f.pages p (length raw) ≡ raw) ×
+    (address ≤ b.pc) × (b.pc + 4 * n ≤ address + text-size) × (b.pc % 4 ≡ 0) ×
+    (fetch b.pc n ≡ linked rows trap b) ×
+    (fetch (b.pc + 4 * n) ((footprint b - 16 - 4 * n) / 4) ≡ replicate ((footprint b - 16 - 4 * n) / 4) 0)
+
+abbrev pub All : (Batch → Type 0) → List Batch → Type 0
+All P [] = true ≡ true
+All P (b ∷ more) = P b × All P more
+
+abbrev pub Loaded : List Batch → ℕ → ℕ → Batch → Type 0
+Loaded rows trap z b = Span b.pc (length b.raw) z ×
+    (shiftedFetch z (b.pc + z) (length b.raw) ≡ linked rows trap b)
+
+pub load-all : (groups : Groups) (files : List Object) (rows : List Batch) (trap z : ℕ) →
+    z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → (bs : List Batch) →
+    All (Evidence groups files rows trap) bs → All (Loaded rows trap z) bs
+load-all groups files rows trap z align fit [] ok = refl
+load-all groups files rows trap z align fit (b ∷ more) ok =
+    ((span b.pc (length b.raw) z ok.0.4 ok.0.5 ok.0.6 align fit,
+      sameFetch b.pc (length b.raw) z align ∙ ok.0.7),
+     load-all groups files rows trap z align fit more ok.1)

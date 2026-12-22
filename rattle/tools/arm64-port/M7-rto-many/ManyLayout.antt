@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌, ◌≤◌, ◌%◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use true
+from std.Path use ◌≡◌, refl
+from native.List use replicate
+from Rattle.base.specs.Item use child_id
+from Validate.Directory use Groups, complete
+from Validate.Integrity use verified-sum, checksum-ok
+from Validate.Machine use word, file, vm, vm-size, address, image-ok, valid-image
+from Validate.Symbols use Named, certify, overflowName
+from Validate.ManyModel use Object, other, Batch, Index, All, Evidence, Loaded, load-all, identifier, root, sorted, text, entry, commands, main-cmd
+IMPORTS
+
+abbrev pub groups : Groups
+groups = GROUPS
+
+DEFINITIONS
+
+abbrev pub files : List Object
+files = FILES
+
+abbrev pub rows : List Batch
+rows = ROWS
+
+pub indexed : Index files
+indexed = INDEXED
+
+pub evidence : All (Evidence groups files rows TRAP) rows
+unfolding child_id replicate
+evidence = EVIDENCE
+
+abbrev pub Layout : Type 0
+Layout =
+    (checksum-ok ≡ true) × (complete groups ≡ true) × (image-ok ≡ true) ×
+    (commands (word 16) 32 ≡ [ main-cmd ]) × (word (main-cmd + 4) ≡ 24) ×
+    (file ≡ 0) × (vm ≡ 0x100000000) × (address ≡ text) ×
+    Named overflowName TRAP × Named [ 95, 109, 97, 105, 110 ] entry ×
+    (identifier 4 ≡ root rows) × (sorted 0 0 (text + 16) rows ≡ true) ×
+    Index files × All (Evidence groups files rows TRAP) rows
+
+pub layout-ok : Layout
+layout-ok = (verified-sum, refl, valid-image, refl, refl, refl, refl, refl,
+    certify overflowName TRAP TROW refl, certify [ 95, 109, 97, 105, 110 ] entry MROW refl,
+    refl, refl, indexed, evidence)
+
+pub loaded : (z : ℕ) → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 →
+    Layout × All (Loaded rows TRAP z) rows
+loaded z align fit = (layout-ok, load-all groups files rows TRAP z align fit rows evidence)
