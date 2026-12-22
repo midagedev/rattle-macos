@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌%◌, ◌<◌
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, or_fault,
+    run_body, run_statement, run_function, returned_value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use update, Locals, scalar_value
+from RattleLanguage.Syntax use Function, Ty, BinaryOp, u8, u32, copy, constant, local_types,
+    skip, assign, binary, add, sub, strict, return, ◌⨾◌
+from RattleLanguage.Value use Value, int, fits
+from RattleLanguage.Operators use int_binary, binary_value, exact, binary_mode
+from RattleLanguage.Options use only_if
+from RattleIntegers.Integer use pos, ℤ, ◌+ℤ◌, ◌-ℤ◌
+from RattleTrees.Tree use node, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, fault-bind
+from native.Bool use ltb
+from native.List use get_elem?
+from std.Bool use Bool, cond, false, true
+from std.List use [], ◌∷◌
+from RattleTrees.Node use fault
+from std.Option use none, none-ne-some, some, some-injective
+from std.Path use refl, ◌≡◌, ◌∙◌, sym
+
+abbrev pub octet : Ty
+octet = Ty.int u8
+
+abbrev pub operation : Bool → BinaryOp
+operation minus = cond minus (sub strict) (add strict)
+
+abbrev pub fn : Bool → ℕ → Function
+fn minus c = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ octet ];
+    result = octet;
+    variables = [ octet, Ty.non_null, Ty.non_null, Ty.usize, Ty.int u32, Ty.unit,
+                  Ty.raw_pointer, Ty.non_null, Ty.non_null ];
+    body = assign 1 (binary (operation minus) octet (copy 0) (constant octet c)) ⨾
+           return (copy 1) ⨾ skip;
+}
+
+pub const-read : (ctx : Context) (c : ℕ) → c < 256 →
+    scalar_value ctx octet c ≡ some (int u8 (pos c))
+const-read ctx c small =
+    let bits : ltb c 256 ≡ true = grind in
+    let bounded : fits u8 (pos c) ≡ true = grind in
+    rw (bits, bounded, bounded) refl
+
+pub only-typed : (ctx : Context) (v w : Value) (ok : Bool) →
+    only_if ok v ≡ some w → (ok ≡ true → has_type ctx v octet ≡ true) →
+    has_type ctx w octet ≡ true
+only-typed ctx v w false eq typed = absurd (none-ne-some w eq)
+only-typed ctx v w true eq typed = rw (sym (some-injective v w eq)) (typed refl)
+
+pub exact-typed : (ctx : Context) (n : ℤ) (w : Value) →
+    exact u8 n ≡ some w → has_type ctx w octet ≡ true
+exact-typed ctx n w eq = only-typed ctx (int u8 n) w (fits u8 n) eq (λ ok. rw ok refl)
+
+pub op-typed : (ctx : Context) (minus : Bool) (x c : ℕ) (v : Value) →
+    int_binary (operation minus) u8 (pos x) (pos c) ≡ some v → has_type ctx v octet ≡ true
+op-typed ctx false x c v eq = exact-typed ctx (pos x +ℤ pos c) v eq
+op-typed ctx true x c v eq = exact-typed ctx (pos x -ℤ pos c) v eq
+
+pub op-strict : (minus : Bool) → binary_mode (operation minus) ≡ strict
+op-strict false = refl
+op-strict true = refl
+
+pub binary-ok : (minus : Bool) (x c : ℕ) (v : Value) →
+    int_binary (operation minus) u8 (pos x) (pos c) ≡ some v →
+    binary_value (operation minus) (int u8 (pos x)) (int u8 (pos c)) ≡ some v
+binary-ok false x c v eq = eq
+binary-ok true x c v eq = eq
+
+pub agree : (ctx : Context) (minus : Bool) (x c : ℕ) (v : Value) → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos (x % 256)) (pos c) ≡ some v →
+    run_function ctx (fn minus c) [ int u8 (pos (x % 256)) ] ≡ pure v
+agree ctx minus x c v small eq =
+    let input = int u8 (pos (x % 256)) in
+    let fits-x : fits u8 (pos (x % 256)) ≡ true = grind in
+    let typed : has_type ctx input octet ≡ true = rw fits-x refl in
+    let result = op-typed ctx minus (x % 256) c v eq in
+    let ts = local_types (fn minus c) in
+    let initial : Locals = get_elem? [ input ] in
+    let next = update initial 1 v in
+    let tail = return (copy 1) ⨾ skip in
+    let stmt = assign 1 (binary (operation minus) octet (copy 0) (constant octet c)) in
+    let first : run_statement ctx ts stmt initial ≡ pure (normally next) =
+        rw (typed, const-read ctx c small, binary-ok minus (x % 256) c v eq, op-strict minus)
+            (pure-bind v (finish_with ctx ts initial 1) ∙ rw result refl) in
+    let body : run_body ctx ts (fn minus c).body initial ≡ pure (returning v) =
+        rw first (pure-bind (normally next) (and_then (run_body ctx ts tail)) ∙
+            pure-bind (returning v) (and_then (run_body ctx ts skip))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx octet flow) in
+    rw typed (pure-bind initial (λ locals. run_body ctx ts (fn minus c).body locals >>= finish)
+        ∙ rw body (pure-bind (returning v) finish ∙ rw result refl))
+
+pub binary-fault : (minus : Bool) (x c : ℕ) →
+    int_binary (operation minus) u8 (pos x) (pos c) ≡ none →
+    binary_value (operation minus) (int u8 (pos x)) (int u8 (pos c)) ≡ none
+binary-fault false x c eq = eq
+binary-fault true x c eq = eq
+
+-- Strict arithmetic failure cannot silently wrap to a returning tree.
+pub reject : (ctx : Context) (minus : Bool) (x c : ℕ) → c < 256 →
+    int_binary (cond minus (sub strict) (add strict)) u8 (pos (x % 256)) (pos c) ≡ none →
+    run_function ctx (fn minus c) [ int u8 (pos (x % 256)) ] ≡ node fault
+reject ctx minus x c small eq =
+    let input = int u8 (pos (x % 256)) in
+    let fits-x : fits u8 (pos (x % 256)) ≡ true = grind in
+    let typed : has_type ctx input octet ≡ true = rw fits-x refl in
+    let ts = local_types (fn minus c) in
+    let initial : Locals = get_elem? [ input ] in
+    let tail = return (copy 1) ⨾ skip in
+    let stmt = assign 1 (binary (operation minus) octet (copy 0) (constant octet c)) in
+    let first : run_statement ctx ts stmt initial ≡ node fault =
+        rw (typed, const-read ctx c small, binary-fault minus (x % 256) c eq)
+            (fault-bind (finish_with ctx ts initial 1)) in
+    let body : run_body ctx ts (fn minus c).body initial ≡ node fault =
+        rw first (fault-bind (and_then (run_body ctx ts tail))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx octet flow) in
+    rw typed (pure-bind initial (λ locals. run_body ctx ts (fn minus c).body locals >>= finish)
+        ∙ rw body (fault-bind finish))

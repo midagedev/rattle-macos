@@ -1,0 +1,120 @@
+-- SPDX-License-Identifier: Apache-2.0
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, or_fault,
+    run_body, run_statement, run_function, returned_value
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use update, Locals
+from RattleDenotation.Operations use Op, Call, call as invoke, Invocation
+from RattleLanguage.Syntax use Function, Ty, u8, copy, constant, function, local_types,
+    skip, assign, binary, add, strict, return, call, ◌⨾◌
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, int
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use Tree, node, trigger, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, node-bind, trigger-bind
+from RattleTrees.Node use op, ◌⊕◌
+from native.List use get_elem?
+from std.Logic use inr
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌, ap
+
+abbrev pub byte-ty : Ty
+byte-ty = Ty.int u8
+
+abbrev pub argument-value : Value
+argument-value = int u8 (pos 41)
+
+abbrev pub answer-value : Value
+answer-value = int u8 (pos 42)
+
+abbrev pub lib : List Ty → Function
+lib rest = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ byte-ty ];
+    result = byte-ty;
+    variables = byte-ty ∷ rest;
+    body = assign 1 (binary (add strict) byte-ty (copy 0) (constant byte-ty 1)) ⨾
+           return (copy 1) ⨾ skip;
+}
+
+abbrev pub app : List Ty → Function
+app rest = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [];
+    result = byte-ty;
+    variables = byte-ty ∷ rest;
+    body = call 0 (function 0xB9CAE8C7B1528F83 []) [ constant byte-ty 41 ] ⨾
+           return (copy 0) ⨾ skip;
+}
+
+abbrev pub finish : Context → Flow → Tree (Op ⊕ Call) Value
+finish c flow = or_fault (returned_value c byte-ty flow)
+
+pub run-lib : (c : Context) (rest : List Ty) →
+    run_function c (lib rest) [ argument-value ] ≡ pure answer-value
+run-lib c rest =
+    let ts = local_types (lib rest) in
+    let initial : Locals = get_elem? [ argument-value ] in
+    let next = update initial 1 answer-value in
+    let tail = return (copy 1) ⨾ skip in
+    let first : run_statement c ts (assign 1 (binary (add strict) byte-ty (copy 0) (constant byte-ty 1))) initial
+            ≡ pure (normally next) = pure-bind answer-value (finish_with c ts initial 1) in
+    let body : run_body c ts (lib rest).body initial ≡ pure (returning answer-value) =
+        rw first (pure-bind (normally next) (and_then (run_body c ts tail)) ∙
+            pure-bind (returning answer-value) (and_then (run_body c ts skip))) in
+    pure-bind initial (λ locals. run_body c ts (lib rest).body locals >>= finish c)
+        ∙ rw body (pure-bind (returning answer-value) (finish c))
+
+abbrev pub request : Invocation
+request = invoke (record { id = 0xB9CAE8C7B1528F83; generic_args = [] }) [ argument-value ] (scalar byte-ty)
+
+abbrev pub continuation : Context → List Ty → Value → Tree (Op ⊕ Call) Value
+continuation c rest v =
+    let ts = local_types (app rest) in
+    (finish_with c ts (get_elem? []) 0 v >>= and_then (run_body c ts (return (copy 0) ⨾ skip))) >>= finish c
+
+pub run-app : (c : Context) (rest : List Ty) →
+    run_function c (app rest) [] ≡ node (op (inr request) (continuation c rest))
+run-app c rest =
+    let ts = local_types (app rest) in
+    let initial : Locals = get_elem? [] in
+    let tail = and_then (run_body c ts (return (copy 0) ⨾ skip)) in
+    let store = finish_with c ts initial 0 in
+    let stmt = call 0 (function 0xB9CAE8C7B1528F83 []) [ constant byte-ty 41 ] in
+    let first : run_statement c ts stmt initial ≡ node (op (inr request) store) =
+        pure-bind (record { id = 0xB9CAE8C7B1528F83; generic_args = [] })
+            (λ callee. pure [ argument-value ] >>= λ args. pure (scalar byte-ty) >>= λ ty.
+                trigger (inr (invoke callee args ty)) >>= store)
+        ∙ pure-bind [ argument-value ] (λ args. pure (scalar byte-ty) >>= λ ty.
+            trigger (inr (invoke (record { id = 0xB9CAE8C7B1528F83; generic_args = [] }) args ty)) >>= store)
+        ∙ pure-bind (scalar byte-ty) (λ ty. trigger (inr (invoke
+            (record { id = 0xB9CAE8C7B1528F83; generic_args = [] }) [ argument-value ] ty)) >>= store)
+        ∙ trigger-bind (inr request) store in
+    let body : run_body c ts (app rest).body initial ≡ node (op (inr request) λ v. store v >>= tail) =
+        rw first (node-bind (op (inr request) store) tail) in
+    pure-bind initial (λ locals. run_body c ts (app rest).body locals >>= finish c)
+        ∙ rw body (node-bind (op (inr request) λ v. store v >>= tail) (finish c))
+
+pub dispatch : (c d : Context) (xs ys : List Ty) →
+    (run_function d (lib ys) [ argument-value ] >>= continuation c xs) ≡ pure answer-value
+dispatch c d xs ys =
+    let ts = local_types (app xs) in
+    let after = update (get_elem? []) 0 answer-value in
+    let tail = run_body c ts (return (copy 0) ⨾ skip) in
+    let body : (finish_with c ts (get_elem? []) 0 answer-value >>= and_then tail)
+            ≡ pure (returning answer-value) =
+        pure-bind (normally after) (and_then tail)
+        ∙ pure-bind (returning answer-value) (and_then (run_body c ts skip)) in
+    rw (run-lib d ys) (pure-bind answer-value (continuation c xs)
+        ∙ ap (λ t. t >>= finish c) body
+        ∙ pure-bind (returning answer-value) (finish c))
+
+-- A single direct call, with exactly the callee's value supplied back to the caller.
+abbrev pub OneCall : Context → Context → Function → Function → List Ty → Value → Type 0
+OneCall c d f g xs answer =
+    (run_function c f [] ≡ node (op (inr request) (continuation c xs)))
+    × (run_function d g [ argument-value ] ≡ pure answer)
+    × ((run_function d g [ argument-value ] >>= continuation c xs) ≡ pure answer)
+
+pub one-call : (c d : Context) (xs ys : List Ty) →
+    OneCall c d (app xs) (lib ys) xs answer-value
+one-call c d xs ys = (run-app c xs, run-lib d ys, dispatch c d xs ys)
