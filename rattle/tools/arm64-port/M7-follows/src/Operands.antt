@@ -1,0 +1,290 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The words that get an operand, or that load or store: SP, numbers of 32 bits, and any offset.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from RattleFunction.Processor use plain, reads, writes
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from RattleLanguage.Bytes use range
+from Rattle.assembler.specs.Arm64 use
+    Has, has_first, counts_bytes, decodes, is_transfer, load_lt, plain-low, reached, size_in, small_size
+from Rattle.assembler.specs.Encoding use
+    IsOperand, IsShort, access_words, far_transfer, fields, home, in_reach, is_near, is_plain, operand,
+    operand_words, reads_sp, short_words, size_of, transfer, writes_sp
+from Rattle.assembler.specs.Follows use Allows
+from Rattle.assembler.specs.Instructions use
+    Address, Bits64, Imm, Mem, R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Reg,
+    Register, Rsi, Rsp, Source, Width
+from Rattle.assembler.specs.Integers use Nzcv, or_zero, put
+from Rattle.assembler.specs.Machine use
+    Core, byte_count, effective, immediate_word, load, source_access, source_word, stored
+from Rattle.assembler.specs.Steps use
+    Ends, Goes, Left, Run, Sets, by_act, does, ending, moves_in, moves_not, moves_sp, moves_zero, sets_by_put
+from native.Bool use eqb, ltb
+from std.Bool use Bool, cond, false, true
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List, ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, ap, sym, subst, ◌∙◌
+
+-- No register of the small machine is a scratch register.
+pub apart_from : (q : Register) (j : ℕ) → (j ≡ 16) ⊎ ((j ≡ 17) ⊎ (j ≡ 48)) → eqb (home q) j ≡ false
+apart_from Rax j h = grind
+apart_from Rcx j h = grind
+apart_from Rdx j h = grind
+apart_from Rbx j h = grind
+apart_from Rsp j h = grind
+apart_from Rbp j h = grind
+apart_from Rsi j h = grind
+apart_from Rdi j h = grind
+apart_from R8 j h = grind
+apart_from R9 j h = grind
+apart_from R10 j h = grind
+apart_from R11 j h = grind
+apart_from R12 j h = grind
+apart_from R13 j h = grind
+apart_from R14 j h = grind
+apart_from R15 j h = grind
+
+pub home_of_sp : (q : Register) → is_plain q ≡ false → home q ≡ 31
+home_of_sp Rsp h = refl
+home_of_sp Rax h = absurd grind
+home_of_sp Rcx h = absurd grind
+home_of_sp Rdx h = absurd grind
+home_of_sp Rbx h = absurd grind
+home_of_sp Rbp h = absurd grind
+home_of_sp Rsi h = absurd grind
+home_of_sp Rdi h = absurd grind
+home_of_sp R8 h = absurd grind
+home_of_sp R9 h = absurd grind
+home_of_sp R10 h = absurd grind
+home_of_sp R11 h = absurd grind
+home_of_sp R12 h = absurd grind
+home_of_sp R13 h = absurd grind
+home_of_sp R14 h = absurd grind
+home_of_sp R15 h = absurd grind
+
+-- The small machine's registers are as in `s`.
+abbrev pub Same : (ℕ → ℕ) → Core → Type 0
+Same x s = (q : Register) → x (home q) % 2 ^ 64 ≡ s.register q
+
+pub still : (s : Core) {x y : ℕ → ℕ} {j v : ℕ} → Same x s → Sets x j v y → (j ≡ 16) ⊎ ((j ≡ 17) ⊎ (j ≡ 48)) → Same y s
+still s same it which q = ap (λ v. v % 2 ^ 64) (it.keeps (home q) (apart_from q _ which)) ∙ same q
+
+pub overwrites : (x : ℕ → ℕ) (d a b v : ℕ) → b ≡ v → Sets x d v (put (put x d a) d b)
+overwrites x d a b v is = record {
+  has = (let same : eqb d d ≡ true = grind in rw same refl) ∙ is; keeps = λ j apart. rw apart refl }
+
+pub put_here : (x : ℕ → ℕ) (d a : ℕ) → put x d a d ≡ a
+put_here x d a = let same : eqb d d ≡ true = grind in rw same refl
+
+-- What a load or a store of Xt does, with these registers.
+pub record Aims (word op : ℕ) (width : Width) (t address : ℕ) (x : ℕ → ℕ) : Type 0 where
+  pub transfers : is_transfer word ≡ true
+  pub op_is : word / 2 ^ 22 % 4 ≡ op
+  pub size_is : size_in word ≡ byte_count width
+  pub t_is : word % 32 ≡ t
+  pub reaches : reached word x ≡ address
+
+pub aims_near : (op : ℕ) (width : Width) (t n : ℕ) (offset : ℤ) (x : ℕ → ℕ) → op < 2 → t < 31 → n < 31
+    → is_near width offset ≡ true
+    → Aims (transfer op width t n offset) op width t ((x n % 2 ^ 64 + immediate_word offset) % 2 ^ 64) x
+aims_near op width t n offset x a b c near =
+    let it = decodes op width t n offset a b c near in
+    record { transfers = it.transfers; op_is = it.op_is; size_is = it.size_is ∙ counts_bytes width; t_is = it.t_is;
+      reaches = it.reaches x }
+
+pub aims_far : (op : ℕ) (width : Width) (t n : ℕ) (x : ℕ → ℕ) → op < 2 → t < 31 → n < 31
+    → Aims (far_transfer op width t n) op width t ((x n % 2 ^ 64 + x 17 % 2 ^ 64) % 2 ^ 64) x
+aims_far op width t n x a b c =
+    let size = size_of width in
+    let word = far_transfer op width t n in
+    let bound = small_size width in
+    let class : word / 2 ^ 24 % 64 ≡ 0x38 = omega bound in
+    let o : word / 2 ^ 22 % 4 ≡ op = omega bound in
+    let s : word / 2 ^ 30 % 4 ≡ size = omega bound in
+    let low : word % 32 ≡ t = omega in
+    let base : word / 32 % 32 ≡ n = omega in
+    let form : word / 1024 % 4 ≡ 2 = omega in
+    let form_too : word / 1024 % 64 ≡ 26 = omega in
+    let by_register : word / 2 ^ 21 % 2 ≡ 1 = omega in
+    let index : word / 65536 % 32 ≡ 17 = omega in
+    let one : ltb op 2 ≡ true = grind in
+    let two : ltb t 31 ≡ true = grind in
+    let three : ltb n 31 ≡ true = grind in
+    record { transfers = rw (class, form, form_too, by_register, index, o, low, base, one, two, three) refl; op_is = o;
+      size_is = ap (λ i. 2 ^ i) s ∙ counts_bytes width; t_is = low; reaches = rw (class, base, by_register, index) refl }
+
+mod _ (run : Run) where
+  -- MOVZ or MOVN, and MOVK.
+  pub gets_short : (d : ℕ) (n : ℤ) (rest : List ℕ) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ} → d < 31 → IsShort n
+      → Left run pc (short_words d n rest)
+      → ((y : ℕ → ℕ) (next : ℕ) → Sets x d (immediate_word n) y → Left run next rest → Goes run y f next bytes)
+      → Goes run x f pc bytes
+  gets_short d (pos n) rest {x} {f} {pc} {bytes} low small left more = by_one (ltb n 65536) refl left
+    where
+      two : (b : Bool) → eqb (n % 65536) 0 ≡ b
+          → Left run pc (cond b ((0xD2A00000 + 32 * (n / 65536) + d) ∷ rest)
+              ((0xD2800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (n / 65536) + d) ∷ rest))
+          → Goes run x f pc bytes
+      two true e left = does run left (moves_zero 1 (n / 65536) d x f omega (omega small) low) λ after. ending run
+          (more _ _ (subst (λ v. Sets x d v (put x d (n / 65536 * 2 ^ (16 * 1)))) (let same : n / 65536 * 65536 ≡ n = grind in same) (sets_by_put x d _)) after)
+      two false e left = does run left (moves_zero 0 (n % 65536) d x f omega omega low) λ after. ending run
+          (does run after (moves_in 1 (n / 65536) d _ f omega (omega small) low) λ after. ending run (more _ _ (overwrites x d _ _ n (rw (put_here x d (n % 65536 * 2 ^ (16 * 0))) (omega small))) after))
+      by_one : (b : Bool) → ltb n 65536 ≡ b
+          → Left run pc (cond b ((0xD2800000 + 32 * n + d) ∷ rest) (cond (eqb (n % 65536) 0) ((0xD2A00000 + 32 * (n / 65536) + d) ∷ rest)
+              ((0xD2800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (n / 65536) + d) ∷ rest)))
+          → Goes run x f pc bytes
+      by_one true e left = does run left (moves_zero 0 n d x f omega grind low) λ after. ending run (more _ _ (subst (λ v. Sets x d v (put x d (n * 2 ^ (16 * 0)))) omega (sets_by_put x d _)) after)
+      by_one false e left = two (eqb (n % 65536) 0) refl left
+  gets_short d (negsuc n) rest {x} {f} {pc} {bytes} low small left more = by_one (ltb n 65536) refl left
+    where
+      two : (b : Bool) → eqb (n % 65536) 0 ≡ b
+          → Left run pc (cond b ((0x92A00000 + 32 * (n / 65536) + d) ∷ rest)
+              ((0x92800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (65535 - n / 65536) + d) ∷ rest))
+          → Goes run x f pc bytes
+      two true e left = does run left (moves_not 1 (n / 65536) d x f omega (omega small) low) λ after. ending run
+          (more _ _ (subst (λ v. Sets x d v (put x d (2 ^ 64 - 1 - n / 65536 * 2 ^ (16 * 1)))) (let same : 2 ^ 64 - 1 - n / 65536 * 65536 ≡ 2 ^ 64 - (n + 1) = grind in same) (sets_by_put x d _)) after)
+      two false e left = does run left (moves_not 0 (n % 65536) d x f omega omega low) λ after. ending run
+          (does run after (moves_in 1 (65535 - n / 65536) d _ f omega omega low) λ after. ending run
+            (more _ _ (overwrites x d _ _ (2 ^ 64 - (n + 1)) (rw (put_here x d (2 ^ 64 - 1 - n % 65536 * 2 ^ (16 * 0))) (omega small))) after))
+      by_one : (b : Bool) → ltb n 65536 ≡ b
+          → Left run pc (cond b ((0x92800000 + 32 * n + d) ∷ rest) (cond (eqb (n % 65536) 0) ((0x92A00000 + 32 * (n / 65536) + d) ∷ rest)
+              ((0x92800000 + 32 * (n % 65536) + d) ∷ (0xF2A00000 + 32 * (65535 - n / 65536) + d) ∷ rest)))
+          → Goes run x f pc bytes
+      by_one true e left = does run left (moves_not 0 n d x f omega grind low) λ after. ending run (more _ _ (subst (λ v. Sets x d v (put x d (2 ^ 64 - 1 - n * 2 ^ (16 * 0)))) (omega small) (sets_by_put x d _)) after)
+      by_one false e left = two (eqb (n % 65536) 0) refl left
+
+  -- MOV Xs, SP if the register is SP.
+  pub gets_sp : (r : Register) (scratch : ℕ) (rest : List ℕ) (s : Core) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+      → (scratch ≡ 16) ⊎ ((scratch ≡ 17) ⊎ (scratch ≡ 48)) → scratch < 31 → Same x s
+      → Left run pc (reads_sp r scratch rest)
+      → ((y : ℕ → ℕ) (next : ℕ) → Same y s → y (in_reach r scratch) % 2 ^ 64 ≡ s.register r
+          → (y ≡ x) ⊎ Sets x scratch (s.register Rsp) y → Left run next rest → Goes run y f next bytes)
+      → Goes run x f pc bytes
+  gets_sp r scratch rest s {x} {f} {pc} {bytes} which low same left more = by_plain (is_plain r) refl left more
+    where
+      by_plain : (p : Bool) → is_plain r ≡ p → Left run pc (cond p rest (fields 0x488 0 0 31 scratch ∷ rest))
+          → ((y : ℕ → ℕ) (next : ℕ) → Same y s → y (cond p (home r) scratch) % 2 ^ 64 ≡ s.register r
+              → (y ≡ x) ⊎ Sets x scratch (s.register Rsp) y → Left run next rest → Goes run y f next bytes)
+          → Goes run x f pc bytes
+      by_plain true e left more = more x pc same (same r) (inl refl) left
+      by_plain false e left more = does run left (moves_sp 31 scratch x f omega (omega low)) λ after.
+          let set = sets_by_put x scratch (x 31 % 2 ^ 64) in
+          let is_sp : x 31 % 2 ^ 64 ≡ s.register r = ap (λ j. x j % 2 ^ 64) (sym (home_of_sp r e)) ∙ same r in
+          ending run (more _ _ (still s same set which) (rw (put_here x scratch (x 31 % 2 ^ 64)) (omega is_sp))
+            (inr (subst (λ v. Sets x scratch v (put x scratch (x 31 % 2 ^ 64))) (same Rsp) set)) after)
+
+  -- One load or store.
+  pub loads_at : (width : Width) (t address : ℕ) {word : ℕ} {rest : List ℕ} {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+      → Aims word 1 width t address x → Left run pc (word ∷ rest)
+      → Allows (plain run.readable run.writable) (some (reads (range address (byte_count width))))
+      → (Left run (pc + 4) rest → Ends run (put x t (load (byte_count width) address bytes)) f (pc + 4) bytes)
+      → Goes run x f pc bytes
+  loads_at width t address it left allowed more =
+      by_act run left (rw (it.transfers, it.op_is, it.t_is, it.reaches, it.size_is) refl)
+        (rw (it.transfers, it.op_is, it.reaches, it.size_is) allowed) more
+
+  pub stores_at : (width : Width) (t address : ℕ) {word : ℕ} {rest : List ℕ} {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+      → Aims word 0 width t address x → Left run pc (word ∷ rest)
+      → Allows (plain run.readable run.writable) (some (writes (range address (byte_count width))))
+      → (Left run (pc + 4) rest → Ends run x f (pc + 4) (stored (byte_count width) address (x t % 2 ^ 64) bytes))
+      → Goes run x f pc bytes
+  stores_at width t address it left allowed more =
+      by_act run left (rw (it.transfers, it.op_is, it.t_is, it.reaches, it.size_is) refl)
+        (rw (it.transfers, it.op_is, it.reaches, it.size_is) allowed) more
+
+  -- The address of a load or a store, and then its word. X16 or X17 may change before it.
+  pub aims_at : (op : ℕ) (width : Width) (t : ℕ) (a : Address) (rest : List ℕ) (s : Core) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+      → op < 2 → t < 31 → IsShort a.offset → Same x s → Left run pc (access_words op width t a rest)
+      → ((word : ℕ) (y : ℕ → ℕ) (next : ℕ) → Same y s → Aims word op width t (effective a s) y
+          → (eqb t 17 ≡ false → (y t ≡ x t) ⊎ ((t ≡ 16) × (y t ≡ s.register Rsp)))
+          → Left run next (word ∷ rest) → Goes run y f next bytes)
+      → Goes run x f pc bytes
+  aims_at op width t a rest s {x} {f} {pc} {bytes} small low short same left more =
+      gets_sp a.base 16 _ s (inl refl) omega same left λ y next same_y base how left.
+        by_near y next same_y base how (is_near width a.offset) refl left
+    where
+      reach : (p : Bool) (q : Register) → is_plain q ≡ p → cond p (home q) 16 < 31
+      reach true q e = plain-low q e
+      reach false q e = omega
+      not_17 : (p : Bool) (q : Register) → is_plain q ≡ p → eqb (cond p (home q) 16) 17 ≡ false
+      not_17 true q e = apart_from q 17 (inr (inl refl))
+      not_17 false q e = refl
+      within : (offset : ℤ) → IsShort offset → (s.register a.base + immediate_word offset % 2 ^ 64) % 2 ^ 64
+          ≡ (s.register a.base + immediate_word offset) % 2 ^ 64
+      within (pos n) h = omega
+      within (negsuc n) h = omega
+      kept : {y : ℕ → ℕ} (b : Bool) → eqb t 16 ≡ b → (y ≡ x) ⊎ Sets x 16 (s.register Rsp) y
+          → (y t ≡ x t) ⊎ ((t ≡ 16) × (y t ≡ s.register Rsp))
+      kept b e (inl same_all) = inl (ap (λ g. g t) same_all)
+      kept true e (inr set) = let is : t ≡ 16 = grind in inr (is, rw is set.has)
+      kept false e (inr set) = inl (set.keeps t e)
+      by_near : (y : ℕ → ℕ) (next : ℕ) → Same y s → y (in_reach a.base 16) % 2 ^ 64 ≡ s.register a.base
+          → (y ≡ x) ⊎ Sets x 16 (s.register Rsp) y → (b : Bool) → is_near width a.offset ≡ b
+          → Left run next (cond b (transfer op width t (in_reach a.base 16) a.offset ∷ rest)
+              (short_words 17 a.offset (far_transfer op width t (in_reach a.base 16) ∷ rest)))
+          → Goes run y f next bytes
+      by_near y next same_y base how true e left =
+          more (transfer op width t (in_reach a.base 16) a.offset) y next same_y (subst (λ k. Aims (transfer op width t (in_reach a.base 16) a.offset) op width t ((k + immediate_word a.offset) % 2 ^ 64) y) base
+            (aims_near op width t (in_reach a.base 16) a.offset y small low (reach (is_plain a.base) a.base refl) e)) (λ _. kept (eqb t 16) refl how) left
+      by_near y next same_y base how false e left =
+          gets_short 17 a.offset _ omega short left λ z next set left.
+            more (far_transfer op width t (in_reach a.base 16)) z next (still s same_y set (inr (inl refl))) (
+                subst (λ k. Aims (far_transfer op width t (in_reach a.base 16)) op width t k z)
+                  (rw (set.has, set.keeps (in_reach a.base 16) (not_17 (is_plain a.base) a.base refl), base) (within a.offset short))
+                  (aims_far op width t (in_reach a.base 16) z small low (reach (is_plain a.base) a.base refl)))
+              (λ other. elim (kept (eqb t 16) refl how) [
+                | inl same_t ↦ inl (set.keeps t other ∙ same_t)
+                | inr sp ↦ inr (sp.0, set.keeps t other ∙ sp.1) ]) left
+
+  -- A load to Xt, which may be a scratch register.
+  pub loads_word : (width : Width) (t : ℕ) (a : Address) (rest : List ℕ) (s : Core) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ}
+      → t < 31 → IsShort a.offset → Same x s → Left run pc (access_words 1 width t a rest)
+      → Allows (plain run.readable run.writable) (some (reads (range (effective a s) (byte_count width))))
+      → ((y : ℕ → ℕ) (next : ℕ) → Same y s → Left run next rest
+          → Ends run (put y t (load (byte_count width) (effective a s) s.bytes)) f next s.bytes)
+      → Goes run x f pc s.bytes
+  loads_word width t a rest s low short same left allowed more =
+      aims_at 1 width t a rest s omega low short same left λ word y next same_y aims _ left.
+        loads_at width t (effective a s) aims left allowed λ left. more y (next + 4) same_y left
+
+  -- The second operand of an instruction, for a word that reads XZR as 31.
+  pub gets_operand : (from : Source) (rest : List ℕ) (s : Core) {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ}
+      → IsOperand from → Same x s → Left run pc (operand_words from rest)
+      → Allows (plain run.readable run.writable) (source_access from s)
+      → ((y : ℕ → ℕ) (next : ℕ) → Same y s → or_zero y (operand from) ≡ source_word from s → operand from < 32
+          → Left run next rest → Goes run y f next s.bytes)
+      → Goes run x f pc s.bytes
+  gets_operand (Reg q) rest s fits same left allowed more =
+      gets_sp q 17 rest s (inr (inl refl)) omega same left λ y next same_y is _ left.
+        let low = reach (is_plain q) q refl in
+        let some_register : eqb (in_reach q 17) 31 ≡ false = grind in
+        more y next same_y (rw some_register is) (omega low) left
+    where
+      reach : (p : Bool) (q : Register) → is_plain q ≡ p → cond p (home q) 17 < 31
+      reach true q e = plain-low q e
+      reach false q e = omega
+  gets_operand (Mem a) rest s fits same left allowed more =
+      loads_word Bits64 17 a rest s omega fits same left allowed λ y next same_y left. ending run
+        (more _ next (still s same_y (sets_by_put y 17 _) (inr (inl refl))) (omega (load_lt 8 (effective a s) s.bytes)) omega left)
+  gets_operand (Imm (pos zero)) rest s fits same left allowed more = more _ _ same refl omega left
+  gets_operand (Imm (pos (suc n))) rest s fits same left allowed more =
+      gets_short 17 (pos (suc n)) rest omega fits left λ y next set left.
+        more y next (still s same set (inr (inl refl))) (rw set.has (omega fits)) omega left
+  gets_operand (Imm (negsuc n)) rest s fits same left allowed more =
+      gets_short 17 (negsuc n) rest omega fits left λ y next set left.
+        more y next (still s same set (inr (inl refl))) (rw set.has omega) omega left
+
+  -- What a word leaves in the register that it writes, once SP has it too.
+  pub puts_back : (r : Register) (value : ℕ) (rest : List ℕ) (s : Core) {y : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+      → Same y s → value < 2 ^ 64
+      → Left run pc (writes_sp r rest)
+      → ((z : ℕ → ℕ) (next : ℕ) → Has z s r value → Left run next rest → Ends run z f next bytes)
+      → Ends run (put y (in_reach r 16) value) f pc bytes
+  puts_back r value rest s {y} {f} {pc} {bytes} same small left more = by_plain (is_plain r) refl left
+    where
+      by_plain : (p : Bool) → is_plain r ≡ p → Left run pc (cond p rest (fields 0x488 0 0 16 31 ∷ rest))
+          → Ends run (put y (cond p (home r) 16) value) f pc bytes
+      by_plain true e left = more _ _ (has_first y s r value (λ i q. same q i) small) left
+      by_plain false e left = ending run (does run left (moves_sp 16 31 _ f omega omega) λ left.
+          more _ _ (subst (λ k. Has (put (put y 16 value) k (value % 2 ^ 64)) s r value) (home_of_sp r e)
+              (rw (let is : value % 2 ^ 64 ≡ value = omega small in is) (has_first (put y 16 value) s r value (λ i q. still s same (sets_by_put y 16 value) (inl refl) q i) small))) left)

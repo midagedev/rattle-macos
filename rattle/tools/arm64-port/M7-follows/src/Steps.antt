@@ -1,0 +1,447 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Words that run one after the other, and what each integer word does.
+from Prim.Native.Nat use ℕ, bit_and, bit_or, bit_xor, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌
+from RattleFunction.Processor use Image, plain
+from Rattle.assembler.specs.Ordered use acquires, is_ordered, releases
+from Rattle.assembler.specs.Arm64 use
+    linking, or_else, perform, unless_done, write, May, Registers, Stands, act, chip, holds, is_transfer, is_wide, Means, adding, counting, inverted, is_calm, is_less, one_act, plain-low, result_of, taking, wide_fields, widened
+from Rattle.assembler.specs.Follows use Finishes, finished, goes_on
+from Rattle.assembler.specs.Integers use Nzcv, arithmetic, but_zero, inverse_of, operate, or_zero, put, signed_part, summed, top
+from Rattle.assembler.specs.Machine use borrowed, compared, flip_sign
+from Rattle.assembler.specs.Encoding use fields, fits_sum, home, is_plain, sum_immediate, sum_word
+from Rattle.assembler.specs.Instructions use
+    R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
+from RattleFunction.Processor use Cpu
+from native.Bool use eqb, ltb
+from native.List use length
+from std.Bool use Bool, cond, false, not, true, ◌&&◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, some, none
+from std.Path use ◌≡◌, refl, ap, subst, ◌∙◌
+
+abbrev pub now : Registers → (ℕ → ℕ) → Nzcv → (pc : ℕ) → (ℕ → ℕ) → Cpu Registers
+now r x f pc bytes = record { registers = record { x = x; pc = pc; v = r.v; wide = r.wide; flags = f }; bytes = bytes }
+
+-- The word takes these registers and flags to those, and leaves everything else but PC alone.
+pub record Acts (word : ℕ) (x : ℕ → ℕ) (f : Nzcv) (y : ℕ → ℕ) (g : Nzcv) : Type 0 where
+  pub is_calm : is_transfer word ≡ false
+  pub is_free : is_ordered word ≡ false
+  pub acts : (r : Registers) (pc : ℕ) (bytes : ℕ → ℕ)
+      → act word (now r x f pc bytes) ≡ some (now r y g ((pc + 4) % 2 ^ 64) bytes)
+
+-- LDAR and STLR have 8 in these bits.
+neither : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 8) → (acquires word ≡ false) × (releases word ≡ false)
+neither word other = (grind, grind)
+
+pub unordered : (word : ℕ) → ¬ (word / 2 ^ 24 % 64 ≡ 8) → is_ordered word ≡ false
+unordered word other = let no = neither word other in rw (no.0, no.1) refl
+
+-- A word without an access may always run.
+pub may_always : (readable writable : ℕ → Bool) (word : ℕ) (cpu : Cpu Registers) → is_transfer word ≡ false → is_ordered word ≡ false
+    → May (plain readable writable) word cpu
+may_always readable writable word cpu calm free = rw (calm, free) (by (is_wide word) (or_else (perform word cpu) (linking word cpu)))
+  where
+    by : (wide : Bool) (o : Option (Cpu Registers)) → cond wide Unit (unless_done o Unit)
+    by true o = tt
+    by false (some _) = tt
+    by false none = tt
+
+-- An instruction at work: its memory, what it is to reach, the registers it leaves alone, and its end.
+pub record Run : Type 1 where
+  pub image : Image
+  pub readable : ℕ → Bool
+  pub writable : ℕ → Bool
+  pub End : Cpu Registers → Type 0
+  pub rest : Registers
+  pub stop : ℕ
+  pub near : stop < 2 ^ 47
+
+mod _ (run : Run) where
+  abbrev pub Ends : (ℕ → ℕ) → Nzcv → (pc : ℕ) → (ℕ → ℕ) → Type 0
+  Ends x f pc bytes = Finishes chip run.image (plain run.readable run.writable) run.End (now run.rest x f pc bytes)
+
+  -- It may run, and gets to the end.
+  abbrev pub Goes : (ℕ → ℕ) → Nzcv → (pc : ℕ) → (ℕ → ℕ) → Type 0
+  Goes x f pc bytes =
+      chip.MayRun run.image (plain run.readable run.writable) (now run.rest x f pc bytes)
+      × ((after : Cpu Registers) → chip.Step run.image (plain run.readable run.writable) (now run.rest x f pc bytes) after
+          → Finishes chip run.image (plain run.readable run.writable) run.End after)
+
+  -- These words are left.
+  pub record Left (pc : ℕ) (words : List ℕ) : Type 0 where
+    pub code : Stands run.image pc words
+    pub ends : pc + 4 * length words ≡ run.stop
+
+  pub ending : {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ} → Goes x f pc bytes → Ends x f pc bytes
+  ending it = goes_on it.0 it.1
+
+  pub at_end : {x : ℕ → ℕ} {f : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+      → Left pc [] → run.End (now run.rest x f run.stop bytes) → Ends x f pc bytes
+  at_end {x} {f} {pc} {bytes} left it =
+      finished (subst (λ p. run.End (now run.rest x f p bytes)) (let e : run.stop ≡ pc = omega left.ends in e) it)
+
+  pub by_act : {word : ℕ} {words : List ℕ} {x y : ℕ → ℕ} {f g : Nzcv} {pc : ℕ} {bytes other : ℕ → ℕ}
+      → Left pc (word ∷ words)
+      → act word (now run.rest x f pc bytes) ≡ some (now run.rest y g ((pc + 4) % 2 ^ 64) other)
+      → May (plain run.readable run.writable) word (now run.rest x f pc bytes)
+      → (Left (pc + 4) words → Ends y g (pc + 4) other)
+      → Goes x f pc bytes
+  by_act {word} {words} {x} {y} {f} {g} {pc} {bytes} {other} left does may rest =
+      let next : (pc + 4) % 2 ^ 64 ≡ pc + 4 = omega (left.ends, run.near) in
+      one_act run.image (plain run.readable run.writable) (Finishes chip run.image (plain run.readable run.writable) run.End) word
+        (now run.rest x f pc bytes) (now run.rest y g (pc + 4) other) left.code.0
+        (does ∙ ap (λ p. some (now run.rest y g p other)) next) may
+        (rest (record { code = left.code.1; ends = omega left.ends }))
+
+  pub does : {word : ℕ} {words : List ℕ} {x y : ℕ → ℕ} {f g : Nzcv} {pc : ℕ} {bytes : ℕ → ℕ}
+      → Left pc (word ∷ words) → Acts word x f y g → (Left (pc + 4) words → Ends y g (pc + 4) bytes) → Goes x f pc bytes
+  does {word} {x = x} {f = f} {pc = pc} {bytes} left it rest = by_act left (it.acts run.rest pc bytes) (may_always run.readable run.writable word (now run.rest x f pc bytes) it.is_calm it.is_free) rest
+
+-- ## Words
+
+-- No other part of the decoder takes a word with these top 11 bits.
+abbrev pub is_open : ℕ → Bool
+is_open high =
+    not (eqb (high / 8 % 64) 8) && not (eqb (high / 8 % 64) 0x39) && not (eqb (high / 8 % 64) 0x38)
+    && not (eqb (high / 4) 0x125) && not (eqb (high / 4) 0x1A5) && not (eqb (high / 4) 0x1E5)
+    && not (eqb (high / 32) 5) && not (eqb (high / 8) 0x54) && not (eqb high 0x758) && not (eqb high 0x558)
+    && not (eqb (high / 8 % 32) 0x10) && not (eqb (high / 32) 0x25)
+    && not (eqb high 0x6B1) && not (eqb high 0x6B2) && not (eqb high 0x6B0)
+
+-- A word that `perform` has no result for.
+pub by_others : (high m middle n d : ℕ) {x y : ℕ → ℕ} {f g : Nzcv} → high < 2048 → m < 32 → middle < 64 → n < 32 → d < 32
+    → is_open high ≡ true → eqb (fields high m middle n d) 0xD500401F ≡ false
+    → ((cpu : Cpu Registers) → cond (ltb d 31 && ltb m 31) (write d (result_of high middle n m x f) cpu) none ≡ none)
+    → operate high m middle n d x f (λ code. holds code f) ≡ some (record { x = y; flags = g })
+    → Acts (fields high m middle n d) x f y g
+by_others high m middle n d {x} {y} {f} {g} small low third second first fresh other skips new =
+    record { is_calm = rw (is_9, is_8) refl; is_free = unordered word apart;
+      acts = λ r pc bytes. rw (is_9, is_8, c, e, h, i, j, other, q, l, o, u, v, is_high, is_m, is_middle, is_n, is_d, k, p,
+        skips (now r x f pc bytes), no.0, no.1, new) refl }
+  where
+    word : ℕ
+    word = fields high m middle n d
+    is_high : word / 2 ^ 21 ≡ high
+    is_high = omega
+    is_m : word / 65536 % 32 ≡ m
+    is_m = omega
+    is_middle : word / 1024 % 64 ≡ middle
+    is_middle = omega
+    is_n : word / 32 % 32 ≡ n
+    is_n = omega
+    is_d : word % 32 ≡ d
+    is_d = omega
+    apart : ¬ (word / 2 ^ 24 % 64 ≡ 8)
+    apart = let k : ¬ (high / 8 % 64 ≡ 8) = grind in omega (k, is_high)
+    no : (acquires word ≡ false) × (releases word ≡ false)
+    no = neither word apart
+    is_9 : eqb (word / 2 ^ 24 % 64) 0x39 ≡ false
+    is_9 = grind
+    is_8 : eqb (word / 2 ^ 24 % 64) 0x38 ≡ false
+    is_8 = grind
+    c : eqb (word / 2 ^ 23) 0x125 ≡ false
+    c = grind
+    e : eqb (word / 2 ^ 23) 0x1A5 ≡ false
+    e = grind
+    h : eqb (word / 2 ^ 23) 0x1E5 ≡ false
+    h = grind
+    i : eqb (word / 2 ^ 26) 5 ≡ false
+    i = grind
+    j : eqb (word / 2 ^ 24) 0x54 ≡ false
+    j = grind
+    k : eqb high 0x758 ≡ false
+    k = grind
+    p : eqb high 0x558 ≡ false
+    p = grind
+    q : eqb (word / 2 ^ 24 % 32) 0x10 ≡ false
+    q = grind
+    l : eqb (word / 2 ^ 26) 0x25 ≡ false
+    l = grind
+    o : eqb (word / 1024) 0x358FC0 ≡ false
+    o = grind
+    u : eqb (word / 1024) 0x3597C0 ≡ false
+    u = grind
+    v : eqb (word / 1024) 0x3587C0 ≡ false
+    v = grind
+
+pub by_fields : (high m middle n d : ℕ) {x y : ℕ → ℕ} {f g : Nzcv} → high < 2048 → m < 32 → middle < 64 → n < 32 → d < 32
+    → is_open high ≡ true → eqb (fields high m middle n d) 0xD500401F ≡ false
+    → result_of high middle n m x f ≡ none
+    → operate high m middle n d x f (λ code. holds code f) ≡ some (record { x = y; flags = g })
+    → Acts (fields high m middle n d) x f y g
+by_fields high m middle n d {x} {y} {f} {g} small low third second first fresh other not_old new =
+    by_others high m middle n d small low third second first fresh other (λ cpu. rw not_old (no_write (ltb d 31 && ltb m 31))) new
+  where
+    nothing : Option (Cpu Registers)
+    nothing = none
+    no_write : (k : Bool) → cond k nothing none ≡ nothing
+    no_write true = refl
+    no_write false = refl
+
+-- `y` is `x` but for X`d`, which has `v`.
+pub record Sets (x : ℕ → ℕ) (d v : ℕ) (y : ℕ → ℕ) : Type 0 where
+  pub has : y d ≡ v
+  pub keeps : (j : ℕ) → eqb j d ≡ false → y j ≡ x j
+
+pub sets_by_put : (x : ℕ → ℕ) (d v : ℕ) → Sets x d v (put x d v)
+sets_by_put x d v = record { has = let same : eqb d d ≡ true = grind in rw same refl; keeps = λ j apart. rw apart refl }
+
+pub puts : (x : ℕ → ℕ) (d v : ℕ) → d < 31 → but_zero x d v ≡ put x d v
+puts x d v low = let apart : eqb d 31 ≡ false = grind in rw apart refl
+
+-- A word of `write` in the decoder.
+pub by_write : (high m middle n d v : ℕ) (x : ℕ → ℕ) (f : Nzcv) → high < 2048 → m < 32 → middle < 64 → n < 32 → d < 31
+    → is_open high ≡ true → eqb (fields high m middle n d) 0xD500401F ≡ false
+    → result_of high middle n m x f ≡ none
+    → operate high m middle n d x f (λ code. holds code f) ≡ some (record { x = but_zero x d v; flags = f })
+    → Acts (fields high m middle n d) x f (put x d v) f
+by_write high m middle n d v x f a b c e low fresh other not_old new =
+    by_fields high m middle n d a b c e (omega low) fresh other not_old
+      (new ∙ ap (λ y. some (record { x = y; flags = f })) (puts x d v low))
+
+-- MOV Xd, SP and MOV SP, Xn.
+pub moves_sp : (n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → n < 32 → d < 32 →
+    Acts (fields 0x488 0 0 n d) x f (put x d (x n % 2 ^ 64)) f
+moves_sp n d x f a b =
+    by_fields 0x488 0 0 n d omega omega omega a b refl grind refl
+      (ap (λ v. some (record { x = put x d v; flags = f })) (let e : (x n % 2 ^ 64 + 0) % 2 ^ 64 ≡ x n % 2 ^ 64 = omega in e))
+
+-- MOVN (0x125), MOVZ (0x1A5) and MOVK (0x1E5) of half `k`.
+moves_half : (kind k half d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → (kind ≡ 0x125) ⊎ ((kind ≡ 0x1A5) ⊎ (kind ≡ 0x1E5)) →
+    k < 4 → half < 65536 → d < 31 →
+    let word = 2 ^ 23 * kind + 2 ^ 21 * k + 32 * half + d in
+    Acts word x f (put x d (widened word (x d))) f
+moves_half kind k half d x f which a b c =
+    let it = wide_fields kind k half d which a b c in
+    record { is_calm = it.calm; is_free = unordered (2 ^ 23 * kind + 2 ^ 21 * k + 32 * half + d) (omega (which, a, b, c)); acts = λ r pc bytes. rw (it.calm, it.wide, it.d_is) refl }
+
+pub moves_zero : (k half d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → k < 4 → half < 65536 → d < 31 →
+    Acts (0xD2800000 + 2 ^ 21 * k + 32 * half + d) x f (put x d (half * 2 ^ (16 * k))) f
+moves_zero k half d x f a b c =
+    let it = wide_fields 0x1A5 k half d (inr (inl refl)) a b c in
+    subst (λ v. Acts (0xD2800000 + 2 ^ 21 * k + 32 * half + d) x f (put x d v) f) (rw (it.kind_is, it.half_is, it.k_is) refl)
+      (moves_half 0x1A5 k half d x f (inr (inl refl)) a b c)
+
+pub moves_not : (k half d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → k < 4 → half < 65536 → d < 31 →
+    Acts (0x92800000 + 2 ^ 21 * k + 32 * half + d) x f (put x d (2 ^ 64 - 1 - half * 2 ^ (16 * k))) f
+moves_not k half d x f a b c =
+    let it = wide_fields 0x125 k half d (inl refl) a b c in
+    subst (λ v. Acts (0x92800000 + 2 ^ 21 * k + 32 * half + d) x f (put x d v) f) (rw (it.kind_is, it.half_is, it.k_is) refl)
+      (moves_half 0x125 k half d x f (inl refl) a b c)
+
+pub moves_in : (k half d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → k < 4 → half < 65536 → d < 31 →
+    Acts (0xF2800000 + 2 ^ 21 * k + 32 * half + d) x f
+      (put x d (x d % 2 ^ 64 - x d % 2 ^ 64 / 2 ^ (16 * k) % 65536 * 2 ^ (16 * k) + half * 2 ^ (16 * k))) f
+moves_in k half d x f a b c =
+    let it = wide_fields 0x1E5 k half d (inr (inr refl)) a b c in
+    subst (λ v. Acts (0xF2800000 + 2 ^ 21 * k + 32 * half + d) x f (put x d v) f) (rw (it.kind_is, it.half_is, it.k_is) refl)
+      (moves_half 0x1E5 k half d x f (inr (inr refl)) a b c)
+
+pub inverts : (x : ℕ → ℕ) (f : Nzcv) → Acts 0xD500401F x f x (inverted f)
+inverts x f = record { is_calm = refl; is_free = refl; acts = λ r pc bytes. refl }
+
+-- What `sum_immediate` holds.
+abbrev pub size_field : ℕ → ℕ
+size_field size = cond (ltb size 4096) size (4096 + size / 4096)
+
+pub sums_number : (group kind size n d : ℕ) {x y : ℕ → ℕ} {f g : Nzcv} → n < 32 → d < 32 → fits_sum size ≡ true
+    → ((group ≡ 0x122) × (kind ≡ 0)) ⊎ (((group ≡ 0x162) × (kind ≡ 1)) ⊎ (((group ≡ 0x1A2) × (kind ≡ 2)) ⊎ ((group ≡ 0x1E2) × (kind ≡ 3))))
+    → arithmetic kind d (x n % 2 ^ 64) size x f ≡ some (record { x = y; flags = g })
+    → Acts (sum_immediate group size n d) x f y g
+sums_number group kind size n d {x} {y} {f} {g} a b fits which gives_it =
+    subst (λ w. Acts w x f y g) whole
+      (by_fields high (field / 64 % 32) (field % 64) n d high_low omega omega a b fresh (grind) refl_none
+        (picks which ∙ ap (λ k. arithmetic kind d (x n % 2 ^ 64) k x f) value ∙ gives_it))
+  where
+    field : ℕ
+    field = size_field size
+    high : ℕ
+    high = 4 * group + field / 2048
+    small : field < 8192
+    small = grind
+    high_low : high < 2048
+    high_low = grind
+    whole : fields high (field / 64 % 32) (field % 64) n d ≡ sum_immediate group size n d
+    whole = omega small
+    fresh : is_open high ≡ true
+    fresh = grind
+    refl_none : result_of high (field % 64) n (field / 64 % 32) x f ≡ none
+    refl_none =
+        let a : eqb high 0x550 ≡ false = grind in
+        let b : eqb high 0x4D8 ≡ false = grind in
+        let c : eqb high 0x4DE ≡ false = grind in
+        let e : eqb high 0x4D4 ≡ false = grind in
+        rw (a, b, c, e) refl
+    value : (2048 * (high % 2) + 64 * (field / 64 % 32) + field % 64) * cond (eqb (high / 2 % 2) 1) 4096 1 ≡ size
+    value = grind
+    picks : ((group ≡ 0x122) × (kind ≡ 0)) ⊎ (((group ≡ 0x162) × (kind ≡ 1)) ⊎ (((group ≡ 0x1A2) × (kind ≡ 2)) ⊎ ((group ≡ 0x1E2) × (kind ≡ 3))))
+      → operate high (field / 64 % 32) (field % 64) n d x f (λ code. holds code f)
+        ≡ arithmetic kind d (x n % 2 ^ 64) ((2048 * (high % 2) + 64 * (field / 64 % 32) + field % 64) * cond (eqb (high / 2 % 2) 1) 4096 1) x f
+    picks (inl it) = let e : high / 4 ≡ 0x122 = omega (it.0, small) in rw (e, it.1) refl
+    picks (inr (inl it)) = let e : high / 4 ≡ 0x162 = omega (it.0, small) in rw (e, it.1) refl
+    picks (inr (inr (inl it))) = let e : high / 4 ≡ 0x1A2 = omega (it.0, small) in rw (e, it.1) refl
+    picks (inr (inr (inr it))) = let e : high / 4 ≡ 0x1E2 = omega (it.0, small) in rw (e, it.1) refl
+
+-- ## Sums and their flags
+
+pub is_taking : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → taking a b ≡ summed a (inverse_of b) 1
+is_taking a b h k = λ i. record { n = first i; z = second i; c = third i; o = last i }
+  where
+    first : (taking a b).n ≡ (summed a (inverse_of b) 1).n
+    first = grind
+    second : (taking a b).z ≡ (summed a (inverse_of b) 1).z
+    second = grind
+    third : (taking a b).c ≡ (summed a (inverse_of b) 1).c
+    third = grind
+    last : (taking a b).o ≡ (summed a (inverse_of b) 1).o
+    last = grind
+
+pub is_adding : (a b : ℕ) → adding a b ≡ summed a b 0
+is_adding a b = λ i. record { n = first i; z = second i; c = third i; o = last i }
+  where
+    first : (adding a b).n ≡ (summed a b 0).n
+    first = grind
+    second : (adding a b).z ≡ (summed a b 0).z
+    second = grind
+    third : (adding a b).c ≡ (summed a b 0).c
+    third = grind
+    last : (adding a b).o ≡ (summed a b 0).o
+    last = grind
+
+-- One more in the number is the carry in.
+pub carries_one : (a b : ℕ) → top (b + 1) ≡ top b → summed a (b + 1) 0 ≡ summed a b 1
+carries_one a b h = λ i. record { n = first i; z = second i; c = third i; o = last i }
+  where
+    first : (summed a (b + 1) 0).n ≡ (summed a b 1).n
+    first = grind
+    second : (summed a (b + 1) 0).z ≡ (summed a b 1).z
+    second = grind
+    third : (summed a (b + 1) 0).c ≡ (summed a b 1).c
+    third = grind
+    last : (summed a (b + 1) 0).o ≡ (summed a b 1).o
+    last = grind
+
+-- A sum with the inverse of `b` compares.
+pub lends : (a b borrow : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → borrow < 2 →
+    Means (summed a (inverse_of b) (1 - borrow)) (borrowed (ltb a (b + borrow)) (ltb (flip_sign a) (flip_sign b + borrow)))
+lends a b borrow h k l = (grind, by_sign (top a) (top b) refl refl)
+  where
+    sum : ℕ
+    sum = (a + inverse_of b + (1 - borrow)) % 2 ^ 64
+    by_sign : (p q : Bool) → top a ≡ p → top b ≡ q →
+        is_less (summed a (inverse_of b) (1 - borrow)) ≡ ltb (flip_sign a) (flip_sign b + borrow)
+    by_sign true true e f = grind
+    by_sign true false e f = grind
+    by_sign false true e f = grind
+    by_sign false false e f = grind
+
+pub compares_words : (a b : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → Means (summed a (inverse_of b) 1) (compared a b)
+compares_words a b h k =
+    (grind, grind, (lends a b 0 h k omega).1 ∙ ap (ltb (flip_sign a)) (let e : flip_sign b + 0 ≡ flip_sign b = omega in e), h, k)
+
+-- SUBS and ADDS with registers.
+pub subtracts : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 31 → n < 31 → d < 32 →
+    let a = x n % 2 ^ 64 in
+    let b = x m % 2 ^ 64 in
+    Acts (fields 0x758 m 0 n d) x f (but_zero x d ((a + 2 ^ 64 - b) % 2 ^ 64)) (summed a (inverse_of b) 1)
+subtracts m n d x f low up small =
+    let word = fields 0x758 m 0 n d in
+    let calm = is_calm word omega omega omega in
+    let a = x n % 2 ^ 64 in
+    let b = x m % 2 ^ 64 in
+    subst (Acts word x f (but_zero x d ((a + 2 ^ 64 - b) % 2 ^ 64))) (is_taking a b omega omega)
+      (record { is_calm = calm.0; is_free = unordered word omega; acts = λ r pc bytes. rw (calm.0, calm.1, counting word d n m false (now r x f pc bytes) omega omega omega omega omega up low) refl })
+
+pub adds : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 31 → n < 31 → d < 32 →
+    let a = x n % 2 ^ 64 in
+    let b = x m % 2 ^ 64 in
+    Acts (fields 0x558 m 0 n d) x f (but_zero x d ((a + b) % 2 ^ 64)) (summed a b 0)
+adds m n d x f low up small =
+    let word = fields 0x558 m 0 n d in
+    let calm = is_calm word omega omega omega in
+    let a = x n % 2 ^ 64 in
+    let b = x m % 2 ^ 64 in
+    subst (Acts word x f (but_zero x d ((a + b) % 2 ^ 64))) (is_adding a b)
+      (record { is_calm = calm.0; is_free = unordered word omega; acts = λ r pc bytes. rw (calm.0, calm.1, counting word d n m true (now r x f pc bytes) omega omega omega omega omega up low) refl })
+
+-- What a sum of either kind leaves.
+abbrev pub sum_value : Bool → (a b : ℕ) → ℕ
+sum_value is_sum a b = cond is_sum ((a + b) % 2 ^ 64) ((a + 2 ^ 64 - b) % 2 ^ 64)
+
+abbrev pub sum_flags : Bool → (a b : ℕ) → Nzcv
+sum_flags is_sum a b = cond is_sum (summed a b 0) (summed a (inverse_of b) 1)
+
+-- SUBS and ADDS with a register, where Rn may be SP.
+pub sums : (is_sum : Bool) (r : Register) (m d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 31 → d < 32 →
+    let a = x (home r) % 2 ^ 64 in
+    let b = x m % 2 ^ 64 in
+    Acts (sum_word (cond is_sum 0x558 0x758) r m d) x f (but_zero x d (sum_value is_sum a b)) (sum_flags is_sum a b)
+sums is_sum r m d x f low small = by_plain is_sum (is_plain r) refl
+  where
+    not_zero : eqb m 31 ≡ false
+    not_zero = grind
+    sp : (q : Register) → is_plain q ≡ false → home q ≡ 31
+    sp Rsp h = refl
+    sp Rax h = absurd grind
+    sp Rcx h = absurd grind
+    sp Rdx h = absurd grind
+    sp Rbx h = absurd grind
+    sp Rbp h = absurd grind
+    sp Rsi h = absurd grind
+    sp Rdi h = absurd grind
+    sp R8 h = absurd grind
+    sp R9 h = absurd grind
+    sp R10 h = absurd grind
+    sp R11 h = absurd grind
+    sp R12 h = absurd grind
+    sp R13 h = absurd grind
+    sp R14 h = absurd grind
+    sp R15 h = absurd grind
+    by_plain : (is_sum p : Bool) → is_plain r ≡ p →
+        Acts (cond p (fields (cond is_sum 0x558 0x758) m 0 (home r) d) (fields (cond is_sum 0x558 0x758 + 1) m 24 31 d)) x f
+          (but_zero x d (sum_value is_sum (x (home r) % 2 ^ 64) (x m % 2 ^ 64))) (sum_flags is_sum (x (home r) % 2 ^ 64) (x m % 2 ^ 64))
+    by_plain true true e = adds m (home r) d x f low (plain-low r e) small
+    by_plain false true e = subtracts m (home r) d x f low (plain-low r e) small
+    by_plain true false e = rw (sp r e)
+        (by_fields 0x559 m 24 31 d omega (omega low) omega omega small refl grind refl (rw not_zero refl))
+    by_plain false false e = rw (sp r e)
+        (by_fields 0x759 m 24 31 d omega (omega low) omega omega small refl grind refl (rw not_zero refl))
+
+-- ## Other words
+
+-- ADD of X16 as SXTX or SXTW.
+pub adds_offset : (n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → n < 32 → d < 32 →
+    Acts (fields 0x459 16 56 n d) x f (put x d ((x n % 2 ^ 64 + x 16 % 2 ^ 64) % 2 ^ 64)) f
+adds_offset n d x f a b = by_fields 0x459 16 56 n d omega omega omega a b refl grind refl refl
+
+pub adds_half : (n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → n < 32 → d < 32 →
+    Acts (fields 0x459 16 48 n d) x f (put x d ((x n % 2 ^ 64 + signed_part 32 (x 16 % 2 ^ 64 % 2 ^ 32)) % 2 ^ 64)) f
+adds_half n d x f a b = by_fields 0x459 16 48 n d omega omega omega a b refl grind refl refl
+
+-- A word whose decoding needs only its literal fields.
+pub ands : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 32 → d < 32 →
+    let word = bit_and (or_zero x n) (or_zero x m) in
+    Acts (fields 0x750 m 0 n d) x f (but_zero x d word) (record { n = top word; z = eqb word 0; c = false; o = false })
+ands m n d x f a b c = by_fields 0x750 m 0 n d omega a omega b c refl grind refl refl
+
+pub ors : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 31 → d < 31 →
+    Acts (fields 0x550 m 0 n d) x f (put x d (bit_or (or_zero x n) (or_zero x m))) f
+ors m n d x f a b c = by_write 0x550 m 0 n d _ x f omega a omega (omega b) c refl grind (let k : eqb n 31 ≡ false = grind in rw k refl) refl
+
+pub xors : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 32 → d < 31 →
+    Acts (fields 0x650 m 0 n d) x f (put x d (bit_xor (or_zero x n) (or_zero x m))) f
+xors m n d x f a b c = by_write 0x650 m 0 n d _ x f omega a omega b c refl grind refl refl
+
+pub adds_carry : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 32 → d < 31 →
+    let carry = cond f.c 1 0 in
+    Acts (fields 0x5D0 m 0 n d) x f (put x d ((or_zero x n + or_zero x m + carry) % 2 ^ 64)) (summed (or_zero x n) (or_zero x m) carry)
+adds_carry m n d x f a b c = by_fields 0x5D0 m 0 n d omega a omega b (omega c) refl grind refl
+    (ap (λ y. some (record { x = y; flags = summed (or_zero x n) (or_zero x m) (cond f.c 1 0) })) (puts x d _ c))
+
+pub subtracts_carry : (m n d : ℕ) (x : ℕ → ℕ) (f : Nzcv) → m < 32 → n < 32 → d < 31 →
+    let carry = cond f.c 1 0 in
+    Acts (fields 0x7D0 m 0 n d) x f (put x d ((or_zero x n + inverse_of (or_zero x m) + carry) % 2 ^ 64))
+      (summed (or_zero x n) (inverse_of (or_zero x m)) carry)
+subtracts_carry m n d x f a b c = by_fields 0x7D0 m 0 n d omega a omega b (omega c) refl grind refl
+    (ap (λ y. some (record { x = y; flags = summed (or_zero x n) (inverse_of (or_zero x m)) (cond f.c 1 0) })) (puts x d _ c))
