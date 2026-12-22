@@ -7,11 +7,14 @@ on:
       - '.github/workflows/arm64-quick.yml'
       - 'rattle/tools/arm64-port/M5-quick/**'
       - 'rattle/tools/arm64-port/M6-o3/**'
+      - 'rattle/tools/arm64-port/M6-mir/**'
+      - 'rattle/tools/arm64-port/M6-native/**'
       - 'rattle/tools/arm64-port/M6-narrow/**'
       - 'rattle/tools/arm64-port/M7-shifts/**'
       - 'rattle/tools/arm64-port/M7-immediate/**'
       - 'rattle/compiler/backend/codegen/optimizing/**'
       - 'rattle/compiler/cli/src/arguments.rt'
+      - 'rattle/compiler/cli/src/steps.rt'
       - 'rattle/tools/arm64-port/M7-compact/**'
       - 'rattle/tools/release/build-native.sh'
       - 'rattle/tools/release/install.sh'
@@ -19,6 +22,12 @@ on:
       - 'rattle/tests/rattle-mac/quick-c/**'
       - 'rattle/tests/rattle-mac/ready*'
       - 'rattle/tests/rattle-mac/retry*'
+      - 'rattle/tests/rattle-mac/macho_link.py'
+      - 'rattle/tests/rattle-mac/run.sh'
+      - 'rattle/tests/rattle-mac/expected.tsv'
+      - 'rattle/tests/rattle-mac/self-link/**'
+      - 'rattle/tools/arm64-port/P5.1/app/**'
+      - 'rattle/compiler/backend/link/**'
       - 'rattle/tests/rattle-mac/development/callbacks.py'
       - 'rattle/tests/rattle-mac/development/check.py'
       - 'rattle/compiler/cli/rattle/src/build/executable.rt'
@@ -58,6 +67,8 @@ jobs:
           command -v rustc cargo
           cargo fetch --locked
           rustc -V
+      - name: Apply the native O3 scripts, which no workflow builds
+        run: rattle/tools/arm64-port/M6-native/stage-check.sh
       - name: Verify the stage 1b bootstrap compiler
         env:
           GH_TOKEN: ${{ github.token }}
@@ -102,6 +113,14 @@ jobs:
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/retry-loop.sh "$RUNNER_TEMP/retry-loop"
+      - name: Compare our Mach-O linker with ld, and give it damaged objects
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          python3 -B rattle/tests/rattle-mac/macho_link.py "$RUNNER_TEMP/macho-link"
+      - name: Link a C object whose branch has an addend with the compiler itself
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          /opt/homebrew/bin/bash rattle/tests/rattle-mac/run.sh "$RUNNER_TEMP/self-link" self-link-addend
       - name: Compare clean, incremental and watch builds with a C callback
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"

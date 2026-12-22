@@ -1,0 +1,318 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+"""macho_link.py [WORK]: checks the `link_macho_executable` of this source tree.
+
+RATTLE_BIN only compiles it, into a small driver. The linker inside RATTLE_BIN isn't tested, so this says nothing
+about a compiler that was built from other sources.
+
+Valid objects are linked by it and by Apple's ld, and both programs have to say the same. Objects that ask for
+what it can't do, and damaged ones, have to be refused with a message that names the fault, soon and in little
+memory. An object that needs unwind tables, which it leaves out, has to give a warning, and no other."""
+import os, random, re, struct, subprocess, sys, tempfile, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+RATTLE = os.environ.get("RATTLE_BIN", "rattle")
+LIBRARY = ["core", "os", "access", "global", "alloc", "heap", "std"]
+SECONDS, MEGABYTES, DAMAGED = 5, 300, int(os.environ.get("DAMAGED", "1500"))
+faults = []
+
+
+def run(words, **kwargs):
+    return subprocess.run([str(it) for it in words], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", **kwargs)
+
+
+def dependencies(folder, name):
+    """A crate's `deps` in its BUILD.bazel, as (folder, name)."""
+    text = (ROOT / folder / "BUILD.bazel").read_text()
+    rule = next(it[1] for it in re.finditer(r"^rattle_library\((.*?)^\)", text, re.M | re.S) if f'name = "{name}"' in it[1])
+    found = re.search(r"\bdeps = \[(.*?)\]", rule, re.S)
+    for label in re.findall(r'"([^"]+)"', found[1]) if found else []:
+        package, _, crate = label.removeprefix("//").partition(":")
+        yield package or folder, crate or package.rsplit("/", 1)[-1]
+
+
+def build_driver(work):
+    crates = {}
+
+    def add(folder, name):
+        if name not in crates:
+            below = list(dependencies(folder, name))
+            for it in below:
+                add(*it)
+            names = ([] if name == "core" else ["core"]) + [it for _, it in below]
+            crates[name] = f"{name}={ROOT}/{folder}/src/lib.rt" + "".join("," + it for it in dict.fromkeys(names))
+
+    for name in LIBRARY:
+        add("library/" + name, name)
+    add("compiler/backend/link", "link")
+    add("compiler/pool", "pool")
+    main = ROOT / "tools/arm64-port/P5.1/app/main.rt"
+    result = run([RATTLE, "build", "--unproved", "--baseline", "--threads", "1", "--target", "aarch64-macos", "--crate-name", "app",
+                  "--library-crates", ",".join(LIBRARY), "--output", work / "driver.o", *crates.values(), f"app={main},core,std,link,pool"])
+    if result.returncode:
+        sys.exit(result.stderr)
+    darwin = ROOT / "compiler/backend/runtime/darwin"
+    subprocess.run(["cc", "-arch", "arm64", work / "driver.o", darwin / "shim.c", darwin / "threads.c", "-o", work / "driver"], check=True)
+
+
+VALID = {
+    # A branch into a function: the offset is in an ADDEND before the BRANCH26.
+    "branch-addend": {"a.s": """.globl _main
+.p2align 2
+_main: b _f+8
+.globl _f
+_f: mov w0, #1
+ ret
+ mov w0, #42
+ ret
+.subsections_via_symbols
+"""},
+    # An absolute symbol's value doesn't move with the image, in a pointer, in the GOT or in a difference.
+    "absolute": {"a.s": ".globl _abs\n_abs = 0x1234\n.globl _low\n_low = 0x1200\n",
+                 "b.s": ".data\n.p2align 3\n.globl _p\n_p: .quad _abs\n .quad _abs - _low\n",
+                 "c.c": '#include <stdio.h>\nextern char a[] __asm("_abs"); extern long p[]; int main(void) { printf("%lx %lx %lx\\n", (long)a, p[0], p[1]); }\n'},
+    "weak-import": {"a.c": """#include <stdio.h>
+extern int absent(int) __attribute__((weak_import)); extern int puts(const char *) __attribute__((weak_import));
+int main(void) { printf("%d %d\\n", absent != 0, puts != 0); }
+"""},
+    "constructors": {"a.c": """#include <stdio.h>
+static int x; __attribute__((constructor)) static void up(void) { x = 5; }
+__attribute__((destructor)) static void down(void) { puts("down"); }
+int main(void) { printf("%d\\n", x); }
+"""},
+    "thread-locals": {"a.c": """#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+_Thread_local int a = 3; _Thread_local char b = 1; _Thread_local long z; static _Thread_local int s = 8;
+_Thread_local __attribute__((aligned(16))) char al[16] = {9};
+static void *f(void *q) { a++; z += 2; s++; printf("%d %d %ld %d %d %d\\n", a, b, z, al[0], s, (int)((uintptr_t)al % 16)); return q; }
+int main(void) { pthread_t t; f(0); pthread_create(&t, 0, f, 0); pthread_join(t, 0); f(0); }
+"""},
+    "differences": {"a.s": """.data
+.p2align 3
+.globl _d
+_d: .quad _e - _d
+ .long _e - _d
+ .long _g - _e + 7
+ .quad _g + 12
+ .quad _main
+ .quad _puts
+ .quad _d - 8
+.globl _e
+_e: .quad 5
+.section __DATA,__other
+.globl _g
+_g: .quad 1, 2
+""", "b.c": """#include <stdio.h>
+extern long d[], e[], g[]; int main(void) { int *i = (int *)&d[1];
+printf("%ld %d %d %ld %d %d %ld\\n", d[0], i[0], i[1] == (char *)g - (char *)e + 7, d[2] - (long)g, d[3] == (long)main, d[4] == (long)puts, d[5] - (long)d); }
+"""},
+    "literals": {"a.c": """#include <stdio.h>
+typedef float v __attribute__((vector_size(16)));
+__attribute__((noinline)) v f(v a) { return a * (v){1.5f, 2.5f, 3.5f, 4.5f}; }
+__attribute__((noinline)) double g(double x) { return x * 3.14159265358979 + 2.718281828; }
+const char *const tab[] = {"alpha", "beta", "gamma"}; static const short sh[] = {1, -2, 3}; static volatile int zeros[1000];
+int main(int c, char **q) { v r = f((v){c, c, c, c}); printf("%f %f %f %s %d %s %d\\n", r[0], r[3], g(c), tab[c], sh[c], __func__, zeros[999]); }
+"""},
+}
+
+
+def check_valid(work):
+    for name, files in VALID.items():
+        for level in ("-O0", "-O2"):
+            folder = work / (name + level)
+            folder.mkdir()
+            objects = []
+            for file, text in files.items():
+                (folder / file).write_text(text)
+                objects.append(folder / (file + ".o"))
+                subprocess.run(["cc", "-arch", "arm64", level, "-c", folder / file, "-o", objects[-1]], check=True, stderr=subprocess.DEVNULL)
+            subprocess.run(["cc", "-arch", "arm64", *objects, "-Wl,-U,_absent", "-o", folder / "ld"], check=True, stderr=subprocess.DEVNULL)
+            linked = run([work / "driver", folder / "ours", *objects])
+            if linked.returncode or linked.stderr:
+                faults.append(f"{name} {level}: refused: {linked.stderr}")
+                continue
+            os.chmod(folder / "ours", 0o755)
+            theirs, ours = run([folder / "ld"]), run([folder / "ours"])
+            if (theirs.returncode, theirs.stdout) != (ours.returncode, ours.stdout):
+                faults.append(f"{name} {level}: ld's gives {theirs.returncode} {theirs.stdout!r}, ours {ours.returncode} {ours.stdout!r} {ours.stderr[:200]}")
+
+
+RET = b"\xc0\x03\x5f\xd6"
+LOADS = b"\0\0\0\x90\0\0\x40\xf9" + RET * 2  # adrp, ldr
+MAIN = (1, 0xF, 1, 0, 0)  # `_main`, in the first section
+UNSIGNED, SUBTRACTOR, BRANCH26, PAGE21, GOT_PAGE21, GOT_PAGEOFF12, ADDEND = 0, 1, 2, 3, 5, 6, 10
+
+
+def make(symbols=(MAIN,), sections=(), relocations=(), text=RET * 4, strings=b"\0_main\0_abs\0", tables=1, extra=b""):
+    """An object. A relocation is (offset, symbol, log of its size, extern, kind). A section is (segment, name, address, size, offset,
+    alignment, relocations' offset and count, flags), where None stands for the first section's."""
+    every = [(b"__TEXT", b"__text", 0, len(text), None, 2, None, None, 0x80000400), *sections]
+    segment = 72 + 80 * len(every)
+    commands = segment + 24 * tables
+    data = 32 + commands
+    fields = b"".join(struct.pack("<II", at, symbol & 0xFFFFFF | size << 25 | external << 27 | kind << 28) for at, symbol, size, external, kind in relocations)
+    first = data + len(text)
+    table = first + len(fields)
+    names = table + 16 * len(symbols)
+    out = struct.pack("<8I", 0xFEEDFACF, 0x100000C, 0, 1, 1 + tables, commands, 0, 0)
+    out += struct.pack("<II16s4Q4I", 0x19, segment, b"", 0, 0, data, len(text), 7, 7, len(every), 0)
+    for part, name, address, size, offset, align, at, count, flags in every:
+        out += struct.pack("<16s16sQQ8I", name, part, address, size, data if offset is None else offset, align,
+                           first if at is None else at, len(relocations) if count is None else count, flags, 0, 0, 0)
+    out += struct.pack("<6I", 2, 24, table, len(symbols), names, len(strings)) * tables
+    return out + text + fields + b"".join(struct.pack("<IBBHQ", *it) for it in symbols) + strings + extra
+
+
+DATA = b"__DATA"
+BAD = {
+    "GOT load of a debug symbol": (make([MAIN, (1, 0x24, 1, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21), (4, 1, 2, 1, GOT_PAGEOFF12)]), "a GOT load of a symbol of an unknown kind"),
+    "GOT load of a local undefined symbol": (make([MAIN, (1, 0, 0, 0, 0)], text=LOADS, relocations=[(0, 1, 2, 1, GOT_PAGE21)]), "a GOT load of a symbol of an unknown kind"),
+    "ADDEND at the end": (make(relocations=[(0, 8, 2, 0, ADDEND)]), "with nothing after it"),
+    "two ADDENDs": (make(relocations=[(0, 8, 2, 0, ADDEND), (0, 8, 2, 0, ADDEND), (0, 0, 2, 1, BRANCH26)]), "an ADDEND of a relocation that takes none"),
+    "ADDEND of a GOT load": (make(relocations=[(0, 8, 2, 0, ADDEND), (0, 0, 2, 1, GOT_PAGE21)]), "an ADDEND of a relocation that takes none"),
+    "ADDEND elsewhere": (make(relocations=[(0, 8, 2, 0, ADDEND), (4, 0, 2, 1, BRANCH26)]), "of different bytes"),
+    "ADDEND of a branch to an import": (make([MAIN, (7, 1, 0, 0, 0)], relocations=[(0, 8, 2, 0, ADDEND), (0, 1, 2, 1, BRANCH26)]), "a branch into an import"),
+    "SUBTRACTOR at the end": (make(relocations=[(0, 0, 3, 1, SUBTRACTOR)]), "with nothing after it"),
+    "two SUBTRACTORs": (make(relocations=[(0, 0, 3, 1, SUBTRACTOR), (0, 0, 3, 1, SUBTRACTOR), (0, 0, 3, 1, UNSIGNED)]), "a SUBTRACTOR with no UNSIGNED"),
+    "SUBTRACTOR elsewhere": (make(relocations=[(0, 0, 3, 1, SUBTRACTOR), (8, 0, 3, 1, UNSIGNED)]), "of different bytes"),
+    "SUBTRACTOR of another size": (make(relocations=[(0, 0, 3, 1, SUBTRACTOR), (0, 0, 2, 1, UNSIGNED)]), "of different bytes"),
+    "two relocations of one field": (make(text=b"\0\0\0\x94" * 4, relocations=[(0, 0, 2, 1, BRANCH26)] * 2), "two relocations of the same bytes"),
+    "adrp of an absolute symbol": (make([MAIN, (7, 3, 0, 0, 64)], relocations=[(0, 1, 2, 1, PAGE21)]), "an adrp of an absolute symbol"),
+    "absolute _main": (make([(1, 3, 0, 0, 64)]), "`_main` isn't in a section"),
+    "ld's own symbol": (make([MAIN, (7, 1, 0, 0, 0)], strings=b"\0_main\0section$start$__TEXT$__text\0"), "which only ld defines"),
+    "aligned to 32 KiB": (make(sections=[(DATA, b"__big", 16, 0, 0, 15, 0, 0, 0)]), "`__big` aligned to more than 16 KiB"),
+    "two sections that overlap": (make(sections=[(DATA, b"__data", 0, 16, None, 0, 0, 0, 0)]), "parts that overlap"),
+    "a section over the header": (make(sections=[(DATA, b"__data", 0, 16, 0, 0, 0, 0, 0)]), "parts that overlap"),
+    "shared relocations": (make(sections=[(DATA, b"__data", 0, 0, 0, 0, None, None, 0)], relocations=[(0, 0, 2, 1, BRANCH26)]), "parts that overlap"),
+    "zeros over 4 GiB": (make(sections=[(DATA, b"b%d" % it, 0, 2**32 - 1, 0, 0, 0, 0, 1) for it in range(2)]), "more than 4 GiB of memory"),
+    "two symbol tables": (make(tables=2), "two symbol tables"),
+    "300 sections": (make(sections=[(DATA, b"s%d" % it, 0, 1, 0, 0, 0, 0, 1) for it in range(300)]), "more than 255 sections"),
+    "40000 symbols of one long name": (make([MAIN] + [(7, 0x24, 0, 0, 0)] * 40000, strings=b"\0_main\0" + b"a" * 40000 + b"\0"), "names share too much"),
+    "4000 sections of one relocation list": (make(sections=[(b"__DWARF", b"x", 0, 0, 0, 0, None, None, 0)] * 4000, relocations=[(0, 8, 2, 0, ADDEND)] * 16000), "parts that overlap"),
+}
+
+
+# Whether an object has functions that catch or clean up as the stack unwinds, which has to give one warning.
+CLEANUP = """#include <stdio.h>
+static void done(int *x) { printf("%d\\n", *x); }
+int f(int (*g)(void)) { __attribute__((cleanup(done))) int x = 1; return g(); }
+static int two(void) { return 2; }
+int main(void) { return f(two) - 2; }
+"""
+FRAMES = """.globl _main
+.p2align 2
+_main: mov w0, #0
+ ret
+.section __TEXT,__eh_frame,coalesced,no_toc+strip_static_syms+live_support
+.p2align 3
+ .long 12
+ .long 0
+ .byte 1
+ .asciz "zR"
+ .byte 1, 0x78, 30, 0
+ .long 16
+ .long 0
+ .byte 1
+ .asciz "%s"
+ .byte 1, 0x78, 30, 0, 0, 0, 0
+"""
+WARNED = {
+    "plain C": ("c", ["-O0"], VALID["thread-locals"]["a.c"], False),
+    "plain C with frames": ("c", ["-femit-dwarf-unwind=always"], VALID["thread-locals"]["a.c"], False),
+    "cleanup": ("c", ["-fexceptions"], CLEANUP, True),
+    "cleanup with frames": ("c", ["-fexceptions", "-femit-dwarf-unwind=always"], CLEANUP, True),
+    # Linked with no libc++, a C++ program can have destructors, but it can't throw: `ld` needs `-lc++` for that too.
+    "C++ destructor": ("cc", ["-O2"], """extern "C" int puts(const char *); struct D { ~D() { puts("down"); } };
+__attribute__((noinline)) void f(void (*g)(int)) { D d; g(3); }
+void up(int) { puts("up"); }
+int main() { f(up); }
+""", True),
+    "only frames": ("s", [], FRAMES % "zRS", False),
+    "only frames, with a personality": ("s", [], FRAMES % "zPR", True),
+}
+
+
+def check_warnings(work):
+    for name, (suffix, options, text, warns) in WARNED.items():
+        source = work / f"warned.{suffix}"
+        source.write_text(text)
+        subprocess.run(["cc", "-arch", "arm64", *options, "-c", source, "-o", work / "warned.o"], check=True)
+        linked = run([work / "driver", work / "warned", work / "warned.o"])
+        lines = linked.stderr.splitlines()
+        right = len(lines) == 1 and lines[0].startswith(f"warning: {work}/warned.o ") and "unwinds through it ends the program" in lines[0] if warns else not lines
+        if linked.returncode or not right:
+            faults.append(f"{name}: exit {linked.returncode}, {linked.stderr!r}, a warning is {'' if warns else 'not '}due")
+            continue
+        os.chmod(work / "warned", 0o755)
+        if run([work / "warned"]).returncode:
+            faults.append(f"{name}: it links, but doesn't run")
+
+
+def link(work, data):
+    """The driver's exit code and message for one object, the time and the peak memory."""
+    (work / "case.o").write_bytes(data)
+    start = time.time()
+    process = subprocess.Popen([work / "driver", work / "case", work / "case.o"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=open(work / "message", "w"))
+    while True:
+        pid, status, usage = os.wait4(process.pid, os.WNOHANG)
+        if pid:
+            break
+        if time.time() - start > SECONDS:
+            process.kill()
+            os.wait4(process.pid, 0)
+            return None, "it takes too long", SECONDS, 0
+        time.sleep(0.001)
+    process.returncode = os.waitstatus_to_exitcode(status)
+    return process.returncode, (work / "message").read_text(errors="replace"), time.time() - start, usage.ru_maxrss >> 20
+
+
+def check_bad(work):
+    if link(work, make())[0] != 0:
+        faults.append("the undamaged object is refused")
+    for name, (data, message) in BAD.items():
+        code, said, seconds, megabytes = link(work, data)
+        if code != 1 or message not in said or megabytes > MEGABYTES:
+            faults.append(f"{name}: exit {code}, {megabytes} MB, {said.strip()!r}, expected {message!r}")
+
+
+def check_damaged(work):
+    """Real objects, cut short or with a number changed: linked or refused, never a crash."""
+    chance = random.Random(1)
+    seeds = [it.read_bytes() for it in sorted(work.glob("*-O?/*.c.o"))]
+    counts = {0: 0, 1: 0}
+    for index in range(DAMAGED):
+        data = bytearray(chance.choice(seeds))
+        if chance.random() < 0.15:
+            del data[chance.randrange(len(data)):]
+        else:
+            for _ in range(chance.choice([1, 1, 2, 3])):
+                # Most numbers that matter are in the header and the commands.
+                at = 4 * chance.randrange((800 if chance.random() < 0.7 else len(data)) // 4 - 1)
+                old = struct.unpack_from("<I", data, at)[0]
+                new = chance.choice([0, 1, 2**32 - 1, 2**31, 2**31 - 1, old + 1, old - 1, old + 8, len(data), len(data) - 1, len(data) - old, chance.getrandbits(32), old ^ 1 << chance.randrange(32)])
+                struct.pack_into("<I", data, at, new % 2**32)
+        code, said, seconds, megabytes = link(work, bytes(data))
+        if code not in (0, 1) or code == 1 and not said.startswith("error: ") or megabytes > MEGABYTES:
+            (work / f"bad-{index}.o").write_bytes(data)
+            faults.append(f"damaged object {index}: exit {code}, {megabytes} MB, {said.strip()[:200]!r}")
+        else:
+            counts[code] += 1
+    print(f"{DAMAGED} damaged objects: {counts[1]} refused, {counts[0]} linked")
+    if counts[0] == DAMAGED or counts[1] == 0:
+        faults.append("no damaged object is refused")
+
+
+if len(sys.argv) > 1:
+    Path(sys.argv[1]).mkdir(parents=True, exist_ok=True)
+work = Path(tempfile.mkdtemp(prefix="macho-link.", dir=sys.argv[1] if len(sys.argv) > 1 else None))
+build_driver(work)
+check_valid(work)
+check_warnings(work)
+check_bad(work)
+check_damaged(work)
+for it in faults:
+    print("FAULT", it)
+print(f"macho_link: {2 * len(VALID)} valid links, {len(WARNED)} for warnings and {len(BAD)} bad objects, {len(faults)} faults")
+sys.exit(bool(faults))

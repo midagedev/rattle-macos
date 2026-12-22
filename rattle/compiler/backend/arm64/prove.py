@@ -12,6 +12,8 @@ REPO = os.path.realpath(HERE + "/../../../..")
 B = "compiler/backend/"
 A = B + "arm64/"
 RATTLE, ANTT = (os.path.realpath(os.environ[k]) for k in ("RATTLE", "ANTT"))
+if len(sys.argv) < 2 or sys.argv[1].startswith("-") or sys.argv[2:] not in ([], ["--slow"]):
+    sys.exit("usage: prove.py OUT [--slow]")
 OUT = os.path.realpath(sys.argv[1])
 THREADS = os.environ.get("THREADS", "1")
 LIBRARY = "core os access heap global alloc std".split()
@@ -422,7 +424,7 @@ def lay_model(tree):
 
 
 def main():
-    slow = "--slow" in sys.argv[2:]
+    slow = sys.argv[2:] == ["--slow"]
     os.makedirs(OUT, exist_ok=True)
     tree = OUT + "/tree"
     for old in ("proved", "wrong", "wrong-tree"): shutil.rmtree(f"{OUT}/{old}", ignore_errors=True)  # no cache
@@ -435,7 +437,8 @@ def main():
     cases = hardware() if sys.platform == "darwin" else 0
     model = wrong_model(slow) if sys.platform == "darwin" else 0
     print(f"All {len(THEOREMS)} theorems are accepted, over {crates} crates, with no axiom and nothing marked unproved. "
-          f"{words} wrong encodings and {model} wrong models are refused. {cases} cases agree with this processor.")
+          f"{words} wrong encodings and {model} wrong models are refused, "
+          f"{'by the proofs too' if slow else 'by this Mac only: --slow asks the proofs'}. {cases} cases agree with this processor.")
 
 
 if __name__ == "__main__":
