@@ -1,0 +1,45 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ
+from RattleDenotation.Program use Program
+from RattleLanguage.Syntax use Function
+from RattleMachine.Statics use Placement, initial_memory
+from RattleGuarantees.Verified use LoadsAlone
+from std.Option use Option, some
+from std.Path use refl, ◌≡◌, subst₂
+from A64Resolve use context, Endings, from-call, from-fault
+from A64Dispatch.Call use caller, OneCall, FaultCall
+from A64Dispatch.Leaves use fn
+from RattleLanguage.Value use Value
+from RattleMachine.Machine use returned, faulted
+from std.Bool use Bool
+
+abbrev pub Map : Type 0
+Map = ℕ → Option Function
+
+abbrev pub replace : Program → Map → Program
+replace p fs = record p { functions = fs }
+
+pub unchanged : (p : Program) (fs : Map) (place : Placement p.declarations.target) →
+    initial_memory (replace p fs) place ≡ initial_memory p place
+unchanged p fs place = refl
+
+
+pub transfer : (p q : Program) → p.declarations ≡ q.declarations →
+    p.statics ≡ q.statics → LoadsAlone p → LoadsAlone q
+transfer p q ds ss = subst₂ (λ d s. LoadsAlone (record p { declarations = d; statics = s })) ds ss
+
+pub from-loaded : (p : Program) (a id x : ℕ) (minus : Bool) (c : ℕ) (v : Value) →
+    LoadsAlone p →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    OneCall (context p) (context p) (caller id x) (fn minus c) id x v →
+    Endings p a (returned v)
+from-loaded p a id x minus c v load entry leaf both =
+    (from-call p load.1 a id x minus c v load.0 load.2 entry leaf both).1
+
+pub from-loaded-fault : (p : Program) (a id x : ℕ) (minus : Bool) (c : ℕ) →
+    LoadsAlone p →
+    p.functions a ≡ some (caller id x) → p.functions id ≡ some (fn minus c) →
+    FaultCall (context p) (context p) (caller id x) (fn minus c) id x →
+    Endings p a faulted
+from-loaded-fault p a id x minus c load entry leaf both =
+    (from-fault p load.1 a id x minus c load.0 load.2 entry leaf both).1

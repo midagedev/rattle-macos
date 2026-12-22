@@ -1,0 +1,26 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌
+from Validate.Directory use Groups, payload, byte, uint
+from Validate.Lookup use key
+from native.Bool use eqb, leb
+from std.Bool use cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+
+-- Traverse declarations in unit order, skipping the functions stream.
+abbrev pub positions : Groups → List ℕ
+positions [] = []
+positions ((fs, ds) ∷ rest) = ds.2 ++ positions rest
+
+-- Internal.Grammar.declaration has four alternatives in order.
+-- A Static contains its own ID and ends with the writable flag.
+-- 256 marks any malformed boundary and cannot be a tag or flag.
+abbrev pub inventory : List ℕ → List (ℕ × ℕ × ℕ)
+inventory [] = []
+inventory (at ∷ rest) =
+    let start = payload at in
+    let size = uint (start - 4) in
+    let tag = byte start in
+    let good = leb 1 size && leb tag 3 in
+    let flag = byte (start + size - 1) in
+    let consistent = leb 10 size && eqb (key at) (key (start + 1)) && leb flag 1 in
+    (key at, cond good tag 256, cond (eqb tag 3) (cond consistent flag 256) 0) ∷ inventory rest

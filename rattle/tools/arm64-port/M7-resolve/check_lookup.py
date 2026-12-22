@@ -15,12 +15,8 @@ from check import directory, excerpt, pages_source
 from test_boundary import verdict
 
 
-def stage(root, data):
+def project(root, data):
     groups, offsets = directory(data)
-    _, _, pos, start = offsets[data[4:12]]
-    _, _, child, _ = offsets[data[start + 30:start + 38]]
-    if pos == child or int.from_bytes(data[start - 4:start], 'little') != 58:
-        raise ValueError('expected the 58-byte direct caller and a separate callee')
     config = json.loads((HERE / 'antt-project.json').read_text())
     config['name'] = 'Validate'
     config['mounts']['RattleLemmas'] = '../../../compiler/lemmas'
@@ -52,6 +48,15 @@ def stage(root, data):
     (src / 'Directory.antt').write_text(template.replace('PAGE_OPERATIONS', page))
     (src / 'Pages.antt').write_text(pages_source(data))
     shutil.copyfile(HERE / 'Lookup.antt', src / 'Lookup.antt')
+    return src, groups, offsets
+
+
+def stage(root, data):
+    src, groups, offsets = project(root, data)
+    _, _, pos, start = offsets[data[4:12]]
+    _, _, child, _ = offsets[data[start + 30:start + 38]]
+    if pos == child or int.from_bytes(data[start - 4:start], 'little') != 58:
+        raise ValueError('expected the 58-byte direct caller and a separate callee')
     (src / 'Lib.antt').write_text(f'''pub mod Pages
 pub mod Directory
 pub mod Lookup

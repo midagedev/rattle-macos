@@ -78,3 +78,40 @@ instantiate `decode` with the [native grammar](../M7-denotation/Decoded.antt)
 and supply the corresponding parser equalities. The checker does not
 assume that a host-language ID map proves either lookup. It still assumes
 that Python read the intended input file and supplied its bytes faithfully.
+
+## What initializes memory
+
+Run `ANTT=/path/to/antt python3 -B check_loading.py --mir path/to/entry.mir`
+on a whole-program verdict containing at least two static declarations.
+The checker reuses the complete directory proof, including the declaration
+streams. [Inventory.antt](Inventory.antt) reads ordered outer IDs and tags
+from the byte pages. For tag 3 it also requires a matching inner ID and
+the final writable byte. The checker rejects a changed tag, inner ID,
+write flag, swapped static order and an attempt to clear all statics.
+
+The retained direct-call verdict (347 records) has 31 types, three impls,
+three thread locals and **13 statics**. These include the default allocator
+and twelve heap records. The classification follows
+[Grammar.declaration](../../../compiler/mir/specs/Internal/Grammar.antt).
+The upstream [code_of](../../../compiler/backend/codegen/specs/Program.antt)
+selects statics in declaration order. The generic
+[link](../../../logic/guarantees/src/Crates.antt) combines per-crate lists.
+Other declarations still matter for interpreting the static values.
+
+[Loading.antt](Loading.antt) proves that replacing the function map
+preserves the entire result of `initial_memory` at every placement.
+`transfer p q ds ss load` transports
+[LoadsAlone](../../../logic/guarantees/src/Verified.antt) given equal
+declarations and ordered statics. The generated `reloaded` specializes it
+to the actual verdict directory and any body decoder. Given an upstream
+`IsVerified` witness for the matching linked program, its `.loads`
+field supplies this premise. `from-loaded` and `from-loaded-fault` use
+the witness to obtain the same possible machine endings as the explicit
+initial-memory theorems.
+
+The inventory checks record framing and selected fields. It leaves the
+full type and constant decoding, equality to the base program's declarations
+and statics, and existence of a valid placement open. The two passes of
+[initial_memory](../../../logic/semantics/machine/src/Statics.antt) must
+still succeed for these data. A signed Mach-O and a MIR verdict alone do
+not supply an upstream `IsVerified` witness.
