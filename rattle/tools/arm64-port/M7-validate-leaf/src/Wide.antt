@@ -1,0 +1,252 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.Path use refl, ap, subst, ◌≡◌, ◌∙◌
+from ValidateLeaf use Cpu, Store, cpu, saved, step, immediate, write, same, result, dispatch, TrapAt, event
+
+abbrev pub supported : ℕ → Bool
+supported bits = eqb bits 16 || eqb bits 32 || eqb bits 64
+
+pub byWidth : (P : ℕ → Type 0) → P 16 → P 32 → P 64 →
+    (bits : ℕ) → supported bits ≡ true → P bits
+byWidth P a b c bits ok =
+    let p : 16 ≡ bits → P bits = λ h. subst P h a in
+    let q : 32 ≡ bits → P bits = λ h. subst P h b in
+    let r : 64 ≡ bits → P bits = λ h. subst P h c in
+    grind (p, q, r)
+
+abbrev pub encodable : ℕ → Bool
+encodable c = ltb c 4096 || (ltb c 16777216 && eqb (c % 4096) 0)
+
+abbrev pub field : ℕ → ℕ
+field c = cond (ltb c 4096) c (4096 + c / 4096)
+
+abbrev pub opcode : Bool → ℕ → ℕ
+opcode sub c = cond sub 0xf10000c6 0xb10000c6 + 1024 * field c
+
+abbrev pub amount : ℕ → ℕ
+amount w = cond (eqb (w / 4194304 % 2) 1) (immediate w * 4096) (immediate w)
+
+abbrev pub binary : ℕ → Bool
+binary w = eqb (w % 1024) 198 &&
+    (eqb (w / 8388608) (0xb1000000 / 8388608) || eqb (w / 8388608) (0xf1000000 / 8388608))
+
+abbrev pub minus : ℕ → Bool
+minus w = eqb (w / 1073741824 % 2) 1
+
+pub decode : (sub : Bool) (c : ℕ) → encodable c ≡ true →
+    let w = opcode sub c in
+    (binary w ≡ true) × (minus w ≡ sub) × (amount w ≡ c)
+decode true c ok = (grind, grind, grind)
+decode false c ok = (grind, grind, grind)
+
+abbrev pub body : ℕ → Bool → ℕ → ℕ → List ℕ
+body bits sub c trap = [
+    0xa9bf7bfd, 0x910003fd, 0xd10183a6, 0xeb1b00df, 0x5400004a,
+    0x14000000 + trap, 0x910000df, 0xaa0003e6 ] ++
+    cond (eqb bits 64) [] [ cond (eqb bits 16) 0xd3403cc6 0xd3407cc6 ] ++
+    [ 0xf81e83a6, 0xf85e83a6, opcode sub c, 0xf81e03a6, 0xf85e03a6,
+      0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub AcceptedWide : ℕ → Bool → ℕ → List ℕ → Type 0
+AcceptedWide bits sub c words =
+    (supported bits ≡ true) × (encodable c ≡ true) × (ltb c (2 ^ bits) ≡ true) ×
+    (words ≡ body bits sub c (get_or words 5 0 % 67108864))
+
+abbrev pub SafeWide : ℕ → Bool → ℕ → ℕ → Type 0
+SafeWide bits true x c = c ≤ x % (2 ^ bits)
+SafeWide bits false x c = x % (2 ^ bits) + c < 2 ^ bits
+
+abbrev pub flag : Bool → ℕ → ℕ → Bool
+flag sub b out =
+    let positive = ltb b (2 ^ 63) in
+    let nonnegative = ltb out (2 ^ 63) in
+    cond sub (positive && nonnegative) (positive || nonnegative)
+
+abbrev pub wideStep : ℕ → Cpu → ℕ → Cpu
+wideStep k t w =
+    let mask : ℕ → Cpu = λ bits.
+        cpu (t.pc + 4) t.sp t.fp t.lr t.arg (t.acc % (2 ^ bits)) t.ge t.mem in
+    let x = t.acc in
+    let c = amount w in
+    let y = cond (minus w) ((x + 2 ^ 64 - c) % (2 ^ 64)) ((x + c) % (2 ^ 64)) in
+    cond (binary w) (cpu (t.pc + 4) t.sp t.fp t.lr t.arg y (flag (minus w) x y) t.mem)
+        (cond (eqb w 0xd3403cc6) (mask 16)
+        (cond (eqb w 0xd3407cc6) (mask 32) (step k t w)))
+
+abbrev pub runWide : ℕ → List ℕ → ℕ → Cpu → Cpu
+runWide zero words k t = t
+runWide (suc n) words k t = runWide n words k (wideStep k t (get_or words (t.pc / 4) 0))
+
+abbrev pub fuelWide : ℕ → ℕ
+fuelWide bits = cond (eqb bits 64) 15 16
+
+abbrev pub finalWide : ℕ → Bool → ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+finalWide bits sub s f l x c m =
+    let v = x % (2 ^ bits) in
+    write (write (saved s f l m) (s - 40) v) (s - 48) (result sub v c)
+
+abbrev pub ReturnsWide : ℕ → Bool → ℕ → List ℕ → Type 0
+ReturnsWide bits sub c words =
+    (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → SafeWide bits sub x c →
+    let v = x % (2 ^ bits) in
+    let r = result sub v c in
+    runWide (fuelWide bits) words k (cpu 0 s f l x b g m) ≡
+    cpu l s f l x r (flag sub v r) (finalWide bits sub s f l x c m)
+
+pub bounded : (bits : ℕ) → supported bits ≡ true → (x : ℕ) →
+    (x % (2 ^ bits) < 2 ^ 64) × (2 ^ bits ≤ 2 ^ 64)
+bounded = byWidth (λ b. (x : ℕ) → (x % (2 ^ b) < 2 ^ 64) × (2 ^ b ≤ 2 ^ 64))
+    (λ x. (omega, omega)) (λ x. (omega, omega)) (λ x. (omega, omega))
+
+pub exact : (bits : ℕ) (sub : Bool) (x c : ℕ) → supported bits ≡ true → SafeWide bits sub x c →
+    let v = x % (2 ^ bits) in
+    cond sub ((v + 2 ^ 64 - c) % (2 ^ 64)) ((v + c) % (2 ^ 64)) ≡ result sub v c
+exact bits true x c good safe = omega ((bounded bits good x).0)
+exact bits false x c good safe = omega ((bounded bits good x).1)
+
+pub compute : (bits : ℕ) (sub : Bool) (x c k p s f l : ℕ) (m : Store) →
+    supported bits ≡ true → encodable c ≡ true → SafeWide bits sub x c →
+    let v = x % (2 ^ bits) in
+    let r = result sub v c in
+    wideStep k (cpu p s f l x v true m) (opcode sub c) ≡ cpu (p + 4) s f l x r (flag sub v r) m
+compute bits sub x c k p s f l m size valid safe =
+    let fields = decode sub c valid in
+    rw (fields.0, fields.1, fields.2, exact bits sub x c size safe) refl
+
+-- Three fixed decodings of the variable-length prefix. No UBFM in
+-- the 64-bit case. The next PC advances by exactly one word otherwise.
+abbrev pub addPc : ℕ → ℕ
+addPc bits = cond (eqb bits 64) 40 44
+
+abbrev pub input : ℕ → ℕ → ℕ
+input bits x = cond (eqb bits 64) x (x % (2 ^ bits))
+
+pub inputEq : (bits x : ℕ) → supported bits ≡ true → x < 2 ^ 64 → input bits x ≡ x % (2 ^ bits)
+inputEq bits x good fits = grind
+
+abbrev pub Stage : ℕ → Type 0
+Stage bits =
+    (sub : Bool) (c trap k u l x : ℕ) (m : Store) →
+    let xs = body bits sub c trap in
+    let v = input bits x in
+    let addr = u + 488 - 512 in
+    let mem = write m addr v in
+    let start = cpu 16 u u l x (u - 96) true m in
+    let ready = cpu (addPc bits) (u - 96) u l x (mem addr) true mem in
+    runWide (fuelWide bits - 4) xs k start ≡
+    runWide 5 xs k (wideStep k ready (opcode sub c))
+
+pub stage : (bits : ℕ) → supported bits ≡ true → Stage bits
+stage = byWidth Stage (λ sub c trap k u l x m. refl) (λ sub c trap k u l x m. refl)
+    (λ sub c trap k u l x m. refl)
+
+abbrev pub Tail : ℕ → Type 0
+Tail bits =
+    (sub : Bool) (c trap k u l x r : ℕ) (g : Bool) (m : Store) →
+    let xs = body bits sub c trap in
+    let addr = u + 480 - 512 in
+    let mem = write m addr r in
+    let after = cpu (addPc bits + 4) (u - 96) u l x r g m in
+    runWide 5 xs k after ≡ cpu (mem (u + 8)) (u + 16) (mem u) (mem (u + 8)) x (mem addr) g mem
+
+pub tail : (bits : ℕ) → supported bits ≡ true → Tail bits
+tail = byWidth Tail (λ sub c trap k u l x r g m. refl) (λ sub c trap k u l x r g m. refl)
+    (λ sub c trap k u l x r g m. refl)
+
+pub prefix : (bits : ℕ) → supported bits ≡ true → (xs : List ℕ) (k : ℕ) (t : Cpu) →
+    runWide (fuelWide bits) xs k t ≡ runWide (fuelWide bits - 4) xs k (runWide 4 xs k t)
+prefix = byWidth (λ b. (xs : List ℕ) (k : ℕ) (t : Cpu) →
+    runWide (fuelWide b) xs k t ≡ runWide (fuelWide b - 4) xs k (runWide 4 xs k t))
+    (λ xs k t. refl) (λ xs k t. refl) (λ xs k t. refl)
+
+pub traceWide : (bits : ℕ) (sub : Bool) (c trap : ℕ) →
+    supported bits ≡ true → encodable c ≡ true → ReturnsWide bits sub c (body bits sub c trap)
+traceWide bits sub c trap good valid s k f l x b g m low room fits safe =
+    let xs = body bits sub c trap in
+    let u = s - 16 in
+    let v = x % (2 ^ bits) in
+    let r = result sub v c in
+    let q = flag sub v r in
+    let save = saved s f l m in
+    let first = write save (s - 40) v in
+    let last = finalWide bits sub s f l x c m in
+    let yes : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let arg : u + 488 - 512 ≡ s - 40 = omega in
+    let out : u + 480 - 512 ≡ s - 48 = omega in
+    let fp : last u ≡ f = grind in
+    let lr : last (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let t = cpu 0 s f l x b g m in
+    let start = cpu 16 u u l x (u - 96) true save in
+    let before = cpu (addPc bits) (u - 96) u l x v true first in
+    let after = cpu (addPc bits + 4) (u - 96) u l x r q first in
+    let head : runWide 4 xs k t ≡ start = rw yes refl in
+    let op : runWide (fuelWide bits - 4) xs k start ≡ runWide 5 xs k after =
+        stage bits good sub c trap k u l x save ∙
+        (rw (inputEq bits x good fits, arg, same save (s - 40) v)
+            (ap (runWide 5 xs k) (compute bits sub x c k (addPc bits) (u - 96) u l first good valid safe))) in
+    let done : runWide 5 xs k after ≡ cpu l s f l x r q last =
+        tail bits good sub c trap k u l x r q first ∙
+        (rw (out, same first (s - 48) r, fp, lr, sp) refl) in
+    prefix bits good xs k t ∙ ap (runWide (fuelWide bits - 4) xs k) head ∙ op ∙ done
+
+pub validateWide : (bits : ℕ) (sub : Bool) (c : ℕ) (words : List ℕ) →
+    AcceptedWide bits sub c words → ReturnsWide bits sub c words
+validateWide bits sub c words ok s k f l x b g m low room fits safe =
+    ap (λ ws. runWide (fuelWide bits) ws k (cpu 0 s f l x b g m)) ok.3 ∙
+    traceWide bits sub c (get_or words 5 0 % 67108864) ok.0 ok.1 s k f l x b g m low room fits safe
+
+pub frameWide : (bits : ℕ) (sub : Bool) (c : ℕ) (words : List ℕ) →
+    AcceptedWide bits sub c words →
+    (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → SafeWide bits sub x c →
+    (i : ℕ) → s ≤ i → (runWide (fuelWide bits) words k (cpu 0 s f l x b g m)).mem i ≡ m i
+frameWide bits sub c words ok s k f l x b g m low room fits safe i caller =
+    ap (λ t. t.mem i) (validateWide bits sub c words ok s k f l x b g m low room fits safe) ∙
+    (grind)
+
+abbrev pub TrapsWide : List ℕ → ℕ → ℕ → ℕ → Type 0
+TrapsWide words base target ins =
+    (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    dispatch words base target ins (runWide 5 words k (cpu 0 s f l x b g m)) ≡
+    event true target (cpu 20 u u l x (u - 96) false (saved s f l m))
+
+pub guardWide : (bits : ℕ) (sub : Bool) (c trap s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    112 ≤ s → s < 2 ^ 63 → k ≤ s → s < k + 112 →
+    let u = s - 16 in
+    runWide 5 (body bits sub c trap) k (cpu 0 s f l x b g m) ≡
+    cpu 20 u u l x (u - 96) false (saved s f l m)
+guardWide bits sub c trap s k f l x b g m room low top short =
+    let u = s - 16 in
+    let no : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ false = grind in
+    let prefix : runWide 4 (body bits sub c trap) k (cpu 0 s f l x b g m) ≡
+        cpu 16 u u l x (u - 96) false (saved s f l m) = rw no refl in
+    ap (runWide 1 (body bits sub c trap) k) prefix
+
+pub isWideBranch : (bits : ℕ) (sub : Bool) (c : ℕ) (words : List ℕ) → AcceptedWide bits sub c words →
+    get_or words 5 0 / 67108864 ≡ 5
+isWideBranch bits sub c words ok =
+    let field = get_or words 5 0 % 67108864 in
+    let opcode : (0x14000000 + field) / 67108864 ≡ 5 = omega in
+    ap (λ ws. get_or ws 5 0 / 67108864) ok.3 ∙ opcode
+
+pub validateTrapWide : (bits : ℕ) (sub : Bool) (c : ℕ) (words : List ℕ) → AcceptedWide bits sub c words →
+    (base target ins : ℕ) → TrapAt words base target ins → TrapsWide words base target ins
+validateTrapWide bits sub c words ok base target ins site s k f l x b g m room low top short =
+    let u = s - 16 in
+    let guarded = cpu 20 u u l x (u - 96) false (saved s f l m) in
+    let start = cpu 0 s f l x b g m in
+    let failed : runWide 5 words k start ≡ guarded =
+        ap (λ ws. runWide 5 ws k start) ok.3 ∙
+        guardWide bits sub c (get_or words 5 0 % 67108864) s k f l x b g m room low top short in
+    let samePC : eqb target target ≡ true = grind in
+    let hit : dispatch words base target ins guarded ≡ event true target guarded =
+        rw (isWideBranch bits sub c words ok, site.0, samePC, site.1) refl in
+    ap (dispatch words base target ins) failed ∙ hit

@@ -99,3 +99,37 @@ registers and GE. The reserved unsupported-instruction transition is
 unreachable on the proved path. nm, otool, loader and correspondence of
 the instruction model to hardware remain trusted. This project does not
 establish that the compiler consumed a particular MIR artifact.
+
+## Wider unsigned immediates
+
+Run `python3 -B wide.py` with the same environment as above to generate,
+build, execute and check 24 more functions. Pass `--build NEW_DIRECTORY`
+to keep the sources and executable. Recheck it later with
+`python3 -B wide.py --executable NEW_DIRECTORY/wide`.
+
+[ValidateLeaf.Wide](src/Wide.antt) accepts strict addition and subtraction
+of an unsigned literal in u16, u32 and u64. The literal must fit the
+type and either fit 12 bits or be a 12-bit value shifted left by 12.
+The decoder proves both immediate forms recover the literal, operands
+and operation. Constants such as 4097 that need an X17 materialization
+and a register operation are outside this template.
+
+`validateWide bits sub c words ok` takes
+`ok : AcceptedWide bits sub c words` and returns `ReturnsWide bits sub c words`.
+The concrete certificate is `(refl, refl, refl, refl)`. The width is the
+number of bits. `sub` is true for subtraction. In addition to the stack
+premises above, the input must fit a 64-bit register. With
+`v = x % (2 ^ bits)`, `SafeWide bits sub x c` requires either
+`v + c < 2 ^ bits` for addition or `c ≤ v` for subtraction.
+
+There are 17 words and 16 executed instructions with a UBFM mask on u16
+and u32. The u64 body has 16 words and executes 15. The result in X6 is
+exact, and GE reflects signed comparison, including when the high bit
+of the unsigned operand is set. `frameWide` preserves caller cells and
+`validateTrapWide` accepts the same additional handler evidence as
+`validateTrap`. All stack, symbol and external assumptions above still apply.
+
+The native fixture completed 114 calls covering boundaries, high signed
+bits and shifted immediates. AnTT accepted all 24 linked return and trap
+certificates and rejected 68 changes of words or claims. These include
+a shifted literal representable in ADDS and SUBS but outside u16.
