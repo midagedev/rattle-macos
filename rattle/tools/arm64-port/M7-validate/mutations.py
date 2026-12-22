@@ -25,11 +25,13 @@ def mutations(src, command, verdict, image, first):
         raise ValueError("expected LC_SYMTAB in the seventh command")
     table = struct.unpack_from("<I", image, command_at + 8)[0]
     row = table + 16 * first["row"]
+    op = entry + (40 if first["bits"] == 64 else 44)
     probes = [
         ("Pages", "MIR unit count", 12, 1, "verified-index"),
         ("Pages", "record extent", at - 4, 1, "verified-index"),
         ("Pages", "item id", first["pos"], 1, "evidence-0"),
         ("Pages", "item name", first["pos"] + 9, 1, "evidence-0"),
+        ("Pages", "MIR width", at + 8, 1, "evidence-0"),
         ("Pages", "MIR operator", at + 36, 1, "evidence-0"),
         ("Pages", "overflow mode", at + 37, 1, "evidence-0"),
         ("Pages", "MIR literal", at + 45, 1, "evidence-0"),
@@ -41,9 +43,9 @@ def mutations(src, command, verdict, image, first):
         ("Image", "frame save", entry, 1, "evidence-0"),
         ("Image", "stack guard", entry + 16, 1, "evidence-0"),
         ("Image", "trap target", entry + 20, 1, "evidence-0"),
-        ("Image", "destination register", entry + 44, 1, "evidence-0"),
-        ("Image", "machine literal", entry + 45, 4, "evidence-0"),
-        ("Image", "return register", entry + 64, 32, "evidence-0"),
+        ("Image", "destination register", op, 1, "evidence-0"),
+        ("Image", "machine literal", op + 1, 4, "evidence-0"),
+        ("Image", "return register", op + 20, 32, "evidence-0"),
         ("Image", "breakpoint", offset(first["trap"]), 32, "evidence-0"),
     ]
     # Copy the selected ID over a different record to test global uniqueness.

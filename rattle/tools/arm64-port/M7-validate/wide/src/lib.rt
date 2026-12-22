@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+pub fn plus16(x: u16) -> u16
+    requires { x ≤ 65528 } ensures { result ≡ x + 7 }
+{ x + 7 }
+pub fn minus16(x: u16) -> u16
+    requires { 7 ≤ x } ensures { result + 7 ≡ x }
+{ x - 7 }
+
+pub fn plus16_edge(x: u16) -> u16
+    requires { x ≤ 61440 } ensures { result ≡ x + 4095 }
+{ x + 4095 }
+pub fn minus16_edge(x: u16) -> u16
+    requires { 4095 ≤ x } ensures { result + 4095 ≡ x }
+{ x - 4095 }
+
+pub fn plus16_shift(x: u16) -> u16
+    requires { x ≤ 61439 } ensures { result ≡ x + 4096 }
+{ x + 4096 }
+pub fn minus16_shift(x: u16) -> u16
+    requires { 4096 ≤ x } ensures { result + 4096 ≡ x }
+{ x - 4096 }
+
+pub fn plus32(x: u32) -> u32
+    requires { x ≤ 4294967288 } ensures { result ≡ x + 7 }
+{ x + 7 }
+pub fn minus32(x: u32) -> u32
+    requires { 7 ≤ x } ensures { result + 7 ≡ x }
+{ x - 7 }
+
+pub fn plus32_edge(x: u32) -> u32
+    requires { x ≤ 4294963200 } ensures { result ≡ x + 4095 }
+{ x + 4095 }
+pub fn minus32_edge(x: u32) -> u32
+    requires { 4095 ≤ x } ensures { result + 4095 ≡ x }
+{ x - 4095 }
+
+pub fn plus32_shift(x: u32) -> u32
+    requires { x ≤ 4294963199 } ensures { result ≡ x + 4096 }
+{ x + 4096 }
+pub fn minus32_shift(x: u32) -> u32
+    requires { 4096 ≤ x } ensures { result + 4096 ≡ x }
+{ x - 4096 }
+
+pub fn plus64(x: u64) -> u64
+    requires { x ≤ 18446744073709551608 } ensures { result ≡ x + 7 }
+{ x + 7 }
+pub fn minus64(x: u64) -> u64
+    requires { 7 ≤ x } ensures { result + 7 ≡ x }
+{ x - 7 }
+
+pub fn plus64_edge(x: u64) -> u64
+    requires { x ≤ 18446744073709547520 } ensures { result ≡ x + 4095 }
+{ x + 4095 }
+pub fn minus64_edge(x: u64) -> u64
+    requires { 4095 ≤ x } ensures { result + 4095 ≡ x }
+{ x - 4095 }
+
+pub fn plus64_shift(x: u64) -> u64
+    requires { x ≤ 18446744073709547519 } ensures { result ≡ x + 4096 }
+{ x + 4096 }
+pub fn minus64_shift(x: u64) -> u64
+    requires { 4096 ≤ x } ensures { result + 4096 ≡ x }
+{ x - 4096 }

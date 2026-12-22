@@ -1,0 +1,2 @@
+wide wide/src/lib.rt std
+runner wide-app/src/main.rt std wide

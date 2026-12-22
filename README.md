@@ -35,7 +35,7 @@ programs. Both are experimental source-build options on macOS.
 In a source checkout, [`--validate-leaf`](rattle/tools/arm64-port/M7-validate/) also checks
 selected functions in the signed executable. It compares their ARM64 behavior
 with Rattle’s MIR semantics for every input satisfying the stated conditions.
-The first supported cases add or subtract a constant from a `u8`.
+The checker supports adding or subtracting a constant on `u8`, `u16`, `u32` and `u64`.
 Ordinary builds still trust the ARM64 code generator, linker and runtime.
 
 **[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
@@ -138,7 +138,8 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   section offset or literal made the proof fail. Python supplies file bytes,
   checksums, symbol locations and filtered replay records.
   A separate [translation validator](rattle/tools/arm64-port/M7-validate/)
-  checked eight functions in another signed program. It checks the
+  checked eight byte functions and 18 wider integer functions across two
+  signed programs. It checks the
   [symbol table](rattle/tools/arm64-port/M7-symbols/), arithmetic, return
   and branch to the stack trap for each requested function.
   All eight areas have partial results.

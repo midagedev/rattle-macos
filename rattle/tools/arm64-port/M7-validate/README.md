@@ -6,9 +6,10 @@ specific program built with `--prove`. It checks named functions in the
 signed executable against the **actual MIR file written by the verdict**.
 A failed check stops the build before it publishes the executable.
 
-The first supported functions take a single `u8`, add or subtract a
-constant without overflow and return a `u8`. For example, this is one
-of the [eight contracted functions](mylib/src/lib.rt) in the test.
+The checker supports a function that takes an unsigned integer, adds or
+subtracts a constant without overflow and returns the same integer type.
+It covers `u8`, `u16`, `u32` and `u64`. This is one of the
+[eight byte functions](mylib/src/lib.rt) in the test.
 
 ```rust
 pub fn medium(x: u8) -> u8
@@ -58,6 +59,18 @@ python3 -B "$example/check.py" "$work/app" mylib::small mylib::high \
     --work "$work/evidence"
 ```
 
+The [wider example](wide/src/lib.rt) includes all three larger widths.
+The 18 functions use constants 7, 4095 and 4096 to exercise both forms of
+the immediate instruction. Run the following in Bash or Zsh.
+
+```sh
+/opt/homebrew/bin/bash tools/rattle-mac/build.sh "$example/wide.crates" -o "$work/wide" \
+  --validate-leaf wide::plus16 --validate-leaf wide::minus64_shift
+"$work/wide"
+python3 -B "$example/check.py" "$work/wide" wide::{plus,minus}{16,32,64}{,_edge,_shift} \
+  --work "$work/wide-evidence"
+```
+
 Use `--proof-dir BUILD/prove` if the build used a custom `--work BUILD`.
 With `--mutations` the checker must also reject modified inputs. The
 [wrapper tests](wrapper.py) exercise success, multiple names, an absent
@@ -72,22 +85,26 @@ checks with the example's driver outputs.
    declarations from the verdict pages. It checks the counts, lengths,
    adjacent boundaries, distinct item IDs and trailer. The selected item
    must be in a function list and its name and path-derived ID must match.
-2. [Bridge.antt](Bridge.antt) checks the entire packed body. The accepted
+2. [Bridge.antt](Bridge.antt) and [Wide.antt](Wide.antt) check the entire packed body. The accepted
    shape fixes the argument and result types, locals, strict arithmetic,
    operand order, literal and return. The proof uses Rattle's
-   [function semantics](../M7-denotation/src/Leaves.antt).
+   [function semantics](../M7-denotation/src/Leaves.antt) and [unsigned widths](../M7-denotation/src/Wide.antt).
 3. [Machine.antt](../M7-grammar/Machine.antt) reads the complete executable
    as pages and checks the supported Mach-O layout. The [symbol proof](../M7-symbols/)
    binds the requested name plus `.thunk` and the stack trap `_overflow`
    to unique symbol table entries. AnTT reads the instruction words
    from those addresses under the initial read and execute permissions.
-4. The [ARM64 leaf model](../M7-validate-leaf/) checks 17 words and the
-   breakpoint. With 112 bytes of stack space and safe operands, the return
+4. The [ARM64 leaf model](../M7-validate-leaf/) checks all 17 words
+   (16 for `u64`) and the breakpoint. With 112 bytes of stack space and safe operands, the return
    in X6 agrees with `run_function` and SP, FP and LR are restored. The
    shortage case follows the branch to the breakpoint and checks the
    saved register state. It ends before Darwin handles the exception.
 
 ## Trust and limits
+
+The constant must fit in the result type and be encoded directly as a
+12-bit immediate, optionally shifted left by 12. Functions that require
+a separate register for the constant are outside this check.
 
 This is translation validation for the requested functions. It does not
 certify the compiler for arbitrary inputs. It assumes a trusted checkout,

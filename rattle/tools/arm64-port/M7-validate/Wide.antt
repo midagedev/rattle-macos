@@ -1,0 +1,111 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌, ◌*◌
+from native.Bool use leb
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Bool use Bool, cond, true, false
+from std.Option use some
+from std.Path use refl, ap, ◌≡◌, ◌∙◌, sym
+from RattleLemmas.Digits use to_le_bytes
+from RattleLemmas.Widths use w64
+from RattleIntegers.Integer use pos
+from RattleLanguage.Operators use int_binary
+from RattleLanguage.Syntax use add, sub, strict, IntTy, u16, u32, u64
+from RattleLanguage.Value use int, width
+from A64Dispatch.Wide use Unsigned, fn, agree, lane16, lane32, lane64
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Context use Context
+from RattleTrees.Tree use pure
+from Validate.Directory use Groups, complete, member, named, body, uint, payload
+from Validate.Symbols use Named, thunkName, overflowName
+from Validate.Machine use image-ok, address, text-size, checked
+from Validate.Bridge use fetch, read-word
+from ValidateLeaf use Store, cpu, result, TrapAt
+from ValidateLeaf.Wide use AcceptedWide, ReturnsWide, validateWide, validateTrapWide,
+    TrapsWide, runWide, fuelWide, SafeWide
+
+WIDE_PACKED
+
+pub data Lane : Type 0 where
+    half : Lane
+    single : Lane
+    full : Lane
+
+abbrev pub ty : Lane → IntTy
+ty half = u16
+ty single = u32
+ty full = u64
+
+abbrev pub bits : Lane → ℕ
+bits n = width (ty n)
+
+abbrev pub tag : Lane → ℕ
+tag half = 1
+tag single = 2
+tag full = 3
+
+pub unsigned : (n : Lane) → Unsigned (ty n)
+unsigned half = lane16
+unsigned single = lane32
+unsigned full = lane64
+
+abbrev pub arg : Lane → ℕ → ℕ
+arg n x = x % (2 ^ bits n)
+
+pub bound : (n : Lane) (x : ℕ) → arg n x < 2 ^ bits n
+bound half x = omega
+bound single x = omega
+bound full x = omega
+
+pub exact : (n : Lane) (minus : Bool) (x c : ℕ) → SafeWide (bits n) minus x c →
+    int_binary (cond minus (sub strict) (add strict)) (ty n) (pos (arg n x)) (pos c)
+        ≡ some (int (ty n) (pos (result minus (arg n x) c)))
+exact n false x c safe =
+    rw ((unsigned n).1 (arg n x + c) safe) refl
+exact n true x zero safe =
+    let fits = (unsigned n).1 (arg n x + 0) (omega (bound n x)) in
+    let zeroes : arg n x + 0 ≡ arg n x - 0 = omega in
+    rw (fits, zeroes) refl
+exact n true x (suc c) safe =
+    let ge : leb (suc c) (arg n x) ≡ true = grind in
+    let fits = (unsigned n).1 (arg n x - suc c) (omega (bound n x)) in
+    rw (ge, fits) refl
+
+abbrev pub size : Lane → ℕ
+size n = 1 + fuelWide (bits n)
+
+abbrev pub words : Lane → ℕ → List ℕ
+words n pc = fetch pc (size n)
+
+abbrev pub Evidence : Groups → List (List ℕ) → ℕ → ℕ → ℕ → Lane → Bool → ℕ → Type 0
+Evidence groups path at pc trap n minus c =
+    (complete groups ≡ true) × (member at groups ≡ true) × (named at path ≡ true)
+    × (uint (payload at - 4) ≡ 56) × (body at ≡ wide-packed (tag n) minus c)
+    × (image-ok ≡ true) × (address ≤ pc) × (pc + 4 * size n ≤ address + text-size)
+    × (pc % 4 ≡ 0) × (address ≤ trap) × (trap + 4 ≤ address + text-size)
+    × TrapAt (words n pc) pc trap (read-word (checked trap))
+    × AcceptedWide (bits n) minus c (words n pc)
+    × (c < 2 ^ bits n) × Named (thunkName path) pc × Named overflowName trap
+
+abbrev pub Agreement : ℕ → ℕ → ℕ → Lane → Bool → ℕ → Type 0
+Agreement at pc trap n minus c =
+    (body at ≡ wide-packed (tag n) minus c) ×
+    ReturnsWide (bits n) minus c (words n pc) ×
+    TrapsWide (words n pc) pc trap (read-word (checked trap)) ×
+    ((s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+     s < 2 ^ 63 → k + 112 ≤ s → x < 2 ^ 64 → SafeWide (bits n) minus x c →
+     let out = runWide (fuelWide (bits n)) (words n pc) k (cpu 0 s f l x b g m) in
+     (ctx : Context) → run_function ctx (fn (ty n) minus c) [ int (ty n) (pos (arg n x)) ]
+        ≡ pure (int (ty n) (pos out.acc)))
+
+pub sound : (groups : Groups) (path : List (List ℕ)) (at pc trap : ℕ) (n : Lane) (minus : Bool) (c : ℕ) →
+    Evidence groups path at pc trap n minus c → Agreement at pc trap n minus c
+sound groups path at pc trap n minus c proof =
+    let returns = validateWide (bits n) minus c (words n pc) proof.12 in
+    let short = validateTrapWide (bits n) minus c (words n pc) proof.12 pc trap
+        (read-word (checked trap)) proof.11 in
+    (proof.4, returns, short, λ s k f l x b g m low room fits safe ctx.
+        let out = runWide (fuelWide (bits n)) (words n pc) k (cpu 0 s f l x b g m) in
+        let value = int (ty n) (pos out.acc) in
+        let eq = exact n minus x c safe ∙ sym (ap (λ t. some (int (ty n) (pos t.acc)))
+            (returns s k f l x b g m low room fits safe)) in
+        agree ctx (ty n) minus (arg n x) c value (unsigned n) (bound n x) proof.13 eq)

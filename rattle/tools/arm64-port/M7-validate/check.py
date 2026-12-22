@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Check named baseline u8 leaves against the MIR and executable from a proved build."""
+"""Check named baseline unsigned integer leaves against the MIR and executable from a proved build."""
 import argparse
 import hashlib
 import json
@@ -79,9 +79,10 @@ def inputs(executable, names, proof_dir=None):
             raise ValueError(f"expected a unique linked thunk for {name}")
         pc, row = candidates[name + ".thunk"]
         body = items[key][2]
-        if len(body) != 56 or body[36] not in (0, 1):
-            raise ValueError(f"unsupported body for {name}, expected strict u8 +/- literal")
-        selected.append(dict(name=name, pos=offsets[key][2], payload=offsets[key][3],
+        if (len(body) != 56 or body[8] > 3 or body[36] not in (0, 1) or body[37] != 0
+                or any(body[i] != body[8] for i in (10, 17, 39, 44))):
+            raise ValueError(f"unsupported body for {name}, expected strict u8/u16/u32/u64 +/- literal")
+        selected.append(dict(name=name, bits=8 << body[8], pos=offsets[key][2], payload=offsets[key][3],
                              pc=pc, row=row, trap=overflow, trap_row=trap_row, minus=body[36] == 1,
                              literal=int.from_bytes(body[45:53], "little")))
     if len({s["pc"] for s in selected}) != len(selected):
@@ -95,16 +96,21 @@ def entry(i, item):
     pc = item["pc"]
     minus = str(item["minus"]).lower()
     c = item["literal"]
-    args = f"{n} {pc} {item['trap']} {minus} {c}"
+    lane = {8: "", 16: "half ", 32: "single ", 64: "full "}[item["bits"]]
+    args = f"{n} {pc} {item['trap']} {lane}{minus} {c}"
+    evidence, agreement, sound, accepts = (
+        ("WideEvidence", "WideAgreement", "wide-sound", "(refl, refl, refl, refl), omega")
+        if lane else ("Evidence", "Agreement", "sound", "(refl, refl), refl")
+    )
     return f"""
-pub evidence-{i} : Evidence groups {path} {args}
+pub evidence-{i} : {evidence} groups {path} {args}
 unfolding child_id
 evidence-{i} = (verified-index, refl, refl, refl, refl, valid-image, omega, omega, refl,
-    omega, omega, (refl, refl), (refl, refl), refl,
+    omega, omega, (refl, refl), {accepts},
     certify (thunkName {path}) {pc} {item["row"]} refl, trap-site)
 
-pub agreement-{i} : Agreement {args}
-agreement-{i} = sound groups {path} {args} evidence-{i}
+pub agreement-{i} : {agreement} {args}
+agreement-{i} = {sound} groups {path} {args} evidence-{i}
 """
 
 
@@ -175,6 +181,12 @@ verified-index = refl
 pub trap-site : Named overflowName {selected[0]["trap"]}
 trap-site = certify overflowName {selected[0]["trap"]} {selected[0]["trap_row"]} refl
 """
+    if any(s["bits"] != 8 for s in selected):
+        packed = (steps / "WidePacked.antt").read_text()
+        (src / "Wide.antt").write_text((HERE / "Wide.antt").read_text().replace("WIDE_PACKED", packed))
+        lib = lib.replace("pub mod Bridge", """pub mod Bridge
+pub mod Wide
+from Validate.Wide use half, single, full, Evidence as WideEvidence, Agreement as WideAgreement, sound as wide-sound""")
     (src / "Lib.antt").write_text(lib + "".join(entry(i, s) for i, s in enumerate(selected)))
     return src
 
@@ -199,7 +211,7 @@ def check(work, exe, names, negative, proof_dir=None):
     if exe.read_bytes() != binary or verdict.read_bytes() != data:
         raise ValueError("input changed during validation")
     report = {
-        "scope": "selected strict u8 leaves, conditional on stack, operand and runtime assumptions",
+        "scope": "selected strict unsigned integer leaves, conditional on stack, operand and runtime assumptions",
         "verdict_sha256": hashlib.sha256(data).hexdigest(),
         "executable_sha256": hashlib.sha256(binary).hexdigest(),
         "functions": selected,
@@ -208,7 +220,7 @@ def check(work, exe, names, negative, proof_dir=None):
     (work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     for s in selected:
         op = "-" if s["minus"] else "+"
-        print(f'Checked {s["name"]} at {s["pc"]:#x}, u8 x {op} {s["literal"]}, MIR offset {s["pos"]}')
+        print(f'Checked {s["name"]} at {s["pc"]:#x}, u{s["bits"]} x {op} {s["literal"]}, MIR offset {s["pos"]}')
     print(f"Validated {len(selected)} selected function(s). The rest of the program is outside this result.")
 
 

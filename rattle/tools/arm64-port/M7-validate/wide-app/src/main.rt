@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: Apache-2.0
+#![total]
+
+fn main() -> u8 {
+    if wide::plus16(65528) != 65535 { return 1; }
+    if wide::minus16(65535) != 65528 { return 2; }
+    if wide::plus16_edge(61440) != 65535 { return 3; }
+    if wide::minus16_edge(65535) != 61440 { return 4; }
+    if wide::plus16_shift(61439) != 65535 { return 5; }
+    if wide::minus16_shift(65535) != 61439 { return 6; }
+    if wide::plus32(4294967288) != 4294967295 { return 7; }
+    if wide::minus32(4294967295) != 4294967288 { return 8; }
+    if wide::plus32_edge(4294963200) != 4294967295 { return 9; }
+    if wide::minus32_edge(4294967295) != 4294963200 { return 10; }
+    if wide::plus32_shift(4294963199) != 4294967295 { return 11; }
+    if wide::minus32_shift(4294967295) != 4294963199 { return 12; }
+    if wide::plus64(18446744073709551608) != 18446744073709551615 { return 13; }
+    if wide::minus64(18446744073709551615) != 18446744073709551608 { return 14; }
+    if wide::plus64_edge(18446744073709547520) != 18446744073709551615 { return 15; }
+    if wide::minus64_edge(18446744073709551615) != 18446744073709547520 { return 16; }
+    if wide::plus64_shift(18446744073709547519) != 18446744073709551615 { return 17; }
+    if wide::minus64_shift(18446744073709551615) != 18446744073709547519 { return 18; }
+    0
+}
