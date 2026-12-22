@@ -23,16 +23,15 @@ from A64Straight.Certify use Certified, arguments, leaf
 abbrev pub area : ℕ → ℕ
 area sub = sub / 1024 % 4096
 
--- STP, MOV, SUB X6 X29 #area, CMP, B.GE +8, B overflow, MOV SP X6 and
--- at the end MOV SP X29, LDP, RET. The words in between are the body.
-abbrev pub Framed : (entry handler push fp sub compare branch jump install trap stack pop ret : ℕ) → Type 0
-Framed entry handler push fp sub compare branch jump install trap stack pop ret =
+-- STP, MOV, SUB X6 X29 #area, CMP, B.GE +8, B overflow, MOV SP X6. The
+-- rest of the function is the body, with an epilogue at every exit.
+abbrev pub Framed : (entry handler push fp sub compare branch jump install trap : ℕ) → Type 0
+Framed entry handler push fp sub compare branch jump install trap =
     (push ≡ 0xa9bf7bfd) × (fp ≡ 0x910003fd)
     × (sub ≡ 0xd10003a6 + 1024 * area sub) × (area sub % 16 ≡ 0)
     × (compare ≡ 0xeb1b00df) × (branch ≡ 0x5400004a) × (jump / 67108864 ≡ 5)
     × (entry + 20 + 4 * (jump % 67108864) ≡ handler + 268435456 * (jump / 33554432 % 2))
     × (install ≡ 0x910000df) × (trap ≡ 0xd4200000)
-    × (stack ≡ 0x910003bf) × (pop ≡ 0xa8c17bfd) × (ret ≡ 0xd65f03c0)
 
 abbrev pub candidate : ℕ → ℕ → ℕ
 candidate n sp = (2 ^ 64 + (sp - 16) - n) % 2 ^ 64
@@ -48,37 +47,9 @@ decision n sp limit fits room low bound =
 
 abbrev pub Entry : (entry handler slide count sp limit : ℕ) → Type 0
 Entry entry handler slide count sp limit =
-    ((entry + slide) % 4 ≡ 0) × (entry + slide + 40 + 4 * count ≤ 2 ^ 64)
+    ((entry + slide) % 4 ≡ 0) × (entry + slide + 28 + 4 * count ≤ 2 ^ 64)
     × (handler + slide + 4 ≤ 2 ^ 64)
     × (sp % 16 ≡ 0) × (16 ≤ sp) × (sp < 2 ^ 63) × (limit < 2 ^ 63)
-
--- The entry changes X6 and X29 only, so `after` holds the arguments.
--- `count` body words start at entry + 28, after the stack pointer moves.
-abbrev pub Complete : (lift wide : Bool) → ℕ → List Ty → List Step → ℕ →
-    (entry handler sub branch jump ret count : ℕ) → List Assign → Type 0
-Complete lift wide n vars steps r entry handler sub branch jump ret count code =
-    (c : Context) (g : Generics) (regs : Regs) (m : Bytes) (slide sp : ℕ) →
-    ((j : ℕ) → regs j < 2 ^ 64) → Entry entry handler slide count sp (regs 27) →
-    let pc = entry + slide in
-    let after = entered (area sub) regs sp in
-    let mem = saved m (sp - 16) (regs 29) (regs 30) in
-    let s = control after (pc + 16) in
-    let test = cmp-test (after 6) (after 27) in
-    (regs 27 + 16 + area sub ≤ sp →
-        (first s test branch ≡ some (at s (pc + 24) s.lr))
-        × (after 6 + area sub + 16 ≡ sp) × (after 6 % 16 ≡ 0)
-        × (Safe lift wide steps (λ j. after j % 2 ^ size wide) →
-            let exit = run code after in
-            let out = restore exit mem in
-            (run_function c (leaf wide n g vars steps r) (arguments wide regs 0 n)
-                ≡ pure (val (int-type wide) (out 6)))
-            × (out 6 < 2 ^ size wide)
-            × (exit 29 + 16 ≡ sp) × (out 29 ≡ regs 29) × (out 30 ≡ regs 30)
-            × (resume (control out (pc + 36 + 4 * count)) ret ≡ some (control out (regs 30)))
-            × ((j : ℕ) → 18 ≤ j → j < 29 → out j ≡ regs j)))
-    × (sp < regs 27 + 16 + area sub →
-        (first s test branch ≡ some (at s (pc + 20) s.lr))
-        × (execute (at s (pc + 20) s.lr) jump ≡ some (at s (handler + slide) s.lr)))
 
 pub arguments-entered : (wide : Bool) (f : ℕ) (regs : Regs) (sp k n : ℕ) → k + n ≤ 6 →
     arguments wide (entered f regs sp) k n ≡ arguments wide regs k n
@@ -90,39 +61,3 @@ arguments-entered wide f regs sp k (suc n) h =
 pub entered-bound : (f : ℕ) (regs : Regs) (sp : ℕ) → sp < 2 ^ 63 →
     ((j : ℕ) → regs j < 2 ^ 64) → (j : ℕ) → entered f regs sp j < 2 ^ 64
 entered-bound f regs sp low ok j = grind (ok j)
-
-pub complete : (lift wide : Bool) (n : ℕ) (vars : List Ty) (steps : List Step) (r : ℕ)
-    (entry handler push fp sub compare branch jump install trap stack pop ret count : ℕ)
-    (words : List ℕ) →
-    n ≤ 6 → Framed entry handler push fp sub compare branch jump install trap stack pop ret →
-    (body : Certified lift wide n vars steps r words) →
-    Complete lift wide n vars steps r entry handler sub branch jump ret count body.0
-complete lift wide n vars steps r entry handler push fp sub compare branch jump install trap stack pop ret
-    count words six frame body c g regs m z sp ok h =
-    let f = area sub in
-    let pc = entry + z in
-    let after = entered f regs sp in
-    let mem = saved m (sp - 16) (regs 29) (regs 30) in
-    let fits : f < 4096 = omega in
-    let test = decision f sp (regs 27) fits h.4 h.5 h.6 in
-    let target : dest19 (pc + 16) 0x5400004a ≡ pc + 24 = omega (h.1) in
-    let next : (pc + 16 + 4) % 2 ^ 64 ≡ pc + 20 = omega (h.1) in
-    let fail : target26 (pc + 20) jump ≡ handler + z = omega (h.2, frame.7) in
-    (λ room.
-        let taken : cmp-test (candidate f sp) (regs 27) 10 ≡ true = test ∙ grind in
-        (rw (frame.5, taken, target) refl, omega, omega (h.3, frame.3), λ safe.
-            let result = body.2 c g after (entered-bound f regs sp h.5 ok) safe in
-            let exit = run body.0 after in
-            let out = restore exit mem in
-            let pair = pair_words m (sp - 16) (regs 29) (regs 30) (ok 29) (ok 30) in
-            let base : exit 29 ≡ sp - 16 = result.2 29 refl in
-            let old-fp : out 29 ≡ regs 29 = rw base pair.0 in
-            let old-lr : out 30 ≡ regs 30 = rw base pair.1 in
-            (ap (λ xs. run_function c (leaf wide n g vars steps r) xs)
-                (sym (arguments-entered wide f regs sp 0 n (omega six))) ∙ result.0,
-             result.1, rw base omega, old-fp, old-lr,
-             rw (frame.12, old-lr) refl,
-             λ j lo hi. grind (result.2 j)))
-     , λ short.
-        let no-room : cmp-test (candidate f sp) (regs 27) 10 ≡ false = test ∙ grind in
-        (rw (frame.5, no-room, next) refl, rw (frame.6, fail) refl))

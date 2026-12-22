@@ -24,7 +24,7 @@ spec = importlib.util.spec_from_file_location("tidy", here.parent/"M6-tidy/check
 tidy = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(tidy)
 RUNTIME = here.parents[2]/"compiler/backend/runtime/darwin"
-RET = 0xD65F03C0
+EPILOGUE = [0x910003BF, 0xA8C17BFD, 0xD65F03C0]
 OPS = {"BitAnd": "and", "BitOr": "or", "BitXor": "xor", "Add": "add", "Sub": "sub", "Mul": "mul"}
 SYNTAX = {"and": "bit_and", "or": "bit_or", "xor": "bit_xor",
           **{x: f"(BinaryOp.{x} strict)" for x in ("add", "sub", "mul")}}
@@ -82,9 +82,7 @@ def translate(fn):
 
     def one(s):
         if s[1] == "Return":
-            if s[2][:2] != ("Operand", "Copy"):
-                raise Unsupported("return")
-            return "ret", s[2][2][1]
+            return "ret", argument(s[2], own)
         if s[1] == "Cond":
             if s[2][:2] != ("Operand", "Copy"):
                 raise Unsupported("condition")
@@ -142,7 +140,7 @@ def render(code, own):
         if s[0] == "ret":
             if model != "done":
                 raise Unsupported("code after a return")
-            model, syntax = f"(ret {s[1]})", f"(return (copy {s[1]}) ⨾ skip)"
+            model, syntax = f"(ret {s[1][0]})", f"(return {s[1][1]} ⨾ skip)"
             continue
         if s[0] == "branch":
             yes, no = render(s[2], own), render(s[3], own)
@@ -166,7 +164,7 @@ def render(code, own):
 
 
 def linked(path):
-    """Words of every framed leaf of a thin Mach-O object, with its trap."""
+    """Words of every framed function of a thin Mach-O object, with its trap."""
     data = path.read_bytes()
     text = section(data)
     names = re.findall(r"^([0-9a-f]+) [Tt] (.+)$",
@@ -177,24 +175,27 @@ def linked(path):
             raise ValueError(f"duplicate symbol {name}")
         where[name] = int(address, 16)
     trap = where["_overflow"]
+    starts = sorted({*where.values(), len(text)})
     code = {}
     for name, start in where.items():
-        words = []
-        for at in range(start, min(len(text), start + 4*4096), 4):
-            words.append(struct.unpack_from("<I", text, at)[0])
-            if words[-1] == RET:
-                break
-        if len(words) > 10 and words[-1] == RET:
+        if start >= len(text):
+            continue
+        end = starts[starts.index(start) + 1]
+        words = list(struct.unpack_from(f"<{(end - start) // 4}I", text, start))
+        while words and words[-1] == 0:  # padding
+            words.pop()
+        if len(words) > 10 and words[-3:] == EPILOGUE:
             code[name] = start, words
     return trap, struct.unpack_from("<I", text, trap)[0], code
 
 
 def certificate(label, f, start, trap, trap_word, words, lift=False):
-    push, fp, sub, compare, branch, jump, install, *body, stack, pop, ret = words
+    push, fp, sub, compare, branch, jump, install, *body = words
+    slots = sub // 1024 % 4096 // 8
     wide, flag = str(f["wide"]).lower(), str(lift).lower()
     model, syntax, typing = render(f["code"], f["own"])
-    head = f"{flag} {wide} {f['n']} vars-{label} code-{label}"
-    frame = [push, fp, sub, compare, branch, jump, install, trap_word, stack, pop, ret]
+    head = f"{flag} {wide} {slots} {f['n']} vars-{label} code-{label}"
+    frame = [push, fp, sub, compare, branch, jump, install, trap_word]
     return f"""
 abbrev pub vars-{label} : List Ty
 vars-{label} = {listed(f["vars"])}
@@ -216,9 +217,9 @@ same-{label} = refl
 pub body-{label} : Certified {head} {listed(list(map(str, body)))}
 body-{label} = certify {head} {listed(list(map(str, body)))} (refl, {typing}) refl
 
-pub whole-{label} : Complete {head} {start} {trap} {sub} {branch} {jump} {ret} {len(body)} body-{label}.0
+pub whole-{label} : Complete {head} {start} {trap} {sub} {branch} {jump} {len(body)} body-{label}.0
 whole-{label} = complete {head} {start} {trap} {" ".join(map(str, frame))} {len(body)} {listed(list(map(str, body)))}
-    omega ({", ".join(["refl"] * 13)}) body-{label}
+    omega omega ({", ".join(["refl"] * 10)}) body-{label}
 """
 
 
@@ -271,7 +272,7 @@ def fixture(work):
     common = ["--threads", "2", "--target", "aarch64-macos", "--crate-name", "app", "--output"]
     subprocess.run([compiler, "mir", *common, work/"app.mir", path], check=True, timeout=180)
     obj = work/"native.o"
-    subprocess.run([compiler, "build", "--unproved", *common, obj, "-O3", "--whole-program", f"app={path}"],
+    subprocess.run([compiler, "build", "--unproved", *common, obj, *os.environ.get("LEVEL", "-O3").split(), "--whole-program", f"app={path}"],
                    check=True, timeout=180, stdout=subprocess.DEVNULL)
     exe = work/"native"
     subprocess.run(["cc", "-arch", "arm64", obj, RUNTIME/"shim.c", RUNTIME/"threads.c", "-o", exe], check=True)
@@ -287,12 +288,12 @@ ORDER_SWAP = {"Eq": "Ne", "Ne": "Eq", "Lt": "Le", "Le": "Lt", "Gt": "Ge", "Ge": 
 
 def mutations(rng, f, words):
     """One changed word in the body, one in the frame, or one MIR statement."""
-    body = range(7, len(words) - 3)
+    body = range(7, len(words))
     for _ in range(4):
         bad = list(words)
         bad[rng.choice(body)] ^= 1 << rng.choice([0, 1, 5, 6, 10, 16, 17, 21, 29, 30, 31])
         yield "body", f, bad
-    for i in (1, 2, 3, 4, 6, len(words) - 3, len(words) - 2):
+    for i in (1, 2, 3, 4, 6):
         bad = list(words)
         bad[i] ^= 1 << 5
         yield "frame", f, bad
@@ -304,6 +305,13 @@ def mutations(rng, f, words):
         else:
             continue
         yield "mir", {**f, "code": replaced(f["code"], path, new)}, words
+
+
+def callable_leaf(words):
+    """The body in a plain C frame, with the result moved to X0."""
+    area = words[2] // 1024 % 4096
+    return [0xA9BF7BFD, 0x94000004, 0xAA0603E0, 0xA8C17BFD, 0xD65F03C0,
+            0xA9BF7BFD, 0x910003FD, 0xD10003FF + 1024 * area, *words[7:]]
 
 
 def main():
@@ -375,7 +383,7 @@ def main():
             for job, (lift, output) in zip(jobs, pool.map(prove, jobs)):
                 name, f, start, words, i = job
                 print(f"{'certified' if lift is not None else 'REFUSED  '} {name} "
-                      f"({len(words) - 11} body words{', X arithmetic' if lift else ''})")
+                      f"({len(words) - 7} words after the entry{', X arithmetic' if lift else ''})")
                 if lift is None:
                     refused["proof"] += 1
                     if "-v" in os.environ.get("CHECK", ""):
@@ -397,9 +405,8 @@ def main():
         # A changed body may still compute the same function. Ask the CPU.
         # The decoder accepted these words, so none touches memory.
         if alive:
-            back = [0xAA0603E0]  # mov x0, x6
-            ends = [words[7:-3] + back for _, words in alive]
-            news = [job[4][7:-3] + back for job, _ in alive]
+            ends = [callable_leaf(words) for _, words in alive]
+            news = [callable_leaf(job[4]) for job, _ in alive]
             if tidy.compare(work, ends, news) is not None:
                 raise ValueError("certified a body that computes something else")
         print(f"{len(mutants) - len(alive)} of {len(mutants)} mutants refused, "

@@ -19,12 +19,14 @@ from A64Absorb use val, pure-function
 from A64Absorb.Adapter use put as write, control, saved, restore
 from A64Absorb.Entry use cmp-test
 from A64Steps use execute as step-word, resume, at as cpu, first, dest19, target26
-from DarwinMemory use Bytes, pair_words
+from DarwinMemory use Bytes, Valid, pair_words, store, store_valid, before, after as after-store
 from A64Straight.Agree use both
 from A64Straight.Actions use actions
 from A64Straight.Certify use parameters, arguments, argument-types, argument-at, arrive, arrived
 from A64Straight.Control use
-    Action, act, jump, branch, Next, Tree, stuck, at, choose, execute, explore, explore-sound, follow, one
+    Action, act, jump, branch, leave, halt, Tree, stuck, at, choose, execute, explore, explore-sound, follow, one
+from A64Straight.Slots use
+    Machine, load-same, operate, operates, owned, scratch, tame, tame-at, view, view-small
 from A64Straight.Frame use area, Framed, Entry, entered, entered-bound, arguments-entered, decision, candidate
 from A64Straight.Match use answer, matches, matches-sound
 from A64Straight.Mir use int-type, typed
@@ -32,7 +34,7 @@ from A64Straight.Plan use plan, plan-sound, settle
 from A64Straight.Source use
     Code, body, eval, scan, Safe, Typed, Kinds, Kind, number, unset, State, ended, Cells, Cell, Result, runs,
     Outcome
-from A64Straight.Term use Assign, Regs, below, input, modulo, run, preserved, size, value
+from A64Straight.Term use Assign, Regs, input, literals, modulo, run, size, value
 
 abbrev pub leaf : Bool → ℕ → Generics → List Ty → Code → Function
 leaf wide n g vars code = record {
@@ -89,41 +91,23 @@ mir-result lift wide n vars code shape c g regs safe =
     finish State.bad o h same done = absurd grind
     finish (State.on k) o h same done = absurd grind
 
--- Body code writes X0 to X17 and the two comparison slots, nothing else.
-abbrev pub scratch : List Assign → Bool
-scratch [] = true
-scratch (s ∷ rest) = (ltb s.target 18 || ltb 31 s.target) && scratch rest
-
-abbrev pub mild : Action → Bool
-mild (act code) = scratch code
-mild _ = true
-
-abbrev pub tame : List Action → Bool
-tame [] = true
-tame (a ∷ rest) = mild a && tame rest
-
-pub tame-at : (code : List Action) (pc : ℕ) (a : Action) → tame code ≡ true →
-    get_elem? code pc ≡ some a → mild a ≡ true
-tame-at [] pc a h found = absurd grind
-tame-at (b ∷ rest) zero a h found = let parts = both (mild b) (tame rest) h in grind
-tame-at (b ∷ rest) (suc pc) a h found = tame-at rest pc a (both (mild b) (tame rest) h).1 found
-
 abbrev pub Middle : ℕ → Type 0
 Middle j = (18 ≤ j) × (j < 32)
 
-pub scratch-keeps : (code : List Assign) (regs : Regs) (j : ℕ) → scratch code ≡ true → Middle j →
-    run code regs j ≡ regs j
-scratch-keeps [] regs j h m = refl
-scratch-keeps (s ∷ rest) regs j h m =
-    let parts = both _ _ h in
+pub scratch-keeps : (n : ℕ) (code : List Assign) (regs : Regs) (j : ℕ) → scratch n code ≡ true →
+    Middle j → run code regs j ≡ regs j
+scratch-keeps n [] regs j h m = refl
+scratch-keeps n (s ∷ rest) regs j h m =
+    let parts = both (owned n s.target && literals s.term) (scratch n rest) h in
+    let mine : owned n s.target ≡ true = (both _ _ parts.0).0 in
     let other : eqb j s.target ≡ false = grind in
-    scratch-keeps rest (A64Straight.Term.put regs s.target (value regs s.term)) j parts.1 m ∙ rw other refl
+    scratch-keeps n rest (A64Straight.Term.put regs s.target (value regs s.term)) j parts.1 m ∙ rw other refl
 
-pub keeps : (fuel : ℕ) (code : List Action) (pc : ℕ) (regs final : Regs) (j : ℕ) →
-    tame code ≡ true → Middle j → execute fuel code pc regs ≡ some final → final j ≡ regs j
-keeps zero code pc regs final j h m e = absurd grind
-keeps (suc fuel) code pc regs final j h m e =
-    go (λ p rs. keeps fuel code p rs final j h m) (get_elem? code pc) refl e
+pub keeps : (n fuel : ℕ) (code : List Action) (pc : ℕ) (regs final : Regs) (j : ℕ) →
+    tame n code ≡ true → Middle j → execute fuel code pc regs ≡ some final → final j ≡ regs j
+keeps n zero code pc regs final j h m e = absurd grind
+keeps n (suc fuel) code pc regs final j h m e =
+    go (λ p rs. keeps n fuel code p rs final j h m) (get_elem? code pc) refl e
   where
     Later : Type 0
     Later = (p : ℕ) (rs : Regs) → execute fuel code p rs ≡ some final → final j ≡ rs j
@@ -142,30 +126,29 @@ keeps (suc fuel) code pc regs final j h m e =
             cond b (execute fuel code t regs) (execute fuel code (pc + 1) regs) ≡ some final → final j ≡ regs j
         split true e = more t regs e
         split false e = more (pc + 1) regs e
-    finish : (b : Bool) → A64Straight.Control.stop b regs ≡ some final → final j ≡ regs j
-    finish true e = grind
-    finish false e = absurd grind
     go : Later → (a : Option Action) → get_elem? code pc ≡ a →
-        one a (eqb pc (length code)) (execute fuel code) pc regs ≡ some final → final j ≡ regs j
+        one a (execute fuel code) pc regs ≡ some final → final j ≡ regs j
     go more (some (act add)) found e =
         more (pc + 1) (run add regs) e ∙
-        scratch-keeps add regs j (tame-at code pc (act add) h found) m
+        scratch-keeps n add regs j (tame-at n code pc (act add) h found) m
     go more (some (jump t)) found e = more t regs e
-    go more (some (branch wide nonzero r t)) found e =
-        pick more t nonzero (value regs (A64Straight.Control.test wide r)) e
-    go more none found e = finish (eqb pc (length code)) e
+    go more (some (branch nonzero u t)) found e = pick more t nonzero (value regs u) e
+    go more (some leave) found e = grind
+    go more (some halt) found e = absurd grind
+    go more none found e = absurd grind
 
-abbrev pub accepts-actions : ℕ → Tree → Option (List Action) → Bool
-accepts-actions n spec (some code) =
-    tame code && matches n 6 (explore (length code + 1) code 0 input) spec
-accepts-actions n spec none = false
+-- `slots` is how many 8-byte stack slots the frame has below X29.
+abbrev pub accepts-actions : (slots n : ℕ) → Tree → Option (List Action) → Bool
+accepts-actions slots n spec (some code) =
+    tame slots code && matches n 6 (explore (length code + 1) code 0 input) spec
+accepts-actions slots n spec none = false
 
-abbrev pub accepts : ℕ → Tree → List ℕ → Bool
-accepts n spec words = accepts-actions n spec (actions words)
+abbrev pub accepts : (slots n : ℕ) → Tree → List ℕ → Bool
+accepts slots n spec words = accepts-actions slots n spec (actions words)
 
-abbrev pub Certified : (lift wide : Bool) → ℕ → List Ty → Code → List ℕ → Type 0
-Certified lift wide n vars code words =
-    (machine : List Action) × (actions words ≡ some machine) ×
+abbrev pub Certified : (lift wide : Bool) → (slots n : ℕ) → List Ty → Code → List ℕ → Type 0
+Certified lift wide slots n vars code words =
+    (machine : List Action) × (actions words ≡ some machine) × (tame slots machine ≡ true) ×
     ((c : Context) (g : Generics) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
         Safe lift wide code (λ j. regs j % 2 ^ size wide) →
         (final : Regs) × (execute (length machine + 1) machine 0 regs ≡ some final)
@@ -188,12 +171,12 @@ answered out (Tree.fork t a b) regs r h =
     go true h f g = g h
     go false h f g = f h
 
-pub certify-actions : (lift wide : Bool) (n : ℕ) (vars : List Ty) (code : Code) →
+pub certify-actions : (lift wide : Bool) (slots n : ℕ) (vars : List Ty) (code : Code) →
     Shape wide n vars code → (words : List ℕ) (found : Option (List Action)) → actions words ≡ found →
-    accepts-actions n (specification lift wide code) found ≡ true → Certified lift wide n vars code words
-certify-actions lift wide n vars code shape words none e good = absurd grind
-certify-actions lift wide n vars code shape words (some machine) e good =
-    (machine, e, λ c g regs ok safe.
+    accepts-actions slots n (specification lift wide code) found ≡ true → Certified lift wide slots n vars code words
+certify-actions lift wide slots n vars code shape words none e good = absurd grind
+certify-actions lift wide slots n vars code shape words (some machine) e good =
+    (machine, e, (both _ _ good).0, λ c g regs ok safe.
         let parts = both _ _ good in
         let fuel = length machine + 1 in
         let tree = explore fuel machine 0 input in
@@ -207,53 +190,68 @@ certify-actions lift wide n vars code shape words (some machine) e good =
         let ran : execute fuel machine 0 regs ≡ some last.0 =
             explore-sound regs fuel machine 0 input ∙ last.1 in
         (last.0, ran, rw last.2 mir.3, rw last.2 mir.2,
-         λ j m. keeps fuel machine 0 regs last.0 j parts.0 m ran))
+         λ j m. keeps slots fuel machine 0 regs last.0 j parts.0 m ran))
 
-pub certify : (lift wide : Bool) (n : ℕ) (vars : List Ty) (code : Code) (words : List ℕ) →
-    Shape wide n vars code → accepts n (specification lift wide code) words ≡ true →
-    Certified lift wide n vars code words
-certify lift wide n vars code words shape good =
-    certify-actions lift wide n vars code shape words (actions words) refl good
+pub certify : (lift wide : Bool) (slots n : ℕ) (vars : List Ty) (code : Code) (words : List ℕ) →
+    Shape wide n vars code → accepts slots n (specification lift wide code) words ≡ true →
+    Certified lift wide slots n vars code words
+certify lift wide slots n vars code words shape good =
+    certify-actions lift wide slots n vars code shape words (actions words) refl good
 
--- The frame of Frame.antt around it.
-abbrev pub Complete : (lift wide : Bool) → ℕ → List Ty → Code →
-    (entry handler sub branch jump ret count : ℕ) → List Action → Type 0
-Complete lift wide n vars code entry handler sub test-word jump-word ret count machine =
+pub cell : (slots : ℕ) (m : Machine) (j : ℕ) → ltb j 64 ≡ true → view slots m j ≡ m.regs j
+cell slots m j h = rw h refl
+
+pub viewed-arguments : (wide : Bool) (slots : ℕ) (m : Machine) (k n : ℕ) → k + n ≤ 6 →
+    arguments wide (view slots m) k n ≡ arguments wide m.regs k n
+viewed-arguments wide slots m k zero h = refl
+viewed-arguments wide slots m k (suc n) h =
+    let low : ltb k 64 ≡ true = grind in
+    rw (low, viewed-arguments wide slots m (k + 1) n omega) refl
+
+-- With the frame of Frame.antt around it. The code runs on registers and
+-- on the bytes of its own frame, and changes no byte outside it.
+abbrev pub Complete : (lift wide : Bool) → (slots n : ℕ) → List Ty → Code →
+    (entry handler sub branch jump count : ℕ) → List Action → Type 0
+Complete lift wide slots n vars code entry handler sub test-word jump-word count machine =
     (c : Context) (g : Generics) (regs : Regs) (m : Bytes) (slide sp : ℕ) →
-    ((j : ℕ) → regs j < 2 ^ 64) → Entry entry handler slide count sp (regs 27) →
+    ((j : ℕ) → regs j < 2 ^ 64) → Valid m → Entry entry handler slide count sp (regs 27) →
     let pc = entry + slide in
     let after = entered (area sub) regs sp in
     let mem = saved m (sp - 16) (regs 29) (regs 30) in
+    let start : Machine = record { regs = after; mem = mem } in
     let s = control after (pc + 16) in
     let test = cmp-test (after 6) (after 27) in
     (regs 27 + 16 + area sub ≤ sp →
         (first s test test-word ≡ some (cpu s (pc + 24) s.lr))
         × (after 6 + area sub + 16 ≡ sp) × (after 6 % 16 ≡ 0)
-        × (Safe lift wide code (λ j. after j % 2 ^ size wide) →
-            (exit : Regs) × (execute (length machine + 1) machine 0 after ≡ some exit) ×
-            let out = restore exit mem in
+        × (Safe lift wide code (λ j. view slots start j % 2 ^ size wide) →
+            (exit : Machine) × (operate slots (length machine + 1) machine 0 start ≡ some exit) ×
+            (let out = restore exit.regs exit.mem in
             (run_function c (leaf wide n g vars code) (arguments wide regs 0 n)
                 ≡ pure (val (int-type wide) (out 6)))
             × (out 6 < 2 ^ size wide)
-            × (exit 29 + 16 ≡ sp) × (out 29 ≡ regs 29) × (out 30 ≡ regs 30)
-            × (resume (control out (pc + 36 + 4 * count)) ret ≡ some (control out (regs 30)))
-            × ((j : ℕ) → 18 ≤ j → j < 29 → out j ≡ regs j)))
+            × (exit.regs 29 + 16 ≡ sp) × (out 29 ≡ regs 29) × (out 30 ≡ regs 30)
+            × ((at-ret : ℕ) → resume (control out at-ret) 0xd65f03c0 ≡ some (control out (regs 30)))
+            × ((j : ℕ) → 18 ≤ j → j < 29 → out j ≡ regs j)
+            × ((a : ℕ) → a + 16 + area sub < sp → exit.mem a ≡ m a)
+            × ((a : ℕ) → sp ≤ a → exit.mem a ≡ m a))))
     × (sp < regs 27 + 16 + area sub →
         (first s test test-word ≡ some (cpu s (pc + 20) s.lr))
         × (step-word (cpu s (pc + 20) s.lr) jump-word ≡ some (cpu s (handler + slide) s.lr)))
 
-pub complete : (lift wide : Bool) (n : ℕ) (vars : List Ty) (code : Code)
-    (entry handler push fp sub compare test-word jump-word install trap stack pop ret count : ℕ)
-    (words : List ℕ) →
-    n ≤ 6 → Framed entry handler push fp sub compare test-word jump-word install trap stack pop ret →
-    (body : Certified lift wide n vars code words) →
-    Complete lift wide n vars code entry handler sub test-word jump-word ret count body.0
-complete lift wide n vars code entry handler push fp sub compare test-word jump-word install trap stack pop ret
-    count words six frame body c g regs m z sp ok h =
+pub complete : (lift wide : Bool) (slots n : ℕ) (vars : List Ty) (code : Code)
+    (entry handler push fp sub compare test-word jump-word install trap count : ℕ)
+    (words : List ℕ) → n ≤ 6 → 8 * slots ≤ area sub →
+    Framed entry handler push fp sub compare test-word jump-word install trap →
+    (body : Certified lift wide slots n vars code words) →
+    Complete lift wide slots n vars code entry handler sub test-word jump-word count body.0
+complete lift wide slots n vars code entry handler push fp sub compare test-word jump-word install trap
+    count words six inside frame body c g regs m z sp ok valid h =
     let f = area sub in
     let pc = entry + z in
     let after = entered f regs sp in
     let mem = saved m (sp - 16) (regs 29) (regs 30) in
+    let start : Machine = record { regs = after; mem = mem } in
     let fits : f < 4096 = omega in
     let test = decision f sp (regs 27) fits h.4 h.5 h.6 in
     let target : dest19 (pc + 16) 0x5400004a ≡ pc + 24 = omega (h.1) in
@@ -262,19 +260,35 @@ complete lift wide n vars code entry handler push fp sub compare test-word jump-
     (λ room.
         let taken : cmp-test (candidate f sp) (regs 27) 10 ≡ true = test ∙ grind in
         (rw (frame.5, taken, target) refl, omega, omega (h.3, frame.3), λ safe.
-            let result = body.2 c g after (entered-bound f regs sp h.5 ok) safe in
-            let exit = result.0 in
-            let out = restore exit mem in
+            let bytes : Valid mem = store_valid 8 (store 8 m (sp - 16) (regs 29)) (sp - 16 + 8) (regs 30)
+                (store_valid 8 m (sp - 16) (regs 29) valid) in
+            let small = view-small slots start (entered-bound f regs sp h.5 ok) bytes in
+            let deep : 8 * slots ≤ sp - 16 = omega in
+            let result = body.3 c g (view slots start) small safe in
+            let ran = operates slots (length body.0 + 1) body.0 0 start result.0 body.2 deep small result.1 in
+            let exit = ran.0 in
+            let out = restore exit.regs exit.mem in
+            let low = λ (j : ℕ) (l : j < 64). let here : ltb j 64 ≡ true = grind in
+                sym (cell slots exit j here) ∙ ap (λ (r : Regs). r j) ran.2 in
             let pair = pair_words m (sp - 16) (regs 29) (regs 30) (ok 29) (ok 30) in
-            let base : exit 29 ≡ sp - 16 = result.4 29 (omega, omega) in
-            let old-fp : out 29 ≡ regs 29 = rw base pair.0 in
-            let old-lr : out 30 ≡ regs 30 = rw base pair.1 in
-            (exit, result.1, (
+            let base : exit.regs 29 ≡ sp - 16 = ran.3.0 in
+            let old-fp : out 29 ≡ regs 29 =
+                rw base (load-same 8 exit.mem mem (sp - 16) (sp - 16) omega ran.3.2 ∙ pair.0) in
+            let old-lr : out 30 ≡ regs 30 =
+                rw base (load-same 8 exit.mem mem (sp - 16 + 8) (sp - 16) omega ran.3.2 ∙ pair.1) in
+            let x6 : exit.regs 6 ≡ result.0 6 = low 6 omega in
+            (exit, ran.1, (
              ap (λ xs. run_function c (leaf wide n g vars code) xs)
-                (sym (arguments-entered wide f regs sp 0 n (omega six))) ∙ result.2,
-             result.3, rw base omega, old-fp, old-lr,
-             rw (frame.12, old-lr) refl,
-             λ j lo hi. grind (result.4 j (lo, omega)))))
+                (sym (viewed-arguments wide slots start 0 n (omega six) ∙
+                    arguments-entered wide f regs sp 0 n (omega six))) ∙ result.2 ∙
+                ap (λ v. pure (val (int-type wide) v)) (sym x6),
+             rw x6 result.3, rw base omega, old-fp, old-lr,
+             λ q. rw old-lr refl,
+             λ j lo hi. grind (low j (omega), result.4 j (lo, omega), cell slots start j grind),
+             λ a l. ran.3.1 a omega ∙ before 8 (store 8 m (sp - 16) (regs 29)) (sp - 16 + 8) (regs 30) a omega
+                ∙ before 8 m (sp - 16) (regs 29) a omega,
+             λ a l. ran.3.2 a omega ∙ after-store 8 (store 8 m (sp - 16) (regs 29)) (sp - 16 + 8) (regs 30) a omega
+                ∙ after-store 8 m (sp - 16) (regs 29) a omega)))
      , λ short.
         let no-room : cmp-test (candidate f sp) (regs 27) 10 ≡ false = test ∙ grind in
         (rw (frame.5, no-room, next) refl, rw (frame.6, fail) refl))

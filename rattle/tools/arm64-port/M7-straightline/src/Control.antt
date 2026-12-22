@@ -4,44 +4,42 @@
 -- a loop that it can't finish is refused, never accepted.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌
 from native.Bool use eqb
-from native.List use get_elem?, length
+from native.List use get_elem?
 from std.Bool use Bool, cond, true, false
 from std.List use List
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
 from A64Straight.Term use
-    Assign, Regs, Term, input, lit, ne, node, run, run-symbolic, subst, symbolic, value
+    Assign, Regs, Term, run, run-symbolic, subst, symbolic, value, value-subst
 
 pub data Action : Type 0 where
   act : List Assign → Action
   jump : (target : ℕ) → Action
-  -- CBNZ goes to the target when the register isn't zero, CBZ when it is.
-  branch : (wide nonzero : Bool) (register target : ℕ) → Action
-
-abbrev pub test : Bool → ℕ → Term
-test wide r = node wide ne (input r) (lit 0)
+  -- Go to the target if the term isn't zero, or if it is.
+  branch : (nonzero : Bool) → Term → (target : ℕ) → Action
+  -- MOV SP X29, LDP and RET. A jump into the middle of them halts.
+  leave halt : Action
 
 abbrev pub Next : Type 0
 Next = ℕ → Regs → Option Regs
 
-abbrev pub stop : Bool → Regs → Option Regs
-stop at-end regs = cond at-end (some regs) none
-
 abbrev pub choose : {A : Type 0} → (nonzero : Bool) → ℕ → A → A → A
 choose nonzero n go stay = cond (eqb n 0) (cond nonzero stay go) (cond nonzero go stay)
 
-abbrev pub one : Option Action → Bool → Next → ℕ → Regs → Option Regs
-one (some (act code)) here next pc regs = next (pc + 1) (run code regs)
-one (some (jump t)) here next pc regs = next t regs
-one (some (branch wide nonzero r t)) here next pc regs =
-    choose nonzero (value regs (test wide r)) (next t regs) (next (pc + 1) regs)
-one none here next pc regs = stop here regs
+abbrev pub one : Option Action → Next → ℕ → Regs → Option Regs
+one (some (act code)) next pc regs = next (pc + 1) (run code regs)
+one (some (jump t)) next pc regs = next t regs
+one (some (branch nonzero u t)) next pc regs =
+    choose nonzero (value regs u) (next t regs) (next (pc + 1) regs)
+one (some leave) next pc regs = some regs
+one (some halt) next pc regs = none
+one none next pc regs = none
 
--- Run until the word after the last one. PC counts words.
+-- Run until an epilogue. PC counts words.
 abbrev pub execute : ℕ → List Action → ℕ → Regs → Option Regs
 execute zero code pc regs = none
 execute (suc fuel) code pc regs =
-    one (get_elem? code pc) (eqb pc (length code)) (execute fuel code) pc regs
+    one (get_elem? code pc) (execute fuel code) pc regs
 
 pub data Tree : Type 0 where
   leaf : (ℕ → Term) → Tree
@@ -53,19 +51,21 @@ follow (leaf env) regs = some (λ j. value regs (env j))
 follow (fork t a b) regs = cond (eqb (value regs t) 0) (follow b regs) (follow a regs)
 follow stuck regs = none
 
-abbrev pub grow : Option Action → Bool → (ℕ → (ℕ → Term) → Tree) → ℕ → (ℕ → Term) → Tree
-grow (some (act code)) here next pc env = next (pc + 1) (symbolic code env)
-grow (some (jump t)) here next pc env = next t env
-grow (some (branch wide nonzero r t)) here next pc env =
+abbrev pub grow : Option Action → (ℕ → (ℕ → Term) → Tree) → ℕ → (ℕ → Term) → Tree
+grow (some (act code)) next pc env = next (pc + 1) (symbolic code env)
+grow (some (jump t)) next pc env = next t env
+grow (some (branch nonzero u t)) next pc env =
     let go = next t env in
     let stay = next (pc + 1) env in
-    fork (subst env (test wide r)) (cond nonzero go stay) (cond nonzero stay go)
-grow none here next pc env = cond here (leaf env) stuck
+    fork (subst env u) (cond nonzero go stay) (cond nonzero stay go)
+grow (some leave) next pc env = leaf env
+grow (some halt) next pc env = stuck
+grow none next pc env = stuck
 
 abbrev pub explore : ℕ → List Action → ℕ → (ℕ → Term) → Tree
 explore zero code pc env = stuck
 explore (suc fuel) code pc env =
-    grow (get_elem? code pc) (eqb pc (length code)) (explore fuel code) pc env
+    grow (get_elem? code pc) (explore fuel code) pc env
 
 abbrev pub at : Regs → (ℕ → Term) → Regs
 at regs env j = value regs (env j)
@@ -76,24 +76,25 @@ pub follow-choose : (regs : Regs) (n : ℕ) (nonzero : Bool) (go stay : Tree) �
 follow-choose regs n true go stay = refl
 follow-choose regs n false go stay = refl
 
-pub grow-sound : (regs : Regs) (a : Option Action) (here : Bool) (next : Next)
+pub grow-sound : (regs : Regs) (a : Option Action) (next : Next)
     (tree : ℕ → (ℕ → Term) → Tree) →
     ((pc : ℕ) (env : ℕ → Term) → next pc (at regs env) ≡ follow (tree pc env) regs) →
     (pc : ℕ) (env : ℕ → Term) →
-    one a here next pc (at regs env) ≡ follow (grow a here tree pc env) regs
-grow-sound regs (some (act code)) here next tree h pc env =
+    one a next pc (at regs env) ≡ follow (grow a tree pc env) regs
+grow-sound regs (some (act code)) next tree h pc env =
     ap (next (pc + 1)) (fun_ext λ j. run-symbolic code regs env j) ∙ h (pc + 1) (symbolic code env)
-grow-sound regs (some (jump t)) here next tree h pc env = h t env
-grow-sound regs (some (branch wide nonzero r t)) here next tree h pc env =
-    rw (h t env, h (pc + 1) env)
-        (sym (follow-choose regs (value (at regs env) (test wide r)) nonzero (tree t env) (tree (pc + 1) env)))
-grow-sound regs none true next tree h pc env = refl
-grow-sound regs none false next tree h pc env = refl
+grow-sound regs (some (jump t)) next tree h pc env = h t env
+grow-sound regs (some (branch nonzero u t)) next tree h pc env =
+    rw (h t env, h (pc + 1) env, value-subst regs env u)
+        (sym (follow-choose regs (value (at regs env) u) nonzero (tree t env) (tree (pc + 1) env)))
+grow-sound regs (some leave) next tree h pc env = refl
+grow-sound regs (some halt) next tree h pc env = refl
+grow-sound regs none next tree h pc env = refl
 
 -- Every run follows the tree, for all register values.
 pub explore-sound : (regs : Regs) (fuel : ℕ) (code : List Action) (pc : ℕ) (env : ℕ → Term) →
     execute fuel code pc (at regs env) ≡ follow (explore fuel code pc env) regs
 explore-sound regs zero code pc env = refl
 explore-sound regs (suc fuel) code pc env =
-    grow-sound regs (get_elem? code pc) (eqb pc (length code)) (execute fuel code)
+    grow-sound regs (get_elem? code pc) (execute fuel code)
         (explore fuel code) (explore-sound regs fuel code) pc env

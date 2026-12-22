@@ -36,7 +36,7 @@ pub data Code : Type 0 where
   -- The flag swaps the operands, so that lt and le also give gt and ge.
   compare : Op → Bool → (target : ℕ) → (left right : Arg) → Code → Code
   branch : (condition : ℕ) → (one two rest : Code) → Code
-  ret : ℕ → Code
+  ret : Arg → Code
 
 abbrev pub ordering : Op → Bool → BinaryOp
 ordering eq _ = BinaryOp.eq
@@ -59,7 +59,7 @@ body wide (compare op swapped d a b rest) =
     ⨾ body wide rest
 body wide (branch c one two rest) =
     Statement.cond (copy c) (body wide one) (body wide two) ⨾ body wide rest
-body wide (ret r) = return (copy r) ⨾ skip
+body wide (ret a) = return (operand-of wide a) ⨾ skip
 
 abbrev pub compared : Bool → Op → Bool → Arg → Arg → Term
 compared wide op swapped a b =
@@ -86,7 +86,7 @@ eval lift wide (compare op swapped d a b rest) vals =
 eval lift wide (branch c one two rest) vals =
     thereafter (cond (eqb (vals c) 0) (eval lift wide two vals) (eval lift wide one vals))
         (eval lift wide rest)
-eval lift wide (ret r) vals = inr (vals r)
+eval lift wide (ret a) vals = inr (value vals (term-of a))
 
 pub data Kind : Type 0 where
   unset number truth : Kind
@@ -138,7 +138,7 @@ scan wide (compare op swapped d a b rest) kinds =
         (scan wide rest (put kinds d truth)) bad
 scan wide (branch c one two rest) kinds =
     cond (is-truth (kinds c)) (proceed (join (scan wide one kinds) (scan wide two kinds)) (scan wide rest)) bad
-scan wide (ret r) kinds = cond (is-number (kinds r)) ended bad
+scan wide (ret a) kinds = cond (knows wide kinds a) ended bad
 
 -- No strict operation on the path that is taken overflows.
 abbrev pub Safe : (lift wide : Bool) → Code → Regs → Type 0
@@ -153,7 +153,7 @@ Safe lift wide (branch c one two rest) vals =
     cond (eqb (vals c) 0) (Safe lift wide two vals) (Safe lift wide one vals)
     × onward (cond (eqb (vals c) 0) (eval lift wide two vals) (eval lift wide one vals))
         (Safe lift wide rest) (λ _. Unit {0})
-Safe lift wide (ret r) vals = Unit {0}
+Safe lift wide (ret a) vals = Unit {0}
 
 abbrev pub Typed : Bool → List Ty → Code → Type 0
 Typed wide ts done = Unit {0}
@@ -165,7 +165,7 @@ Typed wide ts (compare op swapped d a b rest) =
     (get_elem? ts d ≡ some Ty.bool) × Typed wide ts rest
 Typed wide ts (branch c one two rest) =
     Typed wide ts one × Typed wide ts two × Typed wide ts rest
-Typed wide ts (ret r) = Unit {0}
+Typed wide ts (ret a) = Unit {0}
 
 abbrev pub Cell : Bool → Kind → Option Value → ℕ → Type 0
 Cell wide unset found n = Unit {0}
@@ -456,9 +456,9 @@ runs lift wide c ts (branch t one two rest) kinds vals locals cells ty safe =
             (cond b (run_body c ts (body wide two) locals) (run_body c ts (body wide one) locals))
     side true f g safe = result-right wide (scan wide one kinds) (scan wide two kinds) _ _ (g safe)
     side false f g safe = result-left wide (scan wide one kinds) (scan wide two kinds) _ _ (f safe)
-runs lift wide c ts (ret r) kinds vals locals cells ty safe =
-    kept (is-number (kinds r)) _ _ _ wide λ ok.
-    let here = read-cell wide c kinds vals locals (local r) cells ok in
-    let x = val (int-type wide) (vals r) in
-    let first : run_statement c ts (return (copy r)) locals ≡ pure (returning x) = rw here.0 refl in
+runs lift wide c ts (ret a) kinds vals locals cells ty safe =
+    kept (knows wide kinds a) _ _ _ wide λ ok.
+    let here = read-cell wide c kinds vals locals a cells ok in
+    let x = val (int-type wide) (value vals (term-of a)) in
+    let first : run_statement c ts (return (operand-of wide a)) locals ≡ pure (returning x) = rw here.0 refl in
     (after-return c ts skip _ x first, here.1)

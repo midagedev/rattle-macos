@@ -1,17 +1,20 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Decode words with branches and comparisons. CMP keeps its two operands
--- in pseudo registers 32 and 33, and CSET compares them. M7-flags proves
--- that the ARM64 conditions decide the same unsigned comparisons.
+-- in pseudo registers 32 and 33, and CSET and B.cond compare them. M7-flags
+-- proves that the ARM64 conditions decide the same unsigned comparisons.
+-- Other instructions that set flags leave the unknown registers 34 and 35
+-- there, and no certificate accepts a result that reads an unknown.
+-- Pseudo register 63 + i is the 8-byte stack slot at X29 - 8 * i.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl
 from A64Straight.Term use
-    Op, and, eq, ne, lt, le, Term, input, lit, low, node, Assign
+    Op, and, add, eq, ne, lt, le, Term, input, lit, low, node, Assign
 from A64Straight.Decode use decode, source
-from A64Straight.Control use Action, act, jump, branch
+from A64Straight.Control use Action, act, jump, branch, leave, halt
 
 abbrev pub narrow : Bool → Term → Term
 narrow wide t = cond wide t (low t)
@@ -46,9 +49,45 @@ abbrev pub to : Option ℕ → Option Action
 to (some t) = some (jump t)
 to none = none
 
-abbrev pub test-to : Option ℕ → (wide nonzero : Bool) → ℕ → Option Action
-test-to (some t) wide nonzero r = cond (ltb r 18) (some (branch wide nonzero r t)) none
-test-to none wide nonzero r = none
+abbrev pub test-to : Option ℕ → Bool → Term → Option Action
+test-to (some t) nonzero u = some (branch nonzero u t)
+test-to none nonzero u = none
+
+abbrev pub scratch-test : ℕ → Option Action → Option Action
+scratch-test r a = cond (ltb r 18) a none
+
+-- Go when the condition holds. EQ, CS and LS negate NE, CC and HI.
+abbrev pub when : ℕ → Option ℕ → Option Action
+when cc to =
+    let a = input 32 in
+    let b = input 33 in
+    cond (eqb cc 0) (test-to to false (node true ne a b))
+    (cond (eqb cc 1) (test-to to true (node true ne a b))
+    (cond (eqb cc 3) (test-to to true (node true lt a b))
+    (cond (eqb cc 2) (test-to to false (node true lt a b))
+    (cond (eqb cc 8) (test-to to true (node true lt b a))
+    (cond (eqb cc 9) (test-to to false (node true lt b a)) none)))))
+
+abbrev pub forget : List Assign
+forget = [ record { target = 32; term = input 34 }, record { target = 33; term = input 35 } ]
+
+-- LDUR and STUR with a negative offset from X29 that is a multiple of 8.
+abbrev pub near : Bool → ℕ → ℕ → Option Action
+near loads r field =
+    let k = 512 - field in
+    cond (ltb r 18 && (ltb 255 field && eqb (k % 8) 0))
+        (some (act [ cond loads (record { target = r; term = input (63 + k / 8) })
+            (record { target = 63 + k / 8; term = input r }) ])) none
+
+-- LDP and STP of X registers, signed offset, below X29.
+abbrev pub near-pair : Bool → (r second field : ℕ) → Option Action
+near-pair loads r second field =
+    let k = 128 - field in
+    cond (ltb r 18 && ltb second 18 && (ltb 63 field && ltb field 127) && not (eqb r second && loads))
+        (some (act (cond loads
+            [ record { target = r; term = input (63 + k) }, record { target = second; term = input (62 + k) } ]
+            [ record { target = 63 + k; term = input r }, record { target = 62 + k; term = input second } ])))
+        none
 
 abbrev pub plain : Option (List Assign) → Option Action
 plain (some code) = some (act code)
@@ -63,23 +102,43 @@ action here w =
     let wide = eqb (w / 2147483648) 1 in
     let top8 = w / 16777216 % 128 in
     cond (eqb (w / 67108864) 5) (to (reach 26 here (w % 67108864)))
-    (cond (eqb top8 0x35) (test-to (reach 19 here (w / 32 % 524288)) wide true d)
-    (cond (eqb top8 0x34) (test-to (reach 19 here (w / 32 % 524288)) wide false d)
+    (cond (eqb top8 0x35) (scratch-test d (test-to (reach 19 here (w / 32 % 524288)) true (node wide ne (input d) (lit 0))))
+    (cond (eqb top8 0x34) (scratch-test d (test-to (reach 19 here (w / 32 % 524288)) false (node wide ne (input d) (lit 0))))
+    (cond (eqb (w / 16777216) 0x54 && eqb (w / 16 % 2) 0) (when (w % 16) (reach 19 here (w / 32 % 524288)))
+    (cond (eqb w 0xd503201f) (some (act []))
+    (cond (eqb (w / 2097152) 0x7c0 && eqb (w / 1024 % 4) 0 && eqb n 29) (near false d (w / 4096 % 512))
+    (cond (eqb (w / 2097152) 0x7c2 && eqb (w / 1024 % 4) 0 && eqb n 29) (near true d (w / 4096 % 512))
+    (cond (eqb (w / 4194304) 0x2a4 && eqb n 29) (near-pair false d (w / 1024 % 32) (w / 32768 % 128))
+    (cond (eqb (w / 4194304) 0x2a5 && eqb n 29) (near-pair true d (w / 1024 % 32) (w / 32768 % 128))
+    -- TST, and ADDS with a shift of zero.
+    (cond (eqb (w / 2097152 % 1024) 0x350 && eqb six 0 && eqb d 31) (some (act forget))
+    (cond (eqb (w / 2097152 % 1024) 0x158 && eqb six 0 && ltb d 18 && ltb n 18 && ltb m 18)
+        (some (act (record { target = d; term = node wide add (input n) (input m) } ∷ forget)))
     (cond (eqb (w / 2097152 % 1024) 0x358 && eqb six 0 && eqb d 31) (some (cmp wide (source n) (source m)))
     (cond (eqb (w / 4194304 % 512) 0x1c4 && eqb d 31 && not (eqb n 31))
         (some (cmp wide (input n) (lit (w / 1024 % 4096))))
     (cond (eqb (w / 65536 % 32768) 0x1a9f && eqb (w % 4096 / 32) 0x3f) (set d (cset (w / 4096 % 16)))
     (cond ((eqb (w / 1024) 0x14c007 || eqb (w / 1024) 0x34d007) && ltb d 18)
         (some (act [ record { target = d; term = node true and (source n) (lit 255) } ]))
-        (plain (decode w))))))))
+        (plain (decode w))))))))))))))))
 
-abbrev pub push : Option Action → Option (List Action) → Option (List Action)
-push (some a) (some more) = some (a ∷ more)
+abbrev pub push : Option (List Action) → Option (List Action) → Option (List Action)
+push (some a) (some more) = some (a ++ more)
 push _ _ = none
 
+abbrev pub single : Option Action → Option (List Action)
+single (some a) = some [ a ]
+single none = none
+
+-- An epilogue is these three words together.
 abbrev pub actions-from : ℕ → List ℕ → Option (List Action)
 actions-from here [] = some []
-actions-from here (w ∷ rest) = push (action here w) (actions-from (here + 1) rest)
+actions-from here (u ∷ []) = single (action here u)
+actions-from here (u ∷ v ∷ []) = push (single (action here u)) (single (action (here + 1) v))
+actions-from here (u ∷ v ∷ w ∷ rest) =
+    cond (eqb u 0x910003bf && eqb v 0xa8c17bfd && eqb w 0xd65f03c0)
+        (push (some [ leave, halt, halt ]) (actions-from (here + 3) rest))
+        (push (single (action here u)) (actions-from (here + 1) (v ∷ w ∷ rest)))
 
 abbrev pub actions : List ℕ → Option (List Action)
 actions = actions-from 0
@@ -88,9 +147,14 @@ actions = actions-from 0
 pub samples :
     (action 0 0xeb01001f ≡ some (cmp true (input 0) (input 1)))
     × (action 0 0x9a9f97e2 ≡ set 2 (some (node true lt (input 33) (input 32))))
-    × (action 4 0x35000070 ≡ some (branch false true 16 7))
+    × (action 4 0x35000070 ≡ some (branch true (node false ne (input 16) (lit 0)) 7))
     × (action 9 0x17fffffc ≡ some (jump 5))
     × (action 1 0x17fffffc ≡ none) × (action 0 0x14000001 ≡ some (jump 1))
     × (action 0 0x6b01001f ≡ some (cmp false (input 0) (input 1)))
+    × (action 0 0xf85e83a6 ≡ some (act [ record { target = 6; term = input 66 } ]))
+    × (action 0 0xa93e03a1 ≡ some (act [ record { target = 67; term = input 1 },
+        record { target = 66; term = input 0 } ]))
+    × (action 0 0x540000c0 ≡ some (branch false (node true ne (input 32) (input 33)) 6))
+    × (actions [ 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ] ≡ some [ leave, halt, halt ])
     × (action 0 0xd65f03c0 ≡ none) × (action 0 0xf9400000 ≡ none)
-samples = (refl, refl, refl, refl, refl, refl, refl, refl, refl)
+samples = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)

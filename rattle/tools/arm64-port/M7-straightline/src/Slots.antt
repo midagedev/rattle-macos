@@ -1,0 +1,254 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The same actions on registers and bytes of memory. Pseudo register
+-- 63 + i is the 8-byte slot at X29 - 8 * i, for i up to the frame's size.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_elem?
+from native.Nat use pow-suc
+from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Logic use ◌⊎◌, inl, inr
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, fun_ext, subst
+from DarwinMemory use
+    Bytes, Valid, load, store, load_before, load_after, roundtrip, store_valid, before, after
+from A64Straight.Agree use both, either
+from A64Straight.Control use Action, act, jump, branch, leave, halt, choose, execute, one
+from A64Straight.Term use Assign, Regs, bounded, literals, put, run, value
+
+pub record Machine : Type 0 where
+  pub regs : Regs
+  pub mem : Bytes
+
+abbrev pub view : ℕ → Machine → Regs
+view n m j =
+    cond (ltb j 64) (m.regs j) (cond (ltb j (64 + n)) (load 8 m.mem (m.regs 29 - 8 * (j - 63))) 0)
+
+abbrev pub perform : ℕ → Assign → Machine → Machine
+perform n s m =
+    let v = value (view n m) s.term in
+    cond (ltb s.target 64) (record { regs = put m.regs s.target v; mem = m.mem })
+        (record { regs = m.regs; mem = store 8 m.mem (m.regs 29 - 8 * (s.target - 63)) v })
+
+abbrev pub performs : ℕ → List Assign → Machine → Machine
+performs n [] m = m
+performs n (s ∷ rest) m = performs n rest (perform n s m)
+
+abbrev pub Later : Type 0
+Later = ℕ → Machine → Option Machine
+
+abbrev pub advance : ℕ → Option Action → Later → ℕ → Machine → Option Machine
+advance n (some (act code)) next pc m = next (pc + 1) (performs n code m)
+advance n (some (jump t)) next pc m = next t m
+advance n (some (branch nonzero u t)) next pc m =
+    choose nonzero (value (view n m) u) (next t m) (next (pc + 1) m)
+advance n (some leave) next pc m = some m
+advance n (some halt) next pc m = none
+advance n none next pc m = none
+
+abbrev pub operate : ℕ → ℕ → List Action → ℕ → Machine → Option Machine
+operate n zero code pc m = none
+operate n (suc fuel) code pc m = advance n (get_elem? code pc) (operate n fuel code) pc m
+
+-- Code writes X0 to X17, the two comparison registers and n slots.
+abbrev pub owned : ℕ → ℕ → Bool
+owned n t = (ltb t 18 || (ltb 31 t && ltb t 34)) || (ltb 63 t && ltb t (64 + n))
+
+abbrev pub scratch : ℕ → List Assign → Bool
+scratch n [] = true
+scratch n (s ∷ rest) = (owned n s.target && literals s.term) && scratch n rest
+
+abbrev pub mild : ℕ → Action → Bool
+mild n (act code) = scratch n code
+mild n _ = true
+
+abbrev pub tame : ℕ → List Action → Bool
+tame n [] = true
+tame n (a ∷ rest) = mild n a && tame n rest
+
+pub tame-at : (n : ℕ) (code : List Action) (pc : ℕ) (a : Action) → tame n code ≡ true →
+    get_elem? code pc ≡ some a → mild n a ≡ true
+tame-at n [] pc a h found = absurd grind
+tame-at n (b ∷ rest) zero a h found = let parts = both (mild n b) (tame n rest) h in grind
+tame-at n (b ∷ rest) (suc pc) a h found =
+    tame-at n rest pc a (both (mild n b) (tame n rest) h).1 found
+
+abbrev pub Small : Regs → Type 0
+Small r = (j : ℕ) → r j < 2 ^ 64
+
+-- The frame pointer stays, and so does memory outside the n slots.
+abbrev pub Kept : ℕ → Machine → Machine → Type 0
+Kept n m e = (e.regs 29 ≡ m.regs 29)
+    × ((a : ℕ) → a + 8 * n < m.regs 29 → e.mem a ≡ m.mem a)
+    × ((a : ℕ) → m.regs 29 ≤ a → e.mem a ≡ m.mem a)
+
+pub kept-trans : (n : ℕ) (a b c : Machine) → Kept n a b → Kept n b c → Kept n a c
+kept-trans n a b c p q =
+    (q.0 ∙ p.0, λ i h. q.1 i (rw p.0 h) ∙ p.1 i h, λ i h. q.2 i (rw p.0 h) ∙ p.2 i h)
+
+pub put-small : (r : Regs) (d v : ℕ) → Small r → v < 2 ^ 64 → Small (put r d v)
+put-small r d v ok h j = go (eqb j d)
+  where
+    go : (b : Bool) → cond b v (r j) < 2 ^ 64
+    go true = h
+    go false = ok j
+
+pub apart : (i j : ℕ) → eqb i j ≡ false → (i < j) ⊎ (j < i)
+apart i j e = split (ltb i j) refl
+  where
+    split : (b : Bool) → ltb i j ≡ b → (i < j) ⊎ (j < i)
+    split true h = inl grind
+    split false h = inr grind
+
+pub perform-view : (n : ℕ) (s : Assign) (m : Machine) →
+    owned n s.target ≡ true → 8 * n ≤ m.regs 29 → value (view n m) s.term < 2 ^ 64 →
+    (view n (perform n s m) ≡ put (view n m) s.target (value (view n m) s.term))
+    × Kept n m (perform n s m)
+perform-view n s m own room small = go (ltb s.target 64) refl
+  where
+    v : ℕ
+    v = value (view n m) s.term
+    fp : ℕ
+    fp = m.regs 29
+    after-store : Machine
+    after-store = record { regs = m.regs; mem = store 8 m.mem (fp - 8 * (s.target - 63)) v }
+    slot : ltb s.target 64 ≡ false → (j : ℕ) → ltb j 64 ≡ false → ltb j (64 + n) ≡ true →
+        load 8 (store 8 m.mem (fp - 8 * (s.target - 63)) v) (fp - 8 * (j - 63))
+            ≡ cond (eqb j s.target) v (load 8 m.mem (fp - 8 * (j - 63)))
+    slot high j hj inside =
+        let t = s.target in
+        let ht : 64 ≤ t = grind in
+        let lt : t < 64 + n = grind in
+        let lj : 64 ≤ j = grind in
+        let li : j < 64 + n = grind in
+        cases (eqb j t) refl ht lt lj li
+      where
+        cases : (b : Bool) → eqb j s.target ≡ b → 64 ≤ s.target → s.target < 64 + n → 64 ≤ j → j < 64 + n →
+            load 8 (store 8 m.mem (fp - 8 * (s.target - 63)) v) (fp - 8 * (j - 63))
+                ≡ cond b v (load 8 m.mem (fp - 8 * (j - 63)))
+        cases true e ht lt lj li =
+            let same : j ≡ s.target = grind in
+            rw same (roundtrip 8 m.mem (fp - 8 * (s.target - 63)) v small)
+        cases false e ht lt lj li =
+            let other : (j < s.target) ⊎ (s.target < j) = apart j s.target e in
+            elim other [
+              | inl h ↦ load_after 8 8 m.mem (fp - 8 * (s.target - 63)) v (fp - 8 * (j - 63)) omega
+              | inr h ↦ load_before 8 8 m.mem (fp - 8 * (s.target - 63)) v (fp - 8 * (j - 63)) omega ]
+    go : (b : Bool) → ltb s.target 64 ≡ b →
+        let e = cond b (record { regs = put m.regs s.target v; mem = m.mem }) after-store in
+        (view n e ≡ put (view n m) s.target v) × Kept n m e
+    go true low =
+        let fixed : eqb 29 s.target ≡ false = grind in
+        let base : put m.regs s.target v 29 ≡ fp = rw fixed refl in
+        (fun_ext λ j. read (ltb j 64) refl base, (base, λ a h. refl, λ a h. refl))
+      where
+        read : {j : ℕ} (b : Bool) → ltb j 64 ≡ b → put m.regs s.target v 29 ≡ fp →
+            view n (record { regs = put m.regs s.target v; mem = m.mem }) j ≡ put (view n m) s.target v j
+        read {j} true h base = rw h refl
+        read {j} false h base =
+            let other : eqb j s.target ≡ false = grind in
+            rw (h, other, base) refl
+    go false high =
+        (fun_ext λ j. read (ltb j 64) (ltb j (64 + n)) refl refl,
+         (refl,
+          λ a h. before 8 m.mem (fp - 8 * (s.target - 63)) v a (bottom h),
+          λ a h. after 8 m.mem (fp - 8 * (s.target - 63)) v a (top h)))
+      where
+        bottom : {a : ℕ} → a + 8 * n < fp → a < fp - 8 * (s.target - 63)
+        bottom h =
+            let lt : s.target < 64 + n = grind in
+            let ht : 64 ≤ s.target = grind in omega (room)
+        top : {a : ℕ} → fp ≤ a → fp - 8 * (s.target - 63) + 8 ≤ a
+        top h =
+            let lt : s.target < 64 + n = grind in
+            let ht : 64 ≤ s.target = grind in omega (room)
+        read : {j : ℕ} (b c : Bool) → ltb j 64 ≡ b → ltb j (64 + n) ≡ c →
+            view n after-store j ≡ put (view n m) s.target v j
+        read {j} true c h k =
+            let other : eqb j s.target ≡ false = grind in
+            rw (h, other) refl
+        read {j} false true h k = rw (h, k) (slot high j h k)
+        read {j} false false h k =
+            let other : eqb j s.target ≡ false = grind in
+            rw (h, k, other) refl
+
+pub performs-view : (n : ℕ) (code : List Assign) (m : Machine) →
+    scratch n code ≡ true → 8 * n ≤ m.regs 29 → Small (view n m) →
+    (view n (performs n code m) ≡ run code (view n m)) × Kept n m (performs n code m)
+    × Small (view n (performs n code m))
+performs-view n [] m h room ok = (refl, (refl, λ a l. refl, λ a l. refl), ok)
+performs-view n (s ∷ rest) m h room ok =
+    let parts = both (owned n s.target && literals s.term) (scratch n rest) h in
+    let head = both _ _ parts.0 in
+    let small = bounded (view n m) ok s.term head.1 in
+    let here = perform-view n s m head.0 room small in
+    let next = perform n s m in
+    let ok2 : Small (view n next) =
+        subst Small (sym here.0) (put-small (view n m) s.target _ ok small) in
+    let more = performs-view n rest next parts.1 (rw here.1.0 room) ok2 in
+    (more.0 ∙ ap (run rest) here.0, kept-trans n m next (performs n rest next) here.1 more.1, more.2)
+
+-- What the abstract run finds is what the machine computes.
+pub operates : (n fuel : ℕ) (code : List Action) (pc : ℕ) (m : Machine) (final : Regs) →
+    tame n code ≡ true → 8 * n ≤ m.regs 29 → Small (view n m) →
+    execute fuel code pc (view n m) ≡ some final →
+    (e : Machine) × (operate n fuel code pc m ≡ some e) × (view n e ≡ final) × Kept n m e
+operates n zero code pc m final h room ok e = absurd grind
+operates n (suc fuel) code pc m final h room ok e =
+    go (λ p k r s. operates n fuel code p k final h r s) (get_elem? code pc) refl e
+  where
+    Found : Option Machine → Type 0
+    Found o = (e : Machine) × (o ≡ some e) × (view n e ≡ final) × Kept n m e
+    Rest : Type 0
+    Rest = (p : ℕ) (k : Machine) → 8 * n ≤ k.regs 29 → Small (view n k) →
+        execute fuel code p (view n k) ≡ some final →
+        (e : Machine) × (operate n fuel code p k ≡ some e) × (view n e ≡ final) × Kept n k e
+    pick : Rest → (t : ℕ) (z b : Bool) →
+        cond b (cond z (execute fuel code (pc + 1) (view n m)) (execute fuel code t (view n m)))
+            (cond z (execute fuel code t (view n m)) (execute fuel code (pc + 1) (view n m))) ≡ some final →
+        Found (cond b (cond z (operate n fuel code (pc + 1) m) (operate n fuel code t m))
+            (cond z (operate n fuel code t m) (operate n fuel code (pc + 1) m)))
+    pick more t true true e = more (pc + 1) m room ok e
+    pick more t false true e = more t m room ok e
+    pick more t true false e = more t m room ok e
+    pick more t false false e = more (pc + 1) m room ok e
+    go : Rest → (a : Option Action) → get_elem? code pc ≡ a →
+        one a (execute fuel code) pc (view n m) ≡ some final →
+        Found (advance n a (operate n fuel code) pc m)
+    go more (some (act add)) found e =
+        let next = performs n add m in
+        let step = performs-view n add m (tame-at n code pc (act add) h found) room ok in
+        let rest = more (pc + 1) next (rw step.1.0 room) step.2
+            (ap (execute fuel code (pc + 1)) step.0 ∙ e) in
+        (rest.0, rest.1, rest.2, kept-trans n m next rest.0 step.1 rest.3)
+    go more (some (jump t)) found e = more t m room ok e
+    go more (some (branch nonzero u t)) found e =
+        pick more t nonzero (eqb (value (view n m) u) 0) e
+    go more (some leave) found e = (m, refl, grind, (refl, λ a l. refl, λ a l. refl))
+    go more (some halt) found e = absurd grind
+    go more none found e = absurd grind
+
+pub load-bound : (n : ℕ) (m : Bytes) (a : ℕ) → Valid m → load n m a < 256 ^ n
+unfolding load
+load-bound zero m a valid = omega
+load-bound (suc n) m a valid =
+    let rest = load-bound n m (a + 1) valid in
+    let here = valid a in
+    omega (pow-suc 256 n)
+
+pub view-small : (n : ℕ) (m : Machine) → Small m.regs → Valid m.mem → Small (view n m)
+view-small n m ok valid j = go (ltb j 64) (ltb j (64 + n))
+  where
+    a : ℕ
+    a = m.regs 29 - 8 * (j - 63)
+    go : (b c : Bool) → cond b (m.regs j) (cond c (load 8 m.mem a) 0) < 2 ^ 64
+    go true c = ok j
+    go false true = load-bound 8 m.mem a valid
+    go false false = omega
+
+pub load-same : (n : ℕ) (m k : Bytes) (a fp : ℕ) → fp ≤ a → ((i : ℕ) → fp ≤ i → m i ≡ k i) →
+    load n m a ≡ load n k a
+unfolding load
+load-same zero m k a fp h same = refl
+load-same (suc n) m k a fp h same =
+    rw (same a h, load-same n m k (a + 1) fp omega same) refl
