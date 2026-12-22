@@ -10,8 +10,8 @@ from std.Bool use Bool, beq, cond, true, false, not, ◌&&◌, ◌||◌
 from native.Nat use mod-eq_of_lt
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
-from A64Straight.Term use Op, and, or, xor as eor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term,
-    input, lit, low, node, Regs, size, alu, value, literals, bounded, alu-bound
+from A64Straight.Term use Op, and, or, xor as eor, bic, orn, add, sub, mul, shl, shr, div, eq, ne, lt, le,
+    Term, input, lit, low, node, Regs, size, alu, value, literals, bounded, alu-bound
 
 abbrev pub same-op : Op → Op → Bool
 same-op and and = true
@@ -24,6 +24,7 @@ same-op sub sub = true
 same-op mul mul = true
 same-op shl shl = true
 same-op shr shr = true
+same-op div div = true
 same-op eq eq = true
 same-op ne ne = true
 same-op lt lt = true
@@ -36,6 +37,7 @@ bitwise sub = false
 bitwise mul = false
 bitwise shl = false
 bitwise shr = false
+bitwise div = false
 bitwise eq = false
 bitwise ne = false
 bitwise lt = false
@@ -84,6 +86,7 @@ digit-alu w sub a b i h = absurd grind
 digit-alu w mul a b i h = absurd grind
 digit-alu w shl a b i h = absurd grind
 digit-alu w shr a b i h = absurd grind
+digit-alu w div a b i h = absurd grind
 digit-alu w eq a b i h = absurd grind
 digit-alu w ne a b i h = absurd grind
 digit-alu w lt a b i h = absurd grind
@@ -240,6 +243,7 @@ commutes orn = false
 commutes sub = false
 commutes shl = false
 commutes shr = false
+commutes div = false
 commutes eq = false
 commutes ne = false
 commutes lt = false
@@ -256,6 +260,7 @@ alu-comm w add a b h = ap (λ v. v % 2 ^ w) omega
 alu-comm w sub a b h = absurd grind
 alu-comm w shl a b h = absurd grind
 alu-comm w shr a b h = absurd grind
+alu-comm w div a b h = absurd grind
 alu-comm w eq a b h = absurd grind
 alu-comm w ne a b h = absurd grind
 alu-comm w lt a b h = absurd grind

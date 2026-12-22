@@ -8,8 +8,12 @@ import random
 ALL = (1 << 64) - 1
 ORDER = {"Eq": lambda a, b: a == b, "Ne": lambda a, b: a != b, "Lt": lambda a, b: a < b,
          "Le": lambda a, b: a <= b, "Gt": lambda a, b: a > b, "Ge": lambda a, b: a >= b}
-MATH = {"and": lambda a, b: a & b, "or": lambda a, b: a | b, "xor": lambda a, b: a ^ b,
-        "add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b}
+MATH = {"BitAnd": lambda a, b: a & b, "BitOr": lambda a, b: a | b, "BitXor": lambda a, b: a ^ b,
+        "Add": lambda a, b: a + b, "Sub": lambda a, b: a - b, "Mul": lambda a, b: a * b,
+        "Div": lambda a, b: a // b if b else -1, "Rem": lambda a, b: a % b if b else -1, "Move": lambda a, b: a,
+        "Cast": lambda a, b: a}
+BITS = {"flag": 1, "byte": 8, "half": 16, "long": 32, "quad": 64}
+ROOM = {**BITS, "flag": 8}
 
 
 class Stop(Exception):
@@ -135,8 +139,12 @@ def machine(words, args, heads, limit):
             shift, v = 16 * (w >> 21 & 3), w >> 5 & 0xFFFF
             r = ~(v << shift) if top == 0x12 else v << shift if top == 0x52 else \
                 x[d] & ~(0xFFFF << shift) | v << shift
-        elif top == 0x1B and w >> 10 & 63 == 31:
-            r = a() * b()
+        elif top == 0x1B and not w >> 21 & 7:
+            extra, product = x[w >> 10 & 31] & mask if w >> 10 & 31 != 31 else 0, a() * b()
+            r = extra - product if w >> 15 & 1 else extra + product
+        elif w >> 21 & 0x3FF == 0xD6 and w >> 10 & 63 in (2, 8, 9):
+            p, q, bits = a(), b(), 64 if wide else 32
+            r = {2: p // q if q else 0, 8: p << q % bits, 9: p >> q % bits}[w >> 10 & 63]
         elif w >> 10 == 0x2CD007:
             r = x[d] & ~255 | a() & 255
         elif top == 0x53:
@@ -157,7 +165,6 @@ def machine(words, args, heads, limit):
 def source(f, args, limit):
     """The same for the MIR."""
     x = dict(enumerate(args))
-    mask = ALL if f["wide"] else ALL >> 32
     seen, count = [], [0]
 
     def read(a):
@@ -169,15 +176,24 @@ def source(f, args, limit):
             count[0] += 1
             if count[0] > limit:
                 raise Stop("too many steps")
-            if s[0] == "move":
-                x[s[1]] = read(s[2])
-            elif s[0] == "compute":
-                r = MATH[s[1]](read(s[3]), read(s[4]))
-                if r != r & mask:
+            if s[0] == "step":
+                name, own, d, given = s[1:]
+                a, b, bits = read(given[0]), read(given[-1]), BITS[own[-1 if name in ("Cast", "TruncatingCast") else 0]]
+                if name in ORDER:
+                    r, bits = int(ORDER[name](a, b)), 1
+                elif name in ("Shl", "Shr"):
+                    if b >= bits:
+                        raise Stop("shift")
+                    r = a >> b if name == "Shr" else a << b & (1 << bits) - 1
+                elif name == "Not":
+                    r = a ^ (1 << bits) - 1
+                elif name == "TruncatingCast":
+                    r = a & (1 << bits) - 1
+                else:
+                    r = MATH[name](a, b)
+                if not 0 <= r < 1 << bits:
                     raise Stop("overflow")
-                x[s[2]] = r
-            elif s[0] == "compare":
-                x[s[2]] = int(ORDER[s[1]](read(s[3]), read(s[4])))
+                x[d] = r
             elif s[0] == "ret":
                 return "ret", read(s[1])
             elif s[0] == "exit":
@@ -209,22 +225,22 @@ def source(f, args, limit):
 
 def guess(f, words, low, tries=60, limit=20000):
     """Stops, and for each head its seats and what the locals hold. `low`
-    takes u32 from the low half of each seat, not only where the rest is junk."""
+    covers each narrow local, not only where the rest of the register is junk."""
     stops = backward(words)
     labels = f["loops"]
     if len(stops) != labels:
         raise ValueError(f"{len(stops)} heads in the code and {labels} loops in the MIR")
     rng, visits, reads = random.Random(5), [[] for _ in stops], [set() for _ in stops]
-    width = 64 if f["wide"] else 32
+    masks = [(1 << ROOM[s or "quad"]) - 1 for s in f["kinds"]]
     for _ in range(tries):
-        args = [rng.getrandbits(rng.choice([2, 3, 5, 6])) for _ in range(f["n"])]
-        high = [a if f["wide"] else a | rng.getrandbits(32) << 32 for a in args]
+        args = [rng.getrandbits(rng.choice([2, 3, 5, 6])) % (1 << BITS[s]) for s in f["takes"]]
+        high = [a | rng.getrandbits(64) & ~((1 << ROOM[s]) - 1) for a, s in zip(args, f["takes"])]
         try:
             left, r = source(f, args, limit)
             right, q = machine(words, high, stops, limit)
         except (Stop, KeyError):
             continue
-        if [l for l, _ in left] != [l for l, _, _ in right] or r != q & (1 << width) - 1:
+        if [l for l, _ in left] != [l for l, _, _ in right] or r != q & (1 << ROOM[f["back"]]) - 1:
             raise ValueError("the machine code and the MIR arrive differently")
         for (label, mir), (_, regs, live) in zip(left, right):
             visits[label].append((mir, regs))
@@ -236,10 +252,10 @@ def guess(f, words, low, tries=60, limit=20000):
         seats, holds = [], []
         for local in f["heads"][label]:
             for r in sorted(reads[label] - {31}):
-                if any(mir[local] != regs[r] & (1 << width) - 1 for mir, regs in met):
+                if any(mir[local] != regs[r] & masks[local] for mir, regs in met):
                     continue
                 junk = low or any(mir[local] != regs[r] for mir, regs in met)
-                term = "low" if width == 32 and junk else "input"
+                term = f["kinds"][local] if junk else "quad"
                 if r not in seats:
                     seats.append(r)
                 holds.append((local, term, seats.index(r)))

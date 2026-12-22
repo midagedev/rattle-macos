@@ -9,7 +9,8 @@ from std.List use List, [], ◌∷◌
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
 
 pub data Op : Type 0 where
-  and or xor bic orn add sub mul shl shr : Op
+  -- Division by zero gives 0, as UDIV does.
+  and or xor bic orn add sub mul shl shr div : Op
   -- Unsigned comparisons give 0 or 1.
   eq ne lt le : Op
 
@@ -36,6 +37,7 @@ alu w sub a b = (a + 2 ^ w - b) % 2 ^ w
 alu w mul a b = a * b % 2 ^ w
 alu w shl a b = a * 2 ^ (b % w) % 2 ^ w
 alu w shr a b = a / 2 ^ (b % w)
+alu w div a b = cond (eqb b 0) 0 (a / b)
 alu w eq a b = cond (eqb a b) 1 0
 alu w ne a b = cond (eqb a b) 0 1
 alu w lt a b = cond (ltb a b) 1 0
@@ -128,6 +130,11 @@ alu-bound false mul a b p q = grind
 alu-bound true shl a b p q = modulo-at 64 _
 alu-bound false shl a b p q = modulo-at 32 _
 alu-bound wide shr a b p q = omega (div-le_self a (2 ^ (b % size wide)))
+alu-bound wide div a b p q = zeroed (eqb b 0)
+  where
+    zeroed : (z : Bool) → cond z 0 (a / b) < 2 ^ size wide
+    zeroed true = two-pow-pos (size wide)
+    zeroed false = omega (div-le_self a b)
 alu-bound wide eq a b p q = flag wide (eqb a b) 1 0 omega omega
 alu-bound wide ne a b p q = flag wide (eqb a b) 0 1 omega omega
 alu-bound wide lt a b p q = flag wide (ltb a b) 1 0 omega omega

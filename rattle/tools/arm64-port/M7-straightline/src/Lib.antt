@@ -8,6 +8,7 @@ pub mod Decode
 pub mod Control
 pub mod Actions
 pub mod Slots
+pub mod Sorts
 pub mod Mir
 pub mod Source
 pub mod Plan

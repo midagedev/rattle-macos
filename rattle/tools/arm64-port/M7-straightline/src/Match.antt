@@ -2,12 +2,13 @@
 -- Compare terms after dropping what a compiler adds around a comparison.
 from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and
 from native.Bool use eqb
+from native.Nat use mod-eq_of_lt
 from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
 from std.Logic use inl, inr
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
 from A64Straight.Agree use both, either, check, check-sound, Same
-from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term, input,
-    lit, low, node, Regs, size, alu, value
+from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, div, eq, ne, lt, le, Term,
+    input, lit, low, node, Regs, size, alu, value, literals, bounded
 
 -- Terms that are always 0 or 1.
 
@@ -44,6 +45,7 @@ tiny-bound regs (node wide op a b) h =
     go mul h x y = absurd grind
     go shl h x y = absurd grind
     go shr h x y = absurd grind
+    go div h x y = absurd grind
 
 -- A comparison of W registers is one of X registers with cleared tops.
 abbrev pub widen : Bool → Op → Term → Term → Term
@@ -80,6 +82,7 @@ widen-value regs false op t u =
     go mul p q = refl
     go shl p q = refl
     go shr p q = refl
+    go div p q = refl
 
 -- A compiler tests a comparison result as a byte that isn't zero.
 abbrev pub drop-test : Bool → Op → Term → Term → Term
@@ -157,6 +160,7 @@ drop-value regs wide sub t u = widen-value regs wide sub t u
 drop-value regs wide mul t u = widen-value regs wide mul t u
 drop-value regs wide shl t u = widen-value regs wide shl t u
 drop-value regs wide shr t u = widen-value regs wide shr t u
+drop-value regs wide div t u = widen-value regs wide div t u
 drop-value regs wide eq t u = widen-value regs wide eq t u
 drop-value regs wide ne t (input j) = widen-value regs wide ne t (input j)
 drop-value regs wide ne t (low u) = widen-value regs wide ne t (low u)
@@ -201,6 +205,7 @@ insert-value regs true sub t u = drop-value regs true sub t u
 insert-value regs true mul t u = drop-value regs true mul t u
 insert-value regs true shl t u = drop-value regs true shl t u
 insert-value regs true shr t u = drop-value regs true shr t u
+insert-value regs true div t u = drop-value regs true div t u
 insert-value regs true eq t u = drop-value regs true eq t u
 insert-value regs true ne t u = drop-value regs true ne t u
 insert-value regs true lt t u = drop-value regs true lt t u
@@ -218,6 +223,7 @@ insert-value regs true and (node true sub x t) u = drop-value regs true and (nod
 insert-value regs true and (node true mul x t) u = drop-value regs true and (node true mul x t) u
 insert-value regs true and (node true shl x t) u = drop-value regs true and (node true shl x t) u
 insert-value regs true and (node true shr x t) u = drop-value regs true and (node true shr x t) u
+insert-value regs true and (node true div x t) u = drop-value regs true and (node true div x t) u
 insert-value regs true and (node true eq x t) u = drop-value regs true and (node true eq x t) u
 insert-value regs true and (node true ne x t) u = drop-value regs true and (node true ne x t) u
 insert-value regs true and (node true lt x t) u = drop-value regs true and (node true lt x t) u
@@ -235,6 +241,7 @@ insert-value regs true and (node true or (node true sub x y) t) u = drop-value r
 insert-value regs true and (node true or (node true mul x y) t) u = drop-value regs true and (node true or (node true mul x y) t) u
 insert-value regs true and (node true or (node true shl x y) t) u = drop-value regs true and (node true or (node true shl x y) t) u
 insert-value regs true and (node true or (node true shr x y) t) u = drop-value regs true and (node true or (node true shr x y) t) u
+insert-value regs true and (node true or (node true div x y) t) u = drop-value regs true and (node true or (node true div x y) t) u
 insert-value regs true and (node true or (node true eq x y) t) u = drop-value regs true and (node true or (node true eq x y) t) u
 insert-value regs true and (node true or (node true ne x y) t) u = drop-value regs true and (node true or (node true ne x y) t) u
 insert-value regs true and (node true or (node true lt x y) t) u = drop-value regs true and (node true or (node true lt x y) t) u
@@ -269,3 +276,29 @@ pub settled-sound : (n : ℕ) (t u : Term) → settled n t u ≡ true → Same t
 settled-sound n t u h = elim (either _ _ h) [
   | inl s ↦ check-sound n t u s
   | inr s ↦ peeled n t u s ]
+
+-- Branches only need to know if a term is zero.
+abbrev pub truthy : Term → Term
+truthy t = node true ne t (lit 0)
+
+abbrev pub tests : ℕ → Term → Term → Bool
+tests n t u = settled n t u || (literals t && literals u) && settled n (truthy t) (truthy u)
+
+pub truthy-zero : (regs : Regs) (t : Term) → value regs t < 2 ^ 64 →
+    eqb (value regs (truthy t)) 0 ≡ eqb (value regs t) 0
+truthy-zero regs t h = rw (mod-eq_of_lt h) (go (eqb (value regs t) 0))
+  where
+    go : (b : Bool) → eqb (cond b 0 1) 0 ≡ b
+    go true = refl
+    go false = refl
+
+pub tests-sound : (n : ℕ) (t u : Term) (regs : Regs) → tests n t u ≡ true → ((j : ℕ) → regs j < 2 ^ 64) →
+    eqb (value regs t) 0 ≡ eqb (value regs u) 0
+tests-sound n t u regs h ok = elim (either _ _ h) [
+  | inl s ↦ ap (λ v. eqb v 0) (settled-sound n t u s regs ok)
+  | inr s ↦
+      let parts = both (literals t && literals u) (settled n (truthy t) (truthy u)) s in
+      let fine = both (literals t) (literals u) parts.0 in
+      sym (truthy-zero regs t (bounded regs ok t fine.0))
+          ∙ ap (λ v. eqb v 0) (settled-sound n (truthy t) (truthy u) parts.1 regs ok)
+          ∙ truthy-zero regs u (bounded regs ok u fine.1) ]

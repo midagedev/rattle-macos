@@ -127,8 +127,10 @@ action here w =
     (cond (eqb (w / 4194304 % 512) 0x1c4 && eqb d 31 && not (eqb n 31))
         (some (cmp wide (input n) (lit (w / 1024 % 4096))))
     (cond (eqb (w / 65536 % 32768) 0x1a9f && eqb (w % 4096 / 32) 0x3f) (set d (cset (w / 4096 % 16)))
-    (cond ((eqb (w / 1024) 0x14c007 || eqb (w / 1024) 0x34d007) && ltb d 18)
-        (some (act [ record { target = d; term = node true and (source n) (lit 255) } ]))
+    -- UBFX of the lowest bits.
+    (cond ((eqb (w / 4194304) 0x14c || eqb (w / 4194304) 0x34d) && eqb (w / 65536 % 64) 0
+            && ltb six 31 && ltb d 18)
+        (some (act [ record { target = d; term = node true and (source n) (lit (2 ^ (six + 1) - 1)) } ]))
         (plain (decode w))))))))))))))))))
 
 abbrev pub push : Option (List Action) → Option (List Action) → Option (List Action)

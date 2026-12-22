@@ -1,49 +1,79 @@
 -- SPDX-License-Identifier: Apache-2.0
--- The first integer arguments, as Rattle values and as symbolic terms.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌^◌, ◌<◌
-from native.List use get_elem?
-from native.Nat use mod-eq_of_lt
-from std.Bool use Bool, cond, true, false
+-- The first argument registers, as Rattle values and as symbolic terms.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use get_elem?, length
+from std.Bool use true
 from std.List use List, [], ◌∷◌
 from std.Option use some
-from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, fun_ext
+from std.Path use ◌≡◌, refl, subst, fun_ext
 from RattleLanguage.Syntax use Ty
 from RattleLanguage.Value use Value
 from RattleDenotation.Context use Context, have_types
-from A64Absorb use val
-from A64Straight.Mir use int-type, typed
-from A64Straight.Term use Regs, Term, input, low, modulo, size, value
+from A64Straight.Mir use Cell, Kind, holds, unset
+from A64Straight.Sorts use Sort, bits, cover, cover-value, quad, room, type-of, typed, value-of
+from A64Straight.Term use Regs, Term, input, value
 
-abbrev pub parameters : Bool → ℕ → List Ty
-parameters wide zero = []
-parameters wide (suc n) = Ty.int (int-type wide) ∷ parameters wide n
+abbrev pub parameters : List Sort → List Ty
+parameters [] = []
+parameters (s ∷ rest) = type-of s ∷ parameters rest
 
--- The first n argument registers, truncated to the type.
-abbrev pub arguments : Bool → Regs → ℕ → ℕ → List Value
-arguments wide regs k zero = []
-arguments wide regs k (suc n) =
-    val (int-type wide) (regs k % 2 ^ size wide) ∷ arguments wide regs (k + 1) n
+-- The arguments from register k on.
+abbrev pub arguments : List Sort → Regs → ℕ → List Value
+arguments [] regs k = []
+arguments (s ∷ rest) regs k = value-of s (regs k % 2 ^ room s) ∷ arguments rest regs (k + 1)
 
-pub argument-types : (wide : Bool) (c : Context) (regs : Regs) (k n : ℕ) →
-    have_types c (arguments wide regs k n) (parameters wide n) ≡ true
-argument-types wide c regs k zero = refl
-argument-types wide c regs k (suc n) =
-    rw (typed wide c (regs k % 2 ^ size wide) (modulo wide (regs k)),
-        argument-types wide c regs (k + 1) n) refl
+-- The low bits of each register hold a value of its type. That only says
+-- something about Booleans, whose byte has to be 0 or 1.
+abbrev pub Passed : List Sort → Regs → ℕ → Type 0
+Passed [] regs k = Unit {0}
+Passed (s ∷ rest) regs k = (regs k % 2 ^ room s < 2 ^ bits s) × Passed rest regs (k + 1)
 
-pub argument-at : (wide : Bool) (regs : Regs) (n k j : ℕ) → j < n →
-    get_elem? (arguments wide regs k n) j ≡ some (val (int-type wide) (regs (k + j) % 2 ^ size wide))
-argument-at wide regs zero k j h = absurd omega
-argument-at wide regs (suc n) k zero h =
-    ap (λ i. some (val (int-type wide) (regs i % 2 ^ size wide))) omega
-argument-at wide regs (suc n) k (suc j) h =
-    argument-at wide regs n (k + 1) j omega ∙
-    ap (λ i. some (val (int-type wide) (regs i % 2 ^ size wide))) omega
+pub argument-types : (takes : List Sort) (c : Context) (regs : Regs) (k : ℕ) → Passed takes regs k →
+    have_types c (arguments takes regs k) (parameters takes) ≡ true
+argument-types [] c regs k h = refl
+argument-types (s ∷ rest) c regs k h =
+    rw (typed s c (regs k % 2 ^ room s) h.0, argument-types rest c regs (k + 1) h.1) refl
 
-abbrev pub arrive : Bool → ℕ → Term
-arrive wide j = cond wide (input j) (low (input j))
+abbrev pub sort-at : List Sort → ℕ → Sort
+sort-at [] j = quad
+sort-at (s ∷ rest) zero = s
+sort-at (s ∷ rest) (suc j) = sort-at rest j
 
-pub arrived : (wide : Bool) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
-    ◌≡◌ {A = Regs} (λ j. value regs (arrive wide j)) (λ j. regs j % 2 ^ size wide)
-arrived true regs ok = fun_ext λ j. sym (mod-eq_of_lt (ok j))
-arrived false regs ok = refl
+abbrev pub given : List Sort → ℕ → Kind
+given [] j = unset
+given (s ∷ rest) zero = holds s
+given (s ∷ rest) (suc j) = given rest j
+
+abbrev pub passed : List Sort → Regs → Regs
+passed takes regs j = regs j % 2 ^ room (sort-at takes j)
+
+pub argument-cell : (takes : List Sort) (regs : Regs) (k j : ℕ) → Passed takes regs k →
+    Cell (given takes j) (get_elem? (arguments takes regs k) j) (regs (k + j) % 2 ^ room (sort-at takes j))
+argument-cell [] regs k j h = tt
+argument-cell (s ∷ rest) regs k zero h =
+    let same : k ≡ k + 0 = omega in
+    subst (λ i. Cell (holds s) (some (value-of s (regs k % 2 ^ room s))) (regs i % 2 ^ room s)) same (refl, h.0)
+argument-cell (s ∷ rest) regs k (suc j) h =
+    let same : k + 1 + j ≡ k + suc j = omega in
+    subst (λ i. Cell (given rest j) (get_elem? (arguments rest regs (k + 1)) j) (regs i % 2 ^ room (sort-at rest j)))
+        same (argument-cell rest regs (k + 1) j h.1)
+
+abbrev pub arrive : List Sort → ℕ → Term
+arrive takes j = cover (sort-at takes j) (input j)
+
+pub arrived : (takes : List Sort) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
+    ◌≡◌ {A = Regs} (λ j. value regs (arrive takes j)) (passed takes regs)
+arrived takes regs ok = fun_ext λ j. cover-value (sort-at takes j) regs (input j) (ok j)
+
+-- Two register files that agree on the arguments.
+pub same-arguments : (takes : List Sort) (a b : Regs) (k : ℕ) → k + length takes ≤ 6 →
+    ((j : ℕ) → j < 6 → a j ≡ b j) → arguments takes a k ≡ arguments takes b k
+same-arguments [] a b k h same = refl
+same-arguments (s ∷ rest) a b k h same =
+    rw (same k grind, same-arguments rest a b (k + 1) grind same) refl
+
+pub same-passed : (takes : List Sort) (a b : Regs) (k : ℕ) → k + length takes ≤ 6 →
+    ((j : ℕ) → j < 6 → a j ≡ b j) → Passed takes a k → Passed takes b k
+same-passed [] a b k h same p = tt
+same-passed (s ∷ rest) a b k h same p =
+    (subst (λ v. v % 2 ^ room s < 2 ^ bits s) (same k grind) p.0, same-passed rest a b (k + 1) grind same p.1)
