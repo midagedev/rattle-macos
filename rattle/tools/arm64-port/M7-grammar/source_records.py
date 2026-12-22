@@ -81,6 +81,21 @@ def modules():
     return ['Source', *('Raw' + c.capitalize() for c in CRATES), 'FileIntegrity', 'Integrity', 'Certified']
 
 
+def read_proofs(crate, module, size):
+    """Split the proof term only. AnTT computes the required number of batches."""
+    args = f'{module}.raw-source {module}.raw-size'
+    words = 4 * ((size - 66) // 32 + 1)
+    proof = f'{crate}-header'
+    declarations = [f'pub {proof} : headers {args} ≡ true\n{proof} = refl']
+    for i in range((words + 16383) // 16384):
+        name = f'{crate}-batch-{i}'
+        declarations.append(f'pub {name} : batch {args} {i} ≡ true\n{name} = refl')
+        proof = f'both ({proof}) {name}'
+    test = f'reads-ok {args}'
+    declarations.append(f'pub {crate}-reads : {test} ≡ true\n{crate}-reads = {proof}')
+    return test, '\n\n'.join(declarations)
+
+
 def stage(path, work):
     from boundary import read_verdict
     _, items = read_verdict((path / 'p.build/prove/p.mir').read_bytes())
@@ -88,7 +103,9 @@ def stage(path, work):
     (work / 'Source.antt').write_text(source(keys))
     imports = []
     checks = []
-    proof = 'conjunction all-wanted integrity-ok'
+    proof = 'conjunction (conjunction all-wanted integrity-ok) reads-proof'
+    read_proof = 'page-proof'
+    reads, batches = [], []
     raw_imports = []
     raw_checks = []
     for crate in CRATES:
@@ -114,6 +131,10 @@ decl-bytes = []
 """
         text = contents(data, keys)
         (work / (module + '.antt')).write_text(header + text)
+        test, declarations = read_proofs(crate, module, len(data))
+        reads.append(test)
+        batches.append(declarations)
+        read_proof = f'both ({read_proof}) {crate}-reads'
         raw_imports.append(f'use Rattle.mir.specs.{module}')
         raw_checks.append(f'raw-ok {module}.raw-source {module}.raw-size')
         imports.append(f'from Rattle.mir.specs.{module} use checked-unit as {crate}-ok, checked as {crate}-checked')
@@ -122,6 +143,8 @@ decl-bytes = []
     (work / 'FileIntegrity.antt').write_bytes((HERE / 'FileIntegrity.antt').read_bytes())
     integrity = (HERE / 'Integrity.antt').read_text()
     integrity = integrity.replace('RAW_IMPORTS', '\n'.join(raw_imports))
+    integrity = integrity.replace('BATCHES', '\n\n'.join(batches))
+    integrity = integrity.replace('READS', ' &&\n    '.join(reads)).replace('READ_PROOF', read_proof)
     (work / 'Integrity.antt').write_text(integrity.replace('RAW_CHECKS', ' &&\n    '.join(raw_checks)))
     template = (HERE / 'Certified.antt').read_text()
     text = template.replace('IMPORTS', '\n'.join(imports)).replace('CHECKS', ' && '.join(checks))

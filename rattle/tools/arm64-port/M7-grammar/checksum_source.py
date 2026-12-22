@@ -23,12 +23,13 @@ def validator_source():
     imports, defs = spec.split('unfoldable pub mix :', 1)
     adapter = (HERE / 'FileIntegrity.antt').read_text()
     adapter = adapter[adapter.index('-- Position and number'):adapter.index('abbrev pub raw-ok :')]
-    return imports + """from Prim.Native.Nat use ◌-◌
-from native.Bool use eqb, leb
+    return imports + """from Prim.Native.Nat use ◌-◌, ◌%◌
+from native.Bool use eqb, leb, ltb
 from std.Bool use Bool, true, cond, ◌&&◌
-from std.List use List
+from std.List use List, [], ◌∷◌
+from native.List use get_or, drop, take
 from std.Path use ap, ◌∙◌, ◌≡◌, refl
-from Validate.Directory use file-size, slice
+from Validate.Directory use file-size, slice, page
 
 """ + '\n\n'.join(constants) + """
 
@@ -41,11 +42,22 @@ verdict-read pos size = read_le w64 (slice pos size) 0
 
 -- Directory checks the 26-byte empty-hints trailer and final u64.
 -- The nested one-byte payload begins 25 bytes before the end.
-abbrev pub checksum-ok : Bool
-checksum-ok = verified verdict-read 0 (file-size - 8) &&
+abbrev pub checksums : Bool
+checksums = verified verdict-read 0 (file-size - 8) &&
     verified verdict-read (file-size - 25) 1
+
+abbrev pub reads : Bool
+reads = pages-ok verdict-read page (file-size - 8) (file-size - 25)
+
+pub pages-agree : reads ≡ true
+pages-agree = refl
+
+abbrev pub checksum-ok : Bool
+checksum-ok = checksums && reads
 
 pub verified-sum : checksum-ok ≡ true
 unfolding mix
-verified-sum = refl
+verified-sum =
+    let checked : checksums ≡ true = refl in
+    ap (λ v. v && reads) checked ∙ pages-agree
 """

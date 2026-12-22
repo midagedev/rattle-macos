@@ -129,9 +129,30 @@ The theorem assumes Python reads and serializes the actual inputs faithfully.
 AnTT checks 29 stored checksums, three per replay file plus the nested
 hint and outer verdict. The three short files use upstream `hash_of`
 directly. For the larger files and verdict, [FileIntegrity](FileIntegrity.antt)
-uses upstream `mix` with indexed reads. Its `same-value` theorem assumes
-the reader agrees with little-endian `read_le` on padded words. Python
-independently checks the checksums and verifies global ID uniqueness even
-outside the verdict. The theorem covers these specific inputs, addresses
+uses upstream `mix` with indexed reads. For every byte list and position,
+`same-word` proves that eight zero-default byte lookups agree with
+`read_le`. The `byte-value` theorem then recovers `hash_of` for that byte
+reader without a read-agreement premise.
+
+For these concrete files the certificate also requires agreement at every
+word used, including the final padded block and the stored checksum. It
+checks packed reads against individual bytes from the 256-byte blocks.
+AnTT computes the batch count and final length. Python only splits the
+proof into reductions of at most 16,384 words each. Aligned verdict words
+are compared with `read_le` on the corresponding 1024-byte page suffix,
+truncated at the payload end. The nested one-byte hint and both stored
+verdict checksums use individual page bytes. This bridge checks the
+supplied inputs. It relies on faithful serialization of the source blocks
+and pages and does not prove a generic flattening theorem for arbitrary
+trees. Python independently checks the checksums and verifies global ID
+uniqueness even outside the verdict. The theorem covers these specific inputs, addresses
 and initial state. It leaves the compiler implementation, loader behavior,
 rebasing, signature enforcement, runtime and hardware outside this result.
+
+### Short-tail regression
+
+Run `python3 -B check_tails.py /path/to/project` on a retained
+[`M7-validate`](../M7-validate/) `--work` project, with `ANTT` pointing to the
+checker. The test stages a temporary project. For lengths 0 through 64,
+[Tails.antt](Tails.antt) compares the result with upstream `hash_of` and
+requires rejection of a reader that always consumes eight nonzero bytes.
