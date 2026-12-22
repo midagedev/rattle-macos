@@ -1,0 +1,4 @@
+mylib mylib/src/lib.rt std
+wide wide/src/lib.rt std
+pair pair/src/lib.rt std
+caller pair-app/src/main.rt std mylib wide pair

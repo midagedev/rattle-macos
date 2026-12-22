@@ -87,12 +87,42 @@ def check(work, retained):
     run(binary, leaf + ["--quick"], env=env, expected=1, reason="--quick cannot be combined")
     run(binary, leaf, env=env, expected=5, reason="requires an executable linked by the proof driver",
         crates=HERE.parents[2] / "tests/rattle-mac/prove-c.crates")
-    print("Checked the build gate and nine refusals", flush=True)
+    run(binary, ["--validate-entry"], env=env, expected=5, reason="unsupported entry app::main")
+    run(binary, ["--validate-entry", "--o3"], env=env, expected=5,
+        reason="requires the ARM64 baseline backend")
+    print("Checked the build gate and eleven refusals", flush=True)
+
+
+def direct_call(work, out):
+    """Replay the proof driver outputs of the driver::main subtraction example."""
+    good = out.with_name(out.name + ".build") / "prove" / out.name
+    if out.read_bytes() != good.read_bytes():
+        raise ValueError("entry executable differs from proof driver output")
+    stub = work / "replay-entry"
+    stub.write_text(REPLAY)
+    stub.chmod(0o700)
+    env = dict(os.environ, DRIVER_OUTPUT=str(good), RATTLE_PROVE=str(stub))
+    binary = work / "entry replay"
+    custom = work / "entry proof"
+    run(binary, ["--validate-entry", "--work", custom, "--validate-leaf", "mylib::lower"],
+        env=env, expected=0, reason="Checked entry driver::main", crates=HERE / "entry.crates")
+    report, = list(custom.glob("validation.*/proof/report.json"))
+    record = json.loads(report.read_text())
+    if (record["entry"]["name"] != "driver::main" or record["entry"]["argument"] != 172
+            or record["entry"]["callee"] != "mylib::lower" or len(record["functions"]) != 1
+            or record["functions"][0]["literal"] != 130 or not record["functions"][0]["minus"]
+            or binary.read_bytes() != good.read_bytes()
+            or subprocess.run([binary], timeout=10).returncode != 42):
+        raise ValueError("entry report or return mismatch")
+    print("Checked the direct call and the requested leaf together", flush=True)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--retained", type=Path, help="use the outputs of a previous build of this fixture")
+    parser.add_argument("--retained-entry", type=Path, help="also exercise entry.crates outputs")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         check(Path(tmp), args.retained)
+        if args.retained_entry:
+            direct_call(Path(tmp), args.retained_entry.resolve(strict=True))

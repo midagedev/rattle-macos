@@ -63,11 +63,12 @@ small `rust:glue.rs` crate that wraps it; `tests/rattle-mac/zlib/` does that for
 
 ## Validate selected functions in the signed executable
 
-From a source checkout, add `--validate-leaf mylib::medium` to a build
-to prove the program and check the linked code for that function. Repeat
-the flag to check more functions. The experimental check accepts a small
-set of integer leaf functions and stops the build if a requested function
-is unsupported. It requires AnTT. See the [working example and assumptions](../arm64-port/M7-validate/).
+In a source checkout, `--validate-entry` proves the program and validates
+a direct call from its MIR entry to a supported byte function. Use
+`--validate-leaf mylib::medium` to check named functions independently.
+Repeat that flag for more functions. Both options use AnTT to check the
+signed executable before publishing it. The build fails if a requested
+shape is unsupported. See the [examples and limits](../arm64-port/M7-validate/).
 
 ## Commands
 

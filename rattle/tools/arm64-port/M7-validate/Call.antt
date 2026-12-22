@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One direct call from the exact MIR entry. The same callee is named
+-- by its MIR item ID, the callee symbol and the destination of BL.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from native.Bool use leb
+from std.Bool use Bool, true, cond, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, ap, ◌∙◌, sym
+from std.Option use some
+from RattleLemmas.Digits use read_le, to_le_bytes
+from RattleLemmas.Widths use w64
+from RattleLanguage.Syntax use add, sub, strict, u8
+from RattleLanguage.Value use int
+from RattleLanguage.Operators use int_binary
+from RattleIntegers.Integer use pos
+from RattleDenotation.Context use Context
+from A64Dispatch.Leaves use fn
+from A64Dispatch.Call use OneCall, caller, compose
+from Validate.Directory use Groups, named, member, uint, payload, body, slice
+from Validate.Symbols use Named, thunkName
+from Validate.Machine use address, text-size, checked
+from Validate.Bridge use fetch, read-word, Evidence, arithmetic, packed
+from ValidateLeaf use Store, TrapAt, Safe, result
+from ValidateLeaf.Bytes use CallMemory, validateMemory
+from ValidateLeaf.Caller use AcceptedCaller, validateCall, runCall, CallReturns,
+    validateCallerTrap, CallerTraps, validateChildTrap, ChildTraps
+
+CALLER_PACKED
+
+abbrev pub identifier : ℕ → ℕ
+identifier at = read_le w64 (slice at 8) 0
+
+abbrev pub separate : ℕ → ℕ → ℕ → ℕ → Bool
+separate p n q m = leb (p + n) q || leb (q + m) p
+
+abbrev pub EntryEvidence : Groups → List (List ℕ) → List (List ℕ) →
+    ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+EntryEvidence groups top child at dest pc dst trap minus c arg =
+    Evidence groups child dest dst trap minus c ×
+    (member at groups ≡ true) × (named at top ≡ true) × (identifier 4 ≡ identifier at) ×
+    (uint (payload at - 4) ≡ 58) × (identifier dest < 2 ^ 64) ×
+    (body at ≡ caller-packed (identifier dest) arg) ×
+    Named (thunkName top) pc × (address ≤ pc) × (pc + 60 ≤ address + text-size) ×
+    (pc % 4 ≡ 0) × (separate pc 60 dst 68 ≡ true) ×
+    (separate pc 60 trap 4 ≡ true) × (separate dst 68 trap 4 ≡ true) ×
+    TrapAt (fetch pc 15) pc trap (read-word (checked trap)) ×
+    AcceptedCaller arg pc dst (fetch pc 15) × Safe minus arg c
+
+abbrev pub EntryAgreement : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+EntryAgreement at dest pc dst trap minus c arg =
+    (identifier 4 ≡ identifier at) × (body at ≡ caller-packed (identifier dest) arg) ×
+    (body dest ≡ packed minus c) ×
+    CallReturns arg pc dst (fetch pc 15) minus c (fetch dst 17) ×
+    CallMemory arg pc dst (fetch pc 15) minus c (fetch dst 17) trap (read-word (checked trap)) ×
+    CallerTraps (fetch pc 15) pc trap (read-word (checked trap)) ×
+    ChildTraps arg pc dst (fetch pc 15) (fetch dst 17) trap (read-word (checked trap)) ×
+    ((s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+     s < 2 ^ 63 → k + 208 ≤ s →
+     let out = runCall pc dst (fetch pc 15) (fetch dst 17) k s f l x b g m in
+     (ctx d : Context) → OneCall ctx d (caller (identifier dest) arg)
+        (fn minus c) (identifier dest) arg (int u8 (pos out.acc)))
+
+pub entry-sound : (groups : Groups) (top child : List (List ℕ)) (at dest pc dst trap : ℕ)
+    (minus : Bool) (c arg : ℕ) → EntryEvidence groups top child at dest pc dst trap minus c arg →
+    EntryAgreement at dest pc dst trap minus c arg
+entry-sound groups top child at dest pc dst trap minus c arg cert =
+    let parent = fetch pc 15 in
+    let leaf = fetch dst 17 in
+    let brk = read-word (checked trap) in
+    let ok = cert.15 in
+    let child-ok = cert.0.12 in
+    let safe = cert.16 in
+    let returns = validateCall arg pc dst parent minus c leaf ok child-ok in
+    let memory = validateMemory arg pc dst parent minus c leaf ok child-ok trap brk cert.14 cert.0.11 in
+    let outer = validateCallerTrap arg pc dst parent ok trap brk cert.14 in
+    let inner = validateChildTrap arg pc dst parent minus c leaf ok child-ok trap brk cert.0.11 in
+    let arg-fit : arg < 256 = grind (ok.0) in
+    let c-fit : c < 256 = grind (child-ok.0) in
+    let norm : arg % 256 ≡ arg = omega in
+    (cert.3, cert.6, cert.0.13, returns, memory, outer, inner, λ s k f l x b g m low room ctx d.
+        let out = runCall pc dst parent leaf k s f l x b g m in
+        let same = ap (λ v. int_binary (cond minus (sub strict) (add strict)) u8 (pos v) (pos c)) (sym norm) ∙
+                   arithmetic minus arg c safe ∙
+                   ap (λ v. some (int u8 (pos (result minus v c)))) norm ∙
+                   sym (ap (λ a. some (int u8 (pos a.acc))) (returns s k f l x b g m low room safe)) in
+        compose ctx d (identifier dest) arg minus c (int u8 (pos out.acc)) arg-fit c-fit same)

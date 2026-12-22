@@ -9,9 +9,9 @@ from RattleLemmas.Digits use to_le_bytes
 from RattleLemmas.Widths use w64
 from RattleIntegers.Integer use pos
 from RattleLanguage.Operators use int_binary
-from RattleLanguage.Syntax use add, sub, strict, IntTy, u16, u32, u64
+from RattleLanguage.Syntax use add, sub, strict, IntTy, u8, u16, u32, u64
 from RattleLanguage.Value use int, width
-from A64Dispatch.Wide use Unsigned, fn, agree, lane16, lane32, lane64
+from A64Dispatch.Wide use Unsigned, fn, agree, lane8, lane16, lane32, lane64
 from RattleDenotation.Denotation use run_function
 from RattleDenotation.Context use Context
 from RattleTrees.Tree use pure
@@ -26,11 +26,13 @@ from ValidateLeaf.Wide use AcceptedWide, ReturnsWide, validateWide, validateTrap
 WIDE_PACKED
 
 pub data Lane : Type 0 where
+    byteLane : Lane
     half : Lane
     single : Lane
     full : Lane
 
 abbrev pub ty : Lane → IntTy
+ty byteLane = u8
 ty half = u16
 ty single = u32
 ty full = u64
@@ -39,11 +41,13 @@ abbrev pub bits : Lane → ℕ
 bits n = width (ty n)
 
 abbrev pub tag : Lane → ℕ
+tag byteLane = 0
 tag half = 1
 tag single = 2
 tag full = 3
 
 pub unsigned : (n : Lane) → Unsigned (ty n)
+unsigned byteLane = lane8
 unsigned half = lane16
 unsigned single = lane32
 unsigned full = lane64
@@ -52,6 +56,7 @@ abbrev pub arg : Lane → ℕ → ℕ
 arg n x = x % (2 ^ bits n)
 
 pub bound : (n : Lane) (x : ℕ) → arg n x < 2 ^ bits n
+bound byteLane x = omega
 bound half x = omega
 bound single x = omega
 bound full x = omega

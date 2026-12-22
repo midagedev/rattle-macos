@@ -18,6 +18,7 @@ for project in ("M7-mir-step", "M7-grammar", "M7-execution", "M7-symbols"):
     sys.path.insert(0, str(PORT / project))
 
 from boundary import Reader, checked, item_id, read_program
+from checksum_source import validator_source
 from coverage_pages import numbers, pages_source
 from execution_source import excerpt, machine_source
 from symbols import symbols
@@ -48,7 +49,7 @@ def directory(data):
     return "[ " + ",\n    ".join(units) + " ]", offsets
 
 
-def inputs(executable, names, proof_dir=None):
+def inputs(executable, names, proof_dir=None, validate_entry=False):
     proof_dir = proof_dir or executable.with_name(executable.name + ".build") / "prove"
     build = proof_dir / executable.name
     path = build.with_name(build.name + ".mir")
@@ -67,6 +68,14 @@ def inputs(executable, names, proof_dir=None):
     if "_overflow" not in candidates:
         raise ValueError("expected a unique linked stack trap")
     overflow, trap_row = candidates["_overflow"]
+    top = None
+    if validate_entry:
+        from entrypoint import inspect_entry
+        top = inspect_entry(main, items, offsets, candidates)
+        if top["callee"] not in names:
+            names = [*names, top["callee"]]
+    if not names:
+        raise ValueError("name a function or use --validate-entry")
     selected = []
     for name in names:
         label = name.encode()
@@ -79,15 +88,23 @@ def inputs(executable, names, proof_dir=None):
             raise ValueError(f"expected a unique linked thunk for {name}")
         pc, row = candidates[name + ".thunk"]
         body = items[key][2]
-        if (len(body) != 56 or body[8] > 3 or body[36] not in (0, 1) or body[37] != 0
-                or any(body[i] != body[8] for i in (10, 17, 39, 44))):
-            raise ValueError(f"unsupported body for {name}, expected strict u8/u16/u32/u64 +/- literal")
+        # Only propose a shape. The proof compares every byte, including
+        # both local indices and every occurrence of the type tag.
+        if len(body) == 56:
+            op, tags, literal = 36, (10, 17, 39, 44), int.from_bytes(body[45:53], "little")
+        elif len(body) == 49:
+            op, tags, literal = 38, (10, 12, 19, 41), None
+        else:
+            raise ValueError(f"unsupported body for {name}")
+        if (body[8] > 3 or body[op] not in (0, 1) or body[op + 1] != 0
+                or any(body[i] != body[8] for i in tags)):
+            raise ValueError(f"unsupported body for {name}, expected strict unsigned addition or subtraction")
         selected.append(dict(name=name, bits=8 << body[8], pos=offsets[key][2], payload=offsets[key][3],
-                             pc=pc, row=row, trap=overflow, trap_row=trap_row, minus=body[36] == 1,
-                             literal=int.from_bytes(body[45:53], "little")))
+                             pc=pc, row=row, trap=overflow, trap_row=trap_row, minus=body[op] == 1,
+                             literal=literal))
     if len({s["pc"] for s in selected}) != len(selected):
         raise ValueError("requested functions must have distinct entry addresses")
-    return data, binary, groups, selected
+    return data, binary, groups, selected, top
 
 
 def entry(i, item):
@@ -96,12 +113,20 @@ def entry(i, item):
     pc = item["pc"]
     minus = str(item["minus"]).lower()
     c = item["literal"]
-    lane = {8: "", 16: "half ", 32: "single ", 64: "full "}[item["bits"]]
-    args = f"{n} {pc} {item['trap']} {lane}{minus} {c}"
-    evidence, agreement, sound, accepts = (
-        ("WideEvidence", "WideAgreement", "wide-sound", "(refl, refl, refl, refl), omega")
-        if lane else ("Evidence", "Agreement", "sound", "(refl, refl), refl")
-    )
+    lane = {8: "byteLane", 16: "half", 32: "single", 64: "full"}[item["bits"]]
+    args = f"{n} {pc} {item['trap']}"
+    if c is None:
+        args += f" {lane} {minus}"
+        evidence, agreement, sound = "PairEvidence", "PairAgreement", "pair-sound"
+        accepts = "(refl, refl)"
+    elif item["bits"] != 8:
+        args += f" {lane} {minus} {c}"
+        evidence, agreement, sound = "WideEvidence", "WideAgreement", "wide-sound"
+        accepts = "(refl, refl, refl, refl), omega"
+    else:
+        args += f" {minus} {c}"
+        evidence, agreement, sound = "Evidence", "Agreement", "sound"
+        accepts = "(refl, refl), refl"
     return f"""
 pub evidence-{i} : {evidence} groups {path} {args}
 unfolding child_id
@@ -109,12 +134,12 @@ evidence-{i} = (verified-index, refl, refl, refl, refl, valid-image, omega, omeg
     omega, omega, (refl, refl), {accepts},
     certify (thunkName {path}) {pc} {item["row"]} refl, trap-site)
 
-pub agreement-{i} : {agreement} {args}
-agreement-{i} = {sound} groups {path} {args} evidence-{i}
+pub agreement-{i} : (checksum-ok ≡ true) × {agreement} {args}
+agreement-{i} = (verified-sum, {sound} groups {path} {args} evidence-{i})
 """
 
 
-def stage(work, data, binary, groups, selected):
+def stage(work, data, binary, groups, selected, top=None):
     # Use the two checked-in base modules directly. No pre-existing mounts
     # or compiler-specific generated types are needed for the external check.
     base = work / "base/src"
@@ -130,6 +155,8 @@ def stage(work, data, binary, groups, selected):
     config["mounts"]["RattleLemmas"] = "../../../compiler/lemmas"
     config["mounts"]["A64Dispatch"] = "../M7-denotation"
     config["mounts"]["ValidateLeaf"] = "../M7-validate-leaf"
+    config["mounts"]["DarwinMemory"] = "../M7-memory"
+    config["mounts"]["DarwinFrame"] = "../M7-frame-preservation"
     config["mounts"] = {k: str((steps/v).resolve()) for k,v in config["mounts"].items()}
     (base.parent / "antt-project.json").write_text(json.dumps({
         "name": "ValidationBase",
@@ -155,16 +182,19 @@ def stage(work, data, binary, groups, selected):
         excerpt("M7-execution/Wire.antt", "abbrev pub absent-id :", "abbrev pub prefix-ids :"),
     ])
     (src / "Directory.antt").write_text((HERE / "Directory.antt").read_text().replace("PAGE_OPERATIONS", page))
+    (src / "Integrity.antt").write_text(validator_source())
     payload = excerpt("M7-mir-step/Payload.antt", "abbrev pub callee-prefix :", "abbrev pub argument :")
     (src / "Bridge.antt").write_text((HERE / "Bridge.antt").read_text().replace("PAYLOAD_MODEL", payload))
     lib = """pub mod Pages
 pub mod Image
 pub mod Machine
 pub mod Directory
+pub mod Integrity
 pub mod Symbols
 pub mod Bridge
 from Validate.Symbols use certify, Named, thunkName, overflowName
 from Validate.Directory use Groups, complete
+from Validate.Integrity use checksum-ok, verified-sum
 from Validate.Machine use valid-image
 from Validate.Bridge use Evidence, Agreement, sound
 from Rattle.base.specs.Item use child_id
@@ -181,19 +211,30 @@ verified-index = refl
 pub trap-site : Named overflowName {selected[0]["trap"]}
 trap-site = certify overflowName {selected[0]["trap"]} {selected[0]["trap_row"]} refl
 """
-    if any(s["bits"] != 8 for s in selected):
+    two_inputs = any(s["literal"] is None for s in selected)
+    if two_inputs or any(s["bits"] != 8 for s in selected):
         packed = (steps / "WidePacked.antt").read_text()
         (src / "Wide.antt").write_text((HERE / "Wide.antt").read_text().replace("WIDE_PACKED", packed))
         lib = lib.replace("pub mod Bridge", """pub mod Bridge
 pub mod Wide
-from Validate.Wide use half, single, full, Evidence as WideEvidence, Agreement as WideAgreement, sound as wide-sound""")
-    (src / "Lib.antt").write_text(lib + "".join(entry(i, s) for i, s in enumerate(selected)))
+from Validate.Wide use byteLane, half, single, full, Evidence as WideEvidence, Agreement as WideAgreement, sound as wide-sound""")
+    if two_inputs:
+        packed = (steps / "BinaryPacked.antt").read_text()
+        (src / "Pair.antt").write_text((HERE / "Pair.antt").read_text().replace("BINARY_PACKED", packed))
+        lib = lib.replace("pub mod Wide", """pub mod Wide
+pub mod Pair
+from Validate.Pair use Evidence as PairEvidence, Agreement as PairAgreement, sound as pair-sound""")
+    lib += "".join(entry(i, s) for i, s in enumerate(selected))
+    if top is not None:
+        from entrypoint import stage_call
+        lib = stage_call(src, lib, top, selected)
+    (src / "Lib.antt").write_text(lib)
     return src
 
 
-def check(work, exe, names, negative, proof_dir=None):
-    data, binary, groups, selected = inputs(exe, names, proof_dir)
-    src = stage(work, data, binary, groups, selected)
+def check(work, exe, names, negative, proof_dir=None, validate_entry=False):
+    data, binary, groups, selected, top = inputs(exe, names, proof_dir, validate_entry)
+    src = stage(work, data, binary, groups, selected, top)
     compiler = os.environ.get("ANTT", str(PORT.parents[1]/"build/cargo-mac/release/antt"))
     cmd = [compiler, "check", "--no-cache", "-j", "1", src]
     output = subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -206,7 +247,7 @@ def check(work, exe, names, negative, proof_dir=None):
     rejected = 0
     if negative:
         from mutations import mutations
-        rejected = mutations(src, cmd, data, binary, selected[0])
+        rejected = mutations(src, cmd, data, binary, selected[0], top)
     verdict = (proof_dir or exe.with_name(exe.name + ".build") / "prove") / (exe.name + ".mir")
     if exe.read_bytes() != binary or verdict.read_bytes() != data:
         raise ValueError("input changed during validation")
@@ -217,32 +258,41 @@ def check(work, exe, names, negative, proof_dir=None):
         "functions": selected,
         "rejected_mutations": rejected,
     }
+    if top is not None:
+        report["entry"] = top
+        report["scope"] += ", including one direct call from the MIR entry"
+        print(f'Checked entry {top["name"]} at {top["pc"]:#x} calling {top["callee"]}({top["argument"]})')
     (work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     for s in selected:
         op = "-" if s["minus"] else "+"
-        print(f'Checked {s["name"]} at {s["pc"]:#x}, u{s["bits"]} x {op} {s["literal"]}, MIR offset {s["pos"]}')
+        rhs = "y" if s["literal"] is None else str(s["literal"])
+        print(f'Checked {s["name"]} at {s["pc"]:#x}, u{s["bits"]} x {op} {rhs}, MIR offset {s["pos"]}')
     print(f"Validated {len(selected)} selected function(s). The rest of the program is outside this result.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
-    parser.add_argument("functions", nargs="+", help="fully qualified names such as mylib::small")
+    parser.add_argument("functions", nargs="*", help="fully qualified names such as mylib::small")
+    parser.add_argument("--validate-entry", action="store_true",
+                        help="check the MIR entry, its direct call and both returns")
     parser.add_argument("--work", type=Path, help="retain the generated proof in a new directory")
     parser.add_argument("--mutations", action="store_true", help="check that damaged MIR and machine bytes fail")
     parser.add_argument("--proof-dir", type=Path, help="proof driver directory when using a custom --work")
     args = parser.parse_args()
+    if not (args.validate_entry or args.functions):
+        parser.error("name a function or use --validate-entry")
     exe = args.executable.resolve(strict=True)
     if args.work:
         args.work.mkdir()
-        check(args.work.resolve(), exe, args.functions, args.mutations, args.proof_dir)
+        check(args.work.resolve(), exe, args.functions, args.mutations, args.proof_dir, args.validate_entry)
     else:
         with tempfile.TemporaryDirectory() as tmp:
-            check(Path(tmp), exe, args.functions, args.mutations, args.proof_dir)
+            check(Path(tmp), exe, args.functions, args.mutations, args.proof_dir, args.validate_entry)
 
 
 if __name__ == "__main__":
     try:
         main()
     except (OSError, ValueError, subprocess.CalledProcessError) as e:
-        raise SystemExit(f"validation failed for requested leaves: {e}") from e
+        raise SystemExit(f"validation failed: {e}") from e

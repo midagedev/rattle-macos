@@ -31,12 +31,12 @@ programs. Both are experimental source-build options on macOS.
 
 **[Build your first program](rattle/tools/release/GETTING-STARTED.md)** · [Release notes](https://github.com/punnerud/rattle-macos/releases/tag/rattle-native-aarch64-macos-2026-12-20) · [How the port works](rattle/docs/ARM64-MACOS.md)
 
-**What’s verified?** The Mac compiler checks proofs against the program’s intermediate representation (MIR).
-In a source checkout, [`--validate-leaf`](rattle/tools/arm64-port/M7-validate/) also checks
-selected functions in the signed executable. It compares their ARM64 behavior
-with Rattle’s MIR semantics for every input satisfying the stated conditions.
-The checker supports adding or subtracting a constant on `u8`, `u16`, `u32` and `u64`.
-Ordinary builds still trust the ARM64 code generator, linker and runtime.
+**What’s verified?** Rattle checks program proofs against its intermediate
+representation (MIR). In a source checkout, the experimental [ARM64 validator](rattle/tools/arm64-port/M7-validate/)
+can also check the signed executable before publishing it. Use `--validate-entry`
+for a supported direct call from `main`, or `--validate-leaf` for individual
+unsigned additions and subtractions. Ordinary builds still trust the ARM64
+code generator, linker and runtime.
 
 **[Try live code updates](hotswap/README.md#try-a-live-upgrade)** · Build a new Rattle handler while
 the old one serves requests, migrate sessions one at a time and roll back. This experimental
@@ -121,31 +121,16 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Compare [execution time and code size](rattle/tools/arm64-port/M6/OPTIMIZING.md#execution-and-size-comparison)
     on the assembler and two zlib programs. O3 stays opt-in. Assembler text roughly doubled.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
-  Start with baseline. The [first native call trace](rattle/tools/arm64-port/M7-path/README.md)
-  covers one program. Its [execution proof](rattle/tools/arm64-port/M7-execution/)
-  fetches instructions through the Mach-O segment mapping and covers
-  the return value and both stack traps. For aligned addresses it also
-  checks executable permissions and [reads back the final stack bytes](rattle/tools/arm64-port/M7-execution/#byte-view-of-the-linked-stack). The [linked callee](rattle/tools/arm64-port/M7-execution/#the-linked-function-in-isolation)
-  has a separate proof for every input allowed by its contract.
-  The [literal argument proof](rattle/tools/arm64-port/M7-execution/#changing-the-literal-argument)
-  checks all 30 instruction fetches in separate signed builds for
-  arguments 0, 1, 17 and 41. The verifier rejected 42 at the call site.
-  The [symbolic range proof](rattle/tools/arm64-port/M7-execution/Range.antt)
-  covers all inputs from 0 through 41 for the same instruction layout.
-  The [stack proof](rattle/tools/arm64-port/M7-execution/#writable-stack-and-early-faults)
-  gives the writable reserve needed for both frame saves in that example.
-  The [typed execution check](rattle/tools/arm64-port/M7-grammar/) reads both
-  complete files in AnTT. It checks 340 distinct MIR item IDs, decodes the two
-  function bodies and checks 33 instruction words in executable memory.
-  The return in X6 agrees with MIR after 30 steps. Changing the permission,
-  section offset or literal made the proof fail. Python supplies file bytes,
-  checksums, symbol locations and filtered replay records.
-  A separate [translation validator](rattle/tools/arm64-port/M7-validate/)
-  checked eight byte functions and 18 wider integer functions across two
-  signed programs. It checks the
-  [symbol table](rattle/tools/arm64-port/M7-symbols/), arithmetic, return
-  and branch to the stack trap for each requested function.
-  All eight areas have partial results.
+  The [baseline validator](rattle/tools/arm64-port/M7-validate/) checked
+  functions in three signed programs, including two-argument arithmetic
+  at all four unsigned widths. Two separate entry checks followed
+  `41 + 1` and `172 - 130` from the MIR call target through both ARM64
+  returns. The [stack proof](rattle/tools/arm64-port/M7-validate-leaf/src/Bytes.antt)
+  covers byte loads, register restoration, alignment and both stack guards
+  on this path. The [typed call check](rattle/tools/arm64-port/M7-grammar/)
+  also validates the selection of 340 verdict items from 28,616 replay records
+  in the [first native example](rattle/tools/arm64-port/M7-path/).
+  All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
     backend emits and prove that its encoding implements those semantics.
