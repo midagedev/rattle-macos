@@ -5,3 +5,4 @@ pub mod Wide
 pub mod Binary
 pub mod Call
 pub mod Logical
+pub mod Compare

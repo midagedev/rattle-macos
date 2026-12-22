@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, suc, zero, ◌^◌, ◌<◌
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, or_fault,
+    run_body, run_statement, run_function, returned_value
+from RattleDenotation.Context use Context, has_type
+from RattleDenotation.Expressions use update, Locals
+from RattleLanguage.Syntax use Function, Ty, IntTy, u32, copy, local_types,
+    skip, assign, binary, BinaryOp, eq, ne, lt, le, gt, ge, strict, return, ◌⨾◌
+from RattleLanguage.Value use Value, int, width, bool
+from RattleLanguage.Operators use int_binary, binary_mode, binary_value
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind
+from native.List use get_elem?
+from std.Bool use Bool, true, not
+from std.List use [], ◌∷◌
+from std.Option use some
+from std.Path use refl, ◌≡◌, ◌∙◌
+from A64Dispatch.Wide use Unsigned
+from native.Bool use eqb, ltb, leb
+
+abbrev pub operation : ℕ → BinaryOp
+operation zero = eq
+operation (suc zero) = ne
+operation (suc (suc zero)) = lt
+operation (suc (suc (suc zero))) = le
+operation (suc (suc (suc (suc zero)))) = gt
+operation (suc (suc (suc (suc (suc n))))) = ge
+
+abbrev pub compareResult : ℕ → ℕ → ℕ → Bool
+compareResult zero x y = eqb x y
+compareResult (suc zero) x y = not (eqb x y)
+compareResult (suc (suc zero)) x y = ltb x y
+compareResult (suc (suc (suc zero))) x y = leb x y
+compareResult (suc (suc (suc (suc zero)))) x y = ltb y x
+compareResult (suc (suc (suc (suc (suc n))))) x y = leb y x
+
+pub exact : (ty : IntTy) (op x y : ℕ) → Unsigned ty → ltb op 6 ≡ true →
+    x < 2 ^ width ty → y < 2 ^ width ty →
+    int_binary (operation op) ty (pos x) (pos y) ≡ some (bool (compareResult op x y))
+exact ty zero x y lane valid a b = grind
+exact ty (suc zero) x y lane valid a b = grind
+exact ty (suc (suc zero)) x y lane valid a b = grind
+exact ty (suc (suc (suc zero))) x y lane valid a b = grind
+exact ty (suc (suc (suc (suc zero)))) x y lane valid a b = grind
+exact ty (suc (suc (suc (suc (suc n))))) x y lane valid a b = grind
+
+pub op-strict : (op : ℕ) → binary_mode (operation op) ≡ strict
+op-strict zero = refl
+op-strict (suc zero) = refl
+op-strict (suc (suc zero)) = refl
+op-strict (suc (suc (suc zero))) = refl
+op-strict (suc (suc (suc (suc zero)))) = refl
+op-strict (suc (suc (suc (suc (suc n))))) = refl
+
+pub binary-ok : (ty : IntTy) (op x y : ℕ) (v : Value) →
+    Unsigned ty → int_binary (operation op) ty (pos x) (pos y) ≡ some v →
+    binary_value (operation op) (int ty (pos x)) (int ty (pos y)) ≡ some v
+binary-ok ty zero x y v lane eqn = rw lane.0 eqn
+binary-ok ty (suc zero) x y v lane eqn = rw lane.0 eqn
+binary-ok ty (suc (suc zero)) x y v lane eqn = rw lane.0 eqn
+binary-ok ty (suc (suc (suc zero))) x y v lane eqn = rw lane.0 eqn
+binary-ok ty (suc (suc (suc (suc zero)))) x y v lane eqn = rw lane.0 eqn
+binary-ok ty (suc (suc (suc (suc (suc n))))) x y v lane eqn = rw lane.0 eqn
+
+abbrev pub fn : IntTy → ℕ → Function
+fn ty op = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [ Ty.int ty, Ty.int ty ];
+    result = Ty.bool;
+    variables = [ Ty.bool, Ty.non_null, Ty.non_null, Ty.usize, Ty.int u32, Ty.unit,
+                  Ty.raw_pointer, Ty.non_null, Ty.non_null ];
+    body = assign 2 (binary (operation op) (Ty.int ty) (copy 0) (copy 1)) ⨾
+           return (copy 2) ⨾ skip;
+}
+
+pub agree : (ctx : Context) (ty : IntTy) (op x y : ℕ) →
+    Unsigned ty → ltb op 6 ≡ true → x < 2 ^ width ty → y < 2 ^ width ty →
+    run_function ctx (fn ty op) [ int ty (pos x), int ty (pos y) ] ≡ pure (bool (compareResult op x y))
+agree ctx ty op x y lane valid xb yb =
+    let v = bool (compareResult op x y) in
+    let agreement = exact ty op x y lane valid xb yb in
+    let lhs = int ty (pos x) in
+    let rhs = int ty (pos y) in
+    let integer = Ty.int ty in
+    let left : has_type ctx lhs integer ≡ true = lane.2 ctx (pos x) (lane.1 x xb) in
+    let right : has_type ctx rhs integer ≡ true = lane.2 ctx (pos y) (lane.1 y yb) in
+    let ts = local_types (fn ty op) in
+    let initial : Locals = get_elem? [ lhs, rhs ] in
+    let next = update initial 2 v in
+    let tail = return (copy 2) ⨾ skip in
+    let stmt = assign 2 (binary (operation op) integer (copy 0) (copy 1)) in
+    let first : run_statement ctx ts stmt initial ≡ pure (normally next) =
+        rw (left, binary-ok ty op x y v lane agreement, op-strict op)
+            (pure-bind v (finish_with ctx ts initial 2)) in
+    let body : run_body ctx ts (fn ty op).body initial ≡ pure (returning v) =
+        rw first (pure-bind (normally next) (and_then (run_body ctx ts tail)) ∙
+            pure-bind (returning v) (and_then (run_body ctx ts skip))) in
+    let finish = λ (flow : Flow). or_fault (returned_value ctx Ty.bool flow) in
+    rw (left, right) (pure-bind initial (λ locals. run_body ctx ts (fn ty op).body locals >>= finish)
+        ∙ rw body (pure-bind (returning v) finish))
