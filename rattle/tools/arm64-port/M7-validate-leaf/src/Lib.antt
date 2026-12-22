@@ -1,0 +1,149 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from native.List use get_or
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, true, ◌&&◌
+from std.Path use refl, ap, ◌≡◌, ◌∙◌
+
+abbrev pub add : ℕ → ℕ
+add c = 0xb10000c6 + 1024 * c
+
+-- The only relocation is the branch to the out-of-line stack trap.
+abbrev pub template : ℕ → ℕ → List ℕ
+template c trap = [
+    0xa9bf7bfd, 0x910003fd, 0xd10183a6, 0xeb1b00df,
+    0x5400004a, 0x14000000 + trap, 0x910000df, 0xaa0003e6,
+    0xd3401cc6, 0xf81e83a6, 0xf85e83a6, add c,
+    0xf81e03a6, 0xf85e03a6, 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub Accepted : ℕ → List ℕ → Type 0
+Accepted c words = (ltb c 256 ≡ true) × (words ≡ template c (get_or words 5 0 % 67108864))
+
+abbrev pub Store : Type 0
+Store = ℕ → ℕ
+
+pub record Cpu : Type 0 where
+    pub pc : ℕ
+    pub sp : ℕ
+    pub fp : ℕ
+    pub lr : ℕ
+    pub arg : ℕ
+    pub acc : ℕ
+    pub ge : Bool
+    pub mem : Store
+
+abbrev pub cpu : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → Cpu
+cpu p s f l x b g m = record { pc = p; sp = s; fp = f; lr = l; arg = x; acc = b; ge = g; mem = m }
+
+abbrev pub write : Store → ℕ → ℕ → Store
+write m a v b = cond (eqb a b) v (m b)
+
+abbrev pub saved : ℕ → ℕ → ℕ → Store → Store
+saved s f l m = write (write m (s - 16) f) (s - 8) l
+
+abbrev pub final : ℕ → ℕ → ℕ → ℕ → ℕ → Store → Store
+final s f l x c m = write (write (saved s f l m) (s - 40) (x % 256)) (s - 48) (x % 256 + c)
+
+abbrev pub adds : ℕ → Bool
+adds w = eqb (w / 4194304) (0xb1000000 / 4194304) && eqb (w % 1024) 198
+
+abbrev pub immediate : ℕ → ℕ
+immediate w = w / 1024 % 4096
+
+pub decoded : (c : ℕ) → c < 256 → (adds (add c) ≡ true) × (immediate (add c) ≡ c)
+decoded c small = (grind, omega)
+
+-- PC is relative to entry until RET returns the absolute LR.
+-- The guard compares nonnegative signed addresses. For ADDS with a
+-- nonnegative operand, GE is true if the sum is nonnegative or V is set.
+abbrev pub step : ℕ → Cpu → ℕ → Cpu
+step k t w =
+    let n = t.pc + 4 in
+    let s = t.sp in let f = t.fp in let l = t.lr in
+    let a = t.arg in let b = t.acc in let g = t.ge in let m = t.mem in
+    let set : ℕ → Cpu = λ v. cpu n s f l a v g m in
+    let go : ℕ → Cpu = λ p. cpu p s f l a b g m in
+    let sum = (b + immediate w) % (2 ^ 64) in
+    let pos = ltb sum (2 ^ 63) in
+    let flag = cond (ltb b (2 ^ 63)) true pos in
+    let addr = f + (w / 4096 % 512) - 512 in
+    cond (adds w) (cpu n s f l a sum flag m)
+    (cond (eqb w 0xa9bf7bfd) (cpu n (s - 16) f l a b g (saved s f l m))
+    (cond (eqb w 0x910003fd) (cpu n s s l a b g m)
+    (cond (eqb w 0xd10183a6) (set (f - 96))
+    (cond (eqb w 0xeb1b00df) (cpu n s f l a b (ltb ((b + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63)) m)
+    (cond (eqb w 0x5400004a) (go (cond g (n + 4) n))
+    (cond (eqb w 0x910000df) (cpu n b f l a b g m)
+    (cond (eqb w 0xaa0003e6) (set a)
+    (cond (eqb w 0xd3401cc6) (set (b % 256))
+    (cond (eqb w 0xf81e83a6) (cpu n s f l a b g (write m addr b))
+    (cond (eqb w 0xf81e03a6) (cpu n s f l a b g (write m addr b))
+    (cond (eqb w 0xf85e83a6) (set (m addr))
+    (cond (eqb w 0xf85e03a6) (set (m addr))
+    (cond (eqb w 0x910003bf) (cpu n f f l a b g m)
+    (cond (eqb w 0xa8c17bfd) (cpu n (s + 16) (m s) (m (s + 8)) a b g m)
+    (cond (eqb w 0xd65f03c0) (go l) (go 1))))))))))))))))
+
+abbrev pub run : ℕ → List ℕ → ℕ → Cpu → Cpu
+run zero words k t = t
+run (suc n) words k t = run n words k (step k t (get_or words (t.pc / 4) 0))
+
+abbrev pub Returns : ℕ → List ℕ → Type 0
+Returns c words = (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x % 256 + c < 256 →
+    run 16 words k (cpu 0 s f l x b g m) ≡
+    cpu l s f l x (x % 256 + c) true (final s f l x c m)
+
+pub arithmetic : (c k s f l x v : ℕ) → (m : Store) → v + c < 256 →
+    step k (cpu 44 s f l x v true m) (add c) ≡ cpu 48 s f l x (v + c) true m
+arithmetic c k s f l x v m safe =
+    let left : ltb v (2 ^ 63) ≡ true = grind in
+    let fields = decoded c omega in
+    let exact : (v + c) % (2 ^ 64) ≡ v + c = omega in
+    rw (fields.0, fields.1, left, exact) refl
+
+pub same : (m : Store) (a v : ℕ) → write m a v a ≡ v
+same m a v = grind
+
+pub trace : (c trap : ℕ) → Returns c (template c trap)
+trace c trap s k f l x b g m low room safe =
+    let u = s - 16 in
+    let v = x % 256 in
+    let yes : ltb ((u - 96 + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true = grind in
+    let first = write (saved s f l m) (s - 40) v in
+    let start = cpu 16 u u l x (u - 96) true (saved s f l m) in
+    let before = cpu 44 (u - 96) u l x v true first in
+    let after = cpu 48 (u - 96) u l x (v + c) true first in
+    let xs = template c trap in
+    let arg : u + 488 - 512 ≡ s - 40 = omega in
+    let out : u + 480 - 512 ≡ s - 48 = omega in
+    let fp : final s f l x c m u ≡ f = grind in
+    let lr : final s f l x c m (u + 8) ≡ l = grind in
+    let sp : u + 16 ≡ s = omega in
+    let head : run 4 xs k (cpu 0 s f l x b g m) ≡ start = rw yes refl in
+    let spill : run 6 xs k start ≡ before =
+        rw (arg, same (saved s f l m) (s - 40) v) refl in
+    let tail : run 5 xs k after ≡ cpu l s f l x (v + c) true (final s f l x c m) =
+        rw (out, same first (s - 48) (v + c), fp, lr, sp) refl in
+    ap (run 12 xs k) head ∙ ap (run 6 xs k) spill ∙
+    ap (run 5 xs k) (arithmetic c k (u - 96) u l x v first safe) ∙ tail
+
+pub validate : (c : ℕ) (words : List ℕ) → Accepted c words → Returns c words
+validate c words ok s k f l x b g m low room safe =
+    ap (λ ws. run 16 ws k (cpu 0 s f l x b g m)) ok.1 ∙
+    trace c (get_or words 5 0 % 67108864) s k f l x b g m low room safe
+
+-- The only observable word-cell writes are the four frame slots.
+pub untouched : (s f l x c i : ℕ) → (m : Store) → 112 ≤ s →
+    (i < s - 48 → final s f l x c m i ≡ m i) ×
+    (s ≤ i → final s f l x c m i ≡ m i)
+untouched s f l x c i m room = (λ h. grind, λ h. grind)
+
+pub frame : (c : ℕ) (words : List ℕ) → Accepted c words →
+    (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 112 ≤ s → x % 256 + c < 256 →
+    (i : ℕ) → s ≤ i → (run 16 words k (cpu 0 s f l x b g m)).mem i ≡ m i
+frame c words ok s k f l x b g m low room safe i caller =
+    ap (λ t. t.mem i) (validate c words ok s k f l x b g m low room safe) ∙
+    (untouched s f l x c i m omega).1 caller

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+pub fn one(x: u8) -> u8 { x + 1 }
+pub fn seven(x: u8) -> u8 { x + 7 }
+pub fn large(x: u8) -> u8 { x + 130 }
+pub fn edge(x: u8) -> u8 { x + 255 }
