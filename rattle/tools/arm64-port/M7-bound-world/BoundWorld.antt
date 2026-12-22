@@ -1,0 +1,188 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌%◌, ◌^◌, ◌≤◌, ◌<◌
+from native.Bool use ltb
+from std.Bool use cond, true, false
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌, ◌∙◌, subst, sym
+from std.List use List, [], ◌∷◌
+from DarwinMemory use Bytes, store, load, Valid, store_valid
+from Validate.Machine use vm, file-bytes, wide
+from Validate.Startup use Bank
+from Validate.StartupData use start as data-base, layout, settings
+from Validate.StartupMemory use tail-start
+from Validate.StartupCopy use Protected, Kept, Sources, Incoming, same-load, vectors-stable, Same
+from Validate.StartupPrefix use Inputs, InputOK, count
+from Validate.StartupLive use Plan, World, old, start, keep, sample, sample-world, Started, finished, high
+from Validate.StartupBindings use ready, frame
+from Validate.StartupStubs use Resolver, function, Call, calls, All, Certified, certified, NamedCall, linked
+from Validate.ObjectLayout use caller-pc, leaf-pc
+from Validate.ObjectRecipes use const-base, data-file, sites, Sites, write-sites, memory, after-binding
+from Validate.ObjectWrite use install, adjust
+
+abbrev pub bound-plan : Plan → Resolver → Plan
+bound-plan p f = record p { pre = ready p.z p.pre (function p.z f) }
+
+pub stores-valid : (ps : Sites) (z : ℕ) (f : ℕ → ℕ) (m : Bytes) →
+    Valid m → Valid (write-sites ps z f m)
+stores-valid [] z f m ok = ok
+stores-valid ((d, i) ∷ ps) z f m ok =
+    let a = cond d data-base const-base + z + i in
+    stores-valid ps z f (store 8 m a (f a)) (store_valid 8 m a (f a) ok)
+
+pub ready-valid : (z : ℕ) (m : Bytes) (f : ℕ → ℕ) → Valid m → Valid (ready z m f)
+ready-valid z m f ok =
+    let u = data-base + z in
+    let v = data-base + 16 + z in
+    let x = wide data-file in
+    let y = wide (data-file + 16) in
+    let raw = install m u v x y in
+    let first = adjust raw u z in
+    let raw-ok = store_valid 8 (store 8 m u x) v y (store_valid 8 m u x ok) in
+    let first-ok = store_valid 8 raw u ((load 8 raw u + z) % (2 ^ 64)) raw-ok in
+    stores-valid sites z f (memory z m)
+        (store_valid 8 first v ((load 8 first v + z) % (2 ^ 64)) first-ok)
+
+abbrev pub Above : ℕ → Inputs → Type 0
+Above a [] = Unit {0}
+Above a (x ∷ xs) = (a ≤ x.0) × Above a xs
+
+abbrev pub Lower : Plan → Type 0
+Lower p =
+    let a = tail-start p.z in
+    (a ≤ p.r 1) × (0 < p.r 2 → a ≤ p.r 2) × Above a p.args × Above a p.env
+
+pub retain : (z : ℕ) (m t : Bytes) (i : ℕ) → t i ≡ m i → start z t i ≡ start z m i
+retain z m t i eq = rw eq refl
+
+pub above-frame : (p : Plan) (f : Resolver) →
+    Kept (λ i. tail-start p.z ≤ i) (old p) (old (bound-plan p f))
+above-frame p f i high =
+    retain p.z p.pre (bound-plan p f).pre i (frame p.z p.pre (function p.z f) i high)
+
+pub above-sources : (xs : Inputs) (k : Protected) (a : ℕ) (m t : Bytes) →
+    Kept (λ i. a ≤ i) m t → Above a xs → Sources k m xs → Sources k t xs
+above-sources [] k a m t same low src = tt
+above-sources (x ∷ xs) k a m t same low src =
+    (src.0, λ j hi. subst (λ n. 0 < n) (sym (same (x.0 + j) (omega (low.0)))) (src.1 j hi),
+     same (x.0 + x.1) (omega (low.0)) ∙ src.2, above-sources xs k a m t same low.1 src.3)
+
+pub above-vectors : (r : Bank) (m t : Bytes) (a : ℕ) (args env : Inputs) →
+    Kept (λ i. a ≤ i) m t → a ≤ r 1 → (0 < r 2 → a ≤ r 2) →
+    InputOK r args env → Incoming r m args env → Incoming r t args env
+above-vectors r m t a args env same lo hi ok src =
+    let k : Protected = λ i. a ≤ i in
+    let av = vectors-stable k m t (r 1) args same (λ i l h. omega) src.0 in
+    let test : (r 2 ≡ 0) ⊎ (0 < r 2) = omega in
+    elim test [
+      | inl missing ↦ (av, rw (ok.env-live missing) tt, inl missing)
+      | inr live ↦
+        let ev = vectors-stable k m t (r 2) env same (λ i l h. omega (hi live)) src.1 in
+        let eof = same-load 8 m t (r 2 + 8 * count env) (λ i l h. same i (omega (hi live))) in
+        elim src.2 [
+          | inl missing ↦ absurd omega
+          | inr end ↦ (av, ev, inr (eof ∙ end))
+        ]
+    ]
+
+pub bound-world : (p : Plan) (f : Resolver) → World p → Lower p → World (bound-plan p f)
+bound-world p f w low =
+    let a = tail-start p.z in
+    let t = old (bound-plan p f) in
+    let same = above-frame p f in
+    record {
+        fit = w.fit; words = w.words; valid = ready-valid p.z p.pre (function p.z f) w.valid;
+        aligned = w.aligned; pointers = w.pointers;
+        argv = above-sources p.args (keep p) a (old p) t same low.2 w.argv;
+        envp = above-sources p.env (keep p) a (old p) t same low.3 w.envp;
+        incoming = above-vectors p.r (old p) t a p.args p.env same low.0 low.1 w.pointers w.incoming;
+        args-table = w.args-table; env-table = w.env-table; small = w.small; picked = w.picked;
+        region = w.region; protected = w.protected; fresh = w.fresh; page = w.page;
+        before-stack = w.before-stack; before-caller = w.before-caller
+    }
+
+pub sample-lower : Lower sample
+sample-lower = (omega, λ live. omega, (omega, tt), (omega, tt))
+
+pub sample-bound : (f : Resolver) → World (bound-plan sample f)
+sample-bound f = bound-world sample f sample-world sample-lower
+
+-- In the interval between the last byte of TEXT and the zero-filled
+-- tail of DATA, neither loader operation changes a pre-existing byte.
+pub between : (z : ℕ) (m : Bytes) →
+    Same m (start z m) (const-base + z) (tail-start z)
+between z m i lo hi =
+    let before : ltb i (vm + z) ≡ false = grind in
+    let past : ltb i (vm + z + file-bytes) ≡ false = grind in
+    let within : ltb i (tail-start z) ≡ true = grind in
+    rw (within, before, past) refl
+
+abbrev pub ImageKept : Plan → Resolver → Bytes → Type 0
+ImageKept p f m = Same (old (bound-plan p f)) m (const-base + p.z) (tail-start p.z)
+
+pub bound-word : (p : Plan) (f : Resolver) (m : Bytes) (a : ℕ) →
+    ImageKept p f m → const-base + p.z ≤ a → a + 8 ≤ tail-start p.z →
+    load 8 m a ≡ load 8 (bound-plan p f).pre a
+bound-word p f m a same lo hi =
+    same-load 8 (bound-plan p f).pre m a (λ i l h.
+        same i omega omega ∙ between p.z (bound-plan p f).pre i omega omega)
+
+abbrev pub Pointers : Plan → Bytes → Type 0
+Pointers p m =
+    (load 8 m (data-base + p.z) ≡ leaf-pc + p.z) ×
+    (load 8 m (data-base + 16 + p.z) ≡ caller-pc + p.z)
+
+pub kept-pointers : (p : Plan) (f : Resolver) (m : Bytes) →
+    World p → ImageKept p f m → Pointers p m
+kept-pointers p f m w same =
+    let pair = after-binding p.z p.pre (function p.z f) w.fit.0 in
+    (bound-word p f m (data-base + p.z) same omega omega ∙ pair.0,
+     bound-word p f m (data-base + 16 + p.z) same omega omega ∙ pair.1)
+
+pub bound-pointers : (p : Plan) (f : Resolver) → World p → Pointers p (old (bound-plan p f))
+bound-pointers p f w = kept-pointers p f (old (bound-plan p f)) w (λ i lo hi. refl)
+
+abbrev pub Named : Plan → Resolver → Bytes → Call → Type 0
+Named p f m c = load 8 m (const-base + p.z + 8 * c.1) ≡ f c.2
+
+pub named-all : (p : Plan) (f : Resolver) (m : Bytes) (cs : List Call) →
+    ImageKept p f m → All Certified cs → All (NamedCall p.z p.pre f) cs →
+    All (Named p f m) cs
+named-all p f m [] same ok arrived = refl
+named-all p f m (c ∷ cs) same ok arrived =
+    let hi : const-base + 8 * c.1 + 8 ≤ data-base = grind (ok.0.0) in
+    (bound-word p f m (const-base + p.z + 8 * c.1) same omega omega ∙ arrived.0.1,
+     named-all p f m cs same ok.1 arrived.1)
+
+pub kept-got : (p : Plan) (f : Resolver) (m : Bytes) →
+    World p → ImageKept p f m → ((name : List ℕ) → f name < 256 ^ 8) →
+    All (Named p f m) calls
+kept-got p f m w same small =
+    named-all p f m calls same certified (linked p.z p.pre f w.fit.0 small).1
+
+pub bound-got : (p : Plan) (f : Resolver) → World p →
+    ((name : List ℕ) → f name < 256 ^ 8) → All (Named p f (old (bound-plan p f))) calls
+bound-got p f w small = kept-got p f (old (bound-plan p f)) w (λ i lo hi. refl) small
+
+-- The helper's table copies, settings and bounds stores are above the
+-- file-backed bytes. This statement also applies to a plan with saved
+-- registers, provided its World and Started hypotheses have been proved.
+pub helper-kept : (p : Plan) (other : Bank) (out : Bytes) →
+    World p → Started p other →
+    ((i : ℕ) → i < high p → out i ≡ finished p i) →
+    Same (old p) out (const-base + p.z) (tail-start p.z)
+helper-kept p other out w done same i lo hi =
+    let t = layout p.z w.fit.0 in
+    let addr = (t.helper p.r).0 in
+    let below : i < settings + p.z = omega in
+    let low : i < p.inputs = omega (w.fresh) in
+    same i omega ∙ done.inputs.elsewhere i (inl (omega (t.apart)), inl low) (inl below)
+
+-- A startup implementation that preserves the prefix below settings
+-- therefore preserves both direct descriptors and every named helper slot.
+pub post-bindings : (p : Plan) (f : Resolver) (m : Bytes) → World p →
+    ((name : List ℕ) → f name < 256 ^ 8) →
+    ((i : ℕ) → i < settings + p.z → m i ≡ old (bound-plan p f) i) →
+    Pointers p m × All (Named p f m) calls
+post-bindings p f m w small same =
+    let kept : ImageKept p f m = λ i lo hi. same i omega in
+    (kept-pointers p f m w kept, kept-got p f m w kept small)

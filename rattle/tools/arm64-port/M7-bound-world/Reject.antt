@@ -1,0 +1,23 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Each claim below is intentionally invalid.
+pub wrong-argv : Lower (record sample { r = λ _. 1 })
+wrong-argv = (omega, λ live. omega, (omega, tt), (omega, tt))
+
+pub wrong-source : Lower (record sample { env = [ (0, 1) ] })
+wrong-source = (omega, λ live. omega, (omega, tt), (omega, tt))
+
+pub wrong-window : (z : ℕ) (m : Bytes) →
+    Same m (start z m) (const-base + z) (tail-start z + 1)
+wrong-window z m = between z m
+
+pub wrong-pointer : (p : Plan) (f : Resolver) → World p →
+    load 8 (old (bound-plan p f)) (data-base + p.z) ≡ caller-pc + p.z
+wrong-pointer p f w = (bound-pointers p f w).0
+
+pub wrong-target : (p : Plan) (f : Resolver) (m : Bytes) (c : Call) →
+    Named p f m c → load 8 m (const-base + p.z + 8 * c.1) ≡ f []
+wrong-target p f m c ok = ok
+
+pub wrong-tail : (p : Plan) (f : Resolver) (i : ℕ) → const-base + p.z ≤ i →
+    old (bound-plan p f) i ≡ old p i
+wrong-tail p f i h = above-frame p f i h
