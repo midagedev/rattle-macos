@@ -42,7 +42,7 @@ from std.Path use refl, subst, subst⁻¹, ◌≡◌
 
 -- ## A status that MIR computes
 
-mod _ (it : Compiled) (code : ℕ) (slide : ℕ) (is_whole : slide % page ≡ 0) (is_low : slide ≤ 2 ^ 32) where
+mod _ (it : Compiled) (code slide : ℕ) (is_whole : slide % page ≡ 0) (is_low : slide ≤ 2 ^ 32) where
   -- Unless its stack runs out, `main` returns after finitely many moves and the process ends with that
   -- status.
   pub record EndsWith (now : Cpu Registers) : Type 1 where
@@ -53,25 +53,33 @@ mod _ (it : Compiled) (code : ℕ) (slide : ℕ) (is_whole : slide % page ≡ 0)
         let process = the_process it slide is_whole is_low in
         (kernel : Kernel (processor its at 0))
         → IsDarwin (abi_of arm64_chip its) kernel at.image process.address_of process.stack
-        → Reaches (processor its at 0) at
+        → Reaches
+            (processor its at 0)
+            at
             (λ last.
-              Runs arm64_chip (code_seen it slide is_whole is_low)
+              Runs arm64_chip
+                (code_seen it slide is_whole is_low)
                 (plain process.may_read process.may_write)
                 (λ end. kernel.service_at end.registers ≡ some (ends_process (exited code)))
                 last.cpu)
             (begun its at 0 now)
 
   -- No function has an instance of its own, so what a call enters is what MIR says.
-  enters_the_same : (now : Cpu Registers)
-      (started : Started _ (the_image it slide is_whole is_low) now.bytes) (invocation : Invocation)
+  enters_the_same :
+      (now : Cpu Registers) (started : Started _ (the_image it slide is_whole is_low) now.bytes)
+      (invocation : Invocation)
       → Mir.enter (program it) invocation
         ≡ enter (program_in (setting it slide is_whole is_low now.bytes started)) invocation
   enters_the_same _ _ _ = refl
 
   pub ends_with : (steps : ℕ)
-      → Returns (Mir.enter (program it)) (int u8 (pos code)) steps
-        (at_node (root (Mir.enter (program it) (main_call 0))) [])
-      → (now : Cpu Registers) → IsReady it slide is_whole is_low now → EndsWith now
+      → Returns
+          (Mir.enter (program it))
+          (int u8 (pos code))
+          steps
+          (at_node (root (Mir.enter (program it) (main_call 0))) [])
+      → (now : Cpu Registers) → IsReady it slide is_whole is_low now
+      → EndsWith now
   ends_with steps computes now ready =
       let runs = runs_main it slide is_whole is_low now ready in
       let its = linking it slide is_whole is_low now.bytes runs.started in
@@ -80,10 +88,12 @@ mod _ (it : Compiled) (code : ℕ) (slide : ℕ) (is_whole : slide % page ≡ 0)
         started = runs.started;
         ends = λ kernel is_darwin.
             reaches_then 0 0
-              (λ last _ _ home. arrives (runs.ends kernel is_darwin last home.exit code home.is_value))
-              (arrives_home (int u8 (pos code)) (call_of 0) refl
-                (begun its at 0 now) runs.follows_calls steps
-                (subst (λ enters. Returns enters (int u8 (pos code)) steps (begun its at 0 now).thread)
+              (λ last _ _ home.
+                arrives (runs.ends kernel is_darwin last home.exit code home.is_value))
+              (arrives_home (int u8 (pos code)) (call_of 0) refl (begun its at 0 now)
+                runs.follows_calls steps
+                (subst
+                  (λ enters. Returns enters (int u8 (pos code)) steps (begun its at 0 now).thread)
                   (λ i invocation. enters_the_same now runs.started invocation i) computes))
               (omega only) (omega only);
       }
@@ -119,9 +129,7 @@ pub sum_ends_with_55 : (now : Cpu Registers)
 sum_ends_with_55 = ends_with SumCode.compiled 55 0 refl (omega only) 200 computes_the_sum
 
 -- And it is what any contract of it promises.
-pub sum_is_promised : (claim : Claim {0, 0})
-    → IsCorrect the_sum 0 claim
-    → ∥ claim.ensures 55 [] ∥₁
+pub sum_is_promised : (claim : Claim {0, 0}) → IsCorrect the_sum 0 claim → ∥ claim.ensures 55 [] ∥₁
 sum_is_promised claim correct =
     Sum.is_promised claim
       (subst⁻¹ (λ (its : Program). IsCorrect its 0 claim) SumCode.is_of_the_sum correct)

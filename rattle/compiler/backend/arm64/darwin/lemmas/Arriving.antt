@@ -53,7 +53,8 @@ mod _ {processor : Processor} {setting : Setting} (value : Value) where
   never_panics (suc _) (at_node (ret _) _) never _ = never
   never_panics (suc _) (at_node (choose _ _) _) never _ = never
 
-  never_uses_memory : (n : ℕ) (thread : Thread) {o : MemoryOp} {next : MemoryAnswer o → Computation}
+  never_uses_memory :
+      (n : ℕ) (thread : Thread) {o : MemoryOp} {next : MemoryAnswer o → Computation}
       {callers : List Caller}
       → thread ≡ at_builtin (on_memory o) next callers
       → Comes n thread
@@ -77,9 +78,9 @@ mod _ {processor : Processor} {setting : Setting} (value : Value) where
   never_is_atomic (suc _) _ _ (is_atomic _ _ _) never = never
   never_is_atomic (suc _) _ _ (is_fence _) never = never
 
-  never_calls_a_routine : (n : ℕ) (thread : Thread) {o : Builtin}
-      {next : BuiltinAnswer o → Computation} {callers : List Caller} {routine : Routine}
-      {arguments : List Value}
+  never_calls_a_routine :
+      (n : ℕ) (thread : Thread) {o : Builtin} {next : BuiltinAnswer o → Computation}
+      {callers : List Caller} {routine : Routine} {arguments : List Value}
       → thread ≡ at_builtin o next callers
       → IsRoutine o routine arguments
       → Comes n thread
@@ -150,8 +151,7 @@ mod _ {processor : Processor} {setting : Setting} (value : Value) where
         reaches_then now.steps now.instructions
           (λ middle _ _ (goal, still). elim goal [
             | inl done ↦ arrives (done, still)
-            | inr (moved, again) ↦
-                comes_home more middle again still (omega only (few, moved.0))
+            | inr (moved, again) ↦ comes_home more middle again still (omega only (few, moved.0))
           ])
           (keeps_coming end (whole.is_kept now holds) near) (omega only) (omega only)
 
@@ -168,18 +168,15 @@ mod _ {processor : Processor} {setting : Setting} (value : Value) where
     the_value zero _ _ _ never = absurd never
     the_value (suc n) _ _ is comes = sym (subst (Comes (suc n)) is comes)
 
-    pub arrives_home : (n : ℕ)
-        → Comes n start.thread
-        → Reaches processor setting IsHome start
+    pub arrives_home : (n : ℕ) → Comes n start.thread → Reaches processor setting IsHome start
     arrives_home n comes =
         reaches_then start.steps start.instructions
-          (λ last _ _ (exit, (left, still, _)).
-            arrives (record {
-              exit = exit;
-              is_value =
-                  the_value left last.thread exit.result
-                    (exit.is_returning ∙ λ i. at_node (ret exit.result) (is_outermost i)) still;
-            }))
+          (λ last _ _ (exit, (left, still, _)). arrives (record {
+            exit = exit;
+            is_value =
+                the_value left last.thread exit.result
+                  (exit.is_returning ∙ λ i. at_node (ret exit.result) (is_outermost i)) still;
+          }))
           (comes_home whole (n + start.steps) n start whole.at_start (n, comes, omega only)
             (omega only))
           (omega only) (omega only)

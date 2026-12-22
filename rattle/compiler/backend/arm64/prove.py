@@ -65,7 +65,7 @@ THEOREMS = {
     "arm64_linking": ["arm64_implements"],
     "arm64_loading": ["linked_implements", "can_be_started"],
     "arm64_witness": ["a_host", "add_checked_implements"],
-    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program"],
+    "arm64_darwin": ["parses", "linked_image", "begins", "ends_at_exit", "a_whole_program", "sum_ends_with_55"],
 }
 
 # The original's proofs about a whole process of x86's Linux. They don't hold here yet, so they and the lines

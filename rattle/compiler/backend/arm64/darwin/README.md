@@ -20,8 +20,13 @@ libSystem. It stands where upstream has the model of Linux.
 | `lemmas/Entering.antt` | `enters` and `leaves`: the rest of that code, up to `main` and from there to `_exit` | proved |
 | `lemmas/Calling.antt` | `is_entry` and `has_ended`: how the two meet the contract of `main` | proved |
 | `lemmas/Starts.antt` | `begins` and `ends_at_exit`: the same where the linker puts it, with memory that is `Started` | proved |
-| `lemmas/Main.antt`, `Program.antt` | `fn main() -> u8 { 42 }`, and that its code is what the generator's specification asks for | proved |
-| `lemmas/Witness.antt` | `a_whole_program`: that program, from its file to the end of its process, with no premise left | proved |
+| `lemmas/Program.antt`, `Slots.antt` | A program with a compiled `main`, the function that it may call, and the runtime's items | proved |
+| `lemmas/Witness.antt` | `is_whole_program`: such a program, from its file to the end of its process | proved |
+| `lemmas/Main.antt` | `fn main() -> u8 { 42 }`, and that its code is what the generator's specification asks for | proved |
+| `lemmas/Sum.antt`, `SumCode.antt` | The same for a `main` with a loop and a call, and that it keeps a contract | proved |
+| `lemmas/Returning.antt` | A `main` whose steps can be computed keeps a contract that gives its status | proved |
+| `lemmas/Arriving.antt` | The code of such a `main` gets to its return after finitely many moves | proved |
+| `lemmas/Whole.antt` | `a_whole_program` and `sum_ends_with_55`: the two programs, with no premise left | proved |
 
 "No" means that nothing false can follow from a mistake there: `parses` is what ties it to `MachO.antt`.
 
@@ -44,12 +49,23 @@ calls it. Then it puts SP back and goes to `_exit`, with what `main` returned in
   status n (field `ends`).
 - Such a return and such a kernel exist, so the last point isn't about nothing (`has_an_end`).
 
+`Sum.antt` has a second program. Its `main` adds the numbers from 10 down to 1 in a loop that calls `add`.
+
+- `sum_is_correct`: it keeps the contract that it returns 55 and calls nothing outside the program.
+- `sum_ends_with_55`: from `main`'s first instruction, the simulation takes finitely many moves to a point from which
+  the code runs on to the service that ends the process with status 55.
+- `sum_is_promised`: whatever contract without inputs is proved of it, 55 is a status that the contract allows.
+
+`sum_ends_with_55` has one way out: a call may find that the stack is full, and then the process stops with a trap. MIR
+allows that for any call, so no proof about MIR excludes it. The theorem is also about MIR and the code side by side,
+which is what `Reaches` means: it isn't yet one run of the processor from the entry point to the end.
+
 ## What the theorems leave open
 
 - `Writing.antt` describes the bytes. No Rattle code writes them yet; `tests/run.py` does so in Python.
-- `a_whole_program` is about one program without statics, thread locals or arguments. `Starts.antt` is about any
+- Both programs are without statics, thread locals and arguments. `Starts.antt` is about any
   program with that start code whose constants hold no pointers: there is no loop that fills them in.
-- That `main` returns 42 isn't a theorem here. It follows from MIR's semantics, not from the start code.
+- That the first program returns 42 isn't stated by itself. Of the second, the status is stated.
 - Nothing ties this to the source language yet, as `FollowsSource` does for x86. That needs the runtime's other
   calls of libSystem: memory, threads and waiting.
 - A plan holds one table of 1 to 2048 imports, names below 1 KiB, a file below 4 GiB and no alignment past
@@ -71,7 +87,7 @@ processor's model, `add_stack`: `ADD` of a constant where a register is SP, so `
 last, so no other word changes its meaning, and `tests/run.py` compares it with a real processor.
 
 The model has plain loads and stores where threads need atomic ones, and gives them the memory order of x86. So
-nothing here is about memory that threads share. `a_whole_program` has one thread. Of macOS this folder assumes the
+nothing here is about memory that threads share. Both programs have one thread. Of macOS this folder assumes the
 following.
 
 **The file** (`MachO.antt`)
@@ -116,7 +132,7 @@ those nine.
 
 `../check.sh OUT` checks this crate last, after the crates that it rests on, and `prove.py` there names its theorems.
 
-`tests/wrong.py OUT` makes 61 wrong changes, once `check.sh OUT` has passed. Each has to be refused at its own step.
+`tests/wrong.py OUT` makes 70 wrong changes, once `check.sh OUT` has passed. Each has to be refused at its own step.
 It also lets `grind` look for a contradiction in the premises, and in one case where there is one.
 `tests/compare.py` compares `parse` with `otool` and `dyld_info`. `tests/run.py` writes files as `Writing.antt`
 says, and runs them. Four of them have the start code of `Words.antt` before a `main` written by hand, which looks at what

@@ -4,7 +4,8 @@
 
 from Prim.Native.Nat use suc, zero, ℕ
 from Rattle.arm64_darwin.specs.Lemmas.Labelled use
-    Coded, Step, are_fine, as_well, bind, code_for, draft_for, emit, given, go, has_code, labelled, nothing, refer, ◌then◌
+    Coded, Step, are_fine, as_well, bind, code_for, draft_for, emit, given, go, has_code, labelled,
+    nothing, refer, ◌then◌
 from Rattle.arm64_darwin.specs.Lemmas.Program use Compiled, Takes, main_of, plan_for, program_of
 from Rattle.arm64_darwin.specs.Lemmas.Sum use body as mir, loop_body, main, sum_program, variables
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
@@ -23,7 +24,8 @@ from Rattle.x64_refinement.specs.Internal.Prologue use
 from Rattle.x64_refinement.specs.Internal.Statement use
     BodyCode, EntryCode, FunctionCode, StatementCode, function_nesting
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Syntax use Body, FunctionId, Local, Statement, constant, copy, int, skip, strict, u8, ◌⨾◌
+from RattleLanguage.Syntax use
+    Body, FunctionId, Local, Statement, constant, copy, int, skip, strict, u8, ◌⨾◌
 from RattleTables.Table use function_item
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
@@ -90,7 +92,8 @@ clear : Nested (Mir.assign 0 (Mir.operand (constant (int u8) 0))) module_nesting
 unfolding frame
 clear = given refl emit then given refl emit
 
-compare : Nested (Mir.assign 2 (Mir.binary Mir.ne (int u8) (copy 1) (constant (int u8) 0))) module_nesting
+compare :
+    Nested (Mir.assign 2 (Mir.binary Mir.ne (int u8) (copy 1) (constant (int u8) 0))) module_nesting
 unfolding frame
 compare =
     given refl (
@@ -101,21 +104,23 @@ compare =
 call_add : Nested (Mir.call 0 (Mir.function 1 []) [ copy 0, copy 1 ]) module_nesting
 unfolding frame
 call_add =
-    given (tt, (tt, tt)) (
-      (given (omega only) nothing
-        then (given (inr refl) (given (refl, refl) emit then nothing)
-          then given (inr refl) (given (refl, refl) emit then nothing)
-          then nothing)
-        then given (inr refl) nothing)
-      then refer refl
-      then (emit then nothing then emit))
+    given (tt, (tt, tt))
+      ((given (omega only) nothing
+          then (given (inr refl) (given (refl, refl) emit then nothing)
+              then given (inr refl) (given (refl, refl) emit then nothing)
+              then nothing)
+          then given (inr refl) nothing)
+        then refer refl
+        then (emit then nothing then emit))
     then nothing
 
-subtract : Nested (Mir.assign 1 (Mir.binary (Mir.sub strict) (int u8) (copy 1) (constant (int u8) 1))) module_nesting
+subtract :
+    Nested
+      (Mir.assign 1 (Mir.binary (Mir.sub strict) (int u8) (copy 1) (constant (int u8) 1)))
+      module_nesting
 unfolding frame
 subtract =
-    given refl (
-      given (refl, refl) emit then given tt (given refl nothing then emit then nothing))
+    given refl (given (refl, refl) emit then given tt (given refl nothing then emit then nothing))
     then given refl emit
 
 leave : Nested (Mir.return (copy 0)) module_nesting
@@ -136,28 +141,28 @@ after_label = 2
 
 body : Coded (EntryCode main_plan none ▹ Is Ud2)
 unfolding frame
-body =
-    plainly (clear then plainly (start_left then plainly (around then nothing))) then emit
+body = plainly (clear then plainly (start_left then plainly (around then nothing))) then emit
   where
     start_left : Nested (Mir.assign 1 (Mir.operand (constant (int u8) 10))) module_nesting
     start_left = given refl emit then given refl emit
 
     around : Nested (Mir.loop loop_body) module_nesting
-    around =
-        labelled loop_label (
-          bind
-          then plainly (compare then plainly (
-            labelled out_label (
-              labelled after_label (
-                given (refl, refl) emit
-                then (emit then go)
-                then plainly (call_add then plainly (subtract then nothing))
-                then go
-                then bind
-                then plainly (leave then nothing)
-                then bind))
-            then nothing))
-          then go)
+    around = labelled loop_label (
+        bind
+        then plainly (
+            compare
+            then plainly (
+                labelled out_label (
+                  labelled after_label (
+                    given (refl, refl) emit
+                    then (emit then go)
+                    then plainly (call_add then plainly (subtract then nothing))
+                    then go
+                    then bind
+                    then plainly (leave then nothing)
+                    then bind))
+                then nothing))
+        then go)
 
 steps : List Step
 unfolding prologue body
@@ -171,10 +176,10 @@ unfolding steps main_code prologue body clear compare call_add subtract leave ar
     relative_opcode code_bytes little_endian
 is_compiled = has_code prologue body refl refl
 
-pub has_relocations :
-    main_code.relocations
-    ≡ [ record { offset = 72; field = Near; target = Runtime Overflow },
-      record { offset = 236; field = Near; target = Symbol.Function 1 } ]
+pub has_relocations : main_code.relocations ≡ [
+  record { offset = 72; field = Near; target = Runtime Overflow },
+  record { offset = 236; field = Near; target = Symbol.Function 1 },
+]
 unfolding main_code steps prologue body clear compare call_add subtract leave code_for draft_for
     encode relative_opcode code_bytes little_endian
 has_relocations = refl

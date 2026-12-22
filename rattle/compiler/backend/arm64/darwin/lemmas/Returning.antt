@@ -92,20 +92,18 @@ mod _ (enters : Invocation → Computation)
       → result_of steps script callers ≡ some value
       → Returns enters value steps (at_node (root (tree_of script)) (callers_of callers))
   by_script value (suc n) (op_script (inr invocation) next) callers is =
-      at_root (Returns enters value (suc n)) _ _
-        (subst
-          (λ tree. Returns enters value n (at_node (root tree) (callers_of (next ∷ callers))))
+      at_root (Returns enters value (suc n)) _ _ (
+        subst (λ tree. Returns enters value n (at_node (root tree) (callers_of (next ∷ callers))))
           ((scripted invocation).denotes tt)
           (by_script value n (scripted invocation).script (next ∷ callers) is))
   by_script value (suc n) (op_script (inl (reserve for_frame)) next) callers is =
       at_root (Returns enters value (suc n)) _ _ (by_script value n (next tt) callers is)
   by_script value (suc n) (choose_script (fin zero) next) callers is =
-      at_root (Returns enters value (suc n)) _ _
-        λ choice.
-          subst
-            (λ (one : Fin 1).
-              Returns enters value n (at_node (root (tree_of (next one))) (callers_of callers)))
-            (only_way choice) (by_script value n (next (0, omega only)) callers is)
+      at_root (Returns enters value (suc n)) _ _ λ choice.
+        subst
+          (λ (one : Fin 1).
+            Returns enters value n (at_node (root (tree_of (next one))) (callers_of callers)))
+          (only_way choice) (by_script value n (next (0, omega only)) callers is)
   by_script value (suc n) (ret_script result) (caller ∷ callers) is =
       at_root (Returns enters value (suc n)) _ _ (by_script value n (caller result) callers is)
   by_script value (suc n) (ret_script result) [] is =
@@ -139,8 +137,11 @@ gives status = record {
 
 mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
     (has_no_statics : program.statics ≡ []) (steps : ℕ)
-    (main_returns : Returns (enter program) (int u8 (pos code)) steps (new_thread (main_call main)))
-    where
+    (main_returns : Returns
+      (enter program)
+      (int u8 (pos code))
+      steps
+      (new_thread (main_call main))) where
   abbrev value : Value
   value = int u8 (pos code)
 
@@ -156,8 +157,7 @@ mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
       → ending 0 thread ≡ some outcome
       → returned value ≡ outcome
   at_ending (suc _) (at_node (ret _) []) _ same ends = ap returned same ∙ some-injective _ _ ends
-  at_ending (suc _) (at_node (ret _) (_ ∷ _)) outcome _ never =
-      absurd (none-ne-some outcome never)
+  at_ending (suc _) (at_node (ret _) (_ ∷ _)) outcome _ never = absurd (none-ne-some outcome never)
   at_ending (suc _) (at_node (op (inr _) _) _) outcome _ never = absurd (none-ne-some outcome never)
   at_ending (suc _) (at_node (choose (fin zero) _) _) outcome _ never =
       absurd (none-ne-some outcome never)
@@ -210,10 +210,8 @@ mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
   after_own_step zero _ _ _ _ never = absurd never
   after_own_step (suc _) _ _ _ _ never = absurd never
 
-  after_step : {before after : State}
-      → Step program before after
-      → Invariant before
-      → Invariant after
+  after_step :
+      {before after : State} → Step program before after → Invariant before → Invariant after
   after_step (schedules [ only ] world zero thread found _ move) holds =
       after_own_step holds.1 only world move holds.0
         (subst (There holds.1) (some-injective only thread found) holds.2)
@@ -223,10 +221,8 @@ mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
   after_step (pauses _) holds = holds
   after_step _ never = absurd never
 
-  after_steps : {before after : State}
-      → Steps program before after
-      → Invariant before
-      → Invariant after
+  after_steps :
+      {before after : State} → Steps program before after → Invariant before → Invariant after
   after_steps (no_steps _) holds = holds
   after_steps (first_step move rest) holds = after_steps rest (after_step move holds)
 
@@ -240,10 +236,9 @@ mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
       → Starts program (main_call main) first
       → Steps program first last
       → Invariant last
-  from_the_start _ _ (placement, starts) taken =
-      after_steps taken
-        (subst Invariant (some-injective _ _ (sym (starts_empty placement) ∙ starts))
-          (refl, steps, main_returns))
+  from_the_start _ _ (placement, starts) taken = after_steps taken (
+      subst Invariant (some-injective _ _ (sym (starts_empty placement) ∙ starts))
+        (refl, steps, main_returns))
 
   is_silent : (state : State) → Invariant state → [] ≡ trace_of state
   is_silent (running [ _ ] _) holds = λ i. (holds.0 i).trace
@@ -278,8 +273,8 @@ mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
   -- So it keeps a contract that says which status it returns.
   pub keeps_contract : Placement program.declarations.target → IsCorrect program main (gives code)
   keeps_contract placement = record {
-    starts = (running [ new_thread (main_call main) ] untouched,
-        (placement, starts_empty placement));
+    starts =
+        (running [ new_thread (main_call main) ] untouched, (placement, starts_empty placement));
     always = λ _ (first, last, starts, taken, same).
         let silent = is_silent last (from_the_start first last starts taken) ∙ same in
         ∣ record { lower = ap calls_in silent } ∣₁;
@@ -292,13 +287,12 @@ mod _ (program : Program) (main : FunctionId) (code : ℕ) (fits : code < 256)
   }
 
   -- And whatever contract it keeps, that status is what the contract promises.
-  pub is_promised : Placement program.declarations.target
-      → (claim : Claim {0, 0})
-      → IsCorrect program main claim
+  pub is_promised :
+      Placement program.declarations.target
+      → (claim : Claim {0, 0}) → IsCorrect program main claim
       → ∥ claim.ensures code [] ∥₁
   is_promised placement claim correct =
       ∥∥₁_map
-        (correct.ends_well (returned value) []
-          (running [ new_thread (main_call main) ] untouched, (placement, starts_empty placement),
-            walks steps _ main_returns))
+        (correct.ends_well (returned value) [] (running [ new_thread (main_call main) ] untouched,
+          (placement, starts_empty placement), walks steps _ main_returns))
         λ (status, _, same, holds). subst (λ n. claim.ensures n []) (ap number_in same) holds

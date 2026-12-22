@@ -41,7 +41,8 @@ from Rattle.arm64_loading.specs.Lemmas.Theorem use image_implements
 from Rattle.arm64_loading.specs.Runs use AllImplement
 from Rattle.arm64_loading.specs.Started use CanStart, Started
 from Rattle.arm64_theory.specs.Chip use arm64_chip
-from Rattle.arm64_witness.specs.Lemmas.Layout use definition_in, is_listed, items, settings_slot, space
+from Rattle.arm64_witness.specs.Lemmas.Layout use
+    definition_in, is_listed, items, settings_slot, space
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
 from Rattle.assembler.specs.Encoding use code_bytes
 from Rattle.assembler.specs.Follows use Runs
@@ -117,9 +118,8 @@ mod _ (it : Compiled) where
   abbrev pub objects : List Object
   objects = linked_with it.code it.fits it.is_closed the_start start_fits refl
 
-  is_among : (one : Definition)
-      → IsIn one (items it.code it.fits)
-      → IsIn one (definitions_of objects)
+  is_among :
+      (one : Definition) → IsIn one (items it.code it.fits) → IsIn one (definitions_of objects)
   is_among one is = inr (inr (inr (is_in_longer one (items it.code it.fits) [] is)))
 
   pub can_start : CanStart objects
@@ -128,15 +128,17 @@ mod _ (it : Compiled) where
     tables = space;
     has_room = omega only;
     settings = definition_in it.code it.fits settings_slot;
-    has_settings =
-        (is_among _ (is_listed it.code it.fits settings_slot (omega only)), refl, refl);
+    has_settings = (is_among _ (is_listed it.code it.fits settings_slot (omega only)), refl, refl);
   }
 
   pub has_tables : can_start.tables ≡ 4096
   unfolding can_start
   has_tables = refl
 
-  pub start_listed : IsIn (start_item it.code it.fits it.is_closed the_start start_fits refl) (definitions_of objects)
+  pub start_listed :
+      IsIn
+        (start_item it.code it.fits it.is_closed the_start start_fits refl)
+        (definitions_of objects)
   start_listed = inl refl
 
   pub room_listed : IsIn room_item (definitions_of objects)
@@ -144,7 +146,8 @@ mod _ (it : Compiled) where
 
   pub are_free : All (λ (one : Definition). pointers_of one.contents ≡ []) (definitions_of objects)
   are_free k default inside =
-      ((is_small it.code it.fits it.is_closed the_start start_fits refl).are_fine k default inside).has_no_pointers
+      ((is_small it.code it.fits it.is_closed the_start start_fits refl).are_fine k default
+        inside).has_no_pointers
 
   -- ## What the backend asks
 
@@ -174,16 +177,19 @@ mod _ (it : Compiled) where
 
     abbrev pub the_process : Process
     the_process =
-        process_there objects the_sample names (omega only) (omega only) refl names_fit slide is_whole
-          is_low
+        process_there objects the_sample names (omega only) (omega only) refl names_fit slide
+          is_whole is_low
 
     abbrev the_code : Definition
     the_code = start_item it.code it.fits it.is_closed the_start start_fits refl
 
     next :
         (3 < length (definitions_of objects))
-        × (get_or (definitions_of objects) 3 (definition_in it.code it.fits settings_slot) ≡ definition_in it.code it.fits settings_slot)
-    next = settings_are_next it.code it.fits it.is_closed the_start start_fits refl (definition_in it.code it.fits settings_slot)
+        × (get_or (definitions_of objects) 3 (definition_in it.code it.fits settings_slot)
+            ≡ definition_in it.code it.fits settings_slot)
+    next =
+        settings_are_next it.code it.fits it.is_closed the_start start_fits refl
+          (definition_in it.code it.fits settings_slot)
 
     abbrev room_there : ℕ
     room_there = address_in the_image room_symbol
@@ -201,8 +207,8 @@ mod _ (it : Compiled) where
           (file_of (file_there objects the_sample names (omega only) (omega only) refl names_fit))
           the_process
     loads =
-        loaded_there objects the_sample names (omega only) (omega only) refl names_fit slide is_whole
-          is_low
+        loaded_there objects the_sample names (omega only) (omega only) refl names_fit slide
+          is_whole is_low
 
     -- Where `dyld` put `_exit`.
     abbrev leave : ℕ
@@ -237,21 +243,22 @@ mod _ (it : Compiled) where
 
     abbrev memory_there : ℕ → ℕ
     memory_there =
-        ready_ram can_start the_image the_code start_listed refl refl room_item room_listed refl refl
-          has_tables are_free
+        ready_ram can_start the_image the_code start_listed refl refl room_item room_listed refl
+          refl has_tables are_free
 
     -- ## `main`, in memory that is ready for it
 
     mod _ (ram : ℕ → ℕ) (started : Started can_start the_image ram) where
       abbrev pub linking : Linking
       linking =
-          (arm64_host source (choices it) (mapped can_start the_image ram started (choices it).tables.copies)
-            holds_there backend_fits refl region).linking
+          (arm64_host source (choices it)
+            (mapped can_start the_image ram started (choices it).tables.copies) holds_there
+            backend_fits refl region).linking
 
       abbrev pub setting : Setting
       setting =
-          setting_at source (choices it) (mapped can_start the_image ram started (choices it).tables.copies)
-            region
+          setting_at source (choices it)
+            (mapped can_start the_image ram started (choices it).tables.copies) region
 
     abbrev pub code_seen : Seen
     code_seen =
@@ -294,7 +301,9 @@ mod _ (it : Compiled) where
           let its = linking now.bytes started in
           let at = setting now.bytes started in
           (kernel : Kernel (processor its at 0))
-          → IsDarwin (abi_of arm64_chip its) kernel at.image the_process.address_of the_process.stack
+          → IsDarwin
+              (abi_of arm64_chip its)
+              kernel at.image the_process.address_of the_process.stack
           → (last : State (processor its at 0))
             (exit : IsExit (processor its at 0) at (call_of 0) (begun its at 0 now) last) (code : ℕ)
           → exit.result ≡ int u8 (pos code)
@@ -347,9 +356,9 @@ mod _ (it : Compiled) where
         let outside : AreOutside the_process.address_of at.image = λ call.
           grind_qf only (text.is_in_range, bounds.last (Marker LocalsStart) refl, below, is_low) in
         let (exit, is_answer) =
-          can_end its at 0 main_there room_there pointer stack_pointer leave returns_to told refl refl
-            refl (omega only where_it_is) (omega only where_it_is) (omega only where_it_is) refl now
-            given code is_byte in
+          can_end its at 0 main_there room_there pointer stack_pointer leave returns_to told refl
+            refl refl (omega only where_it_is) (omega only where_it_is) (omega only where_it_is)
+            refl now given code is_byte in
         record {
           started = started;
           kernel = darwin_kernel the_process.address_of at.image abi;
@@ -397,8 +406,9 @@ mod _ (it : Compiled) where
                     (ap (λ n. some (ends_process (exited n)))
                       (omega only (same_status, ended.has_status)))))
                 (ends_at_exit can_start the_image the_code start_listed refl refl room_item
-                  room_listed refl refl has_tables are_free the_process.may_read the_process.may_write
-                  stack_pointer leave (omega only) last.cpu ended.is_back ended.keeps);
+                  room_listed refl refl has_tables are_free the_process.may_read
+                  the_process.may_write stack_pointer leave (omega only) last.cpu ended.is_back
+                  ended.keeps);
         }
 
     -- What a linked program is on macOS, from its file to the end of its process.
@@ -422,9 +432,11 @@ mod _ (it : Compiled) where
       -- From there it runs as MIR does, and ends with what MIR's `main` returned.
       pub main_runs : (now : Cpu Registers) → IsReady now → RunsMain now
       -- And that isn't said of nothing.
-      pub has_an_end : (now : Cpu Registers) (code : ℕ) → code < 256 → IsReady now → HasAnEnd now code
+      pub has_an_end :
+          (now : Cpu Registers) (code : ℕ) → code < 256 → IsReady now → HasAnEnd now code
       -- Every function's code does what its MIR does, in any memory that is started.
-      pub implements : AllImplement source (choices it) holds_there backend_fits can_start region the_image
+      pub implements :
+          AllImplement source (choices it) holds_there backend_fits can_start region the_image
 
     pub is_whole_program : IsWhole
     is_whole_program =
@@ -436,8 +448,8 @@ mod _ (it : Compiled) where
             is_whole is_low 0 the_code (omega only next.0) refl i
             (omega only (few, start_is_whole room_symbol main_symbol)) in
         let may_set =
-          variables_may_be_set objects the_sample names (omega only) (omega only) refl names_fit slide
-            is_whole is_low in
+          variables_may_be_set objects the_sample names (omega only) (omega only) refl names_fit
+            slide is_whole is_low in
         record {
           plan = plan_there objects the_sample names (omega only) (omega only) refl names_fit;
           body = body_there objects the_sample;
@@ -452,11 +464,12 @@ mod _ (it : Compiled) where
                 refl has_tables are_free the_process.may_read the_process.may_write
                 (λ i few. (runs_code i few).0) has_leave.1
                 (λ i few.
-                  (rw next.1 at (may_set 3 (definition_in it.code it.fits settings_slot) next.0)) refl i (omega only few))
+                  (rw next.1 at (may_set 3 (definition_in it.code it.fits settings_slot) next.0))
+                    refl i (omega only few))
                 (λ i few. may_set 1 room_item (omega only next.0) refl i few) leave has_leave.0
                 (record { registers = the_process.registers; bytes = the_process.bytes })
-                (starts_there objects the_sample names (omega only) (omega only) refl names_fit slide
-                  is_whole is_low)
+                (starts_there objects the_sample names (omega only) (omega only) refl names_fit
+                  slide is_whole is_low)
                 (omega only) (sym same_ram);
           main_runs = runs_main;
           has_an_end = has_an_end;

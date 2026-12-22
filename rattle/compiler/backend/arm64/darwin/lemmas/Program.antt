@@ -137,7 +137,8 @@ pub record Compiled : Type 0 where
   pub has_callee : Bool
   pub code : Code
   pub fits : FitsSlot code
-  pub meets : Meets code (FunctionCode (plan_for (plain [] (int u8) variables body) (function_item 0)) 0)
+  pub meets :
+      Meets code (FunctionCode (plan_for (plain [] (int u8) variables body) (function_item 0)) 0)
   pub is_closed : have_slots code.relocations ≡ true
   pub names_nothing : (local : Local) (id : FunctionId) → ¬ Takes local id body
 
@@ -157,8 +158,8 @@ mod _ (it : Compiled) where
   -- Whatever else the program links beside them.
   mod _ (definitions : List Definition)
       (are_there : (item : Definition) → IsIn item defined → IsIn item definitions) where
-    mod _ (id : FunctionId) (parameters : List Ty) (result : Ty) (variables : List Ty) (body : Body)
-        where
+    mod _ (id : FunctionId) (parameters : List Ty) (result : Ty) (variables : List Ty)
+        (body : Body) where
       abbrev f : Function
       f = plain parameters result variables body
 
@@ -243,10 +244,11 @@ mod _ (it : Compiled) where
         → HoldsFunction program choices definitions id
     unfolding own_main own_callee
     function id exists = elim (which id exists) [
-      | inl is ↦ subst (HoldsFunction program choices definitions) is
-          (holds_function 0 [] (int u8) it.variables it.body refl refl own_main it.meets)
-      | inr (is, has) ↦ subst (HoldsFunction program choices definitions) is
-          (holds_function 1 add_checked.parameters add_checked.result add_checked.variables
+      | inl is ↦
+          subst (HoldsFunction program choices definitions) is
+            (holds_function 0 [] (int u8) it.variables it.body refl refl own_main it.meets)
+      | inr (is, has) ↦ subst (HoldsFunction program choices definitions) is (
+          holds_function 1 add_checked.parameters add_checked.result add_checked.variables
             add_checked.body (rw has refl) (rw has refl) own_callee
             (is_compiled_at (function_item 1) 1).1)
     ]
@@ -275,14 +277,17 @@ mod _ (it : Compiled) where
       needs_fit = needs_fit;
       descriptor = λ _ never. absurd (cc only never);
       thread_local = λ _ _ never. absurd (cc only never);
-      copy_routine = let (code, one, meets) = has_copy_routine it.code it.fits in (code, among one, meets);
-      fill_routine = let (code, one, meets) = has_fill_routine it.code it.fits in (code, among one, meets);
+      copy_routine =
+          let (code, one, meets) = has_copy_routine it.code it.fits in (code, among one, meets);
+      fill_routine =
+          let (code, one, meets) = has_fill_routine it.code it.fits in (code, among one, meets);
       compare_routine =
           let (code, one, meets) = has_compare_routine it.code it.fits in (code, among one, meets);
       remainder_routine =
-          let (code, one, meets) = has_remainder_routine it.code it.fits in (code, among one, meets);
-      table_runtime =
-          (items it.code it.fits, defines_runtime it.code it.fits, λ one is. are_there one (inr is));
+          let (code, one, meets) = has_remainder_routine it.code it.fits in
+          (code, among one, meets);
+      table_runtime = (items it.code it.fits, defines_runtime it.code it.fits,
+          λ one is. are_there one (inr is));
       has_named = names_nothing;
       statics_name = λ _ _ never _. absurd never;
       thunks_have_code = λ _ never. absurd (cc only never);
@@ -308,9 +313,9 @@ mod _ (it : Compiled) where
             → Takes local id f.body
             → false ≡ true
         names_nothing zero id f local found listed = absurd (
-            it.names_nothing local id
-              (subst (λ (one : Function). Takes local id one.body)
-                (sym (some-injective _ _ found)) listed))
+            it.names_nothing local id (
+              subst (λ (one : Function). Takes local id one.body) (sym (some-injective _ _ found))
+                listed))
         names_nothing (suc zero) id f local found listed =
             let (_, same) = only_if_found it.has_callee _ found in
             absurd (

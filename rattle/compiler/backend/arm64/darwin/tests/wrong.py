@@ -17,6 +17,7 @@ LT = "lemmas/Start.antt"
 LM, LG, LB = "lemmas/Entering.antt", "lemmas/Calling.antt", "lemmas/Binding.antt"
 LS, LE = "lemmas/System.antt", "lemmas/Example.antt"
 LA, LI, LW, LX = "lemmas/Starts.antt", "lemmas/Slots.antt", "lemmas/Witness.antt", "lemmas/Words.antt"
+LH, LQ, LV, LR = "lemmas/Whole.antt", "lemmas/Sum.antt", "lemmas/SumCode.antt", "lemmas/Arriving.antt"
 
 # file changed (or two, where a lemma repeats the word), old text, new text, a declaration that has to be refused
 wrong = {
@@ -67,24 +68,34 @@ wrong = {
     "main at another symbol": (LA, "main_at = address_in image main_symbol", "main_at = address_in image room_symbol", "has_distances"),
     "a stack that isn't in the room": (LA, "stored 8 (room_at + 61432) back told", "stored 8 (room_at + 61440) back told", "ready_is_as_written"),
     "leaving from main's first word": (LA, "now.registers.pc ≡ back\n", "now.registers.pc ≡ main_at\n", "ends_at_exit"),
-    "a function that isn't there": (LW, "main_program.functions 0 ≡", "main_program.functions 1 ≡", "is_whole_program"),
+    "a function that isn't there": (LW, "(program it).functions 0 ≡", "(program it).functions 1 ≡", "is_whole_program"),
     "thread locals somewhere else": (LW, "first_local = room_there + 61440", "first_local = room_there + 61448", "runs_main"),
     "a stack of another size": (LW, "stack = range room_there 61440", "stack = range room_there 61456", "runs_main"),
     "another status": (LW, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code + 1))))", "runs_main"),
     "an address after _exit's": (LW, "leave = the_process.address_of (symbol_of exits)", "leave = the_process.address_of (symbol_of exits) + 4", "has_leave"),
     "libSystem without its room": (S, "library_room = 2 ^ 16", "library_room = 2 ^ 23", "runs_main"),
-    "a return with another value": (LW, "is_answer : exit.result ≡ int u8 (pos answer)", "is_answer : exit.result ≡ int u8 (pos 43)", "has_an_end"),
+    "a return with another value": (LW, "is_answer : exit.result ≡ int u8 (pos code)", "is_answer : exit.result ≡ int u8 (pos (code + 1))", "has_an_end"),
     "the rights of another item": (LW, "may_set 1 room_item", "may_set 0 room_item", "is_whole_program"),
     "less room for the tables": (LW, "tables = space;", "tables = 4095;", "can_start"),
-    "settings from another slot": (LW, "main_code is_compiled.0 settings_slot;", "main_code is_compiled.0 262;", "can_start"),
+    "settings from another slot": (LW, "settings = definition_in it.code it.fits settings_slot;", "settings = definition_in it.code it.fits 262;", "can_start"),
     "a name that isn't one": (LW, "95, 95, 101", "0, 95, 101", "the_image"),
-    "a slide of half a page": (LW, "IsWhole 0 refl", "IsWhole 8192 refl", "a_whole_program"),
+    "a slide of half a page": (LH, "IsWhole Main.compiled 0 refl", "IsWhole Main.compiled 8192 refl", "a_whole_program"),
     "a proof left out": (LW, "has_function = refl;", "has_function = ?left_out;", "is_whole_program"),
     "a table past the last": (LI, "ltb index 256", "ltb index 257", "may_use"),
     "two items with one symbol": (LI, "start_item = unnamed (Runtime Start)", "start_item = unnamed (Runtime Settings)", "are_distinct"),
-    "a program without a room": (LI, "start_item ∷ room_item ∷ Slotted", "start_item ∷ Slotted", "number_of_items"),
+    "a program without a room": (LI, "start_item ∷ room_item ∷ callee_item", "start_item ∷ callee_item", "number_of_items"),
+    # The program whose contract states its status.
+    "a contract that says 54": (LH, "IsCorrect the_sum 0 (gives 55)", "IsCorrect the_sum 0 (gives 54)", "sum_is_correct"),
+    "a process that ends with 56": (LH, "→ EndsWith SumCode.compiled 55", "→ EndsWith SumCode.compiled 56", "sum_ends_with_55"),
+    "a status after MIR's": (LH, "≡ some (ends_process (exited code)))", "≡ some (ends_process (exited (code + 1))))", "ends_with"),
+    "a loop from 9": (LQ, "(constant (int u8) 10)", "(constant (int u8) 9)", "computes"),
+    "a loop that is cut short": (LQ, "value 200 (main_call 0) []", "value 100 (main_call 0) []", "computes"),
+    "a call of a function that isn't there": (LV, "has_callee = true", "has_callee = false", "is_of_the_sum"),
+    "a way out into the loop": (LV, "out_label = 1", "out_label = 0", "is_compiled"),
+    "a called function under another number": (LI, "callee_symbol = Symbol.Function 1", "callee_symbol = Symbol.Function 2", "may_use"),
+    "an end after no moves": (LR, "(comes_home whole (n + start.steps) n", "(comes_home whole 0 n", "arrives_home"),
 }
-controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LW, "-- Nothing is left to assume.", "-- Nothing is left to assume!")}
+controls = {"a comment": (S, "-- `BRK #1`.", "-- `BRK #1`!"), "a comment in the program": (LH, "-- ## The programs", "-- ## The programs!")}
 alarms = ["is_loaded", "is_darwin", "has_library", "is_written", "holds_body", "is_plan", "is_given"]; rings = ["finds_one"]
 
 proof = prove.Proof(prove.OUT + "/tree", prove.OUT + "/proved")

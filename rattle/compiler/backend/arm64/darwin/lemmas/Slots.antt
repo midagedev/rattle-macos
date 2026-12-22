@@ -226,7 +226,7 @@ callee_is_fine : IsFine callee_item
 callee_is_fine = code_is_fine callee_symbol add_checked_code refl callee_compiled.0
 
 callee_is_closed : have_slots add_checked_code.relocations ≡ true
-callee_is_closed = rw (is_what_the_compiler_wrote.1) refl
+callee_is_closed = rw is_what_the_compiler_wrote.1 refl
 
 mod _ (main : Code) (main_fits : FitsSlot main)
     (main_is_closed : have_slots main.relocations ≡ true) where
@@ -337,7 +337,10 @@ mod _ (main : Code) (main_fits : FitsSlot main)
     start_item = unnamed (Runtime Start) (Kinds.Code start)
 
     abbrev the_object : Object
-    the_object = record { definitions = start_item ∷ room_item ∷ callee_item ∷ Slotted; imports = [] }
+    the_object = record {
+      definitions = start_item ∷ room_item ∷ callee_item ∷ Slotted;
+      imports = [];
+    }
 
     abbrev pub program : List Object
     program = [ the_object ]
@@ -397,7 +400,8 @@ mod _ (main : Code) (main_fits : FitsSlot main)
           subst (Any λ (it : Definition). symbol_of it ≡ symbol)
             (append-nil (start_item ∷ room_item ∷ callee_item ∷ Slotted)) defined in
         let (within, same) =
-          declares (start_item ∷ room_item ∷ callee_item ∷ Slotted) k it symbol inside (ap symbol_of is_it ∙ is) in
+          declares (start_item ∷ room_item ∷ callee_item ∷ Slotted) k it symbol inside
+            (ap symbol_of is_it ∙ is) in
         (k, within, same)
 
     may_use : (symbol : Symbol) → has_slot symbol ≡ true → MayUse program the_object symbol
@@ -455,15 +459,15 @@ mod _ (main : Code) (main_fits : FitsSlot main)
         isnt (rw first at same)
 
     -- Slot 261 has `main`, which is another function.
-    callee_is_apart : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → callee_symbol ≢ symbol_in slot
+    callee_is_apart :
+        (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → callee_symbol ≢ symbol_in slot
     callee_is_apart slot inside same =
         let its : slot ≡ function_slot = omega only (ap slot_of same, is_own_slot slot inside) in
         absurd (cc only (rw its at same))
 
     later : (symbol : Symbol)
         → ((slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → symbol ≢ symbol_in slot)
-        → (j : ℕ) (default : Definition)
-        → suc (suc (suc j)) < length (definitions_of program)
+        → (j : ℕ) (default : Definition) → suc (suc (suc j)) < length (definitions_of program)
         → symbol ≢ symbol_of (get_or (definitions_of program) (suc (suc (suc j))) default)
     later symbol apart j default inside =
         let within : j < 263 = omega only (inside, number_of_items) in
@@ -478,7 +482,8 @@ mod _ (main : Code) (main_fits : FitsSlot main)
     are_distinct (suc zero) (suc (suc zero)) _ _ _ = λ never. cc only never
     are_distinct (suc (suc _)) (suc (suc zero)) _ never _ = absurd (omega only never)
     are_distinct zero (suc (suc (suc j))) default _ inside =
-        later (Runtime Start) (is_apart (Runtime Start) refl λ never. cc only never) j default inside
+        later (Runtime Start) (is_apart (Runtime Start) refl λ never. cc only never) j default
+          inside
     are_distinct (suc zero) (suc (suc (suc j))) default _ inside =
         later room_symbol (is_apart room_symbol refl λ never. cc only never) j default inside
     are_distinct (suc (suc zero)) (suc (suc (suc j))) default _ inside =

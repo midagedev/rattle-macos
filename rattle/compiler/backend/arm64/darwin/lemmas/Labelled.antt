@@ -10,9 +10,9 @@ from Rattle.arm64_witness.specs.Lemmas.Listing use
     FitsSlot, Labels, Tracks, follows, is_fine, label_count, labels_after, opened, relocated_bytes,
     slot_size, starts, with_symbol
 from Rattle.assembler.specs.Assembler use
-    Appends, Binds, Draft, Fragment, Given, GoesByStub, Is, Meets, Nothing,
-    Placement, RefersTo, RefersToLabel, RefersToSymbol, Separately, WithLabel,
-    empty, from_far, from_near, label_address, label_offset, ◌▹◌
+    Appends, Binds, Draft, Fragment, Given, GoesByStub, Is, Meets, Nothing, Placement, RefersTo,
+    RefersToLabel, RefersToSymbol, Separately, WithLabel, empty, from_far, from_near, label_address,
+    label_offset, ◌▹◌
 from Rattle.assembler.specs.Encoding use encode, relative_opcode
 from Rattle.assembler.specs.Instructions use
     Call, Instruction, Jump, JumpIf, LoadAddress, RelativeOp
@@ -101,8 +101,7 @@ follow_one (binds label) so_far fine = follows so_far (Bind label) fine
 follow : (steps : List Step) {draft : Draft} {size : ℕ} {labels : Labels}
     → Tracks draft size labels
     → are_fine steps size labels ≡ true
-    → (after : Labels)
-      × Tracks (with_steps draft steps) (size + steps_size steps) after
+    → (after : Labels) × Tracks (with_steps draft steps) (size + steps_size steps) after
       × Appends draft (with_steps draft steps) (AreSteps steps)
 unfolding are_fine
 follow [] {draft} {size} {labels} so_far _ =
@@ -132,8 +131,8 @@ pub record Coded (fragment : Fragment) : Type 0 where
   pub meets : (rest : List Step) (at : Placement) (from to : ℕ)
       → AreSteps (before rest) at from to
       → (fragment ▹ AreSteps rest) at from to
-  pub goes_up : (rest : List Step) (at : Placement) (from to : ℕ)
-      (it : AreSteps (before rest) at from to)
+  pub goes_up :
+      (rest : List Step) (at : Placement) (from to : ℕ) (it : AreSteps (before rest) at from to)
       → from ≤ (meets rest at from to it).middle
 
 pub step_goes_up : (step : Step) (at : Placement) (from to : ℕ) → IsStep step at from to → from ≤ to
@@ -156,9 +155,8 @@ step one = record {
 abbrev pub emit : {i : Instruction} → Coded (Is i)
 emit {i} = step (does i)
 
-abbrev pub refer : {op : RelativeOp} {symbol : Symbol}
-    → is_direct op ≡ true
-    → Coded (RefersToSymbol op symbol)
+abbrev pub refer :
+    {op : RelativeOp} {symbol : Symbol} → is_direct op ≡ true → Coded (RefersToSymbol op symbol)
 refer {op} {symbol} direct = step (refers op direct symbol)
 
 abbrev pub go : {op : RelativeOp} {label : ℕ} → Coded (RefersToLabel op label)
@@ -201,19 +199,20 @@ as_well gives inside = record {
   before = inside.before;
   meets = λ rest at from to it.
       let found = inside.meets rest at from to it in
-      record { middle = found.middle; first = gives at from found.middle found.first; rest = found.rest };
+      record {
+        middle = found.middle;
+        first = gives at from found.middle found.first;
+        rest = found.rest;
+      };
   goes_up = inside.goes_up;
 }
 
-abbrev pub given : {Fact : Type 0} {fragment : Fragment}
-    → Fact
-    → Coded fragment
-    → Coded (Given Fact fragment)
+abbrev pub given :
+    {Fact : Type 0} {fragment : Fragment} → Fact → Coded fragment → Coded (Given Fact fragment)
 given fact = as_well λ _ _ _ code. record { fact = fact; code = code }
 
-abbrev pub labelled : {fragment : ℕ → Fragment} (label : ℕ)
-    → Coded (fragment label)
-    → Coded (WithLabel fragment)
+abbrev pub labelled :
+    {fragment : ℕ → Fragment} (label : ℕ) → Coded (fragment label) → Coded (WithLabel fragment)
 labelled label = as_well λ _ _ _ code. record { label = label; code = code }
 
 -- ## Code with a place of its own
@@ -232,12 +231,12 @@ abbrev pub stay_inside : (all : List Step) → List Step → Bool
 stay_inside _ [] = true
 stay_inside all (first ∷ rest) = stays_inside all first && stay_inside all rest
 
-all_go_up : (steps : List Step) (at : Placement) (from to : ℕ)
-    → AreSteps steps at from to
-    → from ≤ to
+all_go_up :
+    (steps : List Step) (at : Placement) (from to : ℕ) → AreSteps steps at from to → from ≤ to
 all_go_up [] _ _ _ is = omega only is
 all_go_up (first ∷ rest) at from to it =
-    omega only (step_goes_up first at from it.middle it.first, all_go_up rest at it.middle to it.rest)
+    omega only
+      (step_goes_up first at from it.middle it.first, all_go_up rest at it.middle to it.rest)
 
 is_later : (label : ℕ) (steps : List Step) (at : Placement) (from to : ℕ)
     → AreSteps steps at from to
@@ -246,8 +245,7 @@ is_later : (label : ℕ) (steps : List Step) (at : Placement) (from to : ℕ)
 is_later _ [] _ _ _ _ never = absurd (cc only never)
 is_later label (first ∷ rest) at from to it bound =
     let up = step_goes_up first at from it.middle it.first in
-    let later = is_later label rest at it.middle to it.rest in
-    here first up later it.first bound
+    let later = is_later label rest at it.middle to it.rest in here first up later it.first bound
   where
     here : (first : Step)
         → from ≤ it.middle
@@ -261,13 +259,14 @@ is_later label (first ∷ rest) at from to it bound =
               let its : other ≡ label = grind_qf only same in
               omega only (subst (λ n. label_address at n ≡ from) its is.1)
           | false ↦ λ other_one. omega only (up, later (grind_qf only (other_one, bound)))
-        ] refl
+        ]
+          refl
     here (does _) up later _ bound = omega only (up, later bound)
     here (refers _ _ _) up later _ bound = omega only (up, later bound)
     here (goes _ _) up later _ bound = omega only (up, later bound)
 
-mod _ (at : Placement) (base : ℕ) (is_after : at.base ≤ base) (is_inside : base ≤ at.image.end)
-    where
+mod _ (at : Placement) (base : ℕ) (is_after : at.base ≤ base)
+    (is_inside : base ≤ at.image.end) where
   abbrev apart : Placement
   apart = record {
     image = at.image;
@@ -360,7 +359,8 @@ mod _ (at : Placement) (base : ℕ) (is_after : at.base ≤ base) (is_inside : b
 
 abbrev pub fits : List Step → Bool
 fits steps =
-    are_fine steps 0 (opened label_count).labels && ltb 0 (steps_size steps)
+    are_fine steps 0 (opened label_count).labels
+    && ltb 0 (steps_size steps)
     && ltb (steps_size steps) slot_size
 
 -- The steps, which end in the image.
@@ -399,18 +399,23 @@ has_code {First} {Second} first second good stay =
                 omega only tt,
                 omega only (placed.is_loaded.is_inside, length-resolved at last.valid));
         } in
-        let it = finished_meets (Within steps) last.valid (omega only (last.has_size, room))
+        let it =
+          finished_meets (Within steps) last.valid (omega only (last.has_size, room))
             last.is_supported ends image base loaded in
-        let at : Placement =
-          record { image = image; base = base; offset = it.offset; has_label = it.has_label } in
+        let at : Placement = record {
+          image = image;
+          base = base;
+          offset = it.offset;
+          has_label = it.has_label;
+        } in
         let early = first.meets body at base it.to it.meets.0 in
         let middle = early.middle in
         let up : base ≤ middle = first.goes_up body at base it.to it.meets.0 in
         let is_low : middle ≤ image.end =
           omega only (all_go_up body at middle it.to early.rest, it.meets.2) in
-        let alone = same_steps at middle up is_low body body middle it.to stay (omega only)
-            (λ label bound. is_later label body at middle it.to early.rest bound)
-            early.rest in
+        let alone =
+          same_steps at middle up is_low body body middle it.to stay (omega only)
+            (λ label bound. is_later label body at middle it.to early.rest bound) early.rest in
         let late = second.meets [] (apart at middle up is_low) middle it.to alone in
         record {
           offset = it.offset;
