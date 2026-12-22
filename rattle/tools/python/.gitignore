@@ -1,0 +1,8 @@
+# setup.py copies these from the repository.
+/LICENSE
+/NOTICE
+/src/rattle_native/_sources/
+*.egg-info/
+/build/
+/dist/
+__pycache__/

@@ -1,0 +1,148 @@
+# The Python package rattle-native (rattle/tools/python): lint, sdist, wheel, tests and publishing.
+#
+# It starts after a successful arm64-macos run on the default branch, so it never competes with that
+# build, and no other workflow waits for it. A newer run cancels an older one, unless that one publishes.
+# macOS runners are scarce: one job builds the wheel and loops over the Python versions.
+#
+# Publishing is by hand only: a tag python-vVERSION, or "Run workflow" with publish on the default
+# branch. It uses PyPI's Trusted Publishing, so there is no token to store.
+name: python
+
+on:
+  workflow_run:
+    workflows: [arm64-macos]
+    types: [completed]
+    branches: [arm64-macos]
+  pull_request:
+    paths:
+      - '.github/workflows/python.yml'
+      - 'rattle/tools/python/**'
+      - 'rattle/tools/rattle-mac/library.sh'
+      - 'rattle/tools/rattle-mac/library/**'
+      - 'rattle/tools/cargo/rattle-build/**'
+  push:
+    tags: ['python-v*']
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish to PyPI if every test passes
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: python-${{ (github.event_name == 'push' || inputs.publish) && 'publish' || github.head_ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name != 'push' && !inputs.publish }}
+
+jobs:
+  package:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install -q build==1.3.0 ruff==0.14.10 twine==6.2.0
+      - name: Lint
+        working-directory: rattle/tools/python
+        run: |
+          "$RUNNER_TEMP/tools/bin/ruff" check .
+          "$RUNNER_TEMP/tools/bin/ruff" format --check .
+      - name: Compare the tag with the version
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' rattle/tools/python/src/rattle_native/_version.py)
+          test "$TAG" = "python-v$version"
+      - name: Build and check the sdist
+        run: |
+          "$RUNNER_TEMP/tools/bin/python" -m build --sdist --outdir dist rattle/tools/python
+          "$RUNNER_TEMP/tools/bin/twine" check --strict dist/*
+      - name: An install on Linux has to say that only macOS works
+        run: |
+          if "$RUNNER_TEMP/tools/bin/pip" install dist/*.tar.gz > install.log 2>&1; then exit 1; fi
+          grep -F 'works only on Apple Silicon Macs' install.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  test:
+    needs: package
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          persist-credentials: false
+      - name: Find the compiler's formula
+        id: formula
+        run: |
+          brew tap punnerud/rattle
+          formula="$(brew --repository punnerud/rattle)/Formula/rattle-macos.rb"
+          echo "sum=$(shasum -a 256 "$formula" | cut -c 1-16)" >> "$GITHUB_OUTPUT"
+      - name: Keep the compiler's download
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: rattle-native-brew-${{ runner.os }}-${{ runner.arch }}-${{ steps.formula.outputs.sum }}
+      - name: Install the released compiler
+        run: |
+          test "$(uname -m)" = arm64
+          brew install punnerud/rattle/rattle-macos uv
+          command -v rustc || brew install rust
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-sdist
+          path: dist
+      - name: Build the wheel from the sdist
+        run: |
+          uv build --wheel --out-dir dist dist/*.tar.gz
+          uvx twine==6.2.0 check --strict dist/*
+      - name: Test the wheel on each Python
+        env:
+          RATTLE_NATIVE_DIST: dist
+          # Only here: on a person's Mac these show a dialog.
+          RATTLE_NATIVE_CRASH_TESTS: '1'
+        run: rattle/tools/python/tests/versions.sh 3.9 3.10 3.11 3.12 3.13 3.14 3.14t 3.15
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: [package, test]
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish &&
+       github.ref_name == github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      # This job can publish, so its action is pinned to a commit: v1.14.3.
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086
+        with:
+          packages-dir: dist

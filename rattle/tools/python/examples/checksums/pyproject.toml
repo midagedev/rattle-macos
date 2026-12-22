@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=77", "rattle-native>=0.1.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "checksums-example"
+version = "0.1.0"
+description = "CRC-32 in Rattle, as a wheel (macOS on Apple Silicon)"
+requires-python = ">=3.9"
+dependencies = ["rattle-native>=0.1.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.rattle-native.macos]
+minimum = "13.0"
+
+[[tool.rattle-native.crates]]
+path = "rattle/checksums"
+module = "checksums._rattle"

@@ -250,7 +250,7 @@ member provides startup for C. Use ordinary archive linking so Rust can
 provide its own startup from the generated bindings. Avoid `-all_load` and
 `-force_load`. This path is unproved and does not change the compiler's
 standalone `rattle link` mode. For a proof check before
-compilation use the Cargo integration. Neither path proves the host ABI.
+compilation use `--prove` or the Cargo integration. Neither path proves the host ABI.
 
 #### Dynamic library
 
@@ -267,6 +267,16 @@ It exports the crates' C functions and `rattle_library_init`, which has to
 return zero before any other call. Anything that can load a C library can use
 it. Rust programs should use the archive, since the generated bindings start
 the runtime themselves.
+
+For Python, [rattle-native](../python/README.md) runs this command and writes
+a module with checked arguments.
+
+`--prove`, before or after `--dynamic`, runs rattle-prove over the crates first
+and stops if a contract doesn't hold. It proves the crates' MIR and nothing
+about the library that is made from them.
+
+`RATTLE_SRC` names another tree to take `library/`, the runtime and the build
+scripts from, such as the one that Homebrew installs beside the compiler.
 
 Each dylib has its own runtime and its own parked thread. Two of them work in
 one process, but don't free a handle through the other one. `dlclose` leaves

@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+//! CRC-32, as zlib and PNG use it. Not proved.
+
+/// The checksum so far, from `crc32_start`.
+#[derive(Drop)]
+pub struct Crc32 {
+    table: Vec<u32>,
+    state: u32,
+}
+
+/// A checksum of no bytes. Python owns the result and gives it back to `crc32_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn crc32_start() -> *mut Crc32 {
+    let mut table = Vec::new();
+    let mut n = 0u32;
+    while n < 256 {
+        let mut c = n;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 == 1 { 0xedb88320u32 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        table.push(c);
+        n += 1;
+    }
+    Box::into_raw(Box::new(Crc32 { table, state: 0xffffffffu32 }))
+}
+
+/// Adds more bytes.
+#[unsafe(no_mangle)]
+pub extern "C" fn crc32_update(crc: &mut Crc32, bytes: &[u8]) {
+    let mut c = crc.state;
+    for &b in bytes {
+        c = crc.table[((c ^ (b as u32)) & 255) as usize] ^ (c >> 8);
+    }
+    crc.state = c;
+}
+
+/// The checksum of the bytes so far.
+#[unsafe(no_mangle)]
+pub extern "C" fn crc32_value(crc: &Crc32) -> u32 {
+    crc.state ^ 0xffffffffu32
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crc32_free(crc: *mut Crc32) {
+    drop(unsafe { Box::from_raw(crc) });
+}

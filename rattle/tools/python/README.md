@@ -1,0 +1,202 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+# rattle-native
+
+Write a function in Rattle, build it on your Mac and call it from Python.
+
+> **Only Apple Silicon Macs work today** (arm64 macOS 13 or later, CPython 3.9 or later). On any other
+> system, `pip install` and `import rattle_native` stop with an error that says so.
+
+[Rattle](https://github.com/anthropics/rattle) is a Rust-like language whose contracts can be proved.
+This package comes from [an independent port of it to arm64 macOS](https://github.com/punnerud/rattle-macos)
+and is not an Anthropic product. It is experimental.
+
+**By default nothing is proved.** A build compiles the crate and checks no contract, and unproved Rattle
+code checks no index and no overflow at run time. With `verify=True` the prover checks the crate first.
+That covers the crate's intermediate code (MIR), and not the machine code, the dylib, the C ABI or this
+package. See [What is proved](#what-is-proved).
+
+## Install
+
+```sh
+pip install rattle-native
+```
+
+To build crates you also need the compiler, rustc and Apple's command line tools. Nothing here downloads
+them for you.
+
+```sh
+brew install punnerud/rattle/rattle-macos rust
+xcode-select --install
+python -m rattle_native doctor      # names whatever is missing
+```
+
+People who install a wheel that you made need none of these.
+
+## Call a function
+
+Save this as `text.rt`:
+
+```rust
+/// How many times `what` is in `bytes`.
+#[unsafe(no_mangle)]
+pub extern "C" fn count_byte(bytes: &[u8], what: u8) -> usize {
+    let mut n = 0;
+    for &x in bytes {
+        if x == what {
+            n += 1;
+        }
+    }
+    n
+}
+```
+
+```python
+import rattle_native
+
+text = rattle_native.build("text.rt").load()
+print(text.count_byte(b"one two  three", ord(" ")))  # 3
+text.count_byte(b"", 256)  # OverflowError
+```
+
+`build()` takes a `.rt` file, a crate's folder (with `src/lib.rt`), a
+[`.crates` file](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/rattle-mac#standalone-arm64-static-library-for-c-and-rust)
+or `source="..."` with `name="..."`. A single `.rt` file is a crate of its own. The files beside it are not
+read.
+
+Results are kept in `~/Library/Caches/rattle-native` (or `RATTLE_NATIVE_CACHE`), under a hash of the sources,
+the options, the compiler and the tools. Delete the folder to start again. Don't share it with people that
+you don't trust: its files are code.
+
+### Import a .rt file
+
+```python
+rattle_native.install_import_hook()
+import text  # builds text.rt from sys.path
+```
+
+This is off until you call it. An import then compiles files that it finds on `sys.path`.
+
+## Types
+
+The functions come from the crate's `extern "C"` exports, as rattle-build reads them. A type that isn't in
+this table stops the build.
+
+| Rattle | Python |
+|---|---|
+| `u8`..`u64`, `i8`..`i64`, `usize`, `isize` | `int`. Out of range raises `OverflowError`. |
+| `f32`, `f64` | `float`. A number too large for `f32` raises `OverflowError`. `f32` rounds. |
+| `bool` | `bool`, and not 0 or 1 |
+| `char` | a `str` of one character |
+| `&[T]` | a buffer: `bytes`, `bytearray`, `memoryview`, `array.array`, a NumPy array |
+| `&mut [T]` | the same, if it can be written |
+| `&[char]` | `str` |
+| a `#[repr(C)]` struct | a class with checked fields |
+| `&[Struct]`, `&mut [Struct]` | `(Struct * n)()`. A list works for `&[Struct]`. |
+| `&mut u32` and the like | an out-parameter: pass `ctypes.c_uint32()` and read `.value` |
+| `&mut Struct` | the struct object, which is changed |
+| `Option<&T>` | `None` or the value |
+| `*mut T`, `*const T` | an address as an `int`, or `None`. Nobody checks it. |
+| `*mut T` as a result, T not `#[repr(C)]` | a handle, or `None` for null |
+
+A buffer has to have one dimension, no gaps, the right item type and the right alignment. Anything else
+raises `TypeError` or `BufferError`, and nothing is copied behind your back. A buffer that is written can't
+overlap another argument. Not supported: callbacks, `&str` (use `text.encode()`), `&mut [char]`, tuples,
+arrays and generic types.
+
+### Handles
+
+If Rattle returns a `*mut Counter`, Python gets a `Counter` that owns it:
+
+```python
+with kit.kit_counter_new() as counter:
+    kit.kit_counter_push(counter, 5)
+```
+
+The end of the `with` block, `close()` or garbage collection frees it, once. The free function is the export
+that takes only a `*mut Counter`, returns nothing and has a name that ends in `_free`, `_drop`, `_destroy`,
+`_delete`, `_close` or `_release`. If yours has another name, say so: `build(..., free={"Counter":
+"counter_done"})`. With no such function the value is never freed. A function that returns a pointer it still
+owns must not return `*mut T`, because Python would free it.
+
+## What can go wrong
+
+- **A Rattle panic ends the whole Python process.** `try`/`except` can't catch it, and `finally` blocks and
+  buffered output are lost. The status is SIGILL (132 in a shell). A stack overflow ends it too. Check your
+  inputs in Python first, or run risky code in a subprocess. `python -X faulthandler` shows which Python line
+  made the call.
+- **Fork.** The Rattle runtime has a thread that a forked child doesn't get. If the parent has made a call,
+  a call in the child raises `RattleError`. Use the `spawn` start method, or make the first call after the
+  fork.
+- **Threads.** Any thread can call, and calls run without the GIL. Don't change a buffer in one thread while
+  a call in another uses it. Calls that use the same handle run one at a time.
+- **Struct objects** made with ctypes methods such as `from_buffer` skip the field checks.
+- A library stays loaded until the process ends.
+
+## Put a crate in a wheel
+
+```sh
+python -m rattle_native new my-package
+pip wheel ./my-package
+```
+
+It writes an ordinary setuptools project. The part that matters:
+
+```toml
+[build-system]
+requires = ["setuptools>=77", "rattle-native>=0.1.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "my-package"
+version = "0.1.0"
+dependencies = ["rattle-native>=0.1.0"]
+
+[[tool.rattle-native.crates]]
+path = "rattle/my_package"          # a folder, a .rt file or a .crates file
+module = "my_package._rattle"       # the module to make
+# deps = ["std"]  name = "..."  verify = true  free = { Counter = "counter_done" }
+
+[tool.rattle-native.macos]
+minimum = "13.0"
+```
+
+The wheel is tagged `py3-none-macosx_13_0_arm64`: one wheel for every Python 3. The macOS version is read
+from the finished dylib. It holds the module, a `.pyi` stub and the dylib, and needs only `rattle-native` at
+run time. Rattle's standard library is linked into the dylib, so ship the
+[NOTICE](https://github.com/punnerud/rattle-macos/blob/arm64-macos/rattle/NOTICE) and license with it. The
+linker signs the dylib ad hoc. Sign it again if your app needs that.
+
+`python -m rattle_native build CRATE -o DIR` writes the same three files without a wheel.
+
+[examples/checksums](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/python/examples/checksums)
+is a whole project.
+
+## What is proved
+
+```sh
+python -m rattle_native check examples/bounds.rt --deps core
+```
+
+`check`, `build --verify` and `build(verify=True)` run `rattle-prove` and refuse a crate whose contracts it
+can't prove. The first run also proves the library crates that yours uses, and keeps the result in
+`~/.cache/rattle-prove`. That is slow and large: for `std`, over an hour and several GB. A crate that needs
+only `core` says so with `--deps core` and waits less.
+
+| | |
+|---|---|
+| Proved, with `verify=True` | The crate's MIR meets its contracts, for every input that meets its types and its `requires`. |
+| Assumed | Python passes valid values and meets each `requires`. The wrappers check types, not `requires`. |
+| Tested, not proved | The arm64 code generator, the linker, the runtime, the C ABI, the dylib and this package. |
+
+Each module says how it was made: `module.__rattle__["proved"]`.
+
+## Develop
+
+```sh
+cd rattle/tools/python
+python -m unittest discover -s tests
+tests/versions.sh 3.9 3.14 3.14t
+```
+
+Two tests crash a child process on purpose, and macOS then shows a dialog. They run only with
+`RATTLE_NATIVE_CRASH_TESTS=1`. The prover's tests run only with `RATTLE_NATIVE_PROVER_TESTS=1`.

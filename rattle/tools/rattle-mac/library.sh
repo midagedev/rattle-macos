@@ -1,16 +1,20 @@
 #!/bin/bash
 # SPDX-License-Identifier: Apache-2.0
-# library.sh [--dynamic] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY
+# library.sh [--dynamic] [--prove] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY
 set -euo pipefail
-dynamic=
-if [[ ${1:-} = --dynamic ]]; then dynamic=1; shift; fi
+dynamic= prove=
+while [[ ${1:-} = --dynamic || ${1:-} = --prove ]]; do
+  if [[ $1 = --prove ]]; then prove=prove; else dynamic=1; fi
+  shift
+done
 if [[ $# != 3 ]]; then
-  echo "usage: $0 [--dynamic] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY" >&2
-  echo "       $0 [--dynamic] --crates PATH/TO/library.crates NEW_OUTPUT_DIRECTORY" >&2
+  echo "usage: $0 [--dynamic] [--prove] NAME PATH/TO/src/lib.rt NEW_OUTPUT_DIRECTORY" >&2
+  echo "       $0 [--dynamic] [--prove] --crates PATH/TO/library.crates NEW_OUTPUT_DIRECTORY" >&2
   exit 2
 fi
 here=$(cd "$(dirname "$0")" && pwd)
-RATTLE_SRC=$(cd "$here/../.." && pwd)
+# The tree with library/ and the runtime. An installed compiler has its own.
+RATTLE_SRC=${RATTLE_SRC:-$(cd "$here/../.." && pwd)}
 export RATTLE_SRC
 if [[ -e $3 || -L $3 ]]; then
   echo "library.sh: output already exists: $3" >&2
@@ -23,7 +27,7 @@ rustc=${RUSTC:-rustc}
   "$here/../cargo/rattle-build/src/lib.rs" -o "$tmp/librattle_build.rlib"
 "$rustc" --edition 2021 "$here/library/driver.rs" \
   --extern "rattle_build=$tmp/librattle_build.rlib" -o "$tmp/driver"
-"$tmp/driver" "$1" "$2" "$tmp" >"$tmp/build.log"
+"$tmp/driver" "$1" "$2" "$tmp" $prove >"$tmp/build.log"
 # An archive can contain duplicate strong symbols. If the linker takes
 # the user's export instead of startup, the runtime is never initialized.
 nm -gUj "$tmp/librattle_build_objects.a" >"$tmp/exports"
