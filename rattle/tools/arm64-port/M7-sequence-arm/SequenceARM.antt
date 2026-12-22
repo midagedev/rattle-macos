@@ -1,0 +1,262 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.List use get_or, length, drop
+from native.Bool use eqb, ltb, leb
+from std.List use List, [], ◌∷◌
+from std.Bool use Bool, true, false, cond, ◌&&◌, ◌||◌, not
+from std.Path use ◌≡◌, refl
+from ValidateLeaf use branch, Store, write, same
+from Validate.Machine use vm, vm-size
+from Validate.FetchSlide use shiftedFetch, Span
+from Validate.ManyModel use linked
+from Validate.ManyLayout use rows, Layout, loaded, ROOT_BATCH as root
+from Validate.SequenceMir use Test, tests, success
+
+abbrev pub All : (Test → Type 0) → List Test → Type 0
+All P [] = true ≡ true
+All P (t ∷ rest) = P t × All P rest
+
+abbrev pub test-returns : (ℕ → ℕ → ℕ → ℕ → Type 0) → Test → Type 0
+test-returns R t = R t.pc (get_or t.args 0 0) (get_or t.args 1 0) t.expected
+
+abbrev pub code : List ℕ
+code = linked rows TRAP root
+
+abbrev pub word : List ℕ → ℕ → ℕ
+word xs i = get_or xs i 0
+
+-- Constant synthesis. Each decoder returns the next word index and the
+-- register value. A zero next index signals rejection. The ORR subset
+-- has a 64-bit element and no wrap in the rotated run of ones.
+abbrev pub load : List ℕ → ℕ → ℕ → ℕ × ℕ
+load xs i rd =
+    let w = word xs i in
+    let op = w / 2097152 in
+    let field = w / 32 % 65536 in
+    let shift = 16 * (op % 4) in
+    let c = field * 2 ^ shift in
+    let r = w / 65536 % 64 in
+    let s = w / 1024 % 64 in
+    let left = (64 - r) % 64 in
+    let wide = eqb (w / 8388608) (0xd2800000 / 8388608) in
+    let inverse = eqb (w / 8388608) (0x92800000 / 8388608) in
+    let mask = eqb (w / 4194304) (0xb2400000 / 4194304) &&
+        eqb (w / 32 % 32) 31 && ltb s 63 && ltb (s + left) 64 in
+    let v = cond wide c (cond inverse (2 ^ 64 - 1 - c) ((2 ^ (s + 1) - 1) * 2 ^ left)) in
+    let k = word xs (i + 1) in
+    let keep = eqb (k / 2097152) (0xf2a00000 / 2097152) && eqb (k % 32) rd in
+    let merged = v / 4294967296 * 4294967296 + (k / 32 % 65536) * 65536 + v % 65536 in
+    cond ((wide || inverse || mask) && eqb (w % 32) rd)
+        (cond keep (i + 2, merged) (i + 1, v)) (0, 0)
+
+-- CMP X6,#imm12 / CMN X6,#imm12 including LSL #12, and CMP X6,X3/X17
+-- after a fresh constant. Return the unique 64-bit value setting Z.
+abbrev pub compare : List ℕ → ℕ → ℕ × ℕ
+compare xs i =
+    let w = word xs i in
+    let op = w / 8388608 in
+    let imm = (w / 1024 % 4096) * (2 ^ (12 * (w / 4194304 % 2))) in
+    let cmp = eqb op (0xf1000000 / 8388608) in
+    let cmn = eqb op (0xb1000000 / 8388608) in
+    let rd = w % 32 in
+    let r = load xs i rd in
+    cond ((cmp || cmn) && eqb (w % 1024) 0xdf)
+        (i + 1, cond cmp imm ((2 ^ 64 - imm) % (2 ^ 64)))
+        (cond ((eqb rd 3 || eqb rd 17) && ltb i r.0 &&
+            eqb (word xs r.0) (0xeb0000df + rd * 65536)) (r.0 + 1, r.1) (0, 0))
+
+-- Adjacent store/reload, relative to FP. Negative unscaled imm9 or
+-- MOVN X17,#imm16 followed by the register-indexed 64-bit form.
+abbrev pub spill : List ℕ → ℕ → ℕ → ℕ × ℕ
+spill xs i frame =
+    let w = word xs i in
+    let u = w / 4096 % 512 in
+    let short = eqb w (0xf80003a6 + 4096 * u) && leb 256 u &&
+        eqb (word xs (i + 1)) (0xf84003a6 + 4096 * u) in
+    let long = eqb (w / 2097152) (0x92800000 / 2097152) && eqb (w % 32) 17 &&
+        eqb (word xs (i + 1)) 0xf8316ba6 && eqb (word xs (i + 2)) w &&
+        eqb (word xs (i + 3)) 0xf8716ba6 in
+    let d = cond short (512 - u) (1 + w / 32 % 65536) in
+    cond ((short || long) && leb 8 d && leb d frame && eqb (d % 8) 0)
+        (i + cond short 2 4, d) (0, 0)
+
+-- Exactly the observable effect of the paired spill, for every prior
+-- store and every FP. Cells at and above FP include saved FP and LR.
+pub reload : (m : Store) (fp d x : ℕ) → write m (fp - d) x (fp - d) ≡ x
+reload m fp d x = same m (fp - d) x
+
+pub local : (m : Store) (fp frame d x a : ℕ) →
+    8 ≤ d → d ≤ frame → frame ≤ fp → fp ≤ a →
+    (fp - frame ≤ fp - d) × (fp - d + 8 ≤ fp) × (write m (fp - d) x a ≡ m a)
+local m fp frame d x a lo hi space external =
+    let apart : eqb (fp - d) a ≡ false = grind in
+    (omega, omega, rw apart refl)
+
+-- One forward unconditional B hop or fall-through, in local word units.
+abbrev pub hop : List ℕ → ℕ → ℕ
+hop xs i =
+    let w = word xs i in
+    cond (eqb (w / 33554432) 10) (i + w % 33554432) i
+
+abbrev pub epilogue : List ℕ → ℕ → Bool
+epilogue xs i = eqb (word xs i) 0x910003bf &&
+    eqb (word xs (i + 1)) 0xa8c17bfd && eqb (word xs (i + 2)) 0xd65f03c0
+
+abbrev pub early : List ℕ → ℕ → ℕ → Bool
+early xs i error =
+    let j = hop xs (hop xs i) in
+    let v = load xs j 6 in
+    ltb j v.0 && ltb error 256 && eqb v.1 error && epilogue xs v.0
+
+abbrev pub within : ℕ → ℕ → Bool
+within frame d = leb 8 d && leb d frame && eqb (d % 8) 0
+
+abbrev pub finish : List ℕ → ℕ → ℕ → Bool
+finish xs frame success =
+    let v = load xs 0 6 in
+    let s = spill xs v.0 frame in
+    ltb 0 v.0 && ltb success 256 && eqb v.1 success &&
+    ltb v.0 s.0 && within frame s.1 && epilogue xs s.0 && eqb (length xs) (s.0 + 3)
+
+-- Model CSET W17,NE, BFXIL X6,X17,#0,#8 and UBFX X6,X6,#0,#8.
+abbrev pub flag : ℕ → ℕ → ℕ
+flag x expected = (x / 256 * 256 + cond (eqb x expected) 0 1) % 256
+
+pub mismatch : (x expected : ℕ) → flag x expected ≡ cond (eqb x expected) 0 1
+mismatch x expected = grind
+
+-- A block summarizes only clobbers which survive to the next BL or RET.
+-- Both spills are observed before any other memory instruction.
+pub record Block : Type 0 where
+    pub next : ℕ
+    pub target : ℕ
+    pub x : ℕ
+    pub y : ℕ
+    pub lr : ℕ
+    pub result-slot : ℕ
+    pub flag-slot : ℕ
+    pub constant : ℕ
+
+abbrev pub step : List ℕ → ℕ → ℕ → Test → Block
+step xs pc frame t =
+    let a = load xs 0 0 in
+    let pair = eqb (length t.args) 2 in
+    let b = cond pair (load xs a.0 1) (a.0, 0) in
+    let w = word xs b.0 in
+    let bits = cond t.boolean 8 (8 * 2 ^ t.lane) in
+    let mask = 0xd34000c6 + (bits - 1) * 1024 in
+    let after = b.0 + 1 + cond (eqb bits 64) 0 1 in
+    let value = t.expected % (2 ^ bits) in
+    let s = spill xs after frame in
+    let c = compare xs s.0 in
+    let f = flag value c.1 in
+    let d = spill xs (c.0 + 3) frame in
+    let j = d.0 + 1 in
+    let beq = word xs j in
+    let dest = j + beq / 32 % 262144 in
+    let ok =
+        (eqb (length t.args) 1 || pair) && ltb t.lane 4 &&
+        ltb 0 a.0 && (not pair || ltb a.0 b.0) &&
+        eqb (w / 67108864) 37 &&
+        (eqb bits 64 || eqb (word xs (b.0 + 1)) mask) &&
+        ltb after s.0 && ltb s.0 c.0 && eqb value t.expected &&
+        eqb (word xs c.0) 0x1a9f07f1 && eqb (word xs (c.0 + 1)) 0xb3401e26 &&
+        eqb (word xs (c.0 + 2)) 0xd3401cc6 && ltb (c.0 + 3) d.0 &&
+        eqb (word xs d.0) 0xf10000df && eqb f 0 &&
+        eqb (beq / 8388608) (0x54000000 / 8388608) && eqb (beq % 32) 0 &&
+        eqb (word xs (j + 1)) 0xd503201f && early xs (j + 2) t.error && ltb j dest in
+    record {
+        next = cond ok (hop xs dest) 0; target = branch pc (b.0 * 4) w;
+        x = a.1; y = b.1; lr = pc + 4 * (b.0 + 1);
+        result-slot = s.1; flag-slot = d.1; constant = c.1
+    }
+
+abbrev pub modulus : Test → ℕ
+modulus t = 2 ^ cond t.boolean 8 (8 * 2 ^ t.lane)
+
+abbrev pub matches : ℕ → Block → Test → Bool
+matches frame b t =
+    ltb 0 b.next && eqb b.target t.pc && eqb b.x (get_or t.args 0 0) &&
+    eqb b.y (get_or t.args 1 0) && eqb b.constant t.expected &&
+    eqb (b.constant % modulus t) b.constant &&
+    within frame b.result-slot && within frame b.flag-slot
+
+abbrev pub check : List ℕ → ℕ → ℕ → List Test → ℕ → Bool
+check xs pc frame [] exit = finish xs frame exit
+check xs pc frame (t ∷ rest) exit =
+    let b = step xs pc frame t in
+    matches frame b t && check (drop b.next xs) (pc + 4 * b.next) frame rest exit
+
+abbrev pub frame : ℕ
+frame = word code 2 / 1024 % 4096
+
+abbrev pub prologue : List ℕ → ℕ → ℕ → Bool
+prologue xs pc n =
+    eqb (word xs 0) 0xa9bf7bfd && eqb (word xs 1) 0x910003fd &&
+    eqb (word xs 2) (0xd10003a6 + n * 1024) && eqb (n % 16) 0 &&
+    eqb (word xs 3) 0xeb1b00df && eqb (word xs 4) 0x5400004a &&
+    eqb (word xs 5 / 67108864) 5 && eqb (branch pc 20 (word xs 5)) TRAP &&
+    eqb (word xs 6) 0x910000df
+
+pub header : prologue code root.pc frame ≡ true
+header = refl
+
+pub checked : check (drop 7 code) (root.pc + 28) frame tests success ≡ true
+checked = refl
+
+abbrev pub Oracle : Type 1
+Oracle = ℕ → ℕ → ℕ → ℕ → Type 0
+
+abbrev pub Trace : Oracle → List ℕ → ℕ → ℕ → List Test → ℕ → Type 0
+Trace R xs pc n [] exit = finish xs n exit ≡ true
+Trace R xs pc n (t ∷ rest) exit =
+    let b = step xs pc n t in
+    (matches n b t ≡ true) × R b.target b.x b.y b.constant ×
+    Trace R (drop b.next xs) (pc + 4 * b.next) n rest exit
+
+pub both : (a b : Bool) → (a && b) ≡ true → (a ≡ true) × (b ≡ true)
+both a b ok = (grind, grind)
+
+pub target : (R : Oracle) (n : ℕ) (b : Block) (t : Test) →
+    matches n b t ≡ true → test-returns R t → R b.target b.x b.y b.constant
+target R n b t ok cert =
+    let dst : b.target ≡ t.pc = grind in
+    let x : b.x ≡ get_or t.args 0 0 = grind in
+    let y : b.y ≡ get_or t.args 1 0 = grind in
+    let v : b.constant ≡ t.expected = grind in
+    rw (dst, x, y, v) cert
+
+pub compose : (R : Oracle) (xs : List ℕ) (pc n : ℕ) (ts : List Test) (exit : ℕ) →
+    All (test-returns R) ts → check xs pc n ts exit ≡ true → Trace R xs pc n ts exit
+compose R xs pc n [] exit rs ok = ok
+compose R xs pc n (t ∷ rest) exit rs ok =
+    let b = step xs pc n t in
+    let yes = both (matches n b t) (check (drop b.next xs) (pc + 4 * b.next) n rest exit) ok in
+    (yes.0, target R n b t yes.0 rs.0, compose R (drop b.next xs) (pc + 4 * b.next) n rest exit rs.1 yes.1)
+
+abbrev pub Execution : Oracle → ℕ → ℕ → ℕ → Type 0
+Execution R z s k =
+    let sp = s - 16 - frame in
+    Span root.pc (length root.raw) z ×
+    (shiftedFetch z (root.pc + z) (length root.raw) ≡ code) ×
+    (prologue code root.pc frame ≡ true) ×
+    (ltb ((sp + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true) ×
+    (sp < 2 ^ 63) × (k + 128 ≤ sp) × (sp % 16 ≡ 0) ×
+    Trace R (drop 7 code) (root.pc + 28) frame tests success
+
+pub guarded : (s k n : ℕ) → s < 2 ^ 63 → k + n + 144 ≤ s → s % 16 ≡ 0 → n % 16 ≡ 0 →
+    let sp = s - 16 - n in
+    (ltb ((sp + 2 ^ 64 - k) % 2 ^ 64) (2 ^ 63) ≡ true) ×
+    (sp < 2 ^ 63) × (k + 128 ≤ sp) × (sp % 16 ≡ 0)
+guarded s k n low room a b = (grind, omega, omega, omega)
+
+pub validated : (R : Oracle) → All (test-returns R) tests → (z s k : ℕ) →
+    z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → s < 2 ^ 63 →
+    k + frame + 144 ≤ s → s % 16 ≡ 0 → Layout × Execution R z s k
+validated R rs z s k align fits low room stack =
+    let image = loaded z align fits in
+    let caller = image.1ROOT_SLOT in
+    let aligned : frame % 16 ≡ 0 = refl in
+    let g = guarded s k frame low room stack aligned in
+    (image.0, (caller.0, caller.1, header, g.0, g.1, g.2, g.3,
+        compose R (drop 7 code) (root.pc + 28) frame tests success rs checked))
