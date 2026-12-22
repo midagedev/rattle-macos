@@ -59,6 +59,8 @@ FLOAT = {"F32": "float", "F64": "double", "MN32": "float", "MN64": "double"}
 MAX_TYPE_DEPTH = 128
 # Every function is specialized, so one that calls itself with a deeper type each time has no end.
 MAX_NESTING = 512
+# A with_witness has a copy of its body for each witness, so many inside each other have no end either.
+MAX_LINES = 2000000
 ABORTS = ["UserAbort", "StackOverflow", "HeapOverflow", "TypeOverflow", "TableOverflow"]
 
 
@@ -858,6 +860,8 @@ class Fn:
             self.lines.append("%s:" % self.label("dead"))
             self.terminated = False
         self.lines.append("  " + s)
+        if len(self.lines) > MAX_LINES:
+            raise Unsupported("a function of more than %d lines, as of a dyn opened in another again and again" % MAX_LINES)
 
     def term(self, s):
         self.emit_line(s)
