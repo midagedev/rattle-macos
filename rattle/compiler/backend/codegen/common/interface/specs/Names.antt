@@ -26,10 +26,14 @@ pub data Place : Type 0 where
   in_xmm : Xmm → Place
   on_stack : (index : ℕ) → Place  -- above the return address
 
+-- The return address takes the first `size` bytes.
+abbrev pub word_above : (size : ℕ) → Core → Place → ℕ
+word_above _ core (in_register r) = core.register r
+word_above _ core (in_xmm x) = core.xmm x
+word_above size core (on_stack index) = load 8 (core.register Rsp + size + 8 * index) core.bytes
+
 abbrev pub word_at : Core → Place → ℕ
-word_at core (in_register r) = core.register r
-word_at core (in_xmm x) = core.xmm x
-word_at core (on_stack index) = load 8 (core.register Rsp + 8 + 8 * index) core.bytes
+word_at = word_above 8
 
 abbrev pub stack_words : List Place → ℕ
 stack_words [] = 0

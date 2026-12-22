@@ -1,0 +1,81 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- One call's part of the stack, and the memory that Mid sees, for each place of the return address.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.o3_interface.specs.Held use Held, memory_of
+from Rattle.o3_interface.specs.Names use address_of, stack_words
+from Rattle.o3_interface.specs.Return use Return
+from Rattle.o3_interface.specs.Scene use CpuOf, Frame, Scene, core
+from Rattle.wide_run.specs.Run use Bytes, Space, grant, perm_of
+from Rattle.x64_refinement.specs.Instructions use Rsp
+from RattleLanguage.Bytes use in_range, range
+from RattleLanguage.Options use is_some
+from RattleLemmas.Memory use can_read, can_write, unmapped
+from native.Bool use ltb
+from std.Bool use Bool, false, not, true, ◌&&◌
+from std.Path use ◌≡◌
+
+mod Frame (returns : Return) where
+
+mod _ {scene : Scene} (frame : Frame scene) where
+  -- The code may overwrite the stack below this.
+  abbrev pub top : ℕ
+  top = (core scene frame.start).register Rsp + returns.size + 8 * stack_words scene.names.parameters
+
+  -- The rest of the frame, which neither MIR nor Mid sees.
+  abbrev pub is_spill : (address : ℕ) → Bool
+  is_spill address =
+      in_range scene.host.setting.stack address
+      && ltb address top
+      && not (in_range (range frame.base scene.area) address)
+
+  pub record IsPlaced : Type 0 where
+    pub is_aligned : 0 < scene.area → frame.base % 16 ≡ 0
+    pub is_inside : (scene.host.setting.stack.start ≤ frame.base) × returns.EndsBelow (frame.base + scene.area) top
+
+  abbrev pub caller_space : Space
+  caller_space = record {
+    fixed = λ address. not (in_range (range frame.base scene.area) address);
+    heap = λ _. false;
+    floats = scene.floats;
+    symbol = address_of scene.names scene.linked scene.constants;
+    rom = λ address. is_some (scene.host.setting.image.bytes address);
+  }
+
+  abbrev pub space : Space
+  space = (grant (memory_of caller_space (λ _. unmapped) λ _. 0) frame.base scene.area λ _. 0).space
+
+  -- The processor has Mid's bytes.
+  abbrev pub Shows : Bytes → CpuOf scene → Type 0
+  Shows bytes cpu = (address : ℕ) → is_spill address ≡ false → cpu.bytes address ≡ bytes address
+
+  abbrev pub KeepsSpills : (from : ℕ) (before after : Bytes) → Type 0
+  KeepsSpills from before after =
+      (address : ℕ) → from ≤ address → is_spill address ≡ true → after address ≡ before address
+
+  abbrev pub AvoidsSpills : Held → Type 0
+  AvoidsSpills held = (address : ℕ) → is_spill address ≡ true → held address ≡ unmapped
+
+  abbrev pub HasNoSpill : (start size : ℕ) → Type 0
+  HasNoSpill start size =
+      (address : ℕ) → start ≤ address → address < start + size → is_spill address ≡ false
+
+  -- An instruction may access what Mid holds.
+  abbrev pub IsWithin : Held → (readable writable : ℕ → Bool) → Type 0
+  IsWithin held readable writable =
+      (address : ℕ)
+      → let permission = perm_of (memory_of space held λ _. 0) address in
+        (can_read permission ≡ true → readable address ≡ true)
+        × (can_write permission ≡ true → writable address ≡ true)
+
+  abbrev pub GrantsSpills : (readable writable : ℕ → Bool) → Type 0
+  GrantsSpills readable writable =
+      (address : ℕ) → is_spill address ≡ true → readable address && writable address ≡ true
+
+  abbrev pub GrantsFrame : (readable writable : ℕ → Bool) → Type 0
+  GrantsFrame readable writable =
+      (address : ℕ)
+      → in_range scene.host.setting.stack address && ltb address top ≡ true
+      → readable address && writable address ≡ true

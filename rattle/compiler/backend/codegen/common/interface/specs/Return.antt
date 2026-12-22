@@ -1,0 +1,35 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Where a call leaves the address that the callee returns to.
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌≤◌
+from Rattle.assembler.specs.Follows use Chip, core_of
+from Rattle.assembler.specs.Machine use Core, load
+from Rattle.x64_refinement.specs.Instructions use Rsp
+from RattleFunction.Processor use Cpu
+
+pub record Return : Type 1 where
+  pub size : ℕ  -- how much of the stack it takes, below the arguments
+  pub address : (chip : Chip) → Cpu chip.Registers → ℕ  -- as the callee starts
+  -- How high Mid's area may end, for the top of what the callee owns.
+  pub EndsBelow : (end top : ℕ) → Type 0
+
+abbrev pub return_address : Core → ℕ
+return_address it = load 8 (it.register Rsp) it.bytes
+
+-- As x86 does. A return takes it from the stack.
+abbrev pub pushed : Return
+pushed = record {
+  size = 8;
+  address = λ chip cpu. return_address (core_of chip cpu);
+  EndsBelow = λ end top. end < top;
+}
+
+-- As BL does. The stack is where it was.
+abbrev pub linked : Return
+linked = record {
+  size = 0;
+  address = λ chip cpu. chip.link cpu.registers;
+  EndsBelow = λ end top. end ≤ top;
+}

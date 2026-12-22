@@ -42,7 +42,7 @@ CRATES = [
     ("a64_target", HERE.parent / "target", ["Meaning"], "src/lib.rt", "SumOp|Cond|Op",
      "from Rattle.machine.types use Reg, Size\n"),
     ("o3_interface", TREE / "compiler/backend/codegen/common/interface",
-     ["Names", "Held", "Frame", "Boundary", "Emitted"], None, None, None),
+     ["Names", "Held", "Return", "Scene", "At", "At/Frame", "At/Boundary", "At/Emitted", "Frame", "Boundary", "Emitted"], None, None, None),
 ]
 # types.awk writes no type with two parameters, so this one is by hand.
 ROUTINES = "".join(f"""
@@ -119,8 +119,9 @@ def make(work):
         src = root / crate / "src"
         (src / "specs").mkdir(parents=True)
         for name in specs:
+            (src / f"specs/{name}.antt").parent.mkdir(exist_ok=True)
             (src / f"specs/{name}.antt").symlink_to(folder / f"specs/{name}.antt")
-        (src / "specs.antt").write_text("".join(f"pub mod {name}\n" for name in specs))
+        (src / "specs.antt").write_text("".join(f"pub mod {name}\n" for name in specs if "/" not in name))
         if source:
             text = types(folder / source, wanted, uses)
             (src / "types.antt").write_text(text + (ROWS if crate == "wide_low" else ""))

@@ -1,0 +1,42 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The interface that x86 uses is what it was before the return address got a parameter: each line below is
+-- the original's text, and it is the same by computation.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.assembler.specs.Loaded use IsUserAddress
+from Rattle.assembler.specs.Machine use Core, load
+from Rattle.o3_interface.specs.Boundary use IsAtEntry, IsBack, IsCalled, callee_top, pc, return_address
+from Rattle.o3_interface.specs.Frame use CpuOf, Frame, IsPlaced, Scene, core, top
+from Rattle.o3_interface.specs.Names use Callee, on_stack, stack_words, word_at
+from Rattle.x64_refinement.specs.Instructions use R15, Rsp
+from RattleFunction.Processor use Setting
+from std.List use List
+from std.Path use ◌≡◌, refl
+
+word : (it : Core) (index : ℕ) → word_at it (on_stack index) ≡ load 8 (it.register Rsp + 8 + 8 * index) it.bytes
+word it index = refl
+
+back : (it : Core) → return_address it ≡ load 8 (it.register Rsp) it.bytes
+back it = refl
+
+called : (setting : Setting) (it : Core) → IsCalled setting it
+    → IsUserAddress (load 8 (it.register Rsp) it.bytes) × (it.register Rsp % 16 ≡ 8) × (it.register R15 ≤ it.register Rsp + 8)
+called setting it is = (is.can_return, is.is_aligned, is.is_above_limit)
+
+mod _ (scene : Scene) (before after : CpuOf scene) (frame : Frame scene) where
+  goes_back : IsBack scene before after
+      → (pc scene after ≡ load 8 ((core scene before).register Rsp) before.bytes)
+        × ((core scene after).register Rsp ≡ (core scene before).register Rsp + 8)
+  goes_back is = (is.is_at, is.has_popped)
+
+  its_top : top frame ≡ (core scene frame.start).register Rsp + 8 + 8 * stack_words scene.names.parameters
+  its_top = refl
+
+  other_top : (callee : Callee) (words : List ℕ) (cpu : CpuOf scene)
+      → callee_top frame callee words cpu ≡ (core scene cpu).register Rsp + 8 + 8 * stack_words callee.parameters
+  other_top callee words cpu = refl
+
+  is_below : IsPlaced frame → frame.base + scene.area < top frame
+  is_below is = is.is_inside.1
+
+  entered : IsAtEntry frame → IsCalled scene.host.setting (core scene frame.start)
+  entered is = is.is_called

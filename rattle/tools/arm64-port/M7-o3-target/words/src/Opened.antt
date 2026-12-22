@@ -3,15 +3,16 @@
 from Prim.Native.Nat use ℕ, suc, ◌%◌, ◌^◌
 from A64Words.Code use falls
 from A64Words.Ends use Told, drawn, is_real, receives, starts
-from A64Words.Leaf use Inside, Leaf, Steady, low, scene
+from A64Words.Leaf returns use Inside, Leaf, Steady, low, scene
 from A64Words.Numbers use Agrees, is_home
 from Rattle.a64_target.specs.Meaning use a64
 from Rattle.assembler.specs.Arm64 use chip
 from Rattle.assembler.specs.Follows use core_of
 from Rattle.assembler.specs.Instructions use R12, R13, R14, R15, Rbp, Rbx, Register
 from Rattle.assembler.specs.Machine use register_number
-from Rattle.o3_interface.specs.Frame use CpuOf
-from Rattle.o3_interface.specs.Names use word_at
+from Rattle.o3_interface.specs.Names use word_above
+from Rattle.o3_interface.specs.Return use Return
+from Rattle.o3_interface.specs.Scene use CpuOf
 from Rattle.wide_low.specs.Meaning use Regs, initial, restored
 from Rattle.wide_run.specs.Run use Bytes
 from Rattle.x64_refinement.specs.Convention use callee_saved
@@ -19,16 +20,18 @@ from std.Bool use true
 from std.List use List, [], map, ◌∷◌
 from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
 
+mod Opened (returns : Return) where
+
 mod _ (it : Leaf) (has_params : Told it.names.parameters (it.places it.graph.id).params) (start : CpuOf (scene it))
     (Entered : Type 0) (entered : Entered) (is_at : start.registers.pc ≡ it.laid.entry) where
   abbrev words : List ℕ
-  words = map (word_at (core_of chip start)) it.names.parameters
+  words = map (word_above returns.size (core_of chip start)) it.names.parameters
 
   agreed : Agrees (initial it.places it.graph (start.registers.x 31 % 2 ^ 64) words (drawn start.registers.x start.registers.flags))
       start.registers.x start.registers.flags
   unfolding initial
   agreed =
-      receives (core_of chip start) start.registers.x start.registers.flags _ (λ r _. refl) has_params
+      receives returns.size (core_of chip start) start.registers.x start.registers.flags _ (λ r _. refl) has_params
         (starts it.graph start.registers.x start.registers.flags it.laid.has_no_outgoing)
 
   pub opened : Inside it Entered start (suc (it.rank 0))

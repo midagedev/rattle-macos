@@ -18,3 +18,4 @@ pub mod Tableless
 pub mod Program
 pub mod Witness
 pub mod Steps
+pub mod Same
