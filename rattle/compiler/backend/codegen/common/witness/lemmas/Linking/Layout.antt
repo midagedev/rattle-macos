@@ -13,10 +13,12 @@ from Rattle.o3_witness.specs.Lemmas.Linking.Listing use
     little_endian_bytes, tested_bytes, total_size
 from Rattle.o3_witness.specs.Lemmas.Linking.Routines use routine_fits, routine_in, slot_size
 from Rattle.o3_witness.specs.Witness use HasNoStubs, IsSmall, sample_limits
-from Rattle.object.specs.Code use Code, distance, fill, is_close, overwrite, relocate
+from Rattle.object.specs.Code use
+    Code, distance, fill, is_close, overwrite, relocate, set_bits
 from Rattle.object.specs.Lemmas.Relocate use length-relocate
 from Rattle.object.types use
-    AddressOrStub, Compare, Fill, Function, Overflow, Panic, Remainder, Runtime, Settings, Table,
+    Abs64, AddressOrStub, AdrpAdd, AdrpLdr, Branch26, Branch26OrStub, Compare, Cond19, Cond19OrStub,
+    Fill, Function, MovWide, Overflow, Panic, Remainder, Runtime, Settings, Table,
     relocation-Field as Field, relocation-Relocation as Relocation, symbol-Symbol as Symbol
 from Rattle.tables.specs.Listings use AreListed
 from RattleLanguage.Options use is_some
@@ -74,6 +76,12 @@ overwritten_bytes offset word bytes are_bytes =
         (little_endian_bytes 4 word))
       λ i. grind (lengths, elements, are_bytes (offset + 4 + i))
 
+set_bytes : (offset keep bits : ℕ) (bytes : List ℕ)
+    → AreBytes bytes
+    → AreBytes (set_bits offset keep bits bytes)
+unfolding set_bits
+set_bytes offset _ _ bytes = overwritten_bytes offset _ bytes
+
 filled_bytes : (field : Field) (offset place target : ℕ) (bytes : List ℕ)
     → AreBytes bytes
     → AreBytes (fill field offset place target bytes)
@@ -84,6 +92,21 @@ filled_bytes (AddressOrStub gap) offset place target bytes are_bytes =
       | true ↦ overwritten_bytes _ _ bytes are_bytes
       | false ↦ overwritten_bytes _ gap _ (overwritten_bytes offset 0xE9 bytes are_bytes)
     ]
+filled_bytes Branch26 _ _ _ bytes are_bytes = set_bytes _ _ _ bytes are_bytes
+filled_bytes (Branch26OrStub _) _ _ _ bytes are_bytes = set_bytes _ _ _ bytes are_bytes
+filled_bytes Cond19 _ _ _ bytes are_bytes = set_bytes _ _ _ bytes are_bytes
+filled_bytes (Cond19OrStub _) _ _ _ bytes are_bytes = set_bytes _ _ _ bytes are_bytes
+filled_bytes AdrpAdd _ _ _ bytes are_bytes =
+    set_bytes _ _ _ _ (set_bytes _ _ _ bytes are_bytes)
+filled_bytes AdrpLdr _ _ _ bytes are_bytes =
+    set_bytes _ _ _ _ (set_bytes _ _ _ bytes are_bytes)
+filled_bytes MovWide _ _ _ bytes are_bytes =
+    set_bytes _ _ _ _ (set_bytes _ _ _ _ (set_bytes _ _ _ _ (set_bytes _ _ _ bytes are_bytes)))
+filled_bytes Abs64 offset _ target bytes are_bytes =
+    joined_bytes _ (drop (offset + 8) bytes)
+      (joined_bytes (take offset bytes) _ (λ i. grind (lengths, elements, are_bytes i))
+        (little_endian_bytes 8 target))
+      λ i. grind (lengths, elements, are_bytes (offset + 8 + i))
 filled_bytes _ _ _ _ bytes are_bytes = overwritten_bytes _ _ bytes are_bytes
 
 relocated_bytes :
