@@ -1,0 +1,121 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Where a function's words travel, and the state of Low as it starts.
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from A64Words.Numbers use Agrees, count, flags_of, is_home, updates, x_of
+from Rattle.a64_target.specs.Meaning use a64
+from Rattle.assembler.specs.Arm64 use Registers, chip
+from Rattle.assembler.specs.Encoding use home
+from Rattle.assembler.specs.Follows use core_of
+from Rattle.assembler.specs.Integers use Nzcv, put
+from Rattle.assembler.specs.Instructions use
+    R10, R11, R12, R13, R14, R15, R8, R9, Rax, Rbp, Rbx, Rcx, Rdi, Rdx, Register, Rsi, Rsp
+from Rattle.assembler.specs.Machine use Core, register_number
+from Rattle.o3_interface.specs.Names use Place, in_register, stack_words, word_at
+from Rattle.wide_low.specs.Graph use Graph
+from Rattle.wide_low.specs.Meaning use Regs, any_regs, initial, put as set, receive, receive_all, word_in
+from Rattle.wide_low.types use Loc
+from Rattle.wide_run.specs.Places use Places, Where, gpr
+from Rattle.wide_run.specs.Run use Junk
+from RattleFunction.Processor use Cpu
+from RattleLemmas.Memory use update
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], map, ◌∷◌
+from std.Path use ◌≡◌, ap, refl, sym, ◌∙◌
+
+-- Lowering and Low name the same registers, and none is SP.
+pub data Told : List Place → List Where → Type 0 where
+  done : Told [] []
+  told : {places : List Place} {others : List Where} (r : Register) → eqb (register_number r) 4 ≡ false → Told places others
+      → Told (in_register r ∷ places) (gpr (register_number r) ∷ others)
+
+pub is_real : (r : Register) → register_number r < count
+is_real Rax = omega
+is_real Rcx = omega
+is_real Rdx = omega
+is_real Rbx = omega
+is_real Rsp = omega
+is_real Rbp = omega
+is_real Rsi = omega
+is_real Rdi = omega
+is_real R8 = omega
+is_real R9 = omega
+is_real R10 = omega
+is_real R11 = omega
+is_real R12 = omega
+is_real R13 = omega
+is_real R14 = omega
+is_real R15 = omega
+
+pub no_stack : {places : List Place} {others : List Where} → Told places others → stack_words places ≡ 0
+no_stack done = refl
+no_stack (told r plain rest) = no_stack rest
+
+-- The words that arrive are those that the registers hold already.
+pub receives : (it : Core) (x : ℕ → ℕ) (f : Nzcv) {places : List Place} {others : List Where} (ρ : Regs a64)
+    → ((r : Register) → eqb (register_number r) 4 ≡ false → it.register r ≡ x (home r) % 2 ^ 64)
+    → Told places others → Agrees ρ x f
+    → Agrees (receive_all ρ others (map (word_at it) places)) x f
+unfolding update
+receives it x f ρ holds done agrees = agrees
+receives it x f ρ holds (told r plain rest) agrees =
+    receives it x f (receive ρ (gpr (register_number r)) (it.register r)) holds rest
+      (record { gprs = same; flags = agrees.flags })
+  where
+    same : (n : ℕ) → n < count → (receive ρ (gpr (register_number r)) (it.register r)).gpr n ≡ x (x_of n) % 2 ^ 64
+    same n low = by (eqb n (register_number r)) refl
+      where
+        by : (k : Bool) → eqb n (register_number r) ≡ k → cond k (it.register r) (ρ.gpr n) ≡ x (x_of n) % 2 ^ 64
+        by true e =
+            let same_n : n ≡ register_number r = grind in
+            holds r plain ∙ ap (λ a. x a % 2 ^ 64) (sym (is_home r)) ∙ ap (λ m. x (x_of m) % 2 ^ 64) (sym same_n)
+        by false e = agrees.gprs n low
+
+pub gives_back : (it : Core) (x : ℕ → ℕ) (f : Nzcv) {places : List Place} {others : List Where} (ρ : Regs a64)
+    → ((r : Register) → eqb (register_number r) 4 ≡ false → it.register r ≡ x (home r) % 2 ^ 64)
+    → Told places others → Agrees ρ x f
+    → map (word_at it) places ≡ map (word_in ρ ρ.ins) others
+gives_back it x f ρ holds done agrees = refl
+gives_back it x f ρ holds (told r plain rest) agrees = λ i.
+    (holds r plain ∙ ap (λ a. x a % 2 ^ 64) (sym (is_home r)) ∙ sym (agrees.gprs (register_number r) (is_real r))) i
+      ∷ gives_back it x f ρ holds rest agrees i
+
+-- ## The start
+
+bit : Bool → ℕ
+bit b = cond b 1 0
+
+flag : Nzcv → ℕ → ℕ
+flag f k = cond (eqb k 0) (bit f.n) (cond (eqb k 1) (bit f.z) (cond (eqb k 2) (bit f.c) (bit f.o)))
+
+-- Low takes its registers from here, so it can start as the processor does.
+pub drawn : (ℕ → ℕ) → Nzcv → Junk
+drawn x f k = cond (eqb (k % 4) 0) (x (x_of (k / 4))) (cond (eqb (k % 4) 3) (flag f (k / 4)) 0)
+
+same_gpr : (x : ℕ → ℕ) (f : Nzcv) (n : ℕ) → drawn x f (4 * n) ≡ x (x_of n)
+unfolding drawn
+same_gpr x f n = let a : 4 * n % 4 ≡ 0 = omega in let b : 4 * n / 4 ≡ n = omega in rw (a, b) refl
+
+is_bit : (b : Bool) → eqb (cond b 1 0 % 2) 1 ≡ b
+is_bit true = refl
+is_bit false = refl
+
+pub starts : (graph : Graph a64) (x : ℕ → ℕ) (f : Nzcv) → graph.outgoing ≡ 0
+    → let ρ = set (any_regs a64 (drawn x f)) (Loc.Gpr (record { n = 4 }))
+          ((x 31 % 2 ^ 64 + 2 ^ 64 - 8 * graph.outgoing) % 2 ^ 64) in
+      Agrees ρ x f
+unfolding drawn flag bit update
+starts graph x f none = record {
+  gprs = updates_sp;
+  flags = λ i. record { n = is_bit f.n i; z = is_bit f.z i; c = is_bit f.c i; v = is_bit f.o i };
+}
+  where
+    updates_sp : (n : ℕ) → n < count
+        → (set (any_regs a64 (drawn x f)) (Loc.Gpr (record { n = 4 }))
+            ((x 31 % 2 ^ 64 + 2 ^ 64 - 8 * graph.outgoing) % 2 ^ 64)).gpr n ≡ x (x_of n) % 2 ^ 64
+    updates_sp n low = by (eqb n 4) refl
+      where
+        by : (k : Bool) → eqb n 4 ≡ k
+            → cond k ((x 31 % 2 ^ 64 + 2 ^ 64 - 8 * graph.outgoing) % 2 ^ 64) (drawn x f (4 * n) % 2 ^ 64) ≡ x (x_of n) % 2 ^ 64
+        by true e = let is : n ≡ 4 = grind in rw (is, none) omega
+        by false e = ap (λ v. v % 2 ^ 64) (same_gpr x f n)
