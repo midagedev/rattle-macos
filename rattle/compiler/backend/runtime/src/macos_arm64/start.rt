@@ -10,6 +10,9 @@
 //! The tables are made between the two halves, by `Fills::make_tables` through the `assembler` crate,
 //! which is the A64 one in an aarch64-macos build.
 
+ghost { use Rattle.runtime.specs.Darwin as parts };
+ghost { from Rattle.runtime.specs.Words use IsWhole, view };
+
 use super::encode::{self, EQ, FP, LR, SP};
 use super::words::{Jump, Target, Words};
 
@@ -26,7 +29,9 @@ pub const STACK_SIZE: u32 = 16;
 pub const SAVED_BYTES: i64 = 96;
 
 /// Saves x19-x30 as C needs them kept, and points x29 at the frame.
-pub fn open_c_frame(w: &mut Words) {
+pub fn open_c_frame(w: &mut Words)
+    ensures { view w.new ≡ parts.open_c_frame (view w.old) }
+{
     w.put(encode::stp_pre(FP, LR, SP, -SAVED_BYTES));
     w.put(encode::mov_sp(FP, SP));
     for pair in 0..5u32 {
@@ -35,7 +40,9 @@ pub fn open_c_frame(w: &mut Words) {
 }
 
 /// Goes back to the C stack that x22 holds, puts back x19-x30, and returns.
-pub fn close_c_frame(w: &mut Words) {
+pub fn close_c_frame(w: &mut Words)
+    ensures { view w.new ≡ parts.close_c_frame (view w.old) }
+{
     w.put(encode::mov_sp(SP, 22));
     for pair in 0..5u32 {
         w.put(encode::ldp(19 + 2 * pair, 20 + 2 * pair, SP, 16 + 16 * pair as i64));
@@ -48,7 +55,9 @@ pub fn close_c_frame(w: &mut Words) {
 /// x27 at its limit (`reserve` bytes above its lowest byte), x28 = 0 (the main thread's locals are
 /// the image's), x29 = 0 (the end of a backtrace) and the C stack in x22. The space for tables
 /// starts `tables_offset` bytes into the settings (the x86 runtime's `slots::END`).
-pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -> Words {
+pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -> Words
+    ensures { IsWhole result }
+{
     let mut w = Words::new();
     let mapped = w.label();
     open_c_frame(&mut w);
@@ -81,7 +90,9 @@ pub fn head(default_stack: u64, tables: u64, reserve: u64, tables_offset: u32) -
 }
 
 /// After the tables: calls `main`, whose `u8` is in x6, and returns it to C.
-pub fn tail() -> Words {
+pub fn tail() -> Words
+    ensures { IsWhole result }
+{
     let mut w = Words::new();
     w.call(Target::Main);
     w.put(encode::and_low_byte(0, 6));
@@ -93,7 +104,9 @@ pub fn tail() -> Words {
 /// Each entry of the linker's list has three words: where the pointer goes, a tag, and what it
 /// points to, the first and last counted from the load address. A Mach-O object's list is empty,
 /// since dyld fills those pointers in; the loop stays for a linker that makes one.
-pub fn fill_in_pointers(w: &mut Words) {
+pub fn fill_in_pointers(w: &mut Words)
+    ensures { view w.new ≡ parts.fill_in_pointers (view w.old) }
+{
     let next = w.label();
     let done = w.label();
     w.address(9, Target::LoadAddress);

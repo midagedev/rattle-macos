@@ -22,7 +22,9 @@ pub const NE: u32 = 1;
 pub const RET: u32 = 0xD65F_03C0;
 
 #[inline(always)]
-fn field(value: u32, bits: u32) -> u32 {
+fn field(value: u32, bits: u32) -> u32
+    requires { bits < 32 }
+{
     value & ((1 << bits) - 1)
 }
 
@@ -33,7 +35,9 @@ fn reg(n: u32) -> u32 {
 
 /// The low `bits` bits of a signed number, as a field.
 #[inline(always)]
-fn signed(value: i64, bits: u32) -> u32 {
+fn signed(value: i64, bits: u32) -> u32
+    requires { bits ≤ 32 }
+{
     (value & ((1i64 << bits) - 1)) as u32
 }
 

@@ -10,7 +10,7 @@
 #                    runtime and that it is A64 only. Wants exit 42.
 #   run.sh x86       runtime and runtime_head (git HEAD's src) on the x86 assembler; x86/main.rt checks
 #                    that object/Linux/Libc are byte-identical to HEAD's (exit 42), then `program macos`
-#                    must die of the panic (132). Compares the symbol keys with a64's output, if there.
+#                    must find x86 relocations (42). Compares the symbol keys with a64's output, if there.
 #   run.sh negative  a64, with a type error put into the copy of launch.rt (a Linux-only module): stage0
 #                    must refuse it, so the Linux modules are checked in an A64 build too.
 #   run.sh keys      only the comparison of the two key sets.
@@ -168,8 +168,8 @@ if [ "$asm" = x86 ]; then
   nice -n 10 "$out/program" macos > "$out/macos.out" 2> "$out/macos.err"
   mcode=$?
   cat "$out/macos.out"
-  echo "x86: 'program macos' exited $mcode (132, the panic's SIGILL, wanted)"
-  [ $mcode = 132 ] || ok=1
+  echo "x86: 'program macos' exited $mcode (42 wanted)"
+  [ $mcode = 42 ] || ok=1
 fi
 if [ -f "$top/a64/run.out" ] && [ -f "$top/x86/run.out" ]; then keys || ok=1; fi
 exit $ok

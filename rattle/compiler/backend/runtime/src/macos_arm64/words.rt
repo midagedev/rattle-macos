@@ -5,6 +5,10 @@
 //! symbols. It needs only core and has fixed room, so that a test on stage0's core base can run the
 //! routines' makers. `macos_arm64.rt` turns its result into an `object::Code`.
 
+ghost { use Rattle.runtime.specs.Words as steps };
+ghost { from native.List use get_elem?, take };
+ghost { from std.Option use some };
+
 use super::encode;
 
 /// Room for the longest routine, Start and Spawn being about 80 words each.
@@ -102,10 +106,13 @@ pub struct Words {
     fixups: [Fixup; MAX_FIXUPS],
     fixup_count: usize,
     whole: bool,
+    ghost fits: { steps.Fits count reference_count labels label_count fixup_count },
 }
 
 impl Words {
-    pub fn new() -> Words {
+    pub fn new() -> Words
+        ensures { steps.view result ≡ steps.fresh }
+    {
         Words {
             words: [0; CAPACITY],
             count: 0,
@@ -119,7 +126,9 @@ impl Words {
         }
     }
 
-    pub fn put(&mut self, word: u32) {
+    pub fn put(&mut self, word: u32)
+        ensures { steps.view self.new ≡ steps.put (steps.view self.old) }
+    {
         if self.count < CAPACITY {
             self.words[self.count] = word;
             self.count += 1;
@@ -128,19 +137,26 @@ impl Words {
         }
     }
 
-    pub fn put_all(&mut self, words: &[u32]) {
+    pub fn put_all(&mut self, words: &[u32])
+        ensures { steps.view self.new ≡ steps.puts (length words.now) (steps.view self.old) }
+    {
         for word in words {
             self.put(*word);
         }
     }
 
     /// The four words that load any 64-bit number.
-    pub fn constant(&mut self, rd: u32, value: u64) {
+    pub fn constant(&mut self, rd: u32, value: u64)
+        ensures { steps.view self.new ≡ steps.puts 4 (steps.view self.old) }
+    {
         let words = encode::constant(rd, value);
         self.put_all(&words);
     }
 
-    pub fn label(&mut self) -> Label {
+    pub fn label(&mut self) -> Label
+        ensures makes { steps.view self.new ≡ steps.make_label (steps.view self.old) }
+        ensures index { result.index ≡ self.new.label_count - 1 }
+    {
         if self.label_count < MAX_LABELS {
             self.label_count += 1;
         } else {
@@ -150,14 +166,18 @@ impl Words {
     }
 
     /// Binds the label to the next word.
-    pub fn bind(&mut self, label: Label) {
+    pub fn bind(&mut self, label: Label)
+        ensures { steps.view self.new ≡ steps.bind label.index (steps.view self.old) }
+    {
         if label.index < MAX_LABELS {
             self.labels[label.index] = self.count;
         }
     }
 
     /// A jump of this form to the label, filled in by `finish`.
-    pub fn jump(&mut self, jump: Jump, label: Label) {
+    pub fn jump(&mut self, jump: Jump, label: Label)
+        ensures { steps.view self.new ≡ steps.jump jump label.index (steps.view self.old) }
+    {
         if self.fixup_count < MAX_FIXUPS {
             self.fixups[self.fixup_count] = Fixup { at: self.count, label: label.index, jump };
             self.fixup_count += 1;
@@ -167,7 +187,9 @@ impl Words {
         self.put(0);
     }
 
-    fn refer(&mut self, field: Field, target: Target) {
+    fn refer(&mut self, field: Field, target: Target)
+        ensures { steps.view self.new ≡ steps.refer field target (steps.view self.old) }
+    {
         if self.reference_count < MAX_REFERENCES {
             let offset = 4 * self.count as u32;
             self.references[self.reference_count] = Reference { offset, field, target };
@@ -178,26 +200,34 @@ impl Words {
     }
 
     /// `bl` to the target, through a stub of `ld` if it is foreign.
-    pub fn call(&mut self, target: Target) {
+    pub fn call(&mut self, target: Target)
+        ensures { steps.view self.new ≡ steps.call target (steps.view self.old) }
+    {
         self.refer(Field::Branch26, target);
         self.put(encode::bl(0));
     }
 
     /// `b` to the target.
-    pub fn branch(&mut self, target: Target) {
+    pub fn branch(&mut self, target: Target)
+        ensures { steps.view self.new ≡ steps.call target (steps.view self.old) }
+    {
         self.refer(Field::Branch26, target);
         self.put(encode::b(0));
     }
 
     /// `adrp rd; add rd, rd`, which the linker makes the target's address.
-    pub fn address(&mut self, rd: u32, target: Target) {
+    pub fn address(&mut self, rd: u32, target: Target)
+        ensures { steps.view self.new ≡ steps.address target (steps.view self.old) }
+    {
         self.refer(Field::AdrpAdd, target);
         self.put(encode::adrp(rd));
         self.put(encode::add_imm(rd, rd, 0));
     }
 
     /// Fills in the jumps to labels. A label that no jump reached may stay unbound.
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self)
+        ensures { steps.view self.new ≡ steps.finish (steps.view self.old) }
+    {
         for index in 0..self.fixup_count {
             let fixup = self.fixups[index];
             let target = if fixup.label < MAX_LABELS { self.labels[fixup.label] } else { UNBOUND };
@@ -217,11 +247,15 @@ impl Words {
         self.fixup_count = 0;
     }
 
-    pub fn is_whole(&self) -> bool {
+    pub fn is_whole(&self) -> bool
+        ensures { result ≡ self.now.whole }
+    {
         self.whole
     }
 
-    pub fn count(&self) -> usize {
+    pub fn count(&self) -> usize
+        ensures { (result ≡ self.now.count) × (result ≤ 192) }
+    {
         self.count
     }
 
@@ -229,11 +263,18 @@ impl Words {
         if index < self.count { self.words[index] } else { 0 }
     }
 
-    pub fn reference_count(&self) -> usize {
+    pub fn reference_count(&self) -> usize
+        ensures { (result ≡ self.now.reference_count) × (result ≤ 24) }
+    {
         self.reference_count
     }
 
-    pub fn reference(&self, index: usize) -> Reference {
+    pub fn reference(&self, index: usize) -> Reference
+        ensures {
+            index < self.now.reference_count
+            → get_elem? (take self.now.reference_count self.now.references) index ≡ some result
+        }
+    {
         if index < self.reference_count { self.references[index] } else { NO_REFERENCE }
     }
 }

@@ -1,0 +1,260 @@
+-- Copyright 2026 Anthropic PBC
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod Darwin {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌%◌, ◌+◌, ◌-◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.goal_lemmas.specs.Bridge {𝓁} use usual
+use Rattle.goal_lemmas.specs.Loops as loops
+use Rattle.runtime.crate.needs {𝓁} as goal
+use Rattle.runtime.specs.Darwin as parts
+from Rattle.runtime.specs.Lemmas.Words use
+    after, all_at, get_or_at, is_whole, one_more_lands, one_more_put, take_more, take_set, taken,
+    whole_after
+from Rattle.runtime.specs.Words use
+    IsWhole, View, address, bind, call, extent, finish, fresh, jump, last_label, make_label, put, puts,
+    refer, unbound, view
+from Rattle.object.specs.Code use width
+from Rattle.object.types use relocation-Relocation as Relocation, symbol-Symbol as Symbol
+from Rattle.runtime.types use
+    Adr, Cbnz, InputBounds, LocalsEnd, LocalsStart, Overflow, Settings,
+    macos_arm64-words-Target as Target, macos_arm64-words-Words as Words
+from RattleIntegers.Integer use pos, ℤ, ◌*ℤ◌, ◌-ℤ◌
+from RattleLanguage.Operators use wrap
+from RattleLanguage.Syntax use bit_and, i64, u32
+from RattleLanguage.Value use to_bits
+from RattleLemmas.Quantifiers use All
+from RattleTyping.Scalars {𝓁} use FitsUnsigned, InRange, arithmetic, int_sort
+from native.Bits use bit_and-le_right, two-pow-pos
+from native.Nat use pow-le-pow_right
+from RattleLemmas.Proofs.Quantifiers use All-push, All-replicate, All-set
+from RattleLemmas.Proofs.Rules use bounds
+from native.List use get_or, replicate, take
+from std.Bool use true
+from std.List use ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+abbrev IsLabel : ℕ → Type 0
+IsLabel label = (label ≡ unbound) ⊎ (label ≤ 192)
+
+pub macos_arm64-encode-field-overflow_sub-result :
+    goal.macos_arm64-encode-field-overflow_sub-result-goal
+macos_arm64-encode-field-overflow_sub-result known = grind (usual, bounds)
+
+pub macos_arm64-words-impl-Words-new-invariant_of-result :
+    goal.macos_arm64-words-impl-Words-new-invariant_of-result-goal
+macos_arm64-words-impl-Words-new-invariant_of-result known =
+    record { fits = (omega, omega, omega, omega, All-replicate IsLabel 8 unbound (inl refl)) }
+
+pub macos_arm64-words-impl-Words-bind-invariant_of-self :
+    goal.macos_arm64-words-impl-Words-bind-invariant_of-self-goal
+macos_arm64-words-impl-Words-bind-invariant_of-self known =
+    let (count, references, label_count, fixups, labels) = known.ranges.self-invariant.fits in
+    let old = known.args.self.old in
+    let after : All IsLabel known.if-index-lt8.self-labels =
+      elim known.if-index-lt8.branch [
+        | inl way ↦ subst (All IsLabel) (sym way.self-labels-is) (
+            All-set IsLabel old.labels known.args.label.index old.count (inr count) labels)
+        | inr way ↦ subst (All IsLabel) (sym way.self-labels-is) labels
+      ] in
+    record { fits = (count, references, label_count, fixups, after) }
+
+pub macos_arm64-words-impl-Words-jump-returns : goal.macos_arm64-words-impl-Words-jump-returns-goal
+macos_arm64-words-impl-Words-jump-returns known = grind (usual, take_set)
+
+pub macos_arm64-words-impl-Words-refer-returns :
+    goal.macos_arm64-words-impl-Words-refer-returns-goal
+macos_arm64-words-impl-Words-refer-returns known = grind (usual, take_set)
+
+pub macos_arm64-words-impl-Words-reference-returns :
+    goal.macos_arm64-words-impl-Words-reference-returns-goal
+macos_arm64-words-impl-Words-reference-returns known = grind (usual, taken)
+
+with_label : (step : ℕ → View → View) {label known : ℕ} {before now : View}
+    → label ≡ known
+    → now ≡ step label before
+    → now ≡ step known before
+with_label step {before} same this = this ∙ ap (λ n. step n before) same
+
+whole_by : (it : Words) (steps : Target → View)
+    → ((in_c : Target) → is_whole (steps in_c) ≡ true)
+    → (in_c : Target)
+    → view it ≡ steps in_c
+    → IsWhole it
+whole_by it steps whole in_c same = whole_after it (steps in_c) same (whole in_c)
+
+-- What the steps of `head` and `spawn` give, one after the other.
+abbrev head_steps : Target → View
+head_steps in_c =
+    finish (parts.fill_in_pointers (puts 5 (put (puts 4 (puts 2 (bind 0 (call Overflow (
+      jump (Cbnz 0) 0 (call in_c (puts 4 (puts 4 (put (
+        address Settings (address InputBounds (parts.open_c_frame (make_label fresh))))))))))))))))
+
+head_whole : (in_c : Target) → is_whole (head_steps in_c) ≡ true
+unfolding replicate
+head_whole _ = refl
+
+abbrev spawn_steps : Target → View
+spawn_steps in_c =
+    finish (parts.enter_code (bind 0 (parts.close_frame (call in_c (put (
+      address Settings (put (address LocalsStart (address LocalsEnd (puts 4 (
+        jump (Adr 3) 0 (parts.open_frame (make_label fresh)))))))))))))
+
+spawn_whole : (in_c : Target) → is_whole (spawn_steps in_c) ≡ true
+unfolding replicate
+spawn_whole _ = refl
+
+pub macos_arm64-start-head-returns : goal.macos_arm64-start-head-returns-goal
+macos_arm64-start-head-returns known =
+    let index : known.label-mapped.result.index ≡ 0 =
+      known.label-mapped.ensures.index
+      ∙ ap last_label (after make_label known.label-mapped.ensures.makes known.new-w.ensures.value) in
+    let jumps = with_label (jump (Cbnz 0)) {before = view known.borrow-call.new} index
+          known.jump.ensures.value in
+    let binds = with_label bind {before = view known.borrow-branch.new} index
+          known.bind.ensures.value in
+    whole_by known.borrow-finish.new head_steps head_whole _ (after finish known.finish.ensures.value (
+      after parts.fill_in_pointers known.fill_in_pointers.ensures.value (
+      after put known.put-9.ensures.value (
+      after put known.put-8.ensures.value (
+      after put known.put-7.ensures.value (
+      after put known.put-6.ensures.value (
+      after put known.put-5.ensures.value (
+      after put known.put-4.ensures.value (
+      after (puts 4) known.constant-3.ensures.value (
+      after put known.put-3.ensures.value (
+      after put known.put-2.ensures.value (
+      after (bind 0) binds (
+      after (call _) known.branch.ensures.value (
+      after (jump (Cbnz 0) 0) jumps (
+      after (call _) known.call.ensures.value (
+      after (puts 4) known.constant-2.ensures.value (
+      after (puts 4) known.constant.ensures.value (
+      after put known.put.ensures.value (
+      after (address _) known.address-2.ensures.value (
+      after (address _) known.address.ensures.value (
+      after parts.open_c_frame known.open_c_frame.ensures.value (
+      after make_label known.label-mapped.ensures.makes (
+      known.new-w.ensures.value)))))))))))))))))))))))
+
+pub macos_arm64-spawn-spawn-returns : goal.macos_arm64-spawn-spawn-returns-goal
+macos_arm64-spawn-spawn-returns known =
+    let index : known.label-enter.result.index ≡ 0 =
+      known.label-enter.ensures.index
+      ∙ ap last_label (after make_label known.label-enter.ensures.makes known.new-w.ensures.value) in
+    let jumps = with_label (jump (Adr 3)) {before = view known.borrow-open_frame.new} index
+          known.jump.ensures.value in
+    let binds = with_label bind {before = view known.borrow-close_frame.new} index
+          known.bind.ensures.value in
+    whole_by known.borrow-finish.new spawn_steps spawn_whole _ (after finish known.finish.ensures.value (
+      after parts.enter_code known.enter_code.ensures.value (
+      after (bind 0) binds (
+      after parts.close_frame known.close_frame.ensures.value (
+      after (call _) known.call.ensures.value (
+      after put known.put-2.ensures.value (
+      after (address _) known.address-3.ensures.value (
+      after put known.put.ensures.value (
+      after (address _) known.address-2.ensures.value (
+      after (address _) known.address.ensures.value (
+      after (puts 4) known.constant.ensures.value (
+      after (jump (Adr 3) 0) jumps (
+      after parts.open_frame known.open_frame.ensures.value (
+      after make_label known.label-enter.ensures.makes (
+      known.new-w.ensures.value)))))))))))))))
+
+pub macos_arm64-routines-system_call-loop-index-preserved :
+    goal.macos_arm64-routines-system_call-loop-index-preserved-goal
+macos_arm64-routines-system_call-loop-index-preserved known =
+    let (count, few, so_far) = known.loop-index.invariant in
+    elim known.if-narrow-eq1.branch [
+      | inl way ↦ (count + 1, omega only (few, known.loop-index-test.is),
+          ap view way.w-is ∙ one_more_put count way.put.ensures.value so_far)
+      | inr way ↦ (count, omega only (few, known.loop-index-test.is), ap view way.w-is ∙ so_far)
+    ]
+
+-- Each argument that is narrow takes a word more, so there are few cases.
+called_whole : (count : ℕ) (target : _)
+    → count ≤ 6
+    → is_whole (
+        finish (parts.close_frame (call target (put (parts.open_frame (puts count fresh)))))) ≡ true
+called_whole zero _ _ = refl
+called_whole (suc zero) _ _ = refl
+called_whole (suc (suc zero)) _ _ = refl
+called_whole (suc (suc (suc zero))) _ _ = refl
+called_whole (suc (suc (suc (suc zero)))) _ _ = refl
+called_whole (suc (suc (suc (suc (suc zero))))) _ _ = refl
+called_whole (suc (suc (suc (suc (suc (suc zero)))))) _ _ = refl
+called_whole (suc (suc (suc (suc (suc (suc (suc _))))))) _ never = absurd (omega only never)
+
+pub macos_arm64-routines-system_call-returns : goal.macos_arm64-routines-system_call-returns-goal
+macos_arm64-routines-system_call-returns known =
+    let (count, few, so_far) = known.loop-index.invariant in
+    whole_after known.borrow-finish.new
+      (finish (parts.close_frame (call _ (put (parts.open_frame (puts count fresh)))))) (
+      after finish known.finish.ensures.value (
+      after parts.close_frame known.close_frame.ensures.value (
+      after (call _) known.call.ensures.value (
+      after put known.put-2.ensures.value (
+      after parts.open_frame known.open_frame.ensures.value (
+      so_far)))))) (called_whole count _ (omega only (few, known.loop-index.is-between)))
+
+pub macos_arm64-words-impl-Words-finish-loop-index-preserved :
+    goal.macos_arm64-words-impl-Words-finish-loop-index-preserved-goal
+macos_arm64-words-impl-Words-finish-loop-index-preserved known = grind (usual, one_more_lands, take_more, get_or_at)
+
+pub macos_arm64-code_of-loop-index-2-preserved :
+    goal.macos_arm64-code_of-loop-index-2-preserved-goal
+macos_arm64-code_of-loop-index-2-preserved known =
+    let words = known.args.words.now in
+    let it = known.reference-reference.result in
+    let found = known.reference-reference.ensures.value
+          (omega only (known.loop-index-2-test.is, known.reference_count-2.ensures.value.0)) in
+    let inside : it.offset + extent it.field ≤ 4 * words.count =
+      all_at (λ r. r.offset + extent r.field ≤ 4 * words.count) _ _ it found known.requires.1 in
+    let fits : it.offset + width known.match-field.field ≤ 4 * words.count =
+      elim known.match-field.branch [
+        | inl way ↦ rw way.field-is (omega only (rw way.in-Branch26.is at inside))
+        | inr way ↦ rw way.field-is (omega only (rw way.in-AdrpAdd.is at inside))
+      ] in
+    let Inside : Relocation Symbol → Type 0 = λ r. r.offset + width r.field ≤ 4 * words.count in
+    subst (All Inside) (sym known.push.ensures.value) (
+      All-push Inside known.loop-index-2.relocations known.new.result known.loop-index-2.invariant
+        (subst Inside (sym known.new.ensures.value) fits))
+
+mask_is : (bits : ℕ)
+    → bits ≤ 32
+    → (wrap i64 (pos 1 *ℤ pos (2 ^ bits)) -ℤ pos 1 ≡ pos (2 ^ bits - 1)) × (2 ^ bits - 1 < 2 ^ 32)
+mask_is bits few =
+    let above = pow-le-pow_right {n = 2} omega {j = 32} few in
+    let below = two-pow-pos bits in
+    grind (above, below)
+
+masked : (value : ℤ) (mask : ℕ)
+    → mask < 2 ^ 32
+    → FitsUnsigned (int_sort u32) (arithmetic bit_and (int_sort i64) value (pos mask)).result
+masked value mask small = grind (small, bit_and-le_right (to_bits i64 value) (mask % 2 ^ 64))
+
+pub macos_arm64-encode-signed-overflow_sub-result :
+    goal.macos_arm64-encode-signed-overflow_sub-result-goal
+macos_arm64-encode-signed-overflow_sub-result known =
+    let (is, small) = mask_is known.args.bits known.requires in
+    subst (InRange (int_sort i64)) (sym is) (grind small)
+
+pub macos_arm64-encode-signed-cast-result : goal.macos_arm64-encode-signed-cast-result-goal
+macos_arm64-encode-signed-cast-result known =
+    let (is, small) = mask_is known.args.bits known.requires in
+    subst
+      (λ mask. FitsUnsigned (int_sort u32)
+          (arithmetic bit_and (int_sort i64) known.args.value mask).result)
+      (sym is) (masked known.args.value (2 ^ known.args.bits - 1) small)
+
+pub macos_arm64-words-impl-Words-put_all-loop-word-preserved :
+    goal.macos_arm64-words-impl-Words-put_all-loop-word-preserved-goal
+macos_arm64-words-impl-Words-put_all-loop-word-preserved known =
+    let word-loop = known.loop-word.invariant in
+    let word-steps : known.loop-word.word-iterator ≡ known.in-Some.field-0.now
+          ∷ known.borrow-next.new =
+      rw known.in-Some.is at known.next.ensures.value.lower in
+    loops.counted_step word-loop word-steps
+      (one_more_put word-loop.index known.put.ensures.value word-loop.holds)
