@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One result for the supplied verdict, retained proof units and signed
+-- image. The successful status is an observable byte of this launch.
+pub record Checked (z byte : ℕ) : Type 0 where
+    pub integrity : checksum-ok ≡ true
+    pub image : image-ok ≡ true
+    pub retained : backed groups ≡ true
+    pub object-checks : Checks
+    pub relocation : Resolved z
+    pub functions : Every (positions groups)
+    pub declarations : AllDeclarations (declarations groups)
+    pub data-layout : DataLayout z
+    pub result : byte ≡ RETURN_BYTE
+    pub outcomes : Endings selected-program (identifier 4) (returned (int u8 (pos byte)))
+
+pub checked-launch : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (top limit : ℕ)
+        (g : Bool) (raw : Store) → Launch z r top limit raw →
+    Checked z (status z r c values top limit g raw)
+checked-launch z r c values top limit g raw env =
+    let path = signed-exit z r c values top limit g (installed z r c top limit raw)
+        env.placed.0 env.nonzero (laid-out z r c top limit raw env) env.low env.room in
+    record {
+        integrity = entry-agreement.0;
+        image = valid-image;
+        retained = path.0;
+        object-checks = checks;
+        relocation = resolved z (omega (env.placed.0.0)) (omega (env.placed.0.1)) (omega (env.placed.0.1));
+        functions = all-parsed.1;
+        declarations = all-declarations.1;
+        data-layout = path.1;
+        result = path.2;
+        outcomes = path.3
+    }
+
+-- Instantiate every premise once. The theorem above permits arbitrary
+-- valid incoming memory, registers, slides and successful stack mappings.
+pub example-launch : Checked 16384 (status 16384 sample-bank (λ _. 0)
+    (λ _ _. 0) (2 ^ 45) (2 ^ 45 - 16384) false (λ _. 0))
+example-launch = checked-launch 16384 sample-bank (λ _. 0) (λ _ _. 0)
+    (2 ^ 45) (2 ^ 45 - 16384) false (λ _. 0) sample-launch

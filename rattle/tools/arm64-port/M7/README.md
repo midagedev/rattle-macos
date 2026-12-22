@@ -40,11 +40,16 @@ See the [model of linked functions](../M7-validate-leaf/) and the
 The [entry proof](../M7-validate/Exit.antt) connects the [Mach-O startup
 wrapper](../M7-startup/) to the caller and callee. It follows X6 into
 the status byte in W0, verifies the saved registers on the C stack and
-checks the [writable data ranges](../M7-startup-data/). The Darwin helper
-and the mapping of the stacks remain assumptions.
+checks the [writable data ranges](../M7-startup-data/). A recognized
+[Darwin helper suffix](../M7-startup-helper/) supplies the stack top and
+limit under explicit mapping and protection assumptions. The [launch
+proof](../M7-validate/Joined.antt) includes the retained
+[object indexes and branch relocations](../M7-rto-call/).
 
-The [call semantics](../M7-denotation/) describe a single request and its
-continuation. The [program witness](../M7-resolve/) follows both function
+The [call semantics](../M7-denotation/) describe a request and its
+continuation. A [two-call program](../M7-two-calls/) also passes the
+first result into the next call using the [same stack](../M7-validate-two/).
+The [program witness](../M7-resolve/) follows both function
 lookups through thread steps to a possible return or stack exhaustion.
 The [entry validator](../M7-validate/Program.antt) resolves both IDs in the
 complete verdict directory given a matching decoder and initial memory placement.

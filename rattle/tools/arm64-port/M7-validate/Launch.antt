@@ -1,0 +1,92 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Assume that the loader supplies the declared mappings and the Darwin
+-- helper returns a separate stack. Materialize the caller's save area and
+-- the wrapper's two settings writes in the same memory used by both thunks.
+
+pub record Launch (z : ℕ) (r : Bank) (top limit : ℕ) (raw : Store) : Type 0 where
+    pub placed : PageFit z
+    pub words : Bound r
+    pub bytes : Valid raw
+    pub nonzero : eqb top 0 ≡ false
+    pub low : top < 2 ^ 63
+    pub room : limit + STACK_BYTES ≤ top
+    pub aligned : top % 16 ≡ 0
+    pub saved : r 31 % 16 ≡ 0
+    pub caller : stop + z + 96 ≤ r 31
+    pub stack : stop + z + STACK_BYTES ≤ top
+    pub apart : Separate (r 31 - 96) (top - STACK_BYTES) top
+
+abbrev pub installed : ℕ → Bank → Bank → ℕ → ℕ → Store → Store
+installed z r c top limit raw =
+    frameBytes (r 31 - 96) (delivered z r c top limit).slots (stores z raw)
+
+pub laid-out : (z : ℕ) (r c : Bank) (top limit : ℕ) (raw : Store) →
+    Launch z r top limit raw → Frames z r c top limit (installed z r c top limit raw)
+laid-out z r c top limit raw env =
+    let a = settings + z in
+    let first = store 8 raw a (a + 128) in
+    let init = store_valid 8 first (a + 8) 268435456 (store_valid 8 raw a (a + 128) env.bytes) in
+    let apart : Separate (r 31 - 96) (top - SNAPSHOT_BYTES) top =
+        elim env.apart [ inl below ↦ inl (omega below) | inr above ↦ inr above ] in
+    (omega (env.caller), env.saved, env.words 31, env.aligned,
+     frameValid (r 31 - 96) (delivered z r c top limit).slots (stores z raw) init, apart,
+     frameSaved z r c top limit env.placed.0 env.nonzero (stores z raw) env.words)
+
+abbrev pub status : ℕ → Bank → Bank → (ℕ → Bank) → ℕ → ℕ → Bool → Store → ℕ
+status z r c values top limit g raw =
+    exit-byte z r c values top limit g (installed z r c top limit raw)
+
+-- The pre-helper and post-helper memories are independent. The assertions
+-- about the helper's output remain true through the wrapper and both calls.
+pub through-launch : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (top limit : ℕ)
+        (g : Bool) (pre raw : Store) → Launch z r top limit raw →
+    let m = installed z r c top limit raw in
+    let post = stack-image z r c top limit m in
+    let a = settings + z in
+    let s = ready z r c top limit in
+    (status z r c values top limit g raw ≡ RETURN_BYTE) ×
+    Exited r (thunk-result z r c top limit g m).acc (final-state z r c values top limit g m) ×
+    Zeroed z pre settings settings-size × Zeroed z pre bounds bounds-size ×
+    (load 8 post a ≡ s.settings 0) × (load 8 post (a + 8) ≡ s.settings 8) ×
+    (load 8 post (a + 16) ≡ load 8 raw (a + 16)) ×
+    ((i : ℕ) → i + 8 ≤ bounds-size →
+        load 8 post (bounds + z + i) ≡ load 8 raw (bounds + z + i))
+through-launch z r c values top limit g pre raw env =
+    let setup = startup.mappedStack z r c top limit env.placed.0 env.nonzero in
+    let m = installed z r c top limit raw in
+    let post = stack-image z r c top limit m in
+    let proof = through-wrapper z r c values top limit g m env.placed.0 env.nonzero
+        (laid-out z r c top limit raw env) env.low env.room in
+    let first = zero-map z pre env.placed in
+    let fields = prepared z r c top limit raw env.placed env.nonzero in
+    let area = layout z env.placed.0 in
+    let read = λ (p : ℕ) (low : p + 8 ≤ stop + z).
+        identical 8 (stores z raw) post p (λ i begin end.
+            proof.5.below i (omega (env.stack, setup.entered.3)) ∙
+            untouched 12 (r 31 - 96) (delivered z r c top limit).slots (stores z raw) i
+                (inl (omega (env.caller)))) in
+    let config = (area.configuration.3 23 omega).2 in
+    let last = (area.inputs.3 47 omega).2 in
+    (proof.4, proof.3, first.0, first.1,
+     read (settings + z) omega ∙ fields.1, read (settings + z + 8) omega ∙ fields.2,
+     read (settings + z + 16) omega ∙ fields.3,
+     λ i room. read (bounds + z + i) omega ∙ fields.4 i room)
+
+-- Exhibit a nonempty domain with separate aligned low-half stacks.
+abbrev pub sample-bank : Bank
+sample-bank _ = 2 ^ 46
+
+pub sample-launch : Launch 16384 sample-bank (2 ^ 45) (2 ^ 45 - 16384) (λ _. 0)
+sample-launch = record {
+    placed = ((refl, omega, omega), refl, omega);
+    words = λ i. omega;
+    bytes = λ i. omega;
+    nonzero = refl;
+    low = omega;
+    room = omega;
+    aligned = refl;
+    saved = refl;
+    caller = omega;
+    stack = omega;
+    apart = inr omega
+}

@@ -691,6 +691,11 @@ object() {
 darwin=$source_dir/compiler/backend/runtime/darwin
 c_key=$(cat "$darwin"/*.c "$darwin"/*.h | sha256_stdin)
 c_dir=$cache/darwin-${c_key:0:20}
+if [ -n "$validation_inputs" ]; then
+  # The ordinary cache only keys on source bytes. Typed checks also
+  # compare both objects against the current Clang, SDK and target.
+  c_dir=$(mktemp -d "$work/darwin.XXXXXXXX") || die "cannot stage the Darwin runtime for validation"
+fi
 if [ ! -f "$c_dir/threads.o" ]; then
   command -v clang > /dev/null || die "the macOS runtime needs clang (xcode-select --install)"
   mkdir -p "$c_dir" || die "can't create $c_dir"

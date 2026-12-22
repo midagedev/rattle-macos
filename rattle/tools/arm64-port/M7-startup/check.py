@@ -47,7 +47,7 @@ def preserve(top, child):
     """Restrict register writes to the complete caller and leaf bodies."""
     pair = 'second' in top
     expected = 33 if 'select' in child else 21 + int(bool(child.get('logical'))) if pair else 17
-    bindings = {'CALLER_PC': top['pc'], 'CALLER_N': 16 if pair else 15,
+    bindings = {'CALLER_PC': top['pc'], 'CALLER_N': 19 if top.get('twice') else 16 if pair else 15,
                 'LEAF_PC': child['pc'], 'LEAF_N': top.get('leaf_words', expected)}
     n = bindings['CALLER_N']
     leaf = [i for i in range(bindings['LEAF_N']) if i != 5]
@@ -56,8 +56,13 @@ def preserve(top, child):
         left = a > b if child['select'] else a < b
         skip = (27, 28) if left else (23, 24, 25, 26)
         leaf = [i for i in leaf if i not in skip]
-    route = [i for i in range(n - 6) if i != 5]
-    route += [n + i for i in leaf] + list(range(n - 6, n))
+    sites = (8, 12) if top.get('twice') else (n - 7,)
+    route = []
+    for i in range(n):
+        if i != 5:  # taken stack guard skips the overflow branch
+            route.append(i)
+        if i in sites:
+            route.extend(n + j for j in leaf)
     bindings['PATH_INDICES'] = '[ ' + ', '.join(map(str, route)) + ' ]'
     src = (HERE / 'Preserve.antt').read_text()
     for marker, value in bindings.items():
@@ -120,10 +125,20 @@ def main():
             file = src/'Preserve.antt'
             original = file.read_text()
             try:
-                for old, new, proof, message in (
+                probes = [
                     ('route = [ 0, 1,', 'route = [ 0, 2,', 'edges-checked', 'skipped caller instruction'),
                     ('frameBytes = fill 12', 'frameBytes = fill 11', 'frameSaved', 'missing C slot'),
-                ):
+                ]
+                if top.get('twice'):
+                    # All remaining adjacent PCs are legal. Only tracking the
+                    # saved link address detects this premature return.
+                    trace = original.split('route = [ ', 1)[1].split(' ]', 1)[0]
+                    pcs = trace.split(', ')
+                    skip = ', '.join(pcs[:pcs.index('9')] + pcs[pcs.index('13'):])
+                    probes.append((trace, skip, 'edges-checked', 'return to the other call site'))
+                for old, new, proof, message in probes:
+                    if original.count(old) != 1:
+                        raise ValueError('missing or ambiguous control', message)
                     file.write_text(original.replace(old, new))
                     result = subprocess.run(full, cwd=root, text=True, capture_output=True)
                     if result.returncode != 1 or f'in `{proof}`' not in result.stdout + result.stderr:

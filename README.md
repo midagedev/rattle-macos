@@ -123,18 +123,18 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   - [x] Compare [execution time and code size](rattle/tools/arm64-port/M6/OPTIMIZING.md#execution-and-size-comparison)
     on the assembler and two zlib programs. O3 stays opt-in. Assembler text roughly doubled.
 - [ ] **M7**. Prove that the linked ARM64 program preserves the behavior of verified MIR.
-  The [baseline validator](rattle/tools/arm64-port/M7-validate/) checked 78 functions
-  from six libraries in one signed image. They cover arithmetic, bitwise operations,
+  The [baseline validator](rattle/tools/arm64-port/M7-validate/) checked all 78 linked
+  functions from six test libraries in one signed image. They cover arithmetic, bitwise operations,
   comparisons and [min/max branches](rattle/tools/arm64-port/M7-validate/Select.antt)
-  at four unsigned widths. For supported direct calls, the validator checks
-  both returns, [stack guards](rattle/tools/arm64-port/M7-validate-leaf/src/Bytes.antt)
-  and [instruction fetches after relocation](rattle/tools/arm64-port/M7-validate-leaf/FetchSlide.antt).
+  at four unsigned widths. In the [two-call example](rattle/tools/arm64-port/M7-two-calls/),
+  the first call turns 40 into 41 and the second returns 42. The validator checks
+  both [return addresses and the intermediate value on the stack](rattle/tools/arm64-port/M7-validate-two/).
   The [typed check](rattle/tools/arm64-port/M7-validate/#native-mir-check) matches the
-  [retained proof files](rattle/tools/arm64-port/M7-replay/) and reproduces the signed executable.
-  For the [example returning 42](rattle/tools/arm64-port/M7-validate/#try-it), the
-  [startup wrapper](rattle/tools/arm64-port/M7-startup/) returns the same byte as a
-  [possible execution](rattle/tools/arm64-port/M7-resolve/) in Rattle’s model.
-  This assumes a working Darwin stack helper.
+  [retained proof files](rattle/tools/arm64-port/M7-replay/), checks
+  [branch relocations](rattle/tools/arm64-port/M7-rto-call/) and reproduces the signed file.
+  For supported calls, the [startup wrapper](rattle/tools/arm64-port/M7-startup/)
+  returns the same byte as a [possible execution](rattle/tools/arm64-port/M7-resolve/)
+  in Rattle’s model, assuming valid stack mappings and Darwin calls.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the

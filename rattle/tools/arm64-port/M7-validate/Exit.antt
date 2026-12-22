@@ -37,7 +37,9 @@ pub through-wrapper : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (top limit 
     let out = thunk-result z r c top limit g raw in
     let final = final-state z r c values top limit g raw in
     (start.pc ≡ ENTRY_PC + z) × (out.pc ≡ start.regs 30) × (out.acc ≡ RETURN_BYTE) ×
-    Exited r out.acc final × (exit-byte z r c values top limit g raw ≡ RETURN_BYTE)
+    Exited r out.acc final × (exit-byte z r c values top limit g raw ≡ RETURN_BYTE) ×
+    Snapshot raw (start.regs 31 - SNAPSHOT_BYTES) (start.regs 31)
+        (stack-image z r c top limit raw) out.mem
 through-wrapper z r c values top limit g raw fits nz frames low room =
     let setup = startup.mappedStack z r c top limit fits nz in
     let start = delivered z r c top limit in
@@ -60,4 +62,5 @@ through-wrapper z r c values top limit g raw fits nz frames low room =
     let exited = finish ENTRY_PC z r top limit start (live z regs values)
         out.acc (regs 31 - SNAPSHOT_BYTES) (regs 31) raw bytes out.mem even frames.0
         setup.entered (trace z regs values even) writesSNAPSHOT_FIELD apart frames.6 in
-    (setup.entered.0, ap (λ q. qTO_CPU.pc) done, correct, exited, exited.1 ∙ omega (correct))
+    (setup.entered.0, ap (λ q. qTO_CPU.pc) done, correct, exited,
+     exited.1 ∙ omega (correct), writesSNAPSHOT_FIELD)

@@ -163,15 +163,17 @@ goes-left code =
     let tag = cond (eqb op 0x1a9f27f1) 2 4 in
     compareResult tag (argument code 7) (argument code 8)
 
-abbrev pub edge : List ℕ → ℕ → ℕ → Bool
-edge code i j =
+-- Remember the instruction after the active BL. A leaf can return to
+-- several sites in the same caller, but only its own saved PC is valid.
+abbrev pub edge : List ℕ → ℕ → ℕ → ℕ → Bool
+edge code i j saved =
     let w = get_or code i 0 in
     let pc = pc-of i in
     let dest = pc-of j in
     let kind = w / 67108864 in
-    if eqb kind 37 then eqb i (CALLER_N - 7) && eqb j CALLER_N && eqb (branch pc 0 w) dest
+    if eqb kind 37 then eqb saved 0 && ltb (i + 1) CALLER_N && eqb j CALLER_N && eqb (branch pc 0 w) dest
     else if eqb kind 5 then eqb (branch pc 0 w) dest
-    else if eqb w 0xd65f03c0 then eqb i (CALLER_N + LEAF_N - 1) && eqb j (CALLER_N - 6)
+    else if eqb w 0xd65f03c0 then eqb i (CALLER_N + LEAF_N - 1) && ltb 0 saved && eqb j saved
     else if eqb w 0x5400004a then eqb (pc + 8) dest
     else if eqb w 0x540000a0 then (
         let op = get_or code (CALLER_N + 16) 0 in
@@ -179,13 +181,16 @@ edge code i j =
         eqb (pc + cond (goes-left code) 4 20) dest)
     else not (eqb (w / 16777216) 0x54) && eqb (pc + 4) dest
 
-abbrev pub edges : List ℕ → ℕ → List ℕ → Bool
-edges code i [] = eqb i (CALLER_N - 1) && eqb (get_or code i 0) 0xd65f03c0
-edges code i (j ∷ rest) = edge code i j && edges code j rest
+abbrev pub edges : List ℕ → ℕ → ℕ → List ℕ → Bool
+edges code i saved [] = eqb saved 0 && eqb i (CALLER_N - 1) && eqb (get_or code i 0) 0xd65f03c0
+edges code i saved (j ∷ rest) =
+    let w = get_or code i 0 in
+    let next = cond (eqb (w / 67108864) 37) (i + 1) (cond (eqb w 0xd65f03c0) 0 saved) in
+    edge code i j saved && edges code j next rest
 
 abbrev pub complete : List ℕ → List ℕ → Bool
 complete code [] = false
-complete code (i ∷ rest) = eqb i 0 && edges code i rest
+complete code (i ∷ rest) = eqb i 0 && edges code i 0 rest
 
 abbrev pub valid : List ℕ → List ℕ → Bool
 valid code [] = true

@@ -109,19 +109,35 @@ def mutations(src, command, verdict, image, first, top=None):
         caller = offset(top["pc"])
         blob = top["payload"]
         second = "second" in top
+        twice = top.get("twice", False)
         bl = caller + (36 if second else 32)
+        last = caller + 48 if twice else bl
+        target = blob + (32 if twice else 30)
         probes.extend([
             ("Pages", "verdict entry ID", 4, 1, "entry-evidence"),
-            ("Pages", "entry call target", blob + 30, 1, "entry-evidence"),
-            ("Pages", "entry literal", blob + 47, 1, "entry-evidence"),
-            ("Pages", "entry return local", blob + (68 if second else 57), 1, "entry-evidence"),
+            ("Pages", "entry call target", target, 1, "entry-evidence"),
+            ("Pages", "entry literal", target + 17, 1, "entry-evidence"),
+            ("Pages", "entry return local", blob + (78 if twice else 68 if second else 57), 1, "entry-evidence"),
             ("Image", "caller trap target", caller + 20, 1, "entry-evidence"),
             ("Image", "caller argument", caller + 28, 32, "entry-evidence"),
             ("Image", "BL displacement", bl, 1, "entry-evidence"),
             ("Image", "BL without link", bl + 3, 128, "entry-evidence"),
-            ("Image", "caller frame restore", bl + 20, 1, "entry-evidence"),
-            ("Image", "caller return", bl + 24, 32, "entry-evidence"),
+            ("Image", "caller frame restore", last + 20, 1, "entry-evidence"),
+            ("Image", "caller return", last + 24, 32, "entry-evidence"),
         ])
+        if twice:
+            probes.extend([
+                ("Pages", "first result local", blob + 30, 1, "entry-evidence"),
+                ("Pages", "second call target", blob + 60, 1, "entry-evidence"),
+                ("Pages", "second call input", blob + 75, 1, "entry-evidence"),
+                ("Image", "intermediate mask", bl + 5, 4, "entry-evidence"),
+                ("Image", "saved intermediate", bl + 8, 1, "entry-evidence"),
+                ("Image", "reloaded intermediate", bl + 12, 1, "entry-evidence"),
+                ("Image", "second BL displacement", last, 1, "entry-evidence"),
+                ("Image", "second BL without link", last + 3, 128, "entry-evidence"),
+                ("Image", "swapped call sites", bl,
+                 image[last:last + 4] + image[bl + 4:last] + image[bl:bl + 4], "entry-evidence"),
+            ])
         if second:
             probes.extend([
                 ("Pages", "second entry literal", blob + 58, 1, "entry-evidence"),

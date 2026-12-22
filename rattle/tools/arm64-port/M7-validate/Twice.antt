@@ -1,0 +1,91 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The second invocation gets the first result. Both calls use the same
+-- MIR item, but have distinct branch sites and return addresses.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌<◌, ◌≤◌, ◌^◌
+from std.Bool use Bool, true
+from std.List use List
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
+from std.Option use some
+from RattleLanguage.Syntax use Function, u8
+from RattleLanguage.Value use int
+from RattleLanguage.Operators use int_binary
+from RattleIntegers.Integer use pos
+from A64Dispatch.Leaves use fn, operation
+from A64TwoCalls use caller, twice-packed
+from Validate.Directory use Groups, named, member, uint, payload, body
+from Validate.Symbols use Named, thunkName
+from Validate.Machine use address, text-size, checked
+from Validate.FetchTwo use MappedCall, mappedCall
+from Validate.Bridge use fetch, read-word, Evidence, arithmetic, packed
+from Validate.Call use identifier, separate
+from ValidateLeaf use Store, TrapAt, Safe, result
+from ValidateTwo use AcceptedCaller, SafeTwice, intermediate, validateCall, runCall,
+    CallReturns, CallMemory, validateMemory, validateCallerTrap, CallerTraps,
+    validateChildTrap, ChildTraps
+
+abbrev pub Consecutive : Function → Function → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+Consecutive main leaf id arg minus c z =
+    let y = result minus arg c in
+    (main ≡ caller id arg) × (leaf ≡ fn minus c) ×
+    (arg < 256) × (y < 256) × (c < 256) ×
+    (int_binary (operation minus) u8 (pos arg) (pos c) ≡ some (int u8 (pos y))) ×
+    (int_binary (operation minus) u8 (pos y) (pos c) ≡ some (int u8 (pos z)))
+
+pub step : (minus : Bool) (arg c : ℕ) → arg < 256 → Safe minus arg c →
+    int_binary (operation minus) u8 (pos arg) (pos c) ≡ some (int u8 (pos (result minus arg c)))
+step minus arg c small safe =
+    let norm : arg % 256 ≡ arg = omega in
+    ap (λ v. int_binary (operation minus) u8 (pos v) (pos c)) (sym norm) ∙
+    arithmetic minus arg c safe ∙
+    ap (λ v. some (int u8 (pos (result minus v c)))) norm
+
+abbrev pub EntryEvidence : Groups → List (List ℕ) → List (List ℕ) →
+    ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+EntryEvidence groups top child at dest pc dst trap minus c arg =
+    Evidence groups child dest dst trap minus c ×
+    (member at groups ≡ true) × (named at top ≡ true) × (identifier 4 ≡ identifier at) ×
+    (uint (payload at - 4) ≡ 79) × (identifier dest < 2 ^ 64) ×
+    (body at ≡ twice-packed (identifier dest) arg) ×
+    Named (thunkName top) pc × (address ≤ pc) × (pc + 76 ≤ address + text-size) ×
+    (pc % 4 ≡ 0) × (separate pc 76 dst 68 ≡ true) ×
+    (separate pc 76 trap 4 ≡ true) × (separate dst 68 trap 4 ≡ true) ×
+    TrapAt (fetch pc 19) pc trap (read-word (checked trap)) ×
+    AcceptedCaller arg pc dst (fetch pc 19) × SafeTwice minus arg c
+
+abbrev pub EntryAgreement : ℕ → ℕ → ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+EntryAgreement at dest pc dst trap minus c arg =
+    (identifier 4 ≡ identifier at) × (body at ≡ twice-packed (identifier dest) arg) ×
+    (body dest ≡ packed minus c) ×
+    CallReturns arg pc dst (fetch pc 19) minus c (fetch dst 17) ×
+    CallMemory arg pc dst (fetch pc 19) minus c (fetch dst 17) ×
+    CallerTraps (fetch pc 19) pc trap (read-word (checked trap)) ×
+    ChildTraps arg pc dst (fetch pc 19) (fetch dst 17) trap (read-word (checked trap)) ×
+    MappedCall arg pc dst minus c trap ×
+    ((s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+     s < 2 ^ 63 → k + 224 ≤ s →
+     let out = runCall pc dst (fetch pc 19) (fetch dst 17) k s f l x b g m in
+     Consecutive (caller (identifier dest) arg) (fn minus c) (identifier dest) arg minus c out.acc)
+
+pub entry-sound : (groups : Groups) (top child : List (List ℕ)) (at dest pc dst trap : ℕ)
+    (minus : Bool) (c arg : ℕ) → EntryEvidence groups top child at dest pc dst trap minus c arg →
+    EntryAgreement at dest pc dst trap minus c arg
+entry-sound groups top child at dest pc dst trap minus c arg cert =
+    let parent = fetch pc 19 in
+    let leaf = fetch dst 17 in
+    let brk = read-word (checked trap) in
+    let ok = cert.15 in
+    let child-ok = cert.0.12 in
+    let safe = cert.16 in
+    let returns = validateCall arg pc dst parent minus c leaf ok child-ok in
+    let memory = validateMemory arg pc dst parent minus c leaf ok child-ok in
+    let outer = validateCallerTrap arg pc dst parent ok trap brk cert.14 in
+    let inner = validateChildTrap arg pc dst parent minus c leaf ok child-ok trap brk cert.0.11 in
+    let mapped = mappedCall arg pc dst minus c trap ok child-ok cert.14 cert.0.11
+        cert.8 cert.9 cert.10 cert.0.6 cert.0.7 cert.0.8 cert.0.9 cert.0.10 in
+    let arg-fit : arg < 256 = grind (ok.0) in
+    let c-fit : c < 256 = grind (child-ok.0) in
+    let mid-fit = intermediate minus arg c arg-fit safe.0 in
+    (cert.3, cert.6, cert.0.13, returns, memory, outer, inner, mapped, λ s k f l x b g m low room.
+        (refl, refl, arg-fit, mid-fit, c-fit, step minus arg c arg-fit safe.0,
+         step minus (result minus arg c) c mid-fit safe.1 ∙
+         sym (ap (λ a. some (int u8 (pos a.acc))) (returns s k f l x b g m low room safe))))

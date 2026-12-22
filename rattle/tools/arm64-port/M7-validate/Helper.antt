@@ -1,0 +1,12 @@
+
+-- SPDX-License-Identifier: Apache-2.0
+-- Use the X0 and X1 computed by the supported helper suffix. Execution
+-- of its prefix and the effects of the external calls remain assumptions.
+pub checked-helper : (z : ℕ) (r c : Bank) (values : ℕ → Bank) (x base rc : ℕ)
+        (g : Bool) (raw : Store) → HelperEnv z r x base raw → rc % (2 ^ 32) ≡ 0 →
+    let pair = helper-result x base rc in
+    HelperCode z × Checked z (status z r c values pair.0 pair.1 g raw)
+checked-helper z r c values x base rc g raw env ok =
+    let done = checked-launch z r c values (helper-top x base) (helper-limit base) g raw
+        (helper-launch z r x base raw env) in
+    (helper-code z env.placed.0, rw (helper-returned x base rc env.region ok) done)

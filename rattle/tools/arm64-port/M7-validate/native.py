@@ -24,6 +24,7 @@ import replay
 import relink
 sys.path.insert(0, str(PORT / "M7-parse-all"))
 import parse_all
+import canonical
 spec = spec_from_file_location("m7_denotation", PORT/"M7-denotation/check.py")
 denotation = module_from_spec(spec)
 spec.loader.exec_module(denotation)
@@ -37,6 +38,10 @@ def imports(text):
             return "from Rattle.mir.specs." + name.split(".", 1)[1]
         if name == "A64Resolve":
             name = "Resolve"
+        elif name == "A64TwoCalls":
+            name = "TwoCalls"
+        elif name == "ValidateTwo":
+            name = "Two"
         elif name.startswith("ValidateLeaf"):
             name = "Leaf" + name[len("ValidateLeaf"):].replace(".", "")
         elif name.startswith("Validate."):
@@ -44,7 +49,7 @@ def imports(text):
         return "from Rattle.mir.specs.V" + name
 
     text = re.sub(r"^pub mod \w+\n", "", text, flags=re.M)
-    return re.sub(r"^from ((?:ValidateLeaf|Validate|A64Dispatch|A64Resolve|DarwinMemory|DarwinFrame)[.\w]*) use",
+    return re.sub(r"^from ((?:ValidateLeaf|ValidateTwo|Validate|A64Dispatch|A64Resolve|A64TwoCalls|DarwinMemory|DarwinFrame)[.\w]*) use",
                   lambda m: rename(m) + " use", text, flags=re.M)
 
 
@@ -63,6 +68,9 @@ def sources(directory, families):
         yield "Leaf" + ("" if name == "Lib" else name), PORT / f"M7-validate-leaf/src/{name}.antt"
     if (directory / "Lookup.antt").exists():
         yield "Resolve", PORT/"M7-resolve/src/Lib.antt"
+    if (directory / "Twice.antt").exists():
+        yield "Two", PORT/"M7-validate-two/src/Lib.antt"
+        yield "TwoCalls", PORT/"M7-two-calls/src/Lib.antt"
     for path in sorted(directory.glob("*.antt")):
         yield path.stem, path
 
@@ -98,6 +106,11 @@ def certificate(work, report, root, args, data, proof, units):
         modules["VLinkOrder"] = (resolve / "LinkOrder.antt").read_text()
         modules["VPlatform"] = (resolve / "NativePlatform.antt").read_text()
         modules["VBundle"] = (resolve / "NativeBundle.antt").read_text()
+        top = report["entry"]
+        child = next(s for s in report["functions"] if s["name"] == top["callee"])
+        render = runpy.run_path(str(PORT / "M7-rto-call/check.py"))["render_checked"]
+        for name, text in render(proof, top, child).items():
+            modules["V" + name] = imports(text)
     modules["VParsed"] = parse_all.render(data)
     report["framed_functions"] = sum(1 for _ in parse_all.positions(data))
     report["framed_declarations"] = sum(1 for _ in parse_all.declarations(data))
@@ -200,7 +213,13 @@ def entry(top, items):
     answer = top["result"]
     safety = " entry-evidence.16" if child["minus"] is not None else ""
     op = " " + top["operation"] if "second" in top else ""
-    if "second" in top:
+    if top.get("twice"):
+        parse = f"parse-main-twice {ident} {arg} omega omega"
+        fn = f"main-twice {ident} {arg}"
+        state_args = "s k f l x b"
+        machine = f"runTwice {pc} {dst} (fetch {pc} 19) (fetch {dst} 17) k s f l x b g m"
+        acc = "out.acc"
+    elif "second" in top:
         values = f"{arg} {top['second']}"
         parse = f"parse-main-pair {ident} {values} omega omega omega"
         fn = f"main-pair {ident} {values}"
@@ -221,13 +240,24 @@ def entry(top, items):
     domain = f"""({state_args} : ℕ) → (g : Bool) → (m : Store) →
     s < 2 ^ 63 → k + {top["stack_bytes"]} ≤ s →
     let out = {machine} in"""
-    return checked_body("entry", pos, fn, "entry-agreement.1.1", parse) + f"""
+    proof = checked_body("entry", pos, fn, "entry-agreement.1.1", parse)
+    if top.get("twice"):
+        proof += f"""
+pub typed-entry : {domain}
+    Consecutive (decoded (body {pos})) (decoded (body {dest}))
+        {ident} {arg} {str(child["minus"]).lower()} {child["literal"]} {acc}
+typed-entry {state_args} g m low room =
+    rw (parsed-entry.1, parsed-{i}.1) (entry-agreement.1.8 {state_args} g m low room)
+"""
+    else:
+        proof += f"""
 pub typed-entry : {domain}
     (ctx d : Context) → {call} ctx d (decoded (body {pos})) (decoded (body {dest}))
         {ident} {values} (int u8 (pos {acc}))
 typed-entry {state_args} g m low room ctx d =
     rw (parsed-entry.1, parsed-{i}.1) (entry-agreement.1.8 {state_args} g m low room ctx d)
-
+"""
+    return proof + f"""
 pub program-outcomes : Outcomes decoded groups {pc} {dst}{op}
 program-outcomes = entry-outcomes decoded parsed-entry.1 parsed-{i}.1
 
@@ -274,6 +304,7 @@ def typed(report):
     deps = "groups, verified-index, " + ", ".join(f"agreement-{i}" for i in range(len(items)))
     if "entry" in report:
         deps += ", entry-agreement, entry-outcomes, entry-evidence, through-wrapper, exit-byte, Frames"
+        deps += ", Launch, status, installed, laid-out, sample-bank, sample-launch"
     text = f"""from Rattle.mir.specs.VLib use {deps}
 from Rattle.mir.specs.VReplay use backed, backed-ok
 """
@@ -282,6 +313,12 @@ from Rattle.mir.specs.VReplay use backed, backed-ok
 from Rattle.mir.specs.VBundle use linked, same
 from Rattle.mir.specs.VStartup use Bank, Fits
 from Rattle.mir.specs.VStartupData use DataLayout, layout
+from Rattle.mir.specs.VIntegrity use checksum-ok
+from Rattle.mir.specs.VMachine use image-ok, valid-image
+from Rattle.mir.specs.VObjectCall use Resolved, resolved
+from Rattle.mir.specs.VObjectChecks use Checks, checks
+from Rattle.mir.specs.VParsed use Every, positions, AllDeclarations, declarations, all-parsed, all-declarations
+from Prim.Native.Nat use ◌-◌
 from native.Bool use eqb as starts-equal
 from Rattle.mir.specs.VLoad use program, loaded
 from Rattle.mir.specs.VResolve use Endings
@@ -289,7 +326,19 @@ from RattleDenotation.Program use Program
 from RattleMachine.Machine use returned
 from std.Path use subst, sym
 """
-        if "CallPair" in families(report):
+        if report["entry"]["darwin_stack_suffix"]:
+            text += """from Rattle.mir.specs.VLib use HelperEnv, helper-launch
+from Rattle.mir.specs.VStartupHelper use result as helper-result, returned as helper-returned,
+    top as helper-top, limit as helper-limit, Code as HelperCode, code as helper-code
+"""
+        if report["entry"].get("twice"):
+            text += """from Rattle.mir.specs.VProgramTwice use Outcomes
+from Rattle.mir.specs.VTwice use Consecutive
+from Rattle.mir.specs.VTwo use runCall as runTwice
+from Rattle.mir.specs.VTwoCalls use caller as main-twice
+from Rattle.mir.specs.Probe use parse-main-twice
+"""
+        elif "CallPair" in families(report):
             text += f"""from Rattle.mir.specs.VProgramPair use Outcomes
 from Rattle.mir.specs.Probe use parse-main-pair
 from Rattle.mir.specs.CallPair use OneCall as OneCallPair, caller as main-pair
@@ -319,6 +368,9 @@ from Rattle.mir.specs.VLeafSelect use runSelect, fuel as select-fuel
         text += function(i, item)
     if "entry" in report:
         text += entry(report["entry"], items)
+        text += (HERE / "Joined.antt").read_text().replace("RETURN_BYTE", str(report["entry"]["result"]))
+        if report["entry"]["darwin_stack_suffix"]:
+            text += (HERE / "Helper.antt").read_text()
     return text
 
 
@@ -366,7 +418,10 @@ def main():
     report = json.loads((base/"report.json").read_text())
     if scope:
         report["crates"] = scope
-    (a.work/"Probe.antt").write_text(denotation.probe(None, families(report)))
+    probe = denotation.probe(None, families(report))
+    if report.get("entry", {}).get("twice"):
+        probe = runpy.run_path(str(PORT / "M7-two-calls/two_calls.py"))["extend_probe"](probe)
+    (a.work/"Probe.antt").write_text(probe)
     if hashlib.sha256(data).hexdigest() != report["verdict_sha256"]:
         raise ValueError("verdict changed before native checking")
     report["retained_units"] = inventory(units)
@@ -379,6 +434,14 @@ def main():
     pending = []
     source = denotation.grammar.COMPILER / "mir/specs/Lib.antt"
     names = certificate(a.work, report, source, pending, data, proof, units)
+    checker = os.environ.get("ANTT", str(PORT.parents[1] / "build/cargo-mac/release/antt"))
+    strict = canonical.verify(base, data, a.work, checker)
+    if (strict["verdict_sha256"] != report["verdict_sha256"]
+            or strict["functions"] != report["framed_functions"]
+            or strict["declarations"] != report["framed_declarations"]):
+        raise ValueError("strict shape checks and native parser coverage differ")
+    report["wire_checks"] = strict
+    print(f"Checked recursive MIR shapes in {strict['records']} records", flush=True)
 
     def stage(_, work, root, args):
         if work != a.work or root != source:
@@ -410,6 +473,7 @@ def main():
     if a.validate_entry:
         report["program_outcomes"] = ("RattleContracts.program_of, modeled static placement, "
                                       "MayEnd return and stack exhaustion, and the LC_MAIN wrapper status byte")
+        report["entry_relocations"] = "Branch26 from retained objects to the direct call and both stack guards"
     report["native_decoder"] = "Rattle.mir.specs.Internal.Grammar.function + Items.function_of"
     (a.work/"report.json").write_text(json.dumps(report, indent=2) + "\n")
     print(f"Checked the verdict against {len(units)} retained proof units")
@@ -422,6 +486,23 @@ def main():
           + (" and the entry call" if a.validate_entry else ""))
 
 
+def rejected_at(output, path, source, theorem):
+    """Require the native diagnostic to point inside the intended declaration."""
+    lines = source.splitlines()
+    start = next((i for i, line in enumerate(lines, 1)
+                  if line.startswith("pub " + theorem + " :")), None)
+    if start is None:
+        return False
+    end = next((i for i, line in enumerate(lines[start:], start + 1)
+                if line and not line.startswith((" ", "--", theorem + " "))), len(lines) + 1)
+    # A multiline proof can fail on a line containing only the failing term.
+    # Do not accept an unrelated diagnostic elsewhere in the same module.
+    for name, line in re.findall(r"^\s*--> (.+):(\d+):\d+\s*$", output, re.M):
+        if name in (str(path), path.name) and start <= int(line) < end:
+            return True
+    return False
+
+
 def reject_one(work, command, path, wrong, theorem, label):
     original = path.read_text()
     try:
@@ -429,7 +510,7 @@ def reject_one(work, command, path, wrong, theorem, label):
             raise ValueError(f"no mutation target for {theorem}")
         path.write_text(wrong)
         p = subprocess.run(command, cwd=work, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        if p.returncode <= 0 or path.name + ":" not in p.stdout or theorem + " " not in p.stdout:
+        if p.returncode <= 0 or "error:" not in p.stdout or not rejected_at(p.stdout, path, wrong, theorem):
             raise ValueError(f"expected a proof rejection at {theorem}\n" + p.stdout[:1600])
         print("Rejected", label, flush=True)
     finally:

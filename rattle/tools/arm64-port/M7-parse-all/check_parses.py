@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """Inspect the actual native proof artifact without recompiling the MIR crate."""
 import argparse
+import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 
@@ -13,16 +13,23 @@ from coverage_pages import pages_source
 sys.path.pop(0)
 
 
+def sealed_names(obj, module):
+    """Require compiled sealed definitions in the intended module."""
+    prefix = 'Rattle-mir-specs.' + module
+    if (obj['kind'] != 'module' or obj['module'] != prefix or obj['axioms']
+            or obj['holes'] or obj['skipped_declarations']):
+        raise ValueError(f'incomplete or unexpected AnTT module {prefix}')
+    return {item['name'] for item in obj['interface']['globals']
+            if item['kind'] == 'def' and not item['axiom'] and not item['private']
+            and item['kernel'].get('sealed') == prefix + '.' + item['name']}
+
+
 def sealed(work, module, checker):
-    """Read the kernel's compiled declarations rather than the proposed source."""
+    """Inspect the compiled interface without expanding shared proof terms."""
     prefix = 'Rattle-mir-specs.' + module
     obj = work / 'mir.contracts.cache' / (prefix + '.oantt')
-    pattern = re.compile(r'^sealed "' + re.escape(prefix) + r'\.([^"]+)"')
-    with subprocess.Popen([checker, 'print', obj], stdout=subprocess.PIPE, text=True) as proc:
-        names = {match[1] for line in proc.stdout if (match := pattern.match(line))}
-        if proc.wait() != 0:
-            raise ValueError(f'cannot inspect {obj}')
-    return names
+    info = subprocess.check_output([checker, 'print', '--json', '-j', '1', obj])
+    return sealed_names(json.loads(info), module)
 
 
 def check(work, verdict, checker=None):

@@ -184,7 +184,7 @@ agreement-{i} = (verified-sum, {sound} groups {path} {args} evidence-{i})
 """
 
 
-def stage(work, data, binary, groups, selected, top=None):
+def stage(work, data, binary, groups, selected, top=None, *, diagnostic=False):
     # Use the two checked-in base modules directly. No pre-existing mounts
     # or compiler-specific generated types are needed for the external check.
     base = work / "base/src"
@@ -202,6 +202,8 @@ def stage(work, data, binary, groups, selected, top=None):
         config["mounts"].update(A64Resolve="../M7-resolve", RattleMachine="../../../logic/semantics/machine",
                                 RattleMemory="../../../logic/semantics/memory")
     config["mounts"]["A64Dispatch"] = "../M7-denotation"
+    if top and top.get("twice"):
+        config["mounts"].update(A64TwoCalls="../M7-two-calls", ValidateTwo="../M7-validate-two")
     config["mounts"]["ValidateLeaf"] = "../M7-validate-leaf"
     config["mounts"]["DarwinMemory"] = "../M7-memory"
     config["mounts"]["DarwinFrame"] = "../M7-frame-preservation"
@@ -281,7 +283,7 @@ from Validate.{name} use Evidence as {name}Evidence, Agreement as {name}Agreemen
     lib += "".join(entry(i, s) for i, s in enumerate(selected))
     if top is not None:
         from entrypoint import stage_call
-        lib = stage_call(src, lib, top, selected, binary)
+        lib = stage_call(src, lib, top, selected, binary, diagnostic=diagnostic)
     (src / "Lib.antt").write_text(lib)
     return src
 
@@ -301,7 +303,16 @@ def check(work, exe, names, negative, proof_dir=None, validate_entry=False):
     rejected = 0
     if negative:
         from mutations import mutations
-        rejected = mutations(src, cmd, data, binary, selected[0], top)
+        # An earlier failure in startup would hide the rejection at the
+        # selected proof. Isolate the same evidence in a disposable project,
+        # check it unmodified, then reuse unchanged dependencies for probes.
+        # The complete positive certificate above always runs without a cache.
+        with tempfile.TemporaryDirectory(dir=work) as folder:
+            probe = stage(Path(folder), data, binary, groups, selected,
+                          None if top is None else top.copy(), diagnostic=True)
+            control = [compiler, "check", "-j", "1", probe]
+            subprocess.run([*control[:-1], "--no-advice", probe / "Lib.antt"], check=True)
+            rejected = mutations(probe, control, data, binary, selected[0], top)
     verdict = (proof_dir or exe.with_name(exe.name + ".build") / "prove") / (exe.name + ".mir")
     if exe.read_bytes() != binary or verdict.read_bytes() != data:
         raise ValueError("input changed during validation")
@@ -314,9 +325,18 @@ def check(work, exe, names, negative, proof_dir=None, validate_entry=False):
     }
     if top is not None:
         report["entry"] = top
-        report["scope"] += ", including one direct call from the MIR entry"
+        report["scope"] += (", including two successive calls to the same leaf from the MIR entry"
+                            if top.get("twice") else ", including one direct call from the MIR entry")
         arguments = ", ".join(str(top[k]) for k in ("argument", "second") if k in top)
-        print(f'Checked entry {top["name"]} at {top["pc"]:#x} calling {top["callee"]}({arguments})')
+        call = f'{top["callee"]}({arguments})'
+        if top.get("twice"):
+            call += f' then {top["callee"]}({top["intermediate"]})'
+        print(f'Checked entry {top["name"]} at {top["pc"]:#x} calling {call}')
+        print(f'Checked the startup wrapper and its return of {top["result"]} in W0')
+        if top["darwin_stack_suffix"]:
+            print("Checked the recognized Darwin stack helper suffix under its external call contracts")
+        else:
+            print("Different Darwin stack helper layout. Assuming the full helper contract.")
     (work / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     for s in selected:
         op = s["operator"]
@@ -331,7 +351,7 @@ def main():
     parser.add_argument("executable", type=Path)
     parser.add_argument("functions", nargs="*", help="fully qualified names such as mylib::small")
     parser.add_argument("--validate-entry", action="store_true",
-                        help="check the MIR entry, its direct call and both returns")
+                        help="check the MIR entry, its supported direct calls and returns")
     parser.add_argument("--work", type=Path, help="retain the generated proof in a new directory")
     parser.add_argument("--mutations", action="store_true", help="check that damaged MIR and machine bytes fail")
     parser.add_argument("--proof-dir", type=Path, help="proof driver directory when using a custom --work")

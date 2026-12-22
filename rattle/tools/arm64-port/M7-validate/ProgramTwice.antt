@@ -1,0 +1,55 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Relate both calls to the initial memory and function table of the verdict.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool
+from std.List use List
+from std.Path use ◌≡◌, refl
+from RattleDenotation.Program use Program
+from RattleMachine.Machine use returned
+from RattleMachine.Statics use Placement, initial_memory
+from RattleMemory.Memory use Memory
+from RattleMemory.Result use done
+from RattleLanguage.Syntax use Function, u8
+from RattleLanguage.Value use int
+from RattleIntegers.Integer use pos
+from A64Resolve use Endings
+from A64TwoCalls use caller, success
+from A64Dispatch.Leaves use fn
+from Validate.Directory use Groups, body
+from Validate.Lookup use bundle, resolved
+from Validate.Bridge use fetch
+from Validate.Call use identifier
+from Validate.Twice use EntryAgreement, EntryEvidence
+from ValidateLeaf use Store, result
+from ValidateTwo use runCall
+
+abbrev pub Outcomes : (List ℕ → Function) → Groups → ℕ → ℕ → Type 0
+Outcomes decode groups pc dst =
+    (base : Program) →
+    let p = bundle decode base groups in
+    (mem : Memory) (place : Placement p.declarations.target) →
+    initial_memory p place ≡ done mem →
+    (s k f l x b : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 224 ≤ s →
+    let out = runCall pc dst (fetch pc 19) (fetch dst 17) k s f l x b g m in
+    Endings p (identifier 4) (returned (int u8 (pos out.acc)))
+
+pub execute : (decode : List ℕ → Function) (groups : Groups) (top child : List (List ℕ))
+    (at dest pc dst trap : ℕ) (minus : Bool) (c arg : ℕ) →
+    EntryEvidence groups top child at dest pc dst trap minus c arg →
+    EntryAgreement at dest pc dst trap minus c arg →
+    decode (body at) ≡ caller (identifier dest) arg →
+    decode (body dest) ≡ fn minus c →
+    Outcomes decode groups pc dst
+execute decode groups top child at dest pc dst trap minus c arg cert agree main-ok child-ok
+        base mem place initial s k f l x b g m low room =
+    let p = bundle decode base groups in
+    let id = identifier dest in
+    let main-at = resolved decode base groups (identifier 4) at (caller id arg)
+        cert.0.0 cert.1 agree.0 main-ok in
+    let leaf-at = resolved decode base groups id dest (fn minus c)
+        cert.0.0 cert.0.1 refl child-ok in
+    let out = runCall pc dst (fetch pc 19) (fetch dst 17) k s f l x b g m in
+    let both = agree.8 s k f l x b g m low room in
+    success p mem (identifier 4) id arg minus c (result minus arg c) out.acc
+        place initial main-at leaf-at both.2 both.3 both.4 both.5 both.6

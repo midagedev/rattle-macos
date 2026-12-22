@@ -9,7 +9,7 @@ checkout. A failed check stops publication of the executable.
 | --- | --- | --- |
 | `--validate-typed` | Any supported request below, with entry as the default | The compiler's MIR parser, retained proof units, a fresh link and, for entry calls, possible program outcomes |
 | `--validate-crate NAME` | A library whose entire function list in the verdict is supported and linked | Typed validation of every member in every matching MIR layer |
-| `--validate-entry` | `main` calls a supported `u8` function with one or two literals | The entry ID, target, arguments, both stack checks and the status byte returned by the startup wrapper |
+| `--validate-entry` | One call with one or two `u8` literals, or two calls to the same unary leaf | The entry ID, call sites, argument flow, stack checks, return addresses and exit byte |
 | `--validate-leaf NAME` | Strict unsigned addition or subtraction with a constant or two parameters | All safe inputs, register result, frame and stack check |
 | `--validate-leaf NAME` | Two unsigned inputs with `&`, `^` or `\|` | Bitwise result for all inputs and the flags used by this model |
 | `--validate-leaf NAME` | `==`, `!=`, `<`, `<=`, `>`, `>=` on two unsigned inputs | Boolean result, including its representation in X6 |
@@ -53,6 +53,19 @@ that subtracts 130 from 172. The example returns 42 as its exit status.
 The checker discovers the target from the verdict. It also works for the
 [addition example](../../../tests/rattle-mac/prove-std.crates) with `41 + 1`.
 
+To check a result passed from one call to the next, build the
+[two-call example](../M7-two-calls/entry/src/main.rt). The first call
+returns 41. The caller saves that value on the stack and reloads it as
+the argument to the second call, which returns 42.
+
+```sh
+/opt/homebrew/bin/bash tools/rattle-mac/build.sh "$example/../M7-two-calls/entry.crates" \
+  --validate-entry --validate-crate mylib -o "$work/twice"
+code=0
+"$work/twice" || code=$?
+test "$code" -eq 42
+```
+
 ## Native MIR check
 
 For a stronger check, use the same compiler and checkout that made the
@@ -77,8 +90,10 @@ The [framing proof](../M7-parse-all/) checks every function and declaration
 with the compiler's parser. Appending an arbitrary suffix must leave the
 parsed value unchanged and the suffix unread. The checker also verifies
 the counts and byte boundaries of four top-level lists in each function.
-The parser can still supply defaults for some malformed fields inside
-these frames. [The typed proof](native.py) requires each selected body
+Because the compiler can supply defaults for malformed fields, a separate
+[recursive check](../M7-parse-all/canonical.py) checks tags, counts and
+field lengths inside the same verdict pages. The report records the
+checks and their input digest. [The typed proof](native.py) requires each selected body
 to decode to the exact function used in its execution proof.
 
 For an entry call the validator checks the [initial placement of the
@@ -87,6 +102,15 @@ statics](../M7-resolve/NativeLoad.antt) and reconstructs the program with
 a possible return and stack exhaustion in Rattle's thread model.
 The `signed-exit` theorem relates the modeled return to the status byte
 in W0 after the startup wrapper has consumed the Rattle result in X6.
+
+For an entry call, the [object proof](../M7-rto-call/) reads the retained
+caller and callee objects. It checks block and index checksums, matches
+the imported declaration with the callee and checks how each branch to
+the callee or overflow trap resolves in the signed file.
+[Checked](Joined.antt) brings these facts together with MIR framing,
+replay, the modeled initial memory, the stack frames and the exit byte
+for a valid load address. Both the object proof and the executable
+comparison use the files from the current build.
 
 As a separate consistency check, the validator [rebuilds the Darwin
 objects](relink.py) with Clang and repeats the link with the original
@@ -204,13 +228,16 @@ checks with the example's driver outputs. Include
 `--retained-entry "$work/entry"` to replay the entry check with the leaf
 also named explicitly.
 
-The [combined test](matrix.py) builds six libraries together. It requests
-all 78 public functions by name, checks the report against the requested
-list and executable, verifies the code signature and runs the program.
-Pass `--typed` to include the native MIR check.
+The [combined test](matrix.py) builds six libraries together. It checks
+the report against all 78 expected names and the executable, verifies
+the code signature and runs the program. With `--typed` it requests
+all six libraries by crate and checks 8, 18, 8, 12, 24 and 8 functions
+respectively. The tested build contained 367 function records and 50
+declarations in 20 retained units. Only the 78 library functions have
+execution proofs in this test.
 
 ```sh
-python3 -B "$example/matrix.py" --work "$work/matrix"
+python3 -B "$example/matrix.py" --typed --work "$work/matrix"
 ```
 
 ## What is proved
@@ -245,14 +272,17 @@ python3 -B "$example/matrix.py" --work "$work/matrix"
    shortage case follows the branch to the breakpoint and checks the
    saved register state. It ends before Darwin handles the exception.
 
-5. [Call.antt](Call.antt), [CallPair.antt](CallPair.antt) and
-   [CallValue.antt](CallValue.antt) link the MIR
+5. [Call.antt](Call.antt), [CallPair.antt](CallPair.antt),
+   [CallValue.antt](CallValue.antt) and [Twice.antt](Twice.antt) link the MIR
    entry ID and the callee ID to their symbols and the signed displacement
-   of BL. They check the 15 or 16 caller instructions and the entire callee. Rattle's
+   of each BL. They check all 15, 16 or 19 caller instructions and the entire callee. Rattle's
    [function semantics](../M7-denotation/src/Call.antt) produce a call
    request, the callee result and the caller's continuation. The result
    agrees with X6 for every admissible entry state with 208 bytes of
-   stack for arithmetic or bitwise operations and 224 for min/max.
+   stack for one arithmetic or bitwise call and 224 for min/max or two
+   successive calls. The [two-call proof](../M7-validate-two/) tracks
+   both return addresses and reuses the same stack memory. With the
+   same stack limit, the second callee guard passes after the first returns.
    The [byte memory proof](../M7-validate-leaf/src/Bytes.antt)
    checks the stack writes, reloads and alignment for this path, plus
    the two defined stack shortage cases. The [load-address proof](../M7-validate-leaf/FetchSlide.antt)
@@ -260,7 +290,8 @@ python3 -B "$example/matrix.py" --work "$work/matrix"
    nonnegative 4-byte-aligned slide that keeps the whole `__TEXT` segment
    within 64 bits. The branches, return value and stack checks still agree.
 
-6. [Program.antt](Program.antt) and [ProgramPair.antt](ProgramPair.antt)
+6. [Program.antt](Program.antt), [ProgramPair.antt](ProgramPair.antt)
+   and [ProgramTwice.antt](ProgramTwice.antt)
    use the [verdict directory](../M7-resolve/Lookup.antt)
    for both function lookups. Given a decoder that reads the two selected
    bodies as specified and a successful initial memory placement,
@@ -277,8 +308,14 @@ python3 -B "$example/matrix.py" --work "$work/matrix"
    section. [Exit.antt](Exit.antt) follows the successful call back to C.
    It checks writes to X22 and reads the saved registers out of the C
    stack frame after the call. The C frame and the Rattle stack writes
-   must be disjoint. The helper must provide a suitable stack and preserve
-   its caller's saved state.
+   must be disjoint. [Launch.antt](Launch.antt) materializes the save
+   area and the settings writes in the same byte store used by the caller.
+   For the recognized [Darwin helper suffix](../M7-startup-helper/),
+   [checked-helper](Helper.antt) uses its computed stack top and limit.
+   The report records `entry.darwin_stack_suffix`. A different code
+   sequence requires the helper's full stack contract as an assumption.
+   The OS mapping and protection calls and survival of the saved state
+   remain assumptions.
 
 ## Trust and limits
 

@@ -22,11 +22,24 @@ def expected(report):
     if report.get("crates"):
         required["VCrates"] = {f"crate-{i}" for i in range(len(report["crates"]))}
     if "entry" in report:
-        lib.update(("entry-evidence", "entry-agreement", "entry-outcomes", "through-wrapper"))
+        lib.update(("entry-evidence", "entry-agreement", "entry-outcomes", "through-wrapper",
+                    "laid-out", "through-launch", "sample-launch"))
         typed.update(("parsed-entry", "typed-entry", "program-outcomes", "checked-start",
-                      "entry-value", "concrete-start", "signed-exit"))
+                      "entry-value", "concrete-start", "signed-exit", "checked-launch", "example-launch"))
         required.update(VLoad={"loaded"}, VBundle={"same", "initialized"}, VStartup={"startup"},
-                        VStartupData={"layout"}, VPreserve={"finish", "trace", "edges-checked"})
+                        VObjectCall={"objects", "resolved"}, VObjectIndex={"indexed"},
+                        VObjectChecks={"checks"},
+                        VStartupData={"layout"}, VStartupMemory={"mapped", "prepared"},
+                        VPreserve={"finish", "trace", "edges-checked", "frameSaved"})
+        if report["entry"].get("twice"):
+            required.update(VTwo={"validateCall", "validateMemory", "secondGuard"},
+                            VTwoCalls={"success", "sequence"}, VTwice={"entry-sound"},
+                            VFetchTwo={"mappedCall"}, VProgramTwice={"execute"},
+                            Probe={"parse-main-twice"})
+        if report["entry"].get("darwin_stack_suffix"):
+            lib.update(("through-helper", "through-error"))
+            typed.add("checked-helper")
+            required["VStartupHelper"] = {"success", "failure", "returned"}
     return required
 
 
