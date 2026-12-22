@@ -23,7 +23,7 @@ from symbols import symbols
 from prefix import stage as stage_prefix, supports as prefix
 
 
-def verify(project, negative):
+def verify(project, negative, settings=False):
     data = (project / "src/Image.antt").read_text().split("pages = ")[1]
     binary = bytes(x for page in ast.literal_eval(data) for x in page)
     report = json.loads((project / "report.json").read_text())
@@ -47,15 +47,31 @@ def verify(project, negative):
             text = stage_policy(src, text)
         if "pub mod StartupCopy" not in text.splitlines():
             text = stage(src, text)
-        lib.write_text(text)
         cases = (HERE / "Cases.antt").read_text()
+        module = src / "StartupCopy.antt"
+        if settings:
+            from input_settings import stage as stage_settings
+            for name, dep in [("StartupData", "Startup"), ("StartupMemory", "StartupData")]:
+                if f"pub mod {name}" not in text.splitlines():
+                    shutil.copyfile(HERE.parent / "M7-startup-data" / f"{name}.antt", src / f"{name}.antt")
+                    marker = f"pub mod {dep}\n"
+                    text = text.replace(marker, marker + f"pub mod {name}\n")
+            if "pub mod StartupSettings" not in text.splitlines():
+                text = stage_settings(src, text)
+            text = text.replace("pub mod StartupSettings\n", "pub mod StartupSettings\npub mod SettingsCases\n")
+            module.write_text(module.read_text() + "\n" + cases.split("-- Negative controls")[0])
+            cases = (HERE / "SettingsCases.antt").read_text()
+            module = src / "SettingsCases.antt"
+        lib.write_text(text)
         if not negative:
             cases = cases.split("-- Negative controls")[0]
-        module = src / "StartupCopy.antt"
-        module.write_text(module.read_text() + "\n" + cases)
+        if settings:
+            module.write_text(cases)
+        else:
+            module.write_text(module.read_text() + "\n" + cases)
         expected = set(re.findall(r"^pub (bad-[a-z0-9-]+) :", cases, re.M))
         result = subprocess.run([os.environ.get("ANTT", "antt"), "check", "--no-cache", "-j", "1",
-                                 "--no-advice", "src/StartupCopy.antt"], cwd=root, text=True,
+                                 "--no-advice", str(module.relative_to(root))], cwd=root, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         seen = set(re.findall(r"in `(bad-[a-z0-9-]+)`", result.stdout))
         if (result.returncode != int(bool(expected)) or seen != expected or "not accepted:" in result.stdout
@@ -69,5 +85,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("--negative", action="store_true")
+    parser.add_argument("--settings", action="store_true", help="check combined settings and input cases")
     args = parser.parse_args()
-    verify(args.project, args.negative)
+    verify(args.project, args.negative, args.settings)

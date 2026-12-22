@@ -1,0 +1,86 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Validate.StartupCopy use fixture, bank, seed, seed-ok, sources-ok
+from Prim.Native.Nat use ◌+◌, ◌^◌
+from DarwinMemory use Bytes, load, store
+from Validate.Startup use Bank
+from Validate.StartupData use settings, bounds, settings-size
+from Validate.StartupPrefix use InputOK, frame
+from Validate.StartupPolicy use Services
+from Validate.StartupCopy use Separate, Four
+from Validate.StartupSettings use ram, Fields, Final, installed
+from std.Path use ◌≡◌, refl
+from native.Bool use ltb
+from std.Bool use cond
+
+abbrev pub aligned : Bank
+aligned i = cond (ltb i 31) (bank i) (2 ^ 46)
+
+abbrev pub test : Services
+test = record {
+    signal = 0; sysctl = 0; ram = 2 ^ 35; getrlimit = 0; cur = 8192;
+    ptr = 4096; initial = 49; end-byte = 0; err = 0; value = 1048576
+}
+
+abbrev pub final : Bytes
+final = ram 16384 aligned seed fixture fixture 16384 test
+
+pub checked-input : InputOK aligned fixture fixture
+checked-input = record {
+    argc = refl; signed = omega;
+    argv = (omega, omega, tt); envp = (omega, omega, tt);
+    argv-live = λ bad. omega; env-live = λ bad. absurd omega;
+    argv-space = omega; env-space = omega; space = omega
+}
+
+pub checked-fields : Final 16384 aligned seed fixture fixture 16384 test × Fields 16384 final test
+checked-fields =
+    let done = installed 16384 aligned aligned (frame 16384 aligned).slots seed fixture fixture 16384
+        test 1048576 (2 ^ 40) 0 ((refl, omega, omega), refl, omega)
+        (omega, refl, λ i lo hi. refl) seed-ok checked-input omega omega omega
+        sources-ok sources-ok omega refl (omega, refl, omega) refl in
+    (done.0, done.1)
+
+pub heap-start : load 8 final (settings + 16384) ≡ settings + 16384 + 128
+heap-start = checked-fields.1.pool
+
+pub heap-size : load 8 final (settings + 16384 + 8) ≡ 268435456
+heap-size = checked-fields.1.bytes
+
+pub thread-size : load 8 final (settings + 16384 + 16) ≡ 16384
+thread-size = checked-fields.1.thread
+
+pub limits : Four final (bounds + 16384) 16420 16384 16400 16416
+limits = checked-fields.0.rest
+
+pub arguments : load 8 final 16384 ≡ 16416
+arguments = checked-fields.0.argv.1.0
+
+pub end-byte : final 16419 ≡ 0
+end-byte = checked-fields.0.envp.1.3
+
+pub spare : final 16420 ≡ 171
+unfolding store
+spare = checked-fields.0.extra
+
+-- Negative controls
+pub bad-pool : load 8 final (settings + 16384) ≡ settings + 16384 + 24
+bad-pool = heap-start
+
+pub bad-main : load 8 final (settings + 16384 + 16) ≡ 1048576
+bad-main = thread-size
+
+pub bad-clamp : load 8 final (settings + 16384 + 16) ≡ 8192
+bad-clamp = thread-size
+
+pub bad-offset : load 8 final (settings + 16384 + 8) ≡ 16384
+bad-offset = heap-size
+
+pub bad-start : load 8 final (bounds + 16384 + 24) ≡ 16416
+bad-start = limits.1
+
+pub bad-payload : final 16419 ≡ 65
+bad-payload = end-byte
+
+pub bad-overlap : Separate (settings + 16384) (settings + 16384 + settings-size)
+    (settings + 16384 + 16) (settings + 16384 + 53)
+bad-overlap = omega

@@ -62,3 +62,46 @@ verify libc itself, the loader or subsequent writes by other code.
 string and places a nonzero sentinel in the spare byte. The seven
 negative controls change the pointer stride, terminator, sentinel, two
 bounds values and the two separation conditions.
+
+## RAM at the end of startup
+
+[StartupSettings.antt](StartupSettings.antt) adds an optional theorem
+for the successful path up to the wrapper's call into the application.
+
+```sh
+ANTT=/path/to/antt nice -n 10 python3 -B check.py /path/to/portable --settings --negative
+```
+
+Stage StartupData and StartupMemory first, then use
+`input_settings.stage(src, lib)` after `input_copy.stage`.
+The `installed` theorem joins `StartupCopy.verified`,
+`StartupPolicy.policy-return` and `StartupMemory.prepared`. Its first
+two components describe one memory value, `ram`, after the ordered input
+copies, the helper STR at +0x35c and both wrapper stores.
+
+| Settings offset | Value read back in final RAM |
+| --- | --- |
+| 0 | Base of settings plus 128 bytes |
+| 8 | 268435456 bytes |
+| 16 | Thread stack size from the accepted policy, at least 16384 bytes |
+
+The first two reads match the startup CPU's abstract settings bank.
+Offset 16 comes from the helper and is recovered from concrete bytes.
+The first two fields describe a region ending at or before the bounds
+table. Both copied vectors, their null slots, payloads, six bounds words
+and spare byte remain intact. All other modeled locations outside the
+input writes, bounds words and first 24 settings bytes are unchanged.
+
+The theorem requires StartupMemory.PageFit, a successful stack mapping
+and protection result, and an input allocation disjoint from the full
+settings region as well as the bounds table. It inherits the prefix
+frame and ABI assumptions, including the scratch-slot reload of the
+settings pointer. It assumes no additional writes to this projected RAM
+while Darwin calls execute. It does not prove allocation success or
+the absence of later application writes.
+
+[SettingsCases.antt](SettingsCases.antt) distinguishes a main stack
+override of 1 MiB from a soft limit of 8 KiB that rounds up to a 16 KiB
+thread setting. The seven negative checks cover the pool address, main
+and thread size confusion, missing minimum, wrong offset, altered
+bounds and payload, and overlap with the settings region.

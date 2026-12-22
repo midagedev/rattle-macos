@@ -1,0 +1,189 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- One RAM view for the input buffers, the helper's settings[2]
+-- and the two following wrapper stores.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use false
+from std.Option use some
+from std.Path use ◌≡◌, ◌∙◌, sym
+from std.List use [], ◌∷◌
+from DarwinMemory use Bytes, load, store, roundtrip, Valid, store_valid
+from Validate.Startup use Bank, head, ready, setup
+from Validate.StartupData use settings, settings-size, bounds, layout
+from Validate.StartupMemory use stores, PageFit, prepared
+from Validate.StartupHelper use result, Mapping, Stack, top, limit
+from Validate.StartupPrefix use Inputs, InputOK, HelperFrame, Returns, closing, frame, count, strings, required
+from Validate.StartupPolicy use Services, policy-return, request, threads, constants, accepted, env-start, copies, inc
+from Validate.StartupCopy use Miss, away, same-load, Same, Table, Four, Ready, Regions, Separate,
+    Sources, begin, after-copy, verified, Checked
+
+abbrev pub install : ℕ → Bytes → Services → Bytes
+install z m s = stores z (store 8 m (settings + z + 16) (threads s))
+
+pub unchanged : (z : ℕ) (m : Bytes) (s : Services) (i : ℕ) →
+    Miss i (settings + z) (settings + z + 24) → install z m s i ≡ m i
+unchanged z m s i miss =
+    let a = settings + z in
+    let first = store 8 m (a + 16) (threads s) in
+    let second = store 8 first a (a + 128) in
+    away second (a + 8) 268435456 i omega ∙ away first a (a + 128) i omega ∙
+    away m (a + 16) (threads s) i omega
+
+pub valid : (z : ℕ) (m : Bytes) (s : Services) → Valid m → Valid (install z m s)
+valid z m s good =
+    let a = settings + z in
+    let first = store 8 m (a + 16) (threads s) in
+    let next = store 8 first a (a + 128) in
+    let ok = store_valid 8 m (a + 16) (threads s) good in
+    store_valid 8 next (a + 8) 268435456 (store_valid 8 first a (a + 128) ok)
+
+-- Transport every pointer, byte and terminator, including aliases
+-- between source strings, across stores disjoint from these two ranges.
+pub retain : (old m out : Bytes) (xs : Inputs) (p d : ℕ) →
+    Table old m xs p d →
+    Same m out p (p + 8 * count xs) → Same m out d (d + strings xs) →
+    Table old out xs p d
+retain old m out [] p d t ps ds = tt
+retain old m out (a ∷ xs) p d t ps ds =
+    (same-load 8 m out p (λ i lo hi. ps i lo omega) ∙ t.0,
+     λ j ok. ds (d + j) omega omega ∙ t.1 j ok,
+     λ j ok. rw (ds (d + j) omega omega) (t.2 j ok),
+     ds (d + a.1) omega omega ∙ t.3,
+     retain old m out xs (p + 8) (d + (a.1 + 1)) t.4
+        (λ i lo hi. ps i omega omega) (λ i lo hi. ds i omega omega))
+
+pub list-kept : (old m out : Bytes) (xs : Inputs) (b p d last lo hi : ℕ) →
+    Ready old m xs b p d last →
+    lo ≤ p → p + 8 * count xs ≡ last → last + 8 ≤ d → d + strings xs ≤ hi →
+    Same m out b (b + 8) → Same m out lo hi →
+    Ready old out xs b p d last
+list-kept old m out xs b p d last lo hi t lower next sep upper words payload =
+    (same-load 8 m out b words ∙ t.0,
+     retain old m out xs p d t.1 (λ i l h. payload i omega omega) (λ i l h. payload i omega omega),
+     same-load 8 m out last (λ i l h. payload i omega omega) ∙ t.2)
+
+pub bounds-kept : (m out : Bytes) (b end base p d : ℕ) →
+    Four m b end base p d → Same m out b (b + 48) →
+    Four out b end base p d
+bounds-kept m out b end base p d old same =
+    (same-load 8 m out (b + 16) (λ i lo hi. same i omega omega) ∙ old.0,
+     same-load 8 m out (b + 24) (λ i lo hi. same i omega omega) ∙ old.1,
+     same-load 8 m out (b + 32) (λ i lo hi. same i omega omega) ∙ old.2,
+     same-load 8 m out (b + 40) (λ i lo hi. same i omega omega) ∙ old.3)
+
+-- The abstract startup settings bank only models offsets 0 and 8.
+-- The concrete thread slot is written first by the C helper.
+pub record Fields (z : ℕ) (m : Bytes) (s : Services) : Type 0 where
+    pub pool : load 8 m (settings + z) ≡ settings + z + 128
+    pub bytes : load 8 m (settings + z + 8) ≡ 268435456
+    pub thread : load 8 m (settings + z + 16) ≡ threads s
+    pub minimum : 16384 ≤ load 8 m (settings + z + 16)
+    pub maximum : load 8 m (settings + z + 16) < 2 ^ 63
+    pub end : load 8 m (settings + z) + load 8 m (settings + z + 8) ≤ bounds + z
+
+pub fields : (z : ℕ) (r c : Bank) (t k : ℕ) (m : Bytes) (s : Services) (x : ℕ) →
+    PageFit z → eqb t 0 ≡ false → s.ram < 2 ^ 63 → request s ≡ some x →
+    let out = install z m s in
+    let cpu = ready z r c t k in
+    Fields z out s × (cpu.regs 23 ≡ settings + z) ×
+    (load 8 out (settings + z) ≡ cpu.settings 0) × (load 8 out (settings + z + 8) ≡ cpu.settings 8)
+fields z r c t k m s x fit live small picked =
+    let a = settings + z in
+    let done = prepared z r c t k (store 8 m (a + 16) (threads s)) fit live in
+    let cpu = setup z r c t k fit.0.0 live in
+    let sizes = accepted s x small picked in
+    let pool = done.1 ∙ cpu.11 in
+    let capacity = done.2 ∙ cpu.12 in
+    let thread = done.3 ∙ roundtrip 8 m (a + 16) (threads s) (omega (sizes.2)) in
+    (record {
+        pool = pool; bytes = capacity; thread = thread;
+        minimum = rw thread sizes.1; maximum = rw thread sizes.2;
+        end = rw (pool, capacity) (omega ((layout z fit.0).apart))
+    }, done.0, done.1, done.2)
+
+abbrev pub ram : ℕ → Bank → Bytes → Inputs → Inputs → ℕ → Services → Bytes
+ram z r old args env base s = install z (after-copy z r old args env base) s
+
+pub record Contents (old out : Bytes) (args env : Inputs) (z b base p d mid end : ℕ) : Type 0 where
+    pub argv : Ready old out args b base d (p - 8)
+    pub envp : Ready old out env (b + 8) p mid (d - 8)
+    pub rest : Four out b end base p d
+    pub extra : out end ≡ old end
+    pub elsewhere : (i : ℕ) → Regions b base end i → Miss i (settings + z) (settings + z + 24) →
+        out i ≡ old i
+    pub bytes : Valid out
+
+abbrev pub Final : ℕ → Bank → Bytes → Inputs → Inputs → ℕ → Services → Type 0
+Final z r old args env base s =
+    let p = env-start base args in
+    let d = begin r args env base in
+    let mid = d + strings args in
+    Contents old (ram z r old args env base s) args env z ((head z r).regs 3)
+        base p d mid (mid + strings env)
+
+pub preserve : (z : ℕ) (r : Bank) (old : Bytes) (args env : Inputs) (base : ℕ) (s : Services) →
+    PageFit z → InputOK r args env → base + required args env ≤ 2 ^ 64 →
+    Separate (settings + z) (settings + z + settings-size) base (base + required args env) →
+    Checked z r old args env base → Final z r old args env base s
+preserve z r old args env base s fit ok room sep checked =
+    let b = (head z r).regs 3 in
+    let p = env-start base args in
+    let d = begin r args env base in
+    let mid = d + strings args in
+    let end = mid + strings env in
+    let m = after-copy z r old args env base in
+    let out = install z m s in
+    let image = layout z fit.0 in
+    let plan = copies r args env base ok room in
+    let table : Same m out b (b + 48) = λ i lo hi.
+        unchanged z m s i (omega (image.apart, (image.helper r).0)) in
+    let payload : Same m out base (end + 1) = λ i lo hi.
+        unchanged z m s i (omega (checked.2)) in
+    let av = list-kept old m out args b base d (p - 8) base (end + 1)
+        checked.3.argv omega (omega (plan.2)) (omega (plan.2, plan.3)) omega
+        (λ i lo hi. table i lo omega) payload in
+    let ev = list-kept old m out env (b + 8) p mid (d - 8) base (end + 1)
+        checked.3.envp (omega (plan.2)) (omega (plan.3)) omega omega
+        (λ i lo hi. table i omega omega) payload in
+    record {
+        argv = av; envp = ev; rest = bounds-kept m out b end base p d checked.3.rest table;
+        extra = payload end (omega (plan.2, plan.3)) omega ∙ checked.4;
+        elsewhere = λ i k miss. unchanged z m s i miss ∙ checked.3.preserve i k;
+        bytes = valid z m s checked.3.bytes
+    }
+
+-- Successful mapping and policy return fix the wrapper registers.
+-- The helper's LDR X23 from its temporary slot recovers the incoming
+-- X4 under the same ABI and scratch-slot assumptions as StartupPolicy.
+pub installed : (z : ℕ) (r other slots : Bank) (old : Bytes) (args env : Inputs) (base : ℕ)
+    (s : Services) (x stack-base rc : ℕ) →
+    let b = (head z r).regs 3 in
+    let high = base + required args env in
+    let keep = Regions b base (high - 1) in
+    PageFit z → HelperFrame z r slots → Valid old → InputOK r args env → high ≤ 2 ^ 64 →
+    Separate b (b + 48) base high →
+    Separate (settings + z) (settings + z + settings-size) base high →
+    Sources keep old args → Sources keep old env →
+    s.ram < 2 ^ 63 → request s ≡ some x → Mapping x stack-base → rc % (2 ^ 32) ≡ 0 →
+    let pair = result x stack-base rc in
+    let exit = closing (frame z r) other slots pair.0 pair.1 in
+    let t = top x stack-base in
+    let k = limit stack-base in
+    let cpu = ready z r exit.regs t k in
+    let out = ram z r old args env base s in
+    Final z r old args env base s × Fields z out s × Stack x stack-base × Returns z r exit t k ×
+    (exit.regs 23 ≡ cpu.regs 23) ×
+    ((head z r).regs 4 + inc 0x35c * 8 ≡ settings + z + 16) ×
+    (load 8 out (settings + z) ≡ cpu.settings 0) ×
+    (load 8 out (settings + z + 8) ≡ cpu.settings 8)
+installed z r other slots old args env base s x stack-base rc fit safe bytes ok room sep apart sa se small picked map status =
+    let checked = verified z r old args env base fit.0 bytes ok room sep sa se in
+    let full = preserve z r old args env base s fit ok room apart checked in
+    let done = policy-return z r other slots args env base s x stack-base rc fit.0 safe ok room small picked map status in
+    let pair = result x stack-base rc in
+    let exit = closing (frame z r) other slots pair.0 pair.1 in
+    let values = fields z r exit.regs (top x stack-base) (limit stack-base)
+        (after-copy z r old args env base) s x fit done.4.nz small picked in
+    let h = (layout z fit.0).helper r in
+    (full, values.0, done.4, done.5, done.5.2 ∙ h.1 ∙ sym values.1,
+     omega (h.1, (constants z r fit.0).10), values.2, values.3)
