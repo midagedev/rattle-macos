@@ -1,0 +1,12 @@
+{
+  "name": "A64FieldPack",
+  "mounts": {
+    "std": "../../../../antt/lib",
+    "native": "../../../../antt/lib/native",
+    "A64Insert": "../M7-insert",
+    "ValidateLeaf": "../M7-validate-leaf",
+    "DarwinMemory": "../M7-memory",
+    "DarwinFrame": "../M7-frame-preservation"
+  },
+  "native-extensions": ["nat"]
+}

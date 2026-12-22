@@ -1,0 +1,228 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, bit_or, bit_and, ◌%◌, ◌/◌, ◌+◌, ◌*◌, ◌^◌, ◌-◌, ◌<◌, ◌≤◌
+from std.Bool use false, cond
+from std.Logic use ◌⊎◌, inl, inr
+from std.List use List, [], ◌∷◌, map, ◌++◌
+from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌
+from native.Bool use eqb
+from native.Bits use bit_or_assoc, bit_or-lt-two-pow, bit_and-two-pow-sub-one
+from A64Insert use word, decode, merge, step, insert-or
+from ValidateLeaf use TrapAt
+
+-- Only the fixed register sequences below are used. No SP or ZR operand.
+pub data Op : Type 0 where
+    movw : ℕ → Op
+    movx : ℕ → ℕ → Op
+    mask : ℕ → ℕ → ℕ → Op
+    lsl5 : Op
+    movz : ℕ → Op
+    movk : ℕ → Op
+    orr : ℕ → ℕ → ℕ → Op
+    bfi : ℕ → Op
+
+abbrev pub encode : Op → ℕ
+encode (movw d) = 0x2A0003E0 + d * 65536 + d
+encode (movx d n) = 0xAA0003E0 + n * 65536 + d
+encode (mask d n k) = 0x12000000 + (k - 1) * 1024 + n * 32 + d
+encode lsl5 = 0x531B6864
+encode (movz v) = 0xD2800010 + v * 32
+encode (movk v) = 0xF2A00010 + v * 32
+encode (orr d n m) = 0x2A000000 + m * 65536 + n * 32 + d
+encode (bfi n) = word false 5 5 n 8
+
+abbrev pub Regs : Type 0
+Regs = ℕ → ℕ
+
+abbrev pub setreg : Regs → ℕ → ℕ → Regs
+setreg r d v j = cond (eqb j d) v (r j)
+
+abbrev pub w32 : ℕ → ℕ
+w32 x = x % 4294967296
+
+abbrev pub next : Op → Regs → Regs
+next (movw d) r = setreg r d (w32 (r d))
+next (movx d n) r = setreg r d (r n)
+next (mask d n k) r = setreg r d (bit_and (w32 (r n)) (2 ^ k - 1))
+next lsl5 r = setreg r 4 (w32 (32 * w32 (r 3)))
+next (movz v) r = setreg r 16 v
+next (movk v) r = setreg r 16 (r 16 / 4294967296 * 4294967296 + v * 65536 + r 16 % 65536)
+next (orr d n m) r = setreg r d (bit_or (w32 (r n)) (w32 (r m)))
+next (bfi n) r = step (decode (word false 5 5 n 8)) r
+
+abbrev pub run : List Op → Regs → Regs
+run [] r = r
+run (op ∷ ops) r = run ops (next op r)
+
+abbrev pub longer : ℕ → ℕ → ℕ → ℕ → ℕ → List Op
+longer h l k a b = [
+    movw 0, movw 1, mask 2 h 5, movx 3 2, lsl5, movx 5 4,
+    movz a, movk b, orr 6 16 5, movx 7 6, mask 8 l k, movx 9 8,
+    orr 10 7 9, movx 11 10, movx 0 11 ]
+
+abbrev pub shorter : ℕ → ℕ → ℕ → ℕ → ℕ → List Op
+shorter h l k a b = [ mask 8 l k, bfi h, movz a, movk b, orr 0 16 8 ]
+
+abbrev pub image : List Op → List ℕ
+image ops = map encode ops
+
+-- x and y may arrive with arbitrary upper bits. Only the selected input
+-- bits contribute to the result. The two halves of the constant are u16.
+abbrev pub literal : ℕ → ℕ → ℕ
+literal a b = b * 65536 + a
+
+abbrev pub low : ℕ → ℕ → ℕ
+low x k = bit_and (w32 x) (2 ^ k - 1)
+
+abbrev pub original : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+original x y k a b =
+    let t = low (w32 x) 5 in
+    let v = w32 (32 * w32 t) in
+    let c = a / 4294967296 * 4294967296 + b * 65536 + a % 65536 in
+    bit_or (w32 (bit_or (w32 c) (w32 v))) (w32 (low (w32 y) k))
+
+abbrev pub folded : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+folded x y k a b =
+    let c = a / 4294967296 * 4294967296 + b * 65536 + a % 65536 in
+    bit_or (w32 c) (w32 (merge (w32 (low y k)) x 5 5))
+
+pub original-order : (r : Regs) (k a b : ℕ) →
+    run (longer 0 1 k a b) r 0 ≡ original (r 0) (r 1) k a b
+original-order r k a b = refl
+
+pub original-reverse : (r : Regs) (k a b : ℕ) →
+    run (longer 1 0 k a b) r 0 ≡ original (r 1) (r 0) k a b
+original-reverse r k a b = refl
+
+pub folded-order : (r : Regs) (k a b : ℕ) →
+    run (shorter 0 1 k a b) r 0 ≡ folded (r 0) (r 1) k a b
+folded-order r k a b = refl
+
+pub folded-reverse : (r : Regs) (k a b : ℕ) →
+    run (shorter 1 0 k a b) r 0 ≡ folded (r 1) (r 0) k a b
+folded-reverse r k a b = refl
+
+pub mask32 : (x : ℕ) → low x 5 ≡ x % 32
+mask32 x = bit_and-two-pow-sub-one 5 (w32 x) ∙ omega
+
+pub mask16 : (x : ℕ) → low x 4 ≡ x % 16
+mask16 x = bit_and-two-pow-sub-one 4 (w32 x) ∙ omega
+
+pub stable : (x k : ℕ) → low (w32 x) k ≡ low x k
+stable x k = ap (λ n. bit_and n (2 ^ k - 1)) omega
+
+abbrev pub result : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ
+result x y k a b = bit_or (literal a b) (bit_or (32 * (x % 32)) (low y k))
+
+pub reference : (x y k a b : ℕ) → a < 65536 → b < 65536 → low y k < 32 →
+    original x y k a b ≡ result x y k a b
+reference x y k a b lo hi small =
+    let c = literal a b in
+    let z = 32 * (x % 32) in
+    let imm : w32 (a / 4294967296 * 4294967296 + b * 65536 + a % 65536) ≡ c = omega in
+    let mid : w32 (w32 (32 * w32 (low (w32 x) 5))) ≡ z =
+        rw (stable x 5, mask32 x) omega in
+    let bottom : w32 (low (w32 y) k) ≡ low y k = rw (stable y k) omega in
+    let bound = bit_or-lt-two-pow 32 c z omega omega in
+    let fits : w32 (bit_or c z) ≡ bit_or c z = omega in
+    rw (imm, mid, bottom, fits) (bit_or_assoc c z (low y k))
+
+pub replacement : (x y k a b : ℕ) → a < 65536 → b < 65536 → low y k < 32 →
+    folded x y k a b ≡ result x y k a b
+replacement x y k a b lo hi small =
+    let base = low y k in
+    let imm : w32 (a / 4294967296 * 4294967296 + b * 65536 + a % 65536) ≡ literal a b = omega in
+    let prior : w32 base ≡ base = omega in
+    let fits : w32 (merge base x 5 5) ≡ merge base x 5 5 = omega in
+    rw (imm, prior, fits, insert-or base x small) refl
+
+abbrev pub Same : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+Same h l k a b = (r : Regs) →
+    run (longer h l k a b) r 0 ≡ run (shorter h l k a b) r 0
+
+pub agree : (x y k a b : ℕ) → a < 65536 → b < 65536 → low y k < 32 →
+    original x y k a b ≡ folded x y k a b
+agree x y k a b lo hi small =
+    reference x y k a b lo hi small ∙ sym (replacement x y k a b lo hi small)
+
+pub all-orders : (a b : ℕ) → a < 65536 → b < 65536 →
+    Same 0 1 4 a b × Same 1 0 4 a b × Same 0 1 5 a b × Same 1 0 5 a b
+all-orders a b lo hi =
+    ((λ r. original-order r 4 a b ∙ agree (r 0) (r 1) 4 a b lo hi (omega (mask16 (r 1))) ∙
+          sym (folded-order r 4 a b)),
+     (λ r. original-reverse r 4 a b ∙ agree (r 1) (r 0) 4 a b lo hi (omega (mask16 (r 0))) ∙
+          sym (folded-reverse r 4 a b)),
+     (λ r. original-order r 5 a b ∙ agree (r 0) (r 1) 5 a b lo hi (omega (mask32 (r 1))) ∙
+          sym (folded-order r 5 a b)),
+     (λ r. original-reverse r 5 a b ∙ agree (r 1) (r 0) 5 a b lo hi (omega (mask32 (r 0))) ∙
+          sym (folded-reverse r 5 a b)))
+
+-- A compositional check for live registers. Instructions only update their
+-- destination. The model excludes SP, flags, memory and control transfers.
+abbrev pub dest : Op → ℕ
+dest (movw d) = d
+dest (movx d n) = d
+dest (mask d n k) = d
+dest lsl5 = 4
+dest (movz v) = 16
+dest (movk v) = 16
+dest (orr d n m) = d
+dest (bfi n) = (decode (word false 5 5 n 8)).4
+
+pub untouched : (op : Op) (r : Regs) (j : ℕ) →
+    eqb j (dest op) ≡ false → next op r j ≡ r j
+untouched (movw d) r j other = rw other refl
+untouched (movx d n) r j other = rw other refl
+untouched (mask d n k) r j other = rw other refl
+untouched lsl5 r j other = rw other refl
+untouched (movz v) r j other = rw other refl
+untouched (movk v) r j other = rw other refl
+untouched (orr d n m) r j other = rw other refl
+untouched (bfi n) r j other = rw other refl
+
+abbrev pub Safe : List Op → Type 0
+Safe [] = ◌≡◌ {A = ℕ} 0 0
+Safe (op ∷ ops) = ((dest op ≤ 11) ⊎ (dest op ≡ 16)) × Safe ops
+
+pub keep : (ops : List Op) (r : Regs) (j : ℕ) → Safe ops →
+    11 < j → eqb j 16 ≡ false → run ops r j ≡ r j
+keep [] r j safe big live = refl
+keep (op ∷ ops) r j safe big live =
+    let clean : eqb j (dest op) ≡ false =
+        elim safe.0 [ inl small ↦ grind | inr sixteen ↦ rw sixteen live ] in
+    keep ops (next op r) j safe.1 big live ∙ untouched op r j clean
+
+pub safe-long : (h l k a b : ℕ) → Safe (longer h l k a b)
+safe-long h l k a b =
+    (inl omega, (inl omega, (inl omega, (inl omega, (inl omega,
+     (inl omega, (inr refl, (inr refl, (inl omega, (inl omega,
+     (inl omega, (inl omega, (inl omega, (inl omega, (inl omega, refl)))))))))))))))
+
+pub safe-short : (h l k a b : ℕ) → Safe (shorter h l k a b)
+safe-short h l k a b =
+    (inl omega, (inl omega, (inr refl, (inr refl, (inl omega, refl)))))
+
+pub preserved : (h l k a b : ℕ) (r : Regs) (j : ℕ) →
+    11 < j → eqb j 16 ≡ false →
+    (run (longer h l k a b) r j ≡ r j) × (run (shorter h l k a b) r j ≡ r j)
+preserved h l k a b r j big live =
+    (keep (longer h l k a b) r j (safe-long h l k a b) big live,
+     keep (shorter h l k a b) r j (safe-short h l k a b) big live)
+
+-- These functions use the existing Rattle return adapter. The last MOV
+-- copies the low-level return value into X6 without touching the flags.
+abbrev pub adapted : ℕ → List Op → List ℕ
+adapted imm ops =
+    [ 0xa9bf7bfd, 0x910003fd, 0xd10143a6, 0xeb1b00df, 0x5400004a, 0x14000000 + imm, 0x910000df ] ++
+    image ops ++ [ 0x14000001, encode (movx 6 0), 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ]
+
+abbrev pub Exact : ℕ → ℕ → ℕ → ℕ → List Op → List ℕ → Type 0
+Exact pc target brk imm ops words =
+    (imm < 67108864) × (words ≡ adapted imm ops) × TrapAt words pc target brk
+
+abbrev pub SameReturn : ℕ → ℕ → ℕ → ℕ → ℕ → Type 0
+SameReturn h l k a b = (r : Regs) →
+    next (movx 6 0) (run (longer h l k a b) r) 6 ≡
+    next (movx 6 0) (run (shorter h l k a b) r) 6
+
+pub adapter : (h l k a b : ℕ) → Same h l k a b → SameReturn h l k a b
+adapter h l k a b eq r = eq r

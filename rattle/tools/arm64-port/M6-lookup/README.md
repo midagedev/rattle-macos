@@ -133,5 +133,9 @@ Earlier O3 used compiler source `b27e14fb14a96f4b`. The new result used
 reference in 396 calls. Counts run from the Rattle frame entry through
 the first RET with inlining disabled on these four isolated functions.
 The [BFI arithmetic proof](../M7-insert/) covers the insertion itself.
+The [full field sequence check](../M7-field-pack/) proves that the two
+register computations and their return adapters agree for arbitrary
+inputs and all 32-bit constants. It checks the words of these three
+functions in both objects and signed executables.
 The shorter sequences do not establish faster execution or selection in
 the full assembler.

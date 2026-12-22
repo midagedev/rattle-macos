@@ -78,6 +78,7 @@ fn main() {
                         raise ValueError((i, x, y, kind))
                     count += 1
     print(len(cases), "pairs,", count, "calls,", len(rejected), "rejected mutations")
+    return [(*case, list(map(int, line.split()))) for case, line in zip(cases, outputs)]
 
 
 if __name__ == "__main__":
