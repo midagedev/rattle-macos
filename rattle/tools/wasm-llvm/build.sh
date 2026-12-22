@@ -48,7 +48,7 @@ for it in ${features//,/ }; do c_features+=(-Xclang -target-feature -Xclang "$it
 "${bin}llvm-link" "$work/program.ll" "$work/rt.bc" -o "$work/linked.bc"
 # One module, where only the exports are visible, so LLVM sees every use of everything else. The names that LLVM
 # itself may call stay until the link.
-"${bin}opt" -passes='internalize,default<O3>' -inline-threshold="${INLINE:-275}" \
+"${bin}opt" -passes='internalize,default<O3>' -inline-threshold="${INLINE:-600}" \
   -internalize-public-api-list=memcmp,bcmp,fmod,fmodf,fma,fmaf,round,roundf "$work/linked.bc" -o "$work/optimized.bc"
 "${bin}llc" -O3 -filetype=obj "$work/optimized.bc" -o "$work/program.o"
 names=--strip-debug
