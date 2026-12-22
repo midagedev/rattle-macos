@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from multiprocessing import shared_memory
 
 import support
 
@@ -95,6 +96,11 @@ class Isolated(unittest.TestCase):
             finally:
                 rattle_native.uninstall_import_hook()
                 sys.path.remove(folder)
+
+    def test_a_function_whose_name_is_a_keyword(self):
+        source = '#[unsafe(no_mangle)]\npub extern "C" fn pass() -> u32 { 5 }\n'
+        module = self.load(rattle_native.build(source=source, name="words"))
+        self.assertEqual(module.pass_(), 5)
 
     def test_one_worker_for_many_calls_and_none_after(self):
         with rattle_native.isolated(self.kit) as kit:
@@ -264,6 +270,39 @@ class Isolated(unittest.TestCase):
         finally:
             _isolation.START = old
 
+    def test_no_shared_memory_is_left(self):
+        code = support.LOAD.replace("'kit'", "'panics'").replace("kit = ", "panics = ") + (
+            "import os, threading, time\n"
+            "from rattle_native import _isolation as i\n"
+            "class Named(i.SharedMemory):\n"
+            "    def __init__(self, *args, **more):\n"
+            "        super().__init__(*args, **more)\n"
+            "        print(self.name, flush=True)\n"
+            "i.SharedMemory = Named\n"
+            "how, data = sys.argv[2], bytes(3_000_000)\n"
+            "pool = panics._library.native\n"
+            "def later():\n"
+            "    time.sleep(0.6)\n"
+            "    os.kill(os.getpid() if how == 'caller' else pool.workers[0].process.pid, 9)\n"
+            "if how == 'end':\n"
+            "    panics.rest_with(data, 0)\n"
+            "    panics.rest_with(data * 2, 0)\n"
+            "else:\n"
+            "    threading.Thread(target=later).start()\n"
+            "    try: panics.rest_with(data, 5000)\n"
+            "    except i.RattleCrashed: pass\n"
+        )
+        for how, blocks in (("end", 2), ("worker", 1), ("caller", 1)):
+            with self.subTest(how):
+                done = support.python(
+                    code, self.panics.module_file, how, env={"RATTLE_NATIVE_ISOLATED": "1"}
+                )
+                names = done.stdout.split()
+                self.assertEqual(len(names), blocks, done.stderr)
+                if how != "caller":  # then the standard library's tracker removes it, and says so
+                    self.assertEqual(done.stderr, "")
+                self.assertTrue(all(map(is_removed, names)))
+
     @support.crashes
     def test_real_crashes(self):
         panics = self.load(self.panics)
@@ -277,6 +316,17 @@ class Isolated(unittest.TestCase):
                     call()
                 self.assertEqual(caught.exception.signal, number)
                 self.assertEqual(panics.divide(9, 3), 3)
+
+
+def is_removed(name):
+    for _ in range(200):
+        try:
+            memory = shared_memory.SharedMemory(name)
+        except FileNotFoundError:
+            return True
+        memory.close()
+        time.sleep(0.02)
+    return False
 
 
 def gone(pid):

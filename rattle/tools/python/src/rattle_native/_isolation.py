@@ -6,12 +6,15 @@ generated module is the same. Its Library is then the one below, which checks th
 and sends copies to the worker. The worker is a new interpreter that loads the module the usual way.
 
 Messages are bytes from `marshal`, which can't run code. A message is a request or its one answer.
+Small arguments are in the message. Large ones go through a block of shared memory that only this
+process and one worker have, so a stray write in one worker can't reach another one's data.
 """
 
 import collections
 import contextlib
 import ctypes
 import importlib.util
+import keyword
 import marshal
 import os
 import signal
@@ -25,13 +28,17 @@ import warnings
 import weakref
 import zlib
 from dataclasses import dataclass
+from multiprocessing import resource_tracker
 from multiprocessing.connection import Connection, wait
+from multiprocessing.shared_memory import SharedMemory
 from typing import Callable, Iterable, Optional, Union
 
 from . import _runtime, _types
 from ._runtime import RattleCrashed
 
 VARIABLE = "RATTLE_NATIVE_ISOLATED"
+LARGE = 1 << 16  # bytes of arguments from which a call uses shared memory
+ALIGNMENT = 64
 MARSHAL = 2  # without references, so equal values have equal bytes
 ERRORS = {e.__name__: e for e in (TypeError, ValueError, OverflowError, BufferError, RuntimeError)}
 START = (
@@ -109,6 +116,11 @@ def _memory(address, size):
     return (ctypes.c_char * size).from_address(address)
 
 
+def _address_of(data):
+    """Where a bytes object has its bytes, for as long as it lives."""
+    return ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p).value
+
+
 def _seal(message, checksums):
     """The bytes to send, with their checksum in front if there are any."""
     data = marshal.dumps(message, MARSHAL)
@@ -128,6 +140,49 @@ def _unseal(data, checksums):
 # ------------------------------------------------------------------------------ the caller's process
 
 
+_memcmp = ctypes.CDLL(None).memcmp
+_memcmp.argtypes = (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t)
+
+
+class _Block:
+    """Shared memory for one worker. It has a name only until the worker has opened it."""
+
+    def __init__(self, size):
+        self.shared = SharedMemory(create=True, size=size)
+        self.size = size
+        self.named = True
+        self.address = ctypes.addressof(ctypes.c_char.from_buffer(self.shared.buf))
+
+    def forget_name(self):
+        if self.named:
+            self.named = False
+            with contextlib.suppress(FileNotFoundError):
+                self.shared.unlink()
+
+    def close(self, owned):
+        if owned:
+            self.forget_name()
+        with contextlib.suppress(BufferError):
+            self.shared.close()
+
+
+class _Job:
+    """One request. `memory` has (address, size, mutable) for all that the call borrows here."""
+
+    def __init__(self, items, memory=(), checksums=False, repeated=False):
+        self.items = items
+        self.memory = memory
+        self.repeated = repeated
+        self.sums = [zlib.crc32(_memory(a, s)) for a, s, _ in memory] if checksums else []
+        self.places, self.total = [], 0
+        for _, size, _ in memory:
+            self.places.append(self.total)
+            self.total += (size + ALIGNMENT - 1) // ALIGNMENT * ALIGNMENT
+
+    def changed(self):
+        return [(i, a, s) for i, (a, s, mutable) in enumerate(self.memory) if mutable]
+
+
 class _Worker:
     """One worker process. Only its _Pool uses it."""
 
@@ -141,6 +196,7 @@ class _Worker:
             self.process = subprocess.Popen(command, pass_fds=(theirs.fileno(),), env=env)
         self.connection = Connection(ours.detach())
         self.owner = os.getpid()
+        self.block = None
         about = (
             library.module_file,
             library.module,
@@ -148,6 +204,21 @@ class _Worker:
             library.settings.checksums,
         )
         self.send(marshal.dumps(about, MARSHAL))
+
+    def give(self, job, fault=()):
+        """The request for this worker, whose arguments have been copied for it alone."""
+        if job.total < LARGE:
+            where, inputs = None, [ctypes.string_at(a, s) for a, s, _ in job.memory]
+        else:
+            if self.block is None or self.block.size < job.total:
+                if self.block:
+                    self.block.close(True)
+                self.block = _Block((job.total + (1 << 20) - 1) >> 20 << 20)
+            where = self.block.shared.name
+            inputs = [(place, size) for place, (_, size, _) in zip(job.places, job.memory)]
+            for place, (address, size, _) in zip(job.places, job.memory):
+                ctypes.memmove(self.block.address + place, address, size)
+        return (*job.items(), where, inputs, job.sums, job.repeated, *fault)
 
     def send(self, message):
         with contextlib.suppress(OSError):  # it has ended, which the answer's absence tells
@@ -163,7 +234,10 @@ class _Worker:
     def stop(self):
         """End the process. This gives its return code."""
         self.connection.close()
-        if self.owner != os.getpid():  # a fork: it belongs to the parent
+        owned = self.owner == os.getpid()
+        if self.block:
+            self.block.close(owned)
+        if not owned:  # a fork: it belongs to the parent
             return None
         # It may have ended by itself already, and then the code is its own.
         with contextlib.suppress(subprocess.TimeoutExpired):
@@ -214,7 +288,7 @@ class _Pool:
         self.live = set()
         self.workers = [None] * (1 if settings.copies == 1 else 1 + settings.copies)
         self.mismatches = 0
-        # Only for the tests: what goes wrong in which worker. It is "input", "result", "buffer",
+        # Only for the tests: what goes wrong in which worker. It is "input", "result", "buffer", "late buffer",
         # "message", "crash" or "hang".
         self.faults = {}
         self.closed = False
@@ -284,15 +358,17 @@ class _Pool:
         while self.unfreed:
             address = self.unfreed.popleft()
             if address >> 32 == self.generation:
-                self.run("freeing a handle", ("free", address & 0xFFFFFFFF))
+                self.run("freeing a handle", _Job(lambda n=address & 0xFFFFFFFF: ("free", n)))
 
-    def call(self, name, make):
-        """Run a call in the first worker. This gives the value, the changed memory and a generation."""
+    def call(self, name, job):
+        """Run a call in the first worker. This gives the value and the worker's generation."""
         try:
             with self.calls:
                 self.check_open(name)
                 self.flush()
-                return [*self.run(name + "()", make()), self.generation]
+                value = self.run(name + "()", job)
+                self.store(name, job, self.outputs(job, 0))
+                return value, self.generation
         except ResultMismatch as error:
             self.tell(name, None, error.reason, error)
 
@@ -300,9 +376,9 @@ class _Pool:
         if self.closed:
             raise _runtime.RattleError(f"{name}(): the isolated module is closed")
 
-    def run(self, label, request):
+    def run(self, label, job):
         try:
-            (answer,) = self.ask(label, request, 0)
+            (answer,) = self.ask(label, job, 0)
             if isinstance(answer, Exception):
                 raise answer
         except BaseException as error:
@@ -313,8 +389,8 @@ class _Pool:
             self.drop("a panic")
         return _open(answer)
 
-    def ask(self, label, request, *indexes):
-        """Send a request to some workers at once. This gives an answer or an exception for each.
+    def ask(self, label, job, *indexes):
+        """Send a job to some workers at once. This gives an answer or an exception for each.
 
         A worker that didn't answer well is ended. Nothing is sent twice to one worker.
         """
@@ -326,7 +402,8 @@ class _Pool:
                     self.start(index)
             for index in indexes:
                 fault = (self.faults[index],) if index in self.faults else ()
-                self.workers[index].send(_seal(request + fault, checksums))
+                worker = self.workers[index]
+                worker.send(_seal(worker.give(job, fault), checksums))
             waiting = {self.workers[index].connection: index for index in indexes}
             end = self.settings.timeout and time.monotonic() + self.settings.timeout
             while waiting:
@@ -334,7 +411,7 @@ class _Pool:
                 for connection in ready or list(waiting):
                     index = waiting.pop(connection)
                     answers[index] = (
-                        self.receive(label, index) if ready else self.late(label, index)
+                        self.receive(label, job, index) if ready else self.late(label, index)
                     )
         except BaseException:
             # Even after a KeyboardInterrupt a worker is busy, and its answer would be the next one's.
@@ -353,20 +430,56 @@ class _Pool:
         self.stop(index)
         return _late(label, self.settings.timeout)
 
-    def receive(self, label, index):
+    def receive(self, label, job, index):
         """A worker's answer as bytes, or the exception for it."""
         answer = self.workers[index].receive()
         if answer is None:
             code = self.workers[index].stop()
             self.workers[index] = None
             return _crashed(label, code)
+        if self.workers[index].block:
+            self.workers[index].block.forget_name()
         data = _unseal(answer, self.settings.checksums)
-        if data is not None and marshal.loads(data)[0] != "input":
-            return data
+        if data is not None:
+            kind, *rest = marshal.loads(data)
+            self.workers[index].answer = rest
+            if kind == "done" and job.sums:
+                found = [zlib.crc32(_memory(a, s)) for a, s in self.outputs(job, index)]
+                if found != rest[2]:
+                    data = None
+            if data and kind != "input":
+                return data
         self.stop(index)
         if data is None:
             return ResultMismatch(f"{label}: the checksum of the answer is wrong", "result")
         return ResultMismatch(f"{label}: the checksum of what the worker got is wrong", "input")
+
+    def outputs(self, job, index):
+        """Where the changed memory is, as (address, size), until this worker's next call."""
+        worker = self.workers[index]
+        if job.total >= LARGE:
+            return [(worker.block.address + job.places[i], size) for i, _, size in job.changed()]
+        # The bytes objects are in worker.answer for as long.
+        return [(_address_of(data), len(data)) for data in worker.answer[1]]
+
+    def agree(self, job, answers, one, two):
+        """Whether two workers gave the same answer, bit for bit. They are counted from 1."""
+        if answers[one - 1] != answers[two - 1] or not isinstance(answers[one - 1], bytes):
+            return False
+        if job.total < LARGE or marshal.loads(answers[one - 1])[0] != "done":
+            return True
+        pairs = zip(self.outputs(job, one), self.outputs(job, two))
+        return not any(_memcmp(a, b, size) for (a, size), (b, _) in pairs)
+
+    def store(self, name, job, outputs):
+        """Write the changed memory back to the caller's."""
+        if job.sums and [zlib.crc32(_memory(a, s)) for a, s, _ in job.memory] != job.sums:
+            raise _changed(name, "during the call")
+        for (_, address, size), (source, _) in zip(job.changed(), outputs):
+            sums = job.sums and zlib.crc32(_memory(source, size))
+            ctypes.memmove(address, source, size)
+            if job.sums and zlib.crc32(_memory(address, size)) != sums:
+                raise _changed(name, "while the result was copied")
 
     def tell(self, function, copy, reason, error=None):
         """Count a mismatch and tell the caller: through the callback, and an exception or a warning."""
@@ -391,39 +504,55 @@ class _Pool:
             stacklevel=4,
         )
 
-    def repeat(self, name, make):
+    def repeat(self, name, job):
         """Run a call in two workers, and in a third if they disagree. This gives what two agree on."""
         label, wrong, error = name + "()", None, None
-        everyone = range(1, len(self.workers))
         with self.calls:
             self.check_open(name)
-            answers = self.ask(label, make(), 1, 2)
-            good = [a for a in answers if isinstance(a, bytes)]
-            if len(good) == 2 and good[0] == good[1]:
-                answer = good[0]
-            elif good and self.settings.copies == 3:
-                # make() copies the arguments again, and the worker checks them.
-                (answer,) = self.ask(label, make(), 3)
-                answers.append(answer)
-                if answer in good:
-                    wrong = next(i for i, a in enumerate(answers, 1) if a != answer)
-                    self.stop(wrong)
+            answers = self.ask(label, job, 1, 2)
+            finished = [i for i in (1, 2) if isinstance(answers[i - 1], bytes)]
+            good = 1
+            if self.agree(job, answers, 1, 2):
+                pass
+            elif finished and self.settings.copies == 3:
+                # The arguments are copied again from the caller's, and the worker checks them.
+                answers += self.ask(label, job, 3)
+                good = next((i for i in finished if self.agree(job, answers, i, 3)), None)
+                if good:
+                    wrong = 3 - good
                 else:
                     error = ResultMismatch(f"{label}: no two of three copies agree", "result")
             else:
-                failed = [a for a in answers if a not in good]
+                failed = [a for a in answers if not isinstance(a, bytes)]
                 text = f"{label}: the two copies gave different answers"
                 error = failed[0] if failed else ResultMismatch(text, "result")
-            if error or marshal.loads(answer)[0] == "panic":
-                self.stop(*everyone)
-        # The callback may call this module, so it runs without the lock.
+            answer = good and answers[good - 1]
+            done = not error and marshal.loads(answer)[0] == "done"
+            outputs = self.outputs(job, good) if done else []
+            if wrong:
+                # The caller hears of it before its memory changes, and that is without the lock.
+                kept = [ctypes.string_at(a, s) for a, s in outputs]
+                self.stop(wrong, 3)
+            elif done:
+                try:
+                    self.store(name, job, outputs)
+                except ResultMismatch as changed:
+                    error = changed
+            if error or not done:
+                self.stop(*range(1, len(self.workers)))
         if wrong:
             self.tell(name, wrong, _reason(answers[wrong - 1]))
         elif isinstance(error, ResultMismatch):
             self.tell(name, None, error.reason, error)
         elif error:
             raise error
-        return _open(answer)
+        value = _open(answer)
+        if wrong:
+            try:
+                self.store(name, job, [(_address_of(data), len(data)) for data in kept])
+            except ResultMismatch as changed:
+                self.tell(name, None, changed.reason, changed)
+        return value, None
 
 
 def _reason(answer):
@@ -433,10 +562,10 @@ def _reason(answer):
 
 
 def _open(answer):
-    """The value and the changed memory in an answer, or the error that it tells."""
+    """The value in an answer, or the error that it tells."""
     kind, *rest = marshal.loads(answer)
     if kind == "done":
-        return rest
+        return rest[0]
     if kind == "panic":
         raise _runtime.RattlePanic(rest[0])
     raise ERRORS.get(kind, _runtime.RattleError)(rest[0])
@@ -554,30 +683,20 @@ class IsolatedLibrary(_runtime.Library):
                     except _runtime._REFUSALS as error:
                         raise _runtime._named(f"{name}(), argument {parameter!r}", error) from None
 
-                changed = [(a, s) for a, s, mutable in memory if mutable]
-                sums = (
-                    [zlib.crc32(_memory(a, s)) for a, s, _ in memory] if settings.checksums else []
-                )
-
-                def request():
+                def items():
                     # A handle's number holds only for the worker that is there when the call begins.
-                    items = [
-                        pool.number(i.address) if type(i) is _runtime._Owned else i for i in wire
-                    ]
-                    inputs = [ctypes.string_at(address, size) for address, size, _ in memory]
-                    return ("call", name, items, inputs, sums, repeated)
+                    owned = _runtime._Owned
+                    return (
+                        "call",
+                        name,
+                        [pool.number(i.address) if type(i) is owned else i for i in wire],
+                    )
 
                 run = pool.repeat if repeated else pool.call
-                value, outputs, result_sums, *generation = run(name, request)
-                if [zlib.crc32(_memory(a, s)) for a, s, _ in memory if sums] != sums:
-                    pool.tell(name, None, "caller", _changed(name, "during the call"))
-                for (address, size), data in zip(changed, outputs):
-                    ctypes.memmove(address, data, size)
-                if [zlib.crc32(_memory(a, s)) for a, s in changed if sums] != result_sums:
-                    pool.tell(name, None, "caller", _changed(name, "while the result was copied"))
+                value, generation = run(name, _Job(items, memory, settings.checksums, repeated))
             finally:
                 frame.release()
-            return read(value, *generation) if read else value
+            return read(value, generation) if read else value
 
         return self._finish(call, name, names, doc)
 
@@ -625,9 +744,9 @@ class IsolatedLibrary(_runtime.Library):
     def _reader(self, ty):
         cls = self.types.get(ty.name)
         if ty.kind == "scalar" and ty.name == "char":
-            return lambda code, *_: chr(code)
+            return lambda code, _: chr(code)
         if ty.kind == "named":
-            return lambda data, *_: cls.from_buffer_copy(data)
+            return lambda data, _: cls.from_buffer_copy(data)
         if ty.kind == "ptr":
             pool = self.native
             return lambda number, worker: number and cls._adopt(pool, worker << 32 | number)
@@ -644,6 +763,7 @@ class _Server:
         self.handles = {}
         self.count = 0
         self.masks = {}
+        self.block = None
         self.calls = {
             name: ([_types.parse(p) for p in params], _types.parse(result))
             for name, (params, result) in signatures.items()
@@ -653,17 +773,23 @@ class _Server:
         if request[0] == "free":
             self.handles.pop(request[1]).close()
             return ("done", None, [], [])
-        _, name, items, inputs, sums, repeated, *fault = request
+        _, name, items, where, inputs, sums, repeated, *fault = request
         fault = fault[0] if fault else None
         params, result = self.calls[name]
-        memory = [bytearray(data) for data in inputs]
+        if where:
+            self.attach(where)
+            memory = [self.block.buf[place : place + size] for place, size in inputs]
+        else:
+            memory = [bytearray(data) for data in inputs]
         if fault == "input":
             memory[0][0] ^= 4
         if [zlib.crc32(m) for m in memory if sums] != sums:
             return ("input",)
         left = iter(memory)
         arguments = [self.argument(ty, item, left) for ty, item in zip(params, items)]
-        value = self.result(result, getattr(self.module, name)(*arguments))
+        # A name that is a Python keyword has an underscore at the end in the module.
+        function = getattr(self.module, name + "_" if keyword.iskeyword(name) else name)
+        value = self.result(result, function(*arguments))
         borrowed = [ty for ty, item in zip(params, items) if self.has_memory(ty, item)]
         changed = [(ty, m) for ty, m in zip(borrowed, memory) if ty.mutable]
         if repeated:
@@ -678,7 +804,26 @@ class _Server:
             time.sleep(60 if fault == "hang" else 0)
             os._exit(9)
         result_sums = [zlib.crc32(m) for _, m in changed if sums]
-        return ("done", value, [bytes(m) for _, m in changed], result_sums)
+        if fault == "late buffer":
+            changed[0][1][0] ^= 4
+        # In shared memory, the caller sees the changes.
+        return ("done", value, [] if where else [bytes(m) for _, m in changed], result_sums)
+
+    def attach(self, name):
+        if self.block and self.block.name == name:
+            return
+        if self.block:
+            with contextlib.suppress(BufferError):
+                self.block.close()
+        if sys.version_info >= (3, 13):
+            self.block = SharedMemory(name, track=False)
+            return
+        # Before 3.13 this process would start a tracker, which removes the caller's memory at the end.
+        register, resource_tracker.register = resource_tracker.register, lambda *_: None
+        try:
+            self.block = SharedMemory(name)
+        finally:
+            resource_tracker.register = register
 
     def without_padding(self, ty, data):
         """The same, with zeros between the fields of structs. C leaves anything there."""
@@ -717,7 +862,7 @@ class _Server:
         data = next(memory)
         if ty.kind == "slice":
             if ty.name == "char":
-                return data.decode("utf-32-le")
+                return bytes(data).decode("utf-32-le")
             if item or ty.name in self.types:
                 return (cls * item).from_buffer(data) if item else (cls * 0)()
             return memoryview((cls * 1)())[:0]

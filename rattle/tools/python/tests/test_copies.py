@@ -11,7 +11,14 @@ import warnings
 import support
 
 import rattle_native
-from rattle_native import Isolation, MismatchWarning, RattleCrashed, RattlePanic, ResultMismatch
+from rattle_native import (
+    Isolation,
+    MismatchWarning,
+    RattleCrashed,
+    RattlePanic,
+    ResultMismatch,
+    _isolation,
+)
 
 DATA = array.array("d", [1.5, math.nan, -0.0, 0.0, math.inf, -math.nan, 5e-324] * 50)
 
@@ -145,6 +152,52 @@ class Copies(unittest.TestCase):
                 expected = array.array("d", [2 * x for x in DATA])
                 self.assertEqual(data.tobytes(), expected.tobytes())
                 self.assertTold((index, "input" if fault == "input" else "result"))
+
+    def test_large_buffers(self):
+        # These go through shared memory. The faults hit one worker's block.
+        large = array.array("d", list(DATA) * 60)
+        expected = array.array("d", [2 * x for x in large]).tobytes()
+        self.assertGreater(len(expected), _isolation.LARGE)
+        for settings, faults, told in (
+            ({}, {}, []),
+            ({"checksums": True}, {}, []),
+            ({"copies": 2}, {}, []),
+            ({"copies": 3}, {}, []),
+            ({"copies": 3}, {1: "buffer"}, [(1, "result")]),
+            ({"copies": 3}, {2: "buffer"}, [(2, "result")]),
+            ({"copies": 3}, {1: "input"}, [(1, "input")]),
+            ({"copies": 3}, {2: "crash"}, [(2, "crash")]),
+        ):
+            with self.subTest(settings=settings, faults=faults), warnings.catch_warnings():
+                warnings.simplefilter("ignore", MismatchWarning)
+                types = self.load(faults=faults, **settings)
+                for _ in range(2):
+                    data = array.array("d", large)
+                    types.double_f64(data)
+                    self.assertEqual(data.tobytes(), expected)
+                    types._library.native.faults.clear()
+                self.assertTold(*told)
+        for settings, faults in (
+            ({"checksums": True}, {0: "input"}),
+            ({"checksums": True}, {0: "late buffer"}),
+            ({"copies": 2}, {2: "buffer"}),
+        ):
+            with self.subTest(settings=settings, faults=faults):
+                types = self.load(faults=faults, **settings)
+                data = array.array("d", large)
+                with self.assertRaises(ResultMismatch):
+                    types.double_f64(data)
+                self.assertEqual(data.tobytes(), large.tobytes())
+
+    def test_each_worker_has_its_own_block(self):
+        types = self.load(copies=2)
+        types.sum_u8(bytes(_isolation.LARGE))
+        blocks = [w.block for w in types._library.native.workers[1:]]
+        self.assertNotEqual(blocks[0].address, blocks[1].address)
+        types.sum_u8(bytes(_isolation.LARGE))
+        self.assertIs(types._library.native.workers[1].block, blocks[0])
+        types.sum_u8(bytes(blocks[0].size + 1))
+        self.assertGreater(types._library.native.workers[1].block.size, blocks[0].size)
 
     def test_the_third_copy_starts_only_after_a_mismatch(self):
         types = self.load(copies=3)

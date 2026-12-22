@@ -176,7 +176,7 @@ The functions, their checks and their errors are the same. To switch a program w
 - A panic raises `RattlePanic`, and the next call works, because a new worker has a new library.
 - Handles stay in the worker and are lost with it. Using one after that raises an error, and closing it does
   nothing. `handle.address` and `handle.release()` don't work, and neither do functions with raw pointers.
-- Buffers are copied to the worker, and `&mut` ones back after the call. If the call raises, yours is unchanged.
+- Buffers are copied to memory that the worker shares, and `&mut` ones back after the call. If the call raises, yours is unchanged.
 - One call runs at a time. All calls run on the same thread of the worker, which has its own standard library
   state and gets the environment and folder of the moment that it starts.
 - A worker that crashes can still make macOS show a crash dialog.
@@ -214,6 +214,23 @@ What this finds is an error that hits one worker, or one copy of the data. It do
 copies share, an argument that was wrong before the call, an error in your own process while it compares, or
 an attack that aims at several copies. CRC-32 is for random errors only. macOS decides which cores run the
 workers. It normally spreads them, and there is no way to ask for it.
+
+#### What it costs
+
+Waiting time for one call, the median in µs, on an Apple M3 Pro with other work running
+([tests/measure.py](https://github.com/punnerud/rattle-macos/tree/arm64-macos/rattle/tools/python/tests/measure.py)):
+
+| | A tiny call | One pass over 1 MB | A 40 ms computation | Workers |
+|---|---:|---:|---:|---:|
+| direct | 0.7 | 5,643 | 38,597 | 0 |
+| isolated | 20 | 5,744 | 39,026 | 1 |
+| `checksums` | 21 | 5,952 | 38,773 | 1 |
+| `copies=2` | 36 | 6,041 | 41,170 | 2 |
+| `copies=3`, no mismatch | 43 | 6,324 | 42,179 | 2 |
+
+`copies=3` waits for the slower of two workers, and one of two runs had a median of 233,611 for the
+computation. A mismatch costs a new worker, about 0.1 s. Each worker takes about 25 MB, and keeps a block of
+shared memory as large as its largest call. Arguments under 64 KB go through a socket instead.
 
 ### Which one to use
 
