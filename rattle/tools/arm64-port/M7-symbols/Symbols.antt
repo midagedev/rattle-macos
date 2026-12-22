@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌*◌, ◌+◌, ◌%◌, ◌<◌
+from native.List use length
+from native.Bool use eqb, ltb, leb
+from std.Bool use Bool, true, beq, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, ap, sym as reverse, ◌∙◌
+from Validate.Machine use file-byte, word, wide, file-size, address, text-size, file, file-bytes, commands-end, image-ok, valid-image
+
+abbrev pub next : ℕ → ℕ
+next pos = pos + word (pos + 4)
+
+-- The native linker puts __LINKEDIT fifth, LC_SYMTAB seventh.
+abbrev pub link : ℕ
+link = next (next (next (next 32)))
+
+abbrev pub cmd : ℕ
+cmd = next (next link)
+
+abbrev pub signature : ℕ
+signature = next (next (next (next (next (next (next cmd))))))
+
+abbrev pub sym : ℕ
+sym = word (cmd + 8)
+
+abbrev pub count : ℕ
+count = word (cmd + 12)
+
+abbrev pub strings : ℕ
+strings = word (cmd + 16)
+
+abbrev pub size : ℕ
+size = word (cmd + 20)
+
+abbrev pub chain : ℕ → ℕ → Bool
+chain zero pos = eqb pos commands-end
+chain (suc n) pos =
+    beq (eqb (word pos) 2) (eqb pos cmd) &&
+    leb (pos + 8) (next pos) && eqb (next pos % 8) 0 &&
+    leb (next pos) commands-end && chain n (next pos)
+
+abbrev pub tables : Bool
+tables =
+    let start = wide (link + 40) in
+    let end = start + wide (link + 48) in
+    ltb 6 (word 16) && chain (word 16) 32 &&
+    eqb (word 96) 0 &&
+    eqb (word link) 0x19 && eqb (word (link + 4)) 72 &&
+    eqb (wide (link + 8)) 0x44454b4e494c5f5f && eqb (wide (link + 16)) 0x5449 &&
+    eqb (word cmd) 2 && eqb (word (cmd + 4)) 24 &&
+    eqb (word signature) 0x1d && eqb (word (signature + 4)) 16 &&
+    eqb (next signature) commands-end &&
+    eqb (word (signature + 8) + word (signature + 12)) end &&
+    leb (strings + size) (word (signature + 8)) &&
+    leb (file + file-bytes) start && leb start sym && eqb (sym % 8) 0 &&
+    leb (sym + 16 * count) strings && leb (strings + size) end && leb end file-size &&
+    ltb 1 size && eqb (file-byte strings) 32 && eqb (file-byte (strings + 1)) 0
+
+abbrev pub row : ℕ → ℕ
+row i = sym + i * 16
+
+abbrev pub matches : List ℕ → ℕ → Bool
+matches [] p = eqb (file-byte p) 0
+matches (b ∷ bs) p = ltb 0 b && eqb (file-byte p) b && matches bs (p + 1)
+
+abbrev pub named : List ℕ → ℕ → Bool
+named name i =
+    let start = word (row i) in
+    ltb 0 start && ltb (start + length name) size && matches name (strings + start)
+
+abbrev pub defined : ℕ → ℕ → Bool
+defined i pc =
+    let t = file-byte (row i + 4) in
+    (eqb t 14 || eqb t 15) && eqb (file-byte (row i + 5)) 1 &&
+    eqb (pc % 4) 0 &&
+    leb address pc && leb (pc + 4) (address + text-size)
+
+abbrev pub only : (ℕ → Bool) → ℕ → ℕ → Bool
+only f pick zero = true
+only f pick (suc n) = beq (f n) (eqb n pick) && only f pick n
+
+abbrev pub value : ℕ → ℕ
+value i = wide (row i + 8)
+
+abbrev pub accepted : List ℕ → ℕ → ℕ → Bool
+accepted name pc i =
+    tables && (ltb 0 (length name) && (ltb i count && (defined i pc &&
+    (eqb (value i) pc && only (named name) i count))))
+
+-- Every row, including undefined entries, must compare equal to the
+-- requested name exactly when its zero-based index equals the witness.
+pub uniqueness : (f : ℕ → Bool) (pick n : ℕ) → only f pick n ≡ true →
+    (j : ℕ) → j < n → f j ≡ eqb j pick
+uniqueness f pick zero ok j bound = grind
+uniqueness f pick (suc n) ok j bound =
+    let here : f n ≡ eqb n pick = grind in
+    let more : only f pick n ≡ true = grind in
+    let previous : j < n → f j ≡ eqb j pick = λ h. uniqueness f pick n more j h in
+    grind (here, previous)
+
+pub record Named (name : List ℕ) (pc : ℕ) : Type 0 where
+    pub image : image-ok ≡ true
+    pub layout : tables ≡ true
+    pub nonempty : ltb 0 (length name) ≡ true
+    pub index : ℕ
+    pub bound : index < count
+    pub definition : defined index pc ≡ true
+    pub location : value index ≡ pc
+    pub exact : named name index ≡ true
+    pub unique : (j : ℕ) → j < count → named name j ≡ true → j ≡ index
+
+pub split : (a b : Bool) → a && b ≡ true → (a ≡ true) × (b ≡ true)
+split a b ok = (grind, grind)
+
+pub rowLaw : (f : ℕ → Bool) (i n : ℕ) → ltb i n ≡ true → only f i n ≡ true →
+    (i < n) × (f i ≡ true) × ((j : ℕ) → j < n → f j ≡ true → j ≡ i)
+rowLaw f i n valid ok =
+    let check = uniqueness f i n ok in
+    let bound : i < n = grind in
+    (bound, grind (check i bound), λ j h hit. grind (check j h))
+
+pub exactPC : (x y : ℕ) → eqb x y ≡ true → x ≡ y
+exactPC x y h = grind
+
+pub certify : (name : List ℕ) (pc i : ℕ) → accepted name pc i ≡ true → Named name pc
+certify name pc i ok =
+    let all = only (named name) i count in
+    let scan = eqb (value i) pc && all in
+    let entry = defined i pc in
+    let valid = ltb 0 (length name) in
+    let inside = ltb i count in
+    let a = split tables (valid && (inside && (entry && scan))) ok in
+    let b = split valid (inside && (entry && scan)) a.1 in
+    let c = split inside (entry && scan) b.1 in
+    let d = split entry scan c.1 in
+    let v = split (eqb (value i) pc) all d.1 in
+    let law = rowLaw (named name) i count c.0 v.1 in
+    record { image = valid-image; layout = a.0; nonempty = b.0; index = i;
+             location = exactPC (value i) pc v.0; bound = law.0; definition = d.0; exact = law.1; unique = law.2 }
+
+-- A second certificate for the same spelling cannot change the PC.
+pub samePC : (name : List ℕ) (a b : ℕ) → Named name a → Named name b → a ≡ b
+samePC name a b left right =
+    reverse left.location ∙ ap value (right.unique left.index left.bound left.exact) ∙ right.location
+
+-- The proved native linker writes path segments separated by "::"
+-- and appends ".thunk". The runtime overflow symbol has no suffix.
+abbrev pub thunkName : List (List ℕ) → List ℕ
+thunkName [] = []
+thunkName [ name ] = name ++ [ 46, 116, 104, 117, 110, 107 ]
+thunkName (name ∷ rest) = name ++ [ 58, 58 ] ++ thunkName rest
+
+abbrev pub overflowName : List ℕ
+overflowName = [ 95, 111, 118, 101, 114, 102, 108, 111, 119 ]
