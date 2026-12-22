@@ -15,25 +15,23 @@
 --     }
 
 from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌
-from Rattle.arm64_darwin.specs.Lemmas.Returning use Returns, entered, gives, keeps_contract
-from Rattle.arm64_witness.specs.Lemmas.Function use add_checked
+from Rattle.arm64_darwin.specs.Lemmas.Program use plain, program_of
+from Rattle.arm64_darwin.specs.Lemmas.Returning use Returns, entered, gives, is_promised as promised, keeps_contract
 from Rattle.arm64_witness.specs.Lemmas.Program use declarations
 from RattleDenotation.Operations use Invocation
-from RattleDenotation.Program use Program, enter, no_foreign_code
-from RattleGuarantees.Guarantee use IsCorrect, main_call
+from RattleDenotation.Program use Program, enter
+from RattleGuarantees.Guarantee use Claim, IsCorrect, main_call
 from RattleIntegers.Integer use pos
-from RattleLanguage.Options use only_if
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Syntax use Body, Function, FunctionId, copy, constant, int, skip, strict, u8, ◌⨾◌
+from RattleLanguage.Syntax use Body, Function, Ty, copy, constant, int, skip, strict, u8, ◌⨾◌
 use RattleLanguage.Value
 from RattleMachine.Statics use Placement
-from RattleMachine.Thread use new_thread
+from RattleMachine.Thread use at_node, new_thread
 from RattleScripts.Script use Scripted, no_scripts, ret_script, scripted_enter
-from native.Bool use eqb
-from std.Bool use cond
-from std.List use [], ◌∷◌
-from std.Option use Option, none, some
-from std.Path use refl, ◌≡◌
+from RattleTrees.Tree use root
+from std.Bool use true
+from std.List use List, [], ◌∷◌
+from std.Path use refl
 
 abbrev pub sum : ℕ
 sum = 55
@@ -49,30 +47,19 @@ loop_body =
       (Mir.return (copy 0) ⨾ skip)
       ⨾ skip)
 
-abbrev pub main : Function
-main = record {
-  generics = record { parameter_count = 0; terms = [] };
-  parameters = [];
-  result = int u8;
-  variables = [ int u8, int u8, Mir.bool ];
-  body =
-      Mir.assign 0 (Mir.operand (constant (int u8) 0))
-      ⨾ (Mir.assign 1 (Mir.operand (constant (int u8) 10))
-      ⨾ (Mir.loop loop_body
-      ⨾ skip));
-}
+abbrev pub variables : List Ty
+variables = [ int u8, int u8, Mir.bool ]
 
-abbrev pub functions : FunctionId → Option Function
-functions id = cond (eqb id 0) (some main) (only_if (eqb id 1) add_checked)
+abbrev pub body : Body
+body =
+    Mir.assign 0 (Mir.operand (constant (int u8) 0))
+    ⨾ (Mir.assign 1 (Mir.operand (constant (int u8) 10)) ⨾ (Mir.loop loop_body ⨾ skip))
+
+abbrev pub main : Function
+main = plain [] (int u8) variables body
 
 abbrev pub sum_program : Program
-sum_program = record {
-  declarations = declarations;
-  functions = functions;
-  statics = [];
-  system_calls = λ _. none;
-  foreign = no_foreign_code;
-}
+sum_program = program_of main true
 
 abbrev scripts : (invocation : Invocation) → Scripted (enter sum_program invocation)
 scripts = scripted_enter sum_program (no_scripts sum_program)
@@ -80,8 +67,13 @@ scripts = scripted_enter sum_program (no_scripts sum_program)
 abbrev value : Value.Value
 value = Value.int u8 (pos sum)
 
-main_returns : Returns (enter sum_program) value 200 (new_thread (main_call 0))
+pub main_returns : Returns (enter sum_program) value 200 (new_thread (main_call 0))
 main_returns = entered (enter sum_program) scripts value 199 (main_call 0) [ ret_script ] refl
+
+-- The same from where `main` begins.
+pub computes :
+    Returns (enter sum_program) value 200 (at_node (root (enter sum_program (main_call 0))) [])
+computes = entered (enter sum_program) scripts value 200 (main_call 0) [] refl
 
 abbrev pub placement : Placement declarations.target
 placement = record {
@@ -93,3 +85,8 @@ placement = record {
 
 pub is_correct : IsCorrect sum_program 0 (gives sum)
 is_correct = keeps_contract sum_program 0 sum (omega only) refl 200 main_returns placement
+
+pub is_promised : (claim : Claim {0, 0})
+    → IsCorrect sum_program 0 claim
+    → ∥ claim.ensures sum [] ∥₁
+is_promised = promised sum_program 0 sum (omega only) refl 200 main_returns placement

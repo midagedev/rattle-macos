@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 
--- The runtime's routines and constants, a compiled `main`, a trap and the settings, with some start code
--- and the room for `main`'s stack before them, are a program that the linker takes.
+-- The runtime's routines and constants, a compiled `main`, a trap and the settings, with some start code,
+-- the room for `main`'s stack and one more function before them, are a program that the linker takes.
 --
 -- The items but those two are those of `arm64_witness` in roscopeco/rattle, commit da0d20e22, which gives each a
 -- slot.
@@ -9,8 +9,9 @@
 from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
 from Rattle.arm64_darwin.specs.Lemmas.Bytes use AreBytes, same_byte
 from Rattle.arm64_darwin.specs.Lemmas.Entering use room_symbol
-from Rattle.arm64_darwin.specs.Lemmas.Main use has_relocations, is_compiled, main_code
 from Rattle.arm64_darwin.specs.Lemmas.Sample use IsFine, IsSmall
+from Rattle.arm64_witness.specs.Lemmas.Function use
+    add_checked_code, is_compiled as callee_compiled, is_what_the_compiler_wrote
 from Rattle.arm64_witness.specs.Lemmas.Layout use
     code_in, constants_slot, contents_in, definition_in, each_passes, function_slot, is_own_slot,
     items, lines_in, settings_slot, slot_of, space, symbol_in, trap_slot, up_to
@@ -53,7 +54,7 @@ abbrev pub has_slot : Symbol → Bool
 has_slot (Runtime Settings) = true
 has_slot (Runtime Overflow) = true
 has_slot (Runtime (Table index)) = ltb index 256
-has_slot (Symbol.Function id) = eqb id 0
+has_slot (Symbol.Function id) = ltb id 2
 has_slot (Symbol.Static id) = eqb id 1
 has_slot (Symbol.Marker _) = true  -- The linker defines these.
 has_slot _ = false
@@ -123,36 +124,7 @@ pick : {A : Type 0} (P : A → Type 0) (test : Bool) (first second : A)
 pick _ true _ _ is _ = is
 pick _ false _ _ _ is = is
 
--- ## The items
-
-abbrev pub at_slot : (slot : ℕ) → Definition
-at_slot = definition_in main_code is_compiled.0
-
-abbrev code_there : (slot : ℕ) → Code
-code_there = code_in main_code is_compiled.0
-
-abbrev lines_there : (slot : ℕ) → List Line
-lines_there = lines_in main_code is_compiled.0
-
-lines_are_closed : (slot : ℕ) → IsClosed (lines_there slot)
-lines_are_closed slot = pick IsClosed (eqb slot 1) _ _ copy_is_closed (
-    pick IsClosed (eqb slot 2) _ _ fill_is_closed (
-      pick IsClosed (eqb slot 3) _ _ compare_is_closed (
-        pick IsClosed (eqb slot 4) _ _ remainder_is_closed (
-          pick IsClosed (eqb slot trap_slot) _ _ trap_is_closed (
-            pick IsClosed (eqb (slot - 5) 254) _ _ read_variant_is_closed (
-              pick IsClosed (eqb (slot - 5) 255) _ _ write_tag_is_closed
-                (each_listing listings (slot - 5) listings_are_closed)))))))
-
-code_is_closed : (slot : ℕ) → have_slots (code_there slot).relocations ≡ true
-code_is_closed slot =
-    pick (λ (code : Code). have_slots code.relocations ≡ true) (eqb slot function_slot) main_code
-      (code_of (lines_there slot)) (rw has_relocations refl) (lines_are_closed slot)
-
-code_fits : (slot : ℕ) → FitsSlot (code_there slot)
-code_fits slot =
-    pick FitsSlot (eqb slot function_slot) main_code (code_of (lines_there slot)) is_compiled.0
-      (is_usable (lines_there slot) (each_passes main_code is_compiled.0 slot)).fits
+-- ## Items
 
 suffix_is_short : (symbol : Symbol) → suffix_size symbol ≤ 9
 suffix_is_short (Symbol.Thunk _) = omega only
@@ -204,17 +176,6 @@ code_is_fine symbol code suited fits = record {
   are_bytes = λ offset. relocated_bytes offset _ code.relocations code.bytes fits.are_bytes;
 }
 
-suits_code : (slot : ℕ) (code : Code) → suits (symbol_in slot) (Kinds.Code code) ≡ true
-suits_code slot code =
-    let Suits : Symbol → Type 0 = λ symbol. suits symbol (Kinds.Code code) ≡ true in
-    pick Suits (eqb slot 1) _ _ refl (
-      pick Suits (eqb slot 2) _ _ refl (
-        pick Suits (eqb slot 3) _ _ refl (
-          pick Suits (eqb slot 4) _ _ refl (
-            pick Suits (eqb slot function_slot) _ _ refl (
-              pick Suits (eqb slot trap_slot) _ _ refl
-                (pick Suits (eqb slot settings_slot) _ _ refl refl))))))
-
 tested : (bytes : List ℕ) → all (λ n. ltb n 256) bytes ≡ true → AreBytes bytes
 tested [] _ _ = omega only
 tested (_ ∷ _) good zero = grind_qf only good
@@ -228,51 +189,6 @@ constants_are_bytes : AreBytes built_in_bytes
 unfolding built_in_bytes
 constants_are_bytes = tested built_in_bytes refl
 
-constants_are_fine : IsFine (at_slot constants_slot)
-constants_are_fine = record {
-  is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl), refl);
-  is_plain = (omega only, λ never. cc only never);
-  has_no_pointers = refl;
-  is_small = constants_are_few;
-  name_is_short =
-      name_is_short (symbol_in constants_slot) (contents_in main_code is_compiled.0 constants_slot);
-  keeps_size = λ _. refl;
-  are_bytes = λ _. constants_are_bytes;
-}
-
-settings_are_fine : IsFine (at_slot settings_slot)
-settings_are_fine = record {
-  is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl), refl);
-  is_plain = (omega only, λ never. cc only never);
-  has_no_pointers = refl;
-  is_small = omega only;
-  name_is_short =
-      name_is_short (symbol_in settings_slot) (contents_in main_code is_compiled.0 settings_slot);
-  keeps_size = λ _. length-replicate (128 + space) 0;
-  are_bytes = λ _. same_byte (128 + space) 0 (omega only);
-}
-
-slot_is_fine : (slot : ℕ) → IsFine (at_slot slot)
-slot_is_fine slot =
-    let cases : (slot ≡ constants_slot)
-        ⊎ (slot ≡ settings_slot)
-        ⊎ (¬ (slot ≡ constants_slot) × ¬ (slot ≡ settings_slot)) =
-      omega in
-    elim cases [
-      | inl is ↦ subst⁻¹ (λ n. IsFine (at_slot n)) is constants_are_fine
-      | inr (inl is) ↦ subst⁻¹ (λ n. IsFine (at_slot n)) is settings_are_fine
-      | inr (inr (a, b)) ↦
-          let is_code : contents_in main_code is_compiled.0 slot ≡ Kinds.Code (code_there slot) =
-            let not_constants : eqb slot constants_slot ≡ false = grind_qf only a in
-            let not_settings : eqb slot settings_slot ≡ false = grind_qf only b in
-            rw (not_constants, not_settings) in
-          subst⁻¹ (λ contents. IsFine (unnamed (symbol_in slot) contents)) is_code
-            (code_is_fine (symbol_in slot) (code_there slot) (suits_code slot (code_there slot))
-              (code_fits slot))
-    ]
-
--- ## The program
-
 -- What an object defines, it may use.
 declares : (all : List Definition) (k : ℕ) (default : Definition) (symbol : Symbol)
     → k < length all
@@ -283,19 +199,6 @@ declares (_ ∷ _) zero _ _ _ is = (omega only, is)
 declares (_ ∷ rest) (suc k) default symbol inside is =
     let (within, same) = declares rest k default symbol (omega only inside) is in
     (omega only within, same)
-
-at_index : (count k : ℕ) (default : Definition)
-    → k < count
-    → get_or (up_to main_code is_compiled.0 count ++ []) k default ≡ at_slot (count - k)
-at_index zero _ _ never = absurd (omega only never)
-at_index (suc count) zero _ _ = ap at_slot {x = suc count} {y = suc count - 0} (omega only)
-at_index (suc count) (suc k) default inside =
-    at_index count k default (omega only inside)
-    ∙ ap at_slot {x = count - k} {y = suc count - suc k} (omega only)
-
-their_number : (count : ℕ) → length (up_to main_code is_compiled.0 count ++ []) ≡ count
-their_number zero = refl
-their_number (suc count) = ap suc (their_number count)
 
 -- `main`'s stack, and a page for the thread locals.
 abbrev pub room_item : Definition
@@ -312,171 +215,312 @@ room_is_fine = record {
   are_bytes = λ _. same_byte 65536 0 (omega only);
 }
 
-abbrev pub Slotted : List Definition
-Slotted = items main_code is_compiled.0
+-- The function that `main` may call.
+abbrev pub callee_symbol : Symbol
+callee_symbol = Symbol.Function 1
 
-mod _ (start : Code) (start_fits : FitsSlot start)
-    (start_is_closed : have_slots start.relocations ≡ true) where
-  abbrev pub start_item : Definition
-  start_item = unnamed (Runtime Start) (Kinds.Code start)
+abbrev pub callee_item : Definition
+callee_item = unnamed callee_symbol (Kinds.Code add_checked_code)
 
-  abbrev the_object : Object
-  the_object = record { definitions = start_item ∷ room_item ∷ Slotted; imports = [] }
+callee_is_fine : IsFine callee_item
+callee_is_fine = code_is_fine callee_symbol add_checked_code refl callee_compiled.0
 
-  abbrev pub program : List Object
-  program = [ the_object ]
+callee_is_closed : have_slots add_checked_code.relocations ≡ true
+callee_is_closed = rw (is_what_the_compiler_wrote.1) refl
 
-  -- The item at an index, and what is known of it.
-  number_of_items : length (definitions_of program) ≡ 265
-  unfolding items
-  number_of_items = ap (λ n. suc (suc n)) (their_number settings_slot)
+mod _ (main : Code) (main_fits : FitsSlot main)
+    (main_is_closed : have_slots main.relocations ≡ true) where
+  abbrev pub at_slot : (slot : ℕ) → Definition
+  at_slot = definition_in main main_fits
 
-  item_at : (k : ℕ) (default : Definition)
-      → k < 263
-      → get_or (definitions_of program) (suc (suc k)) default ≡ at_slot (263 - k)
-  unfolding items
-  item_at k default inside = at_index settings_slot k default inside
+  abbrev code_there : (slot : ℕ) → Code
+  code_there = code_in main main_fits
 
-  each_item : (P : Definition → Type 0)
-      → P start_item
-      → P room_item
-      → ((slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → P (at_slot slot))
-      → All P (definitions_of program)
-  each_item _ first _ _ zero _ _ = first
-  each_item _ _ second _ (suc zero) _ _ = second
-  each_item P _ _ later (suc (suc k)) default inside =
-      let within : k < 263 = omega only (inside, number_of_items) in
-      subst⁻¹ P (item_at k default within) (later (263 - k) (omega only within))
+  abbrev lines_there : (slot : ℕ) → List Line
+  lines_there = lines_in main main_fits
 
-  pub slot_is_defined : (slot : ℕ) (symbol : Symbol)
-      → (0 < slot) × (slot ≤ settings_slot)
-      → symbol_in slot ≡ symbol
-      → Defines program symbol
-  slot_is_defined slot symbol inside is =
-      let k = 263 - slot in
-      let same : 263 - k ≡ slot = omega only inside in
-      (suc (suc k), at_slot slot, omega only (inside, number_of_items),
-        item_at k (at_slot slot) (omega only inside) ∙ ap at_slot same, is)
+  lines_are_closed : (slot : ℕ) → IsClosed (lines_there slot)
+  lines_are_closed slot = pick IsClosed (eqb slot 1) _ _ copy_is_closed (
+      pick IsClosed (eqb slot 2) _ _ fill_is_closed (
+        pick IsClosed (eqb slot 3) _ _ compare_is_closed (
+          pick IsClosed (eqb slot 4) _ _ remainder_is_closed (
+            pick IsClosed (eqb slot trap_slot) _ _ trap_is_closed (
+              pick IsClosed (eqb (slot - 5) 254) _ _ read_variant_is_closed (
+                pick IsClosed (eqb (slot - 5) 255) _ _ write_tag_is_closed
+                  (each_listing listings (slot - 5) listings_are_closed)))))))
 
-  table_symbol : (index : ℕ) → index < 256 → symbol_in (5 + index) ≡ Runtime (Table index)
-  table_symbol index inside =
-      let slot = 5 + index in
-      let (a, b, c, d, e, f, g) : (eqb slot 1 ≡ false)
-          × (eqb slot 2 ≡ false)
-          × (eqb slot 3 ≡ false)
-          × (eqb slot 4 ≡ false)
-          × (eqb slot function_slot ≡ false)
-          × (eqb slot trap_slot ≡ false)
-          × (eqb slot settings_slot ≡ false) =
-        grind_qf only inside in
-      let number : slot - 5 ≡ index = omega only in
-      rw (a, b, c, d, e, f, g) (ap (λ n. Runtime (Table n)) number)
+  code_is_closed : (slot : ℕ) → have_slots (code_there slot).relocations ≡ true
+  code_is_closed slot =
+      pick (λ (code : Code). have_slots code.relocations ≡ true) (eqb slot function_slot) main
+        (code_of (lines_there slot)) main_is_closed (lines_are_closed slot)
 
-  own_use :
-      (symbol : Symbol) → Defines program symbol → Contains (declared_symbols the_object) symbol
-  own_use symbol defined =
-      let (k, it, inside, is_it, is) =
-        subst (Any λ (it : Definition). symbol_of it ≡ symbol)
-          (append-nil (start_item ∷ room_item ∷ Slotted)) defined in
-      let (within, same) =
-        declares (start_item ∷ room_item ∷ Slotted) k it symbol inside (ap symbol_of is_it ∙ is) in
-      (k, within, same)
+  code_fits : (slot : ℕ) → FitsSlot (code_there slot)
+  code_fits slot =
+      pick FitsSlot (eqb slot function_slot) main (code_of (lines_there slot)) main_fits
+        (is_usable (lines_there slot) (each_passes main main_fits slot)).fits
 
-  may_use : (symbol : Symbol) → has_slot symbol ≡ true → MayUse program the_object symbol
-  may_use (Runtime Settings) _ = slot_is_defined settings_slot _ (omega only) refl
-  may_use (Runtime Overflow) _ = slot_is_defined trap_slot _ (omega only) refl
-  may_use (Symbol.Function id) good =
-      let same : id ≡ 0 = grind_qf only good in
-      own_use _ (slot_is_defined function_slot _ (omega only) (ap Symbol.Function (sym same)))
-  may_use (Symbol.Static id) good =
-      let same : id ≡ 1 = grind_qf only good in
-      rw same (own_use room_symbol (1, room_item, omega only number_of_items, refl, refl))
-  may_use (Symbol.Marker _) _ = tt
-  may_use (Runtime (Table index)) good =
-      let inside : index < 256 = grind_qf only good in
-      slot_is_defined (5 + index) _ (omega only inside) (table_symbol index inside)
-  may_use _ never = absurd (cc only never)
+  suits_code : (slot : ℕ) (code : Code) → suits (symbol_in slot) (Kinds.Code code) ≡ true
+  suits_code slot code =
+      let Suits : Symbol → Type 0 = λ symbol. suits symbol (Kinds.Code code) ≡ true in
+      pick Suits (eqb slot 1) _ _ refl (
+        pick Suits (eqb slot 2) _ _ refl (
+          pick Suits (eqb slot 3) _ _ refl (
+            pick Suits (eqb slot 4) _ _ refl (
+              pick Suits (eqb slot function_slot) _ _ refl (
+                pick Suits (eqb slot trap_slot) _ _ refl
+                  (pick Suits (eqb slot settings_slot) _ _ refl refl))))))
 
-  relocations_are_closed : (slot : ℕ) → have_slots (relocations_of (at_slot slot).contents) ≡ true
-  relocations_are_closed slot =
-      let Closed : Contents → Type 0 = λ contents. have_slots (relocations_of contents) ≡ true in
-      pick Closed (eqb slot constants_slot) _ _ refl
-        (pick Closed (eqb slot settings_slot) _ _ refl (code_is_closed slot))
-
-  has_targets : All (AllTargets (MayUse program the_object)) (definitions_of program)
-  has_targets =
-      each_item (AllTargets (MayUse program the_object))
-        (λ k default inside.
-            may_use (get_or start.relocations k default).target
-              (each_has start.relocations k default start_is_closed inside),
-          λ _ _ never. absurd (omega only never))
-        (λ _ _ never. absurd (omega only never), λ _ _ never. absurd (omega only never))
-        λ slot _.
-          (λ k default inside.
-              let all = relocations_of (at_slot slot).contents in
-              may_use (get_or all k default).target
-                (each_has all k default (relocations_are_closed slot) inside),
-            rw ((slot_is_fine slot).has_no_pointers) λ _ _ never. absurd (omega only never))
-
-  is_apart : (symbol : Symbol)
-      → slot_of symbol ≡ 1
-      → ¬ (symbol ≡ Runtime Copy)
-      → (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot)
-      → symbol ≢ symbol_in slot
-  is_apart symbol is_first isnt slot inside same =
-      let first : slot ≡ 1 = omega only (ap slot_of same, is_first, is_own_slot slot inside) in
-      isnt (rw first at same)
-
-  are_distinct : AllPairs (λ a b. symbol_of a ≢ symbol_of b) (definitions_of program)
-  are_distinct _ zero _ never _ = absurd (omega only never)
-  are_distinct zero (suc zero) _ _ _ = λ never. cc only never
-  are_distinct (suc _) (suc zero) _ never _ = absurd (omega only never)
-  are_distinct zero (suc (suc j)) default _ inside =
-      let within : j < 263 = omega only (inside, number_of_items) in
-      subst⁻¹ (λ (it : Definition). Runtime Start ≢ symbol_of it) (item_at j default within)
-        (is_apart (Runtime Start) refl (λ never. cc only never) (263 - j) (omega only within))
-  are_distinct (suc zero) (suc (suc j)) default _ inside =
-      let within : j < 263 = omega only (inside, number_of_items) in
-      subst⁻¹ (λ (it : Definition). room_symbol ≢ symbol_of it) (item_at j default within)
-        (is_apart room_symbol refl (λ never. cc only never) (263 - j) (omega only within))
-  are_distinct (suc (suc i)) (suc (suc j)) default before inside =
-      let within : j < 263 = omega only (inside, number_of_items) in
-      let earlier : i < 263 = omega only (before, within) in
-      λ same.
-        let slots : slot_of (symbol_in (263 - i)) ≡ slot_of (symbol_in (263 - j)) = ap slot_of (
-          ap symbol_of (sym (item_at i default earlier))
-          ∙ same
-          ∙ ap symbol_of (item_at j default within)) in
-        omega only (slots, before, within, is_own_slot (263 - i) (omega only earlier),
-          is_own_slot (263 - j) (omega only within))
-
-  pub settings_are_next : (default : Definition)
-      → (2 < length (definitions_of program))
-        × (get_or (definitions_of program) 2 default ≡ at_slot settings_slot)
-  settings_are_next default = (omega only number_of_items, item_at 0 default (omega only))
-
-  pub is_small : IsSmall program
-  is_small = record {
-    are_few = omega only number_of_items;
-    are_fine =
-        each_item IsFine (code_is_fine (Runtime Start) start refl start_fits) room_is_fine
-          λ slot _. slot_is_fine slot;
-    are_distinct = are_distinct;
-    has_start = (0, start_item, omega only number_of_items, refl, refl);
-    has_imports = no_imports;
-    has_targets = each_object;
+  constants_are_fine : IsFine (at_slot constants_slot)
+  constants_are_fine = record {
+    is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl), refl);
+    is_plain = (omega only, λ never. cc only never);
+    has_no_pointers = refl;
+    is_small = constants_are_few;
+    name_is_short =
+        name_is_short (symbol_in constants_slot) (contents_in main main_fits constants_slot);
+    keeps_size = λ _. refl;
+    are_bytes = λ _. constants_are_bytes;
   }
-    where
-      no_imports : All (λ (object : Object). All (IsDefined program) object.imports) program
-      no_imports zero _ _ = λ _ _ never. absurd (omega only never)
-      no_imports (suc _) _ never = absurd (omega only never)
 
-      -- With one object, its definitions are all there are.
-      each_object :
-          All
-            (λ (object : Object). All (AllTargets (MayUse program object)) object.definitions)
-            program
-      each_object zero _ _ =
-          subst (All (AllTargets (MayUse program the_object)))
-            (append-nil (start_item ∷ room_item ∷ Slotted)) has_targets
-      each_object (suc _) _ never = absurd (omega only never)
+  settings_are_fine : IsFine (at_slot settings_slot)
+  settings_are_fine = record {
+    is_placeable = ((refl, λ _ _ never. absurd (omega only never)), (omega only, refl), refl);
+    is_plain = (omega only, λ never. cc only never);
+    has_no_pointers = refl;
+    is_small = omega only;
+    name_is_short =
+        name_is_short (symbol_in settings_slot) (contents_in main main_fits settings_slot);
+    keeps_size = λ _. length-replicate (128 + space) 0;
+    are_bytes = λ _. same_byte (128 + space) 0 (omega only);
+  }
+
+  slot_is_fine : (slot : ℕ) → IsFine (at_slot slot)
+  slot_is_fine slot =
+      let cases : (slot ≡ constants_slot)
+          ⊎ (slot ≡ settings_slot)
+          ⊎ (¬ (slot ≡ constants_slot) × ¬ (slot ≡ settings_slot)) =
+        omega in
+      elim cases [
+        | inl is ↦ subst⁻¹ (λ n. IsFine (at_slot n)) is constants_are_fine
+        | inr (inl is) ↦ subst⁻¹ (λ n. IsFine (at_slot n)) is settings_are_fine
+        | inr (inr (a, b)) ↦
+            let is_code : contents_in main main_fits slot ≡ Kinds.Code (code_there slot) =
+              let not_constants : eqb slot constants_slot ≡ false = grind_qf only a in
+              let not_settings : eqb slot settings_slot ≡ false = grind_qf only b in
+              rw (not_constants, not_settings) in
+            subst⁻¹ (λ contents. IsFine (unnamed (symbol_in slot) contents)) is_code
+              (code_is_fine (symbol_in slot) (code_there slot) (suits_code slot (code_there slot))
+                (code_fits slot))
+      ]
+
+  -- ## The program
+
+  at_index : (count k : ℕ) (default : Definition)
+      → k < count
+      → get_or (up_to main main_fits count ++ []) k default ≡ at_slot (count - k)
+  at_index zero _ _ never = absurd (omega only never)
+  at_index (suc count) zero _ _ = ap at_slot {x = suc count} {y = suc count - 0} (omega only)
+  at_index (suc count) (suc k) default inside =
+      at_index count k default (omega only inside)
+      ∙ ap at_slot {x = count - k} {y = suc count - suc k} (omega only)
+
+  their_number : (count : ℕ) → length (up_to main main_fits count ++ []) ≡ count
+  their_number zero = refl
+  their_number (suc count) = ap suc (their_number count)
+
+  abbrev pub Slotted : List Definition
+  Slotted = items main main_fits
+
+  mod _ (start : Code) (start_fits : FitsSlot start)
+      (start_is_closed : have_slots start.relocations ≡ true) where
+    abbrev pub start_item : Definition
+    start_item = unnamed (Runtime Start) (Kinds.Code start)
+
+    abbrev the_object : Object
+    the_object = record { definitions = start_item ∷ room_item ∷ callee_item ∷ Slotted; imports = [] }
+
+    abbrev pub program : List Object
+    program = [ the_object ]
+
+    -- The item at an index, and what is known of it.
+    number_of_items : length (definitions_of program) ≡ 266
+    unfolding items
+    number_of_items = ap (λ n. suc (suc (suc n))) (their_number settings_slot)
+
+    item_at : (k : ℕ) (default : Definition)
+        → k < 263
+        → get_or (definitions_of program) (suc (suc (suc k))) default ≡ at_slot (263 - k)
+    unfolding items
+    item_at k default inside = at_index settings_slot k default inside
+
+    each_item : (P : Definition → Type 0)
+        → P start_item
+        → P room_item
+        → P callee_item
+        → ((slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → P (at_slot slot))
+        → All P (definitions_of program)
+    each_item _ first _ _ _ zero _ _ = first
+    each_item _ _ second _ _ (suc zero) _ _ = second
+    each_item _ _ _ third _ (suc (suc zero)) _ _ = third
+    each_item P _ _ _ later (suc (suc (suc k))) default inside =
+        let within : k < 263 = omega only (inside, number_of_items) in
+        subst⁻¹ P (item_at k default within) (later (263 - k) (omega only within))
+
+    pub slot_is_defined : (slot : ℕ) (symbol : Symbol)
+        → (0 < slot) × (slot ≤ settings_slot)
+        → symbol_in slot ≡ symbol
+        → Defines program symbol
+    slot_is_defined slot symbol inside is =
+        let k = 263 - slot in
+        let same : 263 - k ≡ slot = omega only inside in
+        (suc (suc (suc k)), at_slot slot, omega only (inside, number_of_items),
+          item_at k (at_slot slot) (omega only inside) ∙ ap at_slot same, is)
+
+    table_symbol : (index : ℕ) → index < 256 → symbol_in (5 + index) ≡ Runtime (Table index)
+    table_symbol index inside =
+        let slot = 5 + index in
+        let (a, b, c, d, e, f, g) : (eqb slot 1 ≡ false)
+            × (eqb slot 2 ≡ false)
+            × (eqb slot 3 ≡ false)
+            × (eqb slot 4 ≡ false)
+            × (eqb slot function_slot ≡ false)
+            × (eqb slot trap_slot ≡ false)
+            × (eqb slot settings_slot ≡ false) =
+          grind_qf only inside in
+        let number : slot - 5 ≡ index = omega only in
+        rw (a, b, c, d, e, f, g) (ap (λ n. Runtime (Table n)) number)
+
+    own_use :
+        (symbol : Symbol) → Defines program symbol → Contains (declared_symbols the_object) symbol
+    own_use symbol defined =
+        let (k, it, inside, is_it, is) =
+          subst (Any λ (it : Definition). symbol_of it ≡ symbol)
+            (append-nil (start_item ∷ room_item ∷ callee_item ∷ Slotted)) defined in
+        let (within, same) =
+          declares (start_item ∷ room_item ∷ callee_item ∷ Slotted) k it symbol inside (ap symbol_of is_it ∙ is) in
+        (k, within, same)
+
+    may_use : (symbol : Symbol) → has_slot symbol ≡ true → MayUse program the_object symbol
+    may_use (Runtime Settings) _ = slot_is_defined settings_slot _ (omega only) refl
+    may_use (Runtime Overflow) _ = slot_is_defined trap_slot _ (omega only) refl
+    may_use (Symbol.Function id) good =
+        let cases : (0 ≡ id) ⊎ (1 ≡ id) = grind_qf only good in
+        elim cases [
+          | inl is ↦
+              own_use _ (slot_is_defined function_slot _ (omega only) (ap Symbol.Function is))
+          | inr is ↦
+              own_use _ (2, callee_item, omega only number_of_items, refl, ap Symbol.Function is)
+        ]
+    may_use (Symbol.Static id) good =
+        let same : id ≡ 1 = grind_qf only good in
+        rw same (own_use room_symbol (1, room_item, omega only number_of_items, refl, refl))
+    may_use (Symbol.Marker _) _ = tt
+    may_use (Runtime (Table index)) good =
+        let inside : index < 256 = grind_qf only good in
+        slot_is_defined (5 + index) _ (omega only inside) (table_symbol index inside)
+    may_use _ never = absurd (cc only never)
+
+    relocations_are_closed : (slot : ℕ) → have_slots (relocations_of (at_slot slot).contents) ≡ true
+    relocations_are_closed slot =
+        let Closed : Contents → Type 0 = λ contents. have_slots (relocations_of contents) ≡ true in
+        pick Closed (eqb slot constants_slot) _ _ refl
+          (pick Closed (eqb slot settings_slot) _ _ refl (code_is_closed slot))
+
+    has_targets : All (AllTargets (MayUse program the_object)) (definitions_of program)
+    has_targets =
+        each_item (AllTargets (MayUse program the_object))
+          (λ k default inside.
+              may_use (get_or start.relocations k default).target
+                (each_has start.relocations k default start_is_closed inside),
+            λ _ _ never. absurd (omega only never))
+          (λ _ _ never. absurd (omega only never), λ _ _ never. absurd (omega only never))
+          (λ k default inside.
+              may_use (get_or add_checked_code.relocations k default).target
+                (each_has add_checked_code.relocations k default callee_is_closed inside),
+            λ _ _ never. absurd (omega only never))
+          λ slot _.
+            (λ k default inside.
+                let all = relocations_of (at_slot slot).contents in
+                may_use (get_or all k default).target
+                  (each_has all k default (relocations_are_closed slot) inside),
+              rw ((slot_is_fine slot).has_no_pointers) λ _ _ never. absurd (omega only never))
+
+    is_apart : (symbol : Symbol)
+        → slot_of symbol ≡ 1
+        → ¬ (symbol ≡ Runtime Copy)
+        → (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot)
+        → symbol ≢ symbol_in slot
+    is_apart symbol is_first isnt slot inside same =
+        let first : slot ≡ 1 = omega only (ap slot_of same, is_first, is_own_slot slot inside) in
+        isnt (rw first at same)
+
+    -- Slot 261 has `main`, which is another function.
+    callee_is_apart : (slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → callee_symbol ≢ symbol_in slot
+    callee_is_apart slot inside same =
+        let its : slot ≡ function_slot = omega only (ap slot_of same, is_own_slot slot inside) in
+        absurd (cc only (rw its at same))
+
+    later : (symbol : Symbol)
+        → ((slot : ℕ) → (0 < slot) × (slot ≤ settings_slot) → symbol ≢ symbol_in slot)
+        → (j : ℕ) (default : Definition)
+        → suc (suc (suc j)) < length (definitions_of program)
+        → symbol ≢ symbol_of (get_or (definitions_of program) (suc (suc (suc j))) default)
+    later symbol apart j default inside =
+        let within : j < 263 = omega only (inside, number_of_items) in
+        subst⁻¹ (λ (it : Definition). symbol ≢ symbol_of it) (item_at j default within)
+          (apart (263 - j) (omega only within))
+
+    are_distinct : AllPairs (λ a b. symbol_of a ≢ symbol_of b) (definitions_of program)
+    are_distinct _ zero _ never _ = absurd (omega only never)
+    are_distinct zero (suc zero) _ _ _ = λ never. cc only never
+    are_distinct (suc _) (suc zero) _ never _ = absurd (omega only never)
+    are_distinct zero (suc (suc zero)) _ _ _ = λ never. cc only never
+    are_distinct (suc zero) (suc (suc zero)) _ _ _ = λ never. cc only never
+    are_distinct (suc (suc _)) (suc (suc zero)) _ never _ = absurd (omega only never)
+    are_distinct zero (suc (suc (suc j))) default _ inside =
+        later (Runtime Start) (is_apart (Runtime Start) refl λ never. cc only never) j default inside
+    are_distinct (suc zero) (suc (suc (suc j))) default _ inside =
+        later room_symbol (is_apart room_symbol refl λ never. cc only never) j default inside
+    are_distinct (suc (suc zero)) (suc (suc (suc j))) default _ inside =
+        later callee_symbol callee_is_apart j default inside
+    are_distinct (suc (suc (suc i))) (suc (suc (suc j))) default before inside =
+        let within : j < 263 = omega only (inside, number_of_items) in
+        let earlier : i < 263 = omega only (before, within) in
+        λ same.
+          let slots : slot_of (symbol_in (263 - i)) ≡ slot_of (symbol_in (263 - j)) = ap slot_of (
+            ap symbol_of (sym (item_at i default earlier))
+            ∙ same
+            ∙ ap symbol_of (item_at j default within)) in
+          omega only (slots, before, within, is_own_slot (263 - i) (omega only earlier),
+            is_own_slot (263 - j) (omega only within))
+
+    pub settings_are_next : (default : Definition)
+        → (3 < length (definitions_of program))
+          × (get_or (definitions_of program) 3 default ≡ at_slot settings_slot)
+    settings_are_next default = (omega only number_of_items, item_at 0 default (omega only))
+
+    pub is_small : IsSmall program
+    is_small = record {
+      are_few = omega only number_of_items;
+      are_fine =
+          each_item IsFine (code_is_fine (Runtime Start) start refl start_fits) room_is_fine
+            callee_is_fine λ slot _. slot_is_fine slot;
+      are_distinct = are_distinct;
+      has_start = (0, start_item, omega only number_of_items, refl, refl);
+      has_imports = no_imports;
+      has_targets = each_object;
+    }
+      where
+        no_imports : All (λ (object : Object). All (IsDefined program) object.imports) program
+        no_imports zero _ _ = λ _ _ never. absurd (omega only never)
+        no_imports (suc _) _ never = absurd (omega only never)
+
+        -- With one object, its definitions are all there are.
+        each_object :
+            All
+              (λ (object : Object). All (AllTargets (MayUse program object)) object.definitions)
+              program
+        each_object zero _ _ =
+            subst (All (AllTargets (MayUse program the_object)))
+              (append-nil (start_item ∷ room_item ∷ callee_item ∷ Slotted)) has_targets
+        each_object (suc _) _ never = absurd (omega only never)

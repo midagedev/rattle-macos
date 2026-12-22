@@ -5,9 +5,8 @@
 from Prim.Native.Nat use suc, zero, ℕ
 from Rattle.arm64_darwin.specs.Lemmas.Labelled use
     Coded, Step, are_fine, as_well, bind, code_for, draft_for, emit, given, go, has_code, labelled, nothing, refer, ◌then◌
-from Rattle.arm64_darwin.specs.Lemmas.Sum use loop_body, main
-from Rattle.arm64_linking.specs.Objects use system_call_id
-from Rattle.arm64_witness.specs.Lemmas.Function use no_needs, no_shapes
+from Rattle.arm64_darwin.specs.Lemmas.Program use Compiled, Takes, main_of, plan_for, program_of
+from Rattle.arm64_darwin.specs.Lemmas.Sum use body as mir, loop_body, main, sum_program, variables
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
 from Rattle.assembler.specs.Assembler use Fragment, Is, Meets, Nothing, ◌▹◌
 from Rattle.assembler.specs.Encoding use code_bytes, encode, relative_opcode
@@ -24,7 +23,7 @@ from Rattle.x64_refinement.specs.Internal.Prologue use
 from Rattle.x64_refinement.specs.Internal.Statement use
     BodyCode, EntryCode, FunctionCode, StatementCode, function_nesting
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Syntax use Body, Statement, constant, copy, int, skip, strict, u8, ◌⨾◌
+from RattleLanguage.Syntax use Body, FunctionId, Local, Statement, constant, copy, int, skip, strict, u8, ◌⨾◌
 from RattleTables.Table use function_item
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
@@ -32,22 +31,8 @@ from std.Logic use inl, inr
 from std.Option use none
 from std.Path use refl, ◌≡◌
 
-abbrev pub main_plan : Plan
-main_plan = record {
-  f = main;
-  coroutine = none;
-  spare = [];
-  is_elided = λ _. false;
-  shapes = no_shapes;
-  signatures = λ _. none;
-  system_call_id = system_call_id;
-  room = 0;
-  greatest_depth = 96;
-  instantiates = false;
-  needs = no_needs;
-  is_plain = true;
-  nest = record { item = function_item 0; scopes = λ _. none };
-}
+abbrev main_plan : Plan
+main_plan = plan_for main (function_item 0)
 
 frame : Unit {0}
 unfolding is_placed is_lent local_repr is_kept depth_after pool_of members rank pool_size
@@ -193,3 +178,28 @@ pub has_relocations :
 unfolding main_code steps prologue body clear compare call_add subtract leave code_for draft_for
     encode relative_opcode code_bytes little_endian
 has_relocations = refl
+
+takes_nothing : (local : Local) (id : FunctionId) → Takes local id mir → ⊥
+takes_nothing _ _ (inl never) = cc only never
+takes_nothing _ _ (inr (inl never)) = cc only never
+takes_nothing _ _ (inr (inr (inl never))) = cc only never
+takes_nothing _ _ (inr (inr (inr (inl never)))) = cc only never
+takes_nothing _ _ (inr (inr (inr (inr (inl never))))) = cc only never
+takes_nothing _ _ (inr (inr (inr (inr (inr never))))) = never
+
+pub compiled : Compiled
+compiled = record {
+  variables = variables;
+  body = mir;
+  has_callee = true;
+  code = main_code;
+  fits = is_compiled.0;
+  meets = is_compiled.1;
+  is_closed = rw has_relocations refl;
+  names_nothing = takes_nothing;
+}
+
+-- It is the code of that program.
+pub is_of_the_sum : sum_program ≡ program_of (main_of compiled) compiled.has_callee
+unfolding compiled
+is_of_the_sum = refl

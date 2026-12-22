@@ -8,9 +8,9 @@
 -- this for a function that isn't `main`.
 
 from Prim.Native.Nat use suc, zero, ℕ
-from Rattle.arm64_linking.specs.Objects use system_call_id
+from Rattle.arm64_darwin.specs.Lemmas.Program use Compiled, plain, plan_for
 from Rattle.arm64_witness.specs.Lemmas.Function use
-    Coded, Step, both, code_for, emit, given, has_code, no_needs, no_shapes, nothing, plainly, refer
+    Coded, Step, both, code_for, emit, given, has_code, nothing, plainly, refer
 from Rattle.arm64_witness.specs.Lemmas.Listing use FitsSlot
 from Rattle.assembler.specs.Assembler use Is, Meets, ◌▹◌
 from Rattle.assembler.specs.Encoding use code_bytes, encode, relative_opcode
@@ -24,7 +24,7 @@ from Rattle.x64_refinement.specs.Internal.Prologue use
     AlwaysStarts, IsAlwaysLaidOut, MayStart, PrologueCode
 from Rattle.x64_refinement.specs.Internal.Statement use EntryCode, FunctionCode
 use RattleLanguage.Syntax as Mir
-from RattleLanguage.Syntax use Function, int, skip, u8, ◌⨾◌
+from RattleLanguage.Syntax use Body, int, skip, u8, ◌⨾◌
 from RattleTables.Table use function_item
 from std.Bool use false, true
 from std.List use List, [], ◌∷◌
@@ -34,31 +34,11 @@ from std.Path use refl, ◌≡◌
 abbrev pub answer : ℕ
 answer = 42
 
-abbrev pub main : Function
-main = record {
-  generics = record { parameter_count = 0; terms = [] };
-  parameters = [];
-  result = int u8;
-  variables = [];
-  body = Mir.return (Mir.constant (int u8) answer) ⨾ skip;
-}
+abbrev mir : Body
+mir = Mir.return (Mir.constant (int u8) answer) ⨾ skip
 
-abbrev pub main_plan : Plan
-main_plan = record {
-  f = main;
-  coroutine = none;
-  spare = [];
-  is_elided = λ _. false;
-  shapes = no_shapes;
-  signatures = λ _. none;
-  system_call_id = system_call_id;
-  room = 0;
-  greatest_depth = 96;
-  instantiates = false;
-  needs = no_needs;
-  is_plain = true;
-  nest = record { item = function_item 0; scopes = λ _. none };
-}
+abbrev main_plan : Plan
+main_plan = plan_for (plain [] (int u8) [] mir) (function_item 0)
 
 frame : Unit {0}
 unfolding is_placed is_lent local_repr is_kept depth_after pool_of members rank pool_size
@@ -112,3 +92,15 @@ pub has_relocations :
     main_code.relocations ≡ [ record { offset = 72; field = Near; target = Runtime Overflow } ]
 unfolding main_code steps prologue body code_for encode relative_opcode code_bytes little_endian
 has_relocations = refl
+
+pub compiled : Compiled
+compiled = record {
+  variables = [];
+  body = mir;
+  has_callee = false;
+  code = main_code;
+  fits = is_compiled.0;
+  meets = is_compiled.1;
+  is_closed = rw has_relocations refl;
+  names_nothing = λ _ _ never. never;
+}
