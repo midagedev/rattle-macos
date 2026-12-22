@@ -117,6 +117,7 @@ jobs:
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/run.sh "$RUNNER_TEMP/self-link" self-link-addend \
             self-link-environment-cleared self-link-environment-replaced
+          python3 -B rattle/tests/rattle-mac/self-link/imports.py
       - name: Compare clean, incremental and watch builds with a C callback
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"

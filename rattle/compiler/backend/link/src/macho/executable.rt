@@ -139,11 +139,32 @@ pub struct MachInput {
     pub bytes: Vec<u8>,
 }
 
-/// A signed executable, and what its user should know: at most one message for each object.
+/// A signed executable, and what its user should know: at most one message for each object. If libSystem
+/// lacks one of `imports` that isn't weak, dyld refuses to start it.
 #[derive(Drop)]
 pub struct MachExecutable {
     pub bytes: Vec<u8>,
     pub warnings: Vec<String>,
+    /// By name.
+    pub imports: Vec<MachImport>,
+}
+
+/// A symbol that no object defines, so that dyld has to find it in libSystem.
+#[derive(Drop)]
+pub struct MachImport {
+    /// With C's underscore, and no zero.
+    pub name: Vec<u8>,
+    /// The first object that refers to it, and not weakly if one does so.
+    pub object: String,
+    /// Whether the program runs without it.
+    pub is_weak: bool,
+}
+
+impl MachImport {
+    /// Its name for a message.
+    pub fn text(&self) -> String {
+        text(self.name.as_slice())
+    }
 }
 
 /// A section of the executable.
@@ -315,7 +336,7 @@ pub fn write(
     }
     let inputs = inputs.as_slice();
     let (mut outputs, places) = gather(inputs, parsed.as_slice())?;
-    let (imports, is_weak) = imports_of(inputs, parsed.as_slice(), &defined)?;
+    let (imports, is_weak, importers) = imports_of(inputs, parsed.as_slice(), &defined)?;
     let mut import_index: HashMap<Vec<u8>, usize> = HashMap::with_capacity(imports.len());
     for index in 0..imports.len() {
         import_index.insert(imports[index].clone(), index);
@@ -843,7 +864,11 @@ pub fn write(
     if file.len() as u64 != file_bytes {
         return Err(String::from("internal: the signature's size is wrong"));
     }
-    Ok(MachExecutable { bytes: file, warnings })
+    let mut unbound = Vec::with_capacity(imports.len());
+    for (index, name) in imports.into_iter().enumerate() {
+        unbound.push(MachImport { name, object: inputs[importers[index]].name.clone(), is_weak: is_weak[index] });
+    }
+    Ok(MachExecutable { bytes: file, warnings, imports: unbound })
 }
 
 impl<'a> World<'a> {
@@ -1014,13 +1039,14 @@ fn definitions(inputs: &[MachInput], parsed: &[Parsed]) -> Result<HashMap<Vec<u8
 }
 
 /// The undefined symbols that no object defines, sorted, each once, and whether all its references
-/// are weak: then the program runs without it, and its address is 0.
+/// are weak: then the program runs without it, and its address is 0. Last, an object that refers to it,
+/// the first of those that need it.
 fn imports_of(
     inputs: &[MachInput],
     parsed: &[Parsed],
     defined: &HashMap<Vec<u8>, (usize, usize)>,
-) -> Result<(Vec<Vec<u8>>, Vec<bool>), String> {
-    let mut names: Vec<(Vec<u8>, bool)> = Vec::new();
+) -> Result<(Vec<Vec<u8>>, Vec<bool>, Vec<usize>), String> {
+    let mut names: Vec<(Vec<u8>, bool, usize)> = Vec::new();
     for number in 0..parsed.len() {
         let bytes = inputs[number].bytes.as_slice();
         for symbol in parsed[number].symbols.iter() {
@@ -1036,27 +1062,27 @@ fn imports_of(
                 if name.starts_with(b"section$") || name.starts_with(b"segment$") {
                     return Err(format!("{} refers to `{}`, which only ld defines", inputs[number].name, text(name)));
                 }
-                names.push((key, symbol.description & N_WEAK_REF != 0));
+                names.push((key, symbol.description & N_WEAK_REF != 0, number));
             }
         }
     }
-    names.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    names.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
     let mut unique: Vec<Vec<u8>> = Vec::with_capacity(names.len());
     let mut is_weak: Vec<bool> = Vec::with_capacity(names.len());
-    for (name, weak) in names.into_iter() {
+    let mut importers: Vec<usize> = Vec::with_capacity(names.len());
+    for (name, weak, number) in names.into_iter() {
         let is_new = match unique.last() {
             Some(last) => last.as_slice() != name.as_slice(),
             None => true,
         };
         if is_new {
             unique.push(name);
+            // The first of its references needs it, if any does.
             is_weak.push(weak);
-        } else if !weak {
-            let last = is_weak.len() - 1;
-            is_weak[last] = false;
+            importers.push(number);
         }
     }
-    Ok((unique, is_weak))
+    Ok((unique, is_weak, importers))
 }
 
 fn resolutions_of(
