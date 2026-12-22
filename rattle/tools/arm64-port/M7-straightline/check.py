@@ -169,13 +169,11 @@ def linked(path):
     text = section(data)
     names = re.findall(r"^([0-9a-f]+) [Tt] (.+)$",
                        subprocess.check_output(["nm", "-n", path], text=True), re.M)
-    where = {}
-    for address, name in names:
-        if name in where:
-            raise ValueError(f"duplicate symbol {name}")
-        where[name] = int(address, 16)
+    uses = Counter(name for _, name in names)
+    # An ambiguous name still ends the function before it.
+    starts = sorted({*(int(address, 16) for address, _ in names), len(text)})
+    where = {name: int(address, 16) for address, name in names if uses[name] == 1}
     trap = where["_overflow"]
-    starts = sorted({*where.values(), len(text)})
     code = {}
     for name, start in where.items():
         if start >= len(text):
@@ -240,7 +238,7 @@ def antt(work, source, fresh=False):
     return done.returncode, done.stdout + done.stderr
 
 
-def fixture(work):
+def fixture(work, dev):
     source = (here/"leaves.rt").read_text()
     heads = [(*head, "leaf") for head in
              re.findall(r"^fn (\w+)\(([^)]*)\) -> u(\d+) \{ (.*) \}$", source, re.M)]
@@ -272,12 +270,13 @@ def fixture(work):
     common = ["--threads", "2", "--target", "aarch64-macos", "--crate-name", "app", "--output"]
     subprocess.run([compiler, "mir", *common, work/"app.mir", path], check=True, timeout=180)
     obj = work/"native.o"
-    subprocess.run([compiler, "build", "--unproved", *common, obj, *os.environ.get("LEVEL", "-O3").split(), "--whole-program", f"app={path}"],
+    level = [f"app={path}"] if dev else ["-O3", "--whole-program", f"app={path}"]
+    subprocess.run([compiler, "build", "--unproved", *common, obj, *level],
                    check=True, timeout=180, stdout=subprocess.DEVNULL)
     exe = work/"native"
     subprocess.run(["cc", "-arch", "arm64", obj, RUNTIME/"shim.c", RUNTIME/"threads.c", "-o", exe], check=True)
     if subprocess.run([exe], timeout=30).returncode != 42:
-        raise ValueError("native O3 disagrees with the reference")
+        raise ValueError("native code disagrees with the reference")
     print(f"{len(calls)} calls agree with the reference")
     return work/"app.mir", obj
 
@@ -318,22 +317,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mir", type=Path)
     parser.add_argument("--object", type=Path)
+    parser.add_argument("--dev", action="store_true", help="build the fixtures without -O3")
     parser.add_argument("--all", action="store_true", help="fail if any fixture leaf is refused")
     args = parser.parse_args()
     if bool(args.mir) != bool(args.object):
         parser.error("--mir and --object go together")
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
-        mir, obj = (args.mir, args.object) if args.mir else fixture(work)
+        mir, obj = (args.mir, args.object) if args.mir else fixture(work, args.dev)
         trap, trap_word, code = linked(obj)
         ready, refused = [], Counter()
         for key, name, raw, fn in functions(mir):
-            if name.endswith("::main") or name not in code:
+            # A development build has an info word before each function, and
+            # only the thunk symbol names the code.
+            if name.endswith("::main") or not (name in code or name + ".thunk" in code):
                 continue
             if key != item_id(name.encode()):
                 raise ValueError(name)
             try:
-                ready.append((name, translate(fn), *code[name]))
+                ready.append((name, translate(fn), *code.get(name + ".thunk", code.get(name))))
             except Unsupported as reason:
                 refused[str(reason)] += 1
                 print(f"skipped {name}: {reason}")

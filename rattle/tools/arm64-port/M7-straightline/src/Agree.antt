@@ -4,16 +4,14 @@
 -- to use the same operation on operands that agree.
 from Prim.Native.Nat use ℕ, zero, suc, ◌/◌, ◌%◌, ◌^◌, ◌<◌
 from native.Bool use eqb, ltb
-from native.Bits use
-    test_bit, test_bit_def, eq_of_test_bit-eq_of_lt, test_bit-bit_and, test_bit-bit_or, test_bit-bit_xor,
-    test_bit-bit_not, test_bit-mod-two-pow, bit_and_comm, bit_or_comm, bit_xor_comm
+from native.Bits use test_bit, test_bit_def, eq_of_test_bit-eq_of_lt, test_bit-bit_and, test_bit-bit_or,
+    test_bit-bit_xor, test_bit-bit_not, test_bit-mod-two-pow, bit_and_comm, bit_or_comm, bit_xor_comm
 from std.Bool use Bool, beq, cond, true, false, not, ◌&&◌, ◌||◌
 from native.Nat use mod-eq_of_lt
 from std.Logic use ◌⊎◌, inl, inr
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
-from A64Straight.Term use
-    Op, and, or, xor as eor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term, input, lit, low, node, Regs, size,
-    alu, value, literals, bounded, alu-bound
+from A64Straight.Term use Op, and, or, xor as eor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term,
+    input, lit, low, node, Regs, size, alu, value, literals, bounded, alu-bound
 
 abbrev pub same-op : Op → Op → Bool
 same-op and and = true

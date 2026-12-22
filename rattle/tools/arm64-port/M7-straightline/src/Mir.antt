@@ -2,31 +2,22 @@
 -- Straight-line integer MIR as assignments of terms, related to Rattle's
 -- own run_function for every such body.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
-from native.Bool use eqb, ltb
-from native.List use get_elem?
+from native.Bool use ltb
 from native.Bits use bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow
-from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
-from std.List use List, [], ◌∷◌
+from std.Bool use Bool, cond, true, false, ◌||◌
 from std.Option use some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
 from RattleIntegers.Integer use pos, ◌-ℤ◌
 from native.Nat use mod-eq_of_lt
-from RattleLanguage.Syntax use
-    IntTy, Ty, u32, u64, BinaryOp, bit_and, bit_or, bit_xor, strict,
-    copy, binary, operand, Operand, Body, Statement, skip, assign, return, ◌⨾◌
+from RattleLanguage.Syntax use IntTy, Ty, u32, u64, BinaryOp, bit_and, bit_or, bit_xor, strict, copy,
+    binary, operand, Operand, Statement, assign
 from RattleLanguage.Value use from_bits
 from RattleLanguage.Operators use binary_value, binary_mode
 from RattleDenotation.Context use Context, has_type
-from RattleDenotation.Expressions use Locals, read, update
-from RattleDenotation.Denotation use
-    run_body, run_statement, returning, normally, finish_with, and_then
-from RattleTrees.Tree use pure
-from RattleTrees.Proofs.Tree use pure-bind
+from RattleDenotation.Expressions use Locals, read
 from A64Absorb use val, valid32, valid64
-from A64Straight.Agree use both
-from A64Straight.Term use
-    Op, and, or, xor, add, sub, mul, bic, orn, shl, shr, eq, ne, lt, le, input, lit, node, Term, Regs, Assign,
-    size, alu, alu-bound, value, put, run
+from A64Straight.Term use Op, and, or, xor, add, sub, mul, bic, orn, shl, shr, eq, ne, lt, le, input, lit,
+    node, Term, Regs, Assign, size, alu, value
 
 abbrev pub int-type : Bool → IntTy
 int-type wide = cond wide u64 u32
@@ -69,10 +60,6 @@ statement wide (move d a) = assign d (operand (operand-of wide a))
 statement wide (compute op d a b) =
     assign d (binary (operator op) (Ty.int (int-type wide)) (operand-of wide a) (operand-of wide b))
 
-abbrev pub body : Bool → List Step → ℕ → Body
-body wide [] r = return (copy r) ⨾ skip
-body wide (s ∷ rest) r = statement wide s ⨾ body wide rest r
-
 -- Strict arithmetic on u32 fits, so an X instruction gives the same
 -- number. `lift` selects that reading for a whole function.
 abbrev pub lane : (lift wide : Bool) → Op → Bool
@@ -85,23 +72,12 @@ abbrev pub meaning : (lift wide : Bool) → Step → Assign
 meaning lift wide (move d a) = record { target = d; term = term-of a }
 meaning lift wide (compute op d a b) = record { target = d; term = node (lane lift wide op) op (term-of a) (term-of b) }
 
-abbrev pub meanings : (lift wide : Bool) → List Step → List Assign
-meanings lift wide [] = []
-meanings lift wide (s ∷ rest) = meaning lift wide s ∷ meanings lift wide rest
-
 -- Strict arithmetic has a result only if it fits the type.
 abbrev pub Fits : ℕ → Op → ℕ → ℕ → Type 0
 Fits w add a b = a + b < 2 ^ w
 Fits w sub a b = b ≤ a
 Fits w mul a b = a * b < 2 ^ w
 Fits w _ a b = Unit {0}
-
-abbrev pub Safe : (lift wide : Bool) → List Step → Regs → Type 0
-Safe lift wide [] vals = Unit {0}
-Safe lift wide (move d a ∷ rest) vals = Safe lift wide rest (put vals d (value vals (term-of a)))
-Safe lift wide (compute op d a b ∷ rest) vals =
-    Fits (size wide) op (value vals (term-of a)) (value vals (term-of b))
-    × Safe lift wide rest (put vals d (value vals (node (lane lift wide op) op (term-of a) (term-of b))))
 
 pub minus : (x y : ℕ) → y ≤ x → pos x -ℤ pos y ≡ pos (x - y)
 minus x zero h = grind
@@ -140,19 +116,6 @@ Holds wide def vals locals = (j : ℕ) → def j ≡ true →
 abbrev pub known : Bool → (ℕ → Bool) → Arg → Bool
 known wide def (local j) = def j
 known wide def (constant n) = ltb n (2 ^ size wide)
-
-abbrev pub ready : Bool → (ℕ → Bool) → List Step → ℕ → Bool
-ready wide def [] r = def r
-ready wide def (move d a ∷ rest) r = known wide def a && ready wide (put def d true) rest r
-ready wide def (compute op d a b ∷ rest) r =
-    supported op && (known wide def a && (known wide def b && ready wide (put def d true) rest r))
-
-abbrev pub Typed : Bool → List Ty → List Step → Type 0
-Typed wide ts [] = Unit {0}
-Typed wide ts (move d a ∷ rest) =
-    (get_elem? ts d ≡ some (Ty.int (int-type wide))) × Typed wide ts rest
-Typed wide ts (compute op d a b ∷ rest) =
-    (get_elem? ts d ≡ some (Ty.int (int-type wide))) × Typed wide ts rest
 
 pub reduced : (wide : Bool) (op : Op) (a b : ℕ) → a < 2 ^ size wide → b < 2 ^ size wide →
     alu (size wide) op a b ≡ alu (size wide) op (a % 2 ^ size wide) (b % 2 ^ size wide)
@@ -204,17 +167,6 @@ same-lane lift wide ne a b p q h = reduced wide ne a b p q
 same-lane lift wide lt a b p q h = reduced wide lt a b p q
 same-lane lift wide le a b p q h = reduced wide le a b p q
 
-pub extend : (wide : Bool) (def : ℕ → Bool) (vals : Regs) (locals : Locals) (d v : ℕ) →
-    Holds wide def vals locals → v < 2 ^ size wide →
-    Holds wide (put def d true) (put vals d v) (update locals d (val (int-type wide) v))
-extend wide def vals locals d v holds bound j h = go (eqb j d) refl
-  where
-    go : (b : Bool) → eqb j d ≡ b →
-        (update locals d (val (int-type wide) v) j ≡ some (val (int-type wide) (put vals d v j)))
-        × (put vals d v j < 2 ^ size wide)
-    go true e = rw e (refl, bound)
-    go false e = let old : def j ≡ true = grind in rw e (holds j old)
-
 pub read-arg : (wide : Bool) (c : Context) (def : ℕ → Bool) (vals : Regs) (locals : Locals) (a : Arg) →
     Holds wide def vals locals → known wide def a ≡ true →
     (read c locals (operand-of wide a) ≡ some (val (int-type wide) (value vals (term-of a))))
@@ -252,52 +204,3 @@ strict-op eq = refl
 strict-op ne = refl
 strict-op lt = refl
 strict-op le = refl
-
-pub run-steps : (lift wide : Bool) (c : Context) (ts : List Ty) (steps : List Step) (r : ℕ)
-    (def : ℕ → Bool) (vals : Regs) (locals : Locals) →
-    ready wide def steps r ≡ true → Typed wide ts steps → Safe lift wide steps vals →
-    Holds wide def vals locals →
-    let out = run (meanings lift wide steps) vals r in
-    (run_body c ts (body wide steps r) locals ≡ pure (returning (val (int-type wide) out)))
-    × (out < 2 ^ size wide)
-run-steps lift wide c ts [] r def vals locals ok ty safe holds =
-    let here = holds r ok in
-    let x = val (int-type wide) (vals r) in
-    let first : run_statement c ts (return (copy r)) locals ≡ pure (returning x) =
-        rw here.0 refl in
-    (rw first (pure-bind (returning x) (and_then (run_body c ts skip))), here.1)
-run-steps lift wide c ts (move d a ∷ rest) r def vals locals ok ty safe holds =
-    let v = value vals (term-of a) in
-    let x = val (int-type wide) v in
-    let parts = both _ _ ok in
-    let here = read-arg wide c def vals locals a holds parts.0 in
-    let after = update locals d x in
-    let kind = typed wide c v here.1 in
-    let first : run_statement c ts (statement wide (move d a)) locals ≡ pure (normally after) =
-        rw here.0 (pure-bind x (finish_with c ts locals d) ∙ rw (ty.0, kind) refl) in
-    let more = run-steps lift wide c ts rest r (put def d true) (put vals d v) after parts.1 ty.1 safe
-        (extend wide def vals locals d v holds here.1) in
-    (rw first (pure-bind (normally after) (and_then (run_body c ts (body wide rest r)))) ∙ more.0, more.1)
-run-steps lift wide c ts (compute op d a b ∷ rest) r def vals locals ok ty safe holds =
-    let one = both _ _ ok in
-    let two = both _ _ one.1 in
-    let three = both _ _ two.1 in
-    let ha = read-arg wide c def vals locals a holds two.0 in
-    let hb = read-arg wide c def vals locals b holds three.0 in
-    let x0 = value vals (term-of a) in
-    let y0 = value vals (term-of b) in
-    let w = size wide in
-    let v = value vals (node (lane lift wide op) op (term-of a) (term-of b)) in
-    let same : alu w op x0 y0 ≡ v = same-lane lift wide op x0 y0 ha.1 hb.1 safe.0 in
-    let bound : v < 2 ^ w = subst-lt same (alu-bound wide op x0 y0 ha.1 hb.1) in
-    let x = val (int-type wide) v in
-    let after = update locals d x in
-    let result : binary_value (operator op) (val (int-type wide) x0) (val (int-type wide) y0) ≡ some x =
-        operate wide op x0 y0 one.0 ha.1 hb.1 safe.0 ∙
-        ap (λ n. some (val (int-type wide) n)) same in
-    let first : run_statement c ts (statement wide (compute op d a b)) locals ≡ pure (normally after) =
-        rw (ha.0, hb.0, typed wide c x0 ha.1, result, strict-op op)
-            (pure-bind x (finish_with c ts locals d) ∙ rw (ty.0, typed wide c v bound) refl) in
-    let more = run-steps lift wide c ts rest r (put def d true) (put vals d v) after three.1 ty.1 safe.1
-        (extend wide def vals locals d v holds bound) in
-    (rw first (pure-bind (normally after) (and_then (run_body c ts (body wide rest r)))) ∙ more.0, more.1)

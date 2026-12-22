@@ -5,14 +5,13 @@
 -- Other instructions that set flags leave the unknown registers 34 and 35
 -- there, and no certificate accepts a result that reads an unknown.
 -- Pseudo register 63 + i is the 8-byte stack slot at X29 - 8 * i.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌
 from native.Bool use eqb, ltb
 from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl
-from A64Straight.Term use
-    Op, and, add, eq, ne, lt, le, Term, input, lit, low, node, Assign
+from A64Straight.Term use and, or, bic, sub, eq, ne, lt, le, Term, input, lit, low, node, Assign
 from A64Straight.Decode use decode, source
 from A64Straight.Control use Action, act, jump, branch, leave, halt
 
@@ -71,6 +70,10 @@ when cc to =
 abbrev pub forget : List Assign
 forget = [ record { target = 32; term = input 34 }, record { target = 33; term = input 35 } ]
 
+abbrev pub and-forget : Option (List Assign) → Option Action
+and-forget (some code) = some (act (code ++ forget))
+and-forget none = none
+
 -- LDUR and STUR with a negative offset from X29 that is a multiple of 8.
 abbrev pub near : Bool → ℕ → ℕ → Option Action
 near loads r field =
@@ -110,17 +113,23 @@ action here w =
     (cond (eqb (w / 2097152) 0x7c2 && eqb (w / 1024 % 4) 0 && eqb n 29) (near true d (w / 4096 % 512))
     (cond (eqb (w / 4194304) 0x2a4 && eqb n 29) (near-pair false d (w / 1024 % 32) (w / 32768 % 128))
     (cond (eqb (w / 4194304) 0x2a5 && eqb n 29) (near-pair true d (w / 1024 % 32) (w / 32768 % 128))
-    -- TST, and ADDS with a shift of zero.
+    -- BFXIL of the low byte, which is how a comparison result is stored.
+    (cond (eqb (w / 1024) 0x2cd007 && ltb d 18 && ltb n 18)
+        (some (act [ record { target = d; term = node true or (node true bic (input d) (lit 255))
+            (node true and (input n) (lit 255)) } ]))
+    -- TST.
     (cond (eqb (w / 2097152 % 1024) 0x350 && eqb six 0 && eqb d 31) (some (act forget))
-    (cond (eqb (w / 2097152 % 1024) 0x158 && eqb six 0 && ltb d 18 && ltb n 18 && ltb m 18)
-        (some (act (record { target = d; term = node wide add (input n) (input m) } ∷ forget)))
+    -- ADDS and SUBS, then ANDS and BICS: the plain instruction, flags unknown.
+    (cond (ltb d 18 && (eqb top8 0x2b || eqb top8 0x6b || eqb top8 0x31 || eqb top8 0x71))
+        (and-forget (decode (w - 0x20000000)))
+    (cond (ltb d 18 && (eqb top8 0x6a || eqb (w / 8388608 % 256) 0xe4)) (and-forget (decode (w - 0x60000000)))
     (cond (eqb (w / 2097152 % 1024) 0x358 && eqb six 0 && eqb d 31) (some (cmp wide (source n) (source m)))
     (cond (eqb (w / 4194304 % 512) 0x1c4 && eqb d 31 && not (eqb n 31))
         (some (cmp wide (input n) (lit (w / 1024 % 4096))))
     (cond (eqb (w / 65536 % 32768) 0x1a9f && eqb (w % 4096 / 32) 0x3f) (set d (cset (w / 4096 % 16)))
     (cond ((eqb (w / 1024) 0x14c007 || eqb (w / 1024) 0x34d007) && ltb d 18)
         (some (act [ record { target = d; term = node true and (source n) (lit 255) } ]))
-        (plain (decode w))))))))))))))))
+        (plain (decode w))))))))))))))))))
 
 abbrev pub push : Option (List Action) → Option (List Action) → Option (List Action)
 push (some a) (some more) = some (a ++ more)
@@ -156,5 +165,10 @@ pub samples :
         record { target = 66; term = input 0 } ]))
     × (action 0 0x540000c0 ≡ some (branch false (node true ne (input 32) (input 33)) 6))
     × (actions [ 0x910003bf, 0xa8c17bfd, 0xd65f03c0 ] ≡ some [ leave, halt, halt ])
+    × (action 0 0xb3401e26 ≡ some (act [ record { target = 6; term = node true or
+        (node true bic (input 6) (lit 255)) (node true and (input 17) (lit 255)) } ]))
+    × (action 0 0xf24000c6 ≡ some (act (record { target = 6; term = node true and (input 6) (lit 1) } ∷ forget)))
+    × (action 0 0xeb1100c6 ≡ some (act (record { target = 6; term = node true sub (input 6) (input 17) } ∷ forget)))
+    × (action 0 0xf2800026 ≡ plain (decode 0xf2800026))
     × (action 0 0xd65f03c0 ≡ none) × (action 0 0xf9400000 ≡ none)
-samples = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
+samples = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)

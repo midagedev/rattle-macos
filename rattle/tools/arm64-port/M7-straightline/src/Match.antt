@@ -1,19 +1,18 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Compare the decision tree of the machine code with that of the MIR.
 from Prim.Native.Nat use ℕ, zero, suc, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and
-from native.Bool use eqb, ltb
-from native.Nat use mod-eq_of_lt
+from native.Bool use eqb
 from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
 from A64Straight.Agree use both, either, check, check-sound, Same
 from A64Straight.Control use Tree, leaf, fork, stuck
-from A64Straight.Term use
-    Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term, input, lit, low, node, Regs,
-    size, alu, value
+from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, Term, input,
+    lit, low, node, Regs, size, alu, value
 
 -- Terms that are always 0 or 1.
+
 abbrev pub logic : Op → Bool
 logic eq = true
 logic ne = true
@@ -90,11 +89,18 @@ drop-test wide ne t (lit n) = cond (tiny t && eqb n 0) t (widen wide ne t (lit n
 drop-test wide and t (lit n) = cond (tiny t && eqb n 255) t (node wide and t (lit n))
 drop-test wide op t u = widen wide op t u
 
+-- The same when the byte was inserted into a register with old bits.
+abbrev pub drop-insert : Bool → Op → Term → Term → Term
+drop-insert true and (node true or (node true bic a (lit m)) t) (lit n) =
+    cond (tiny t && (eqb m 255 && eqb n 255)) t
+        (node true and (node true or (node true bic a (lit m)) t) (lit n))
+drop-insert wide op t u = drop-test wide op t u
+
 abbrev pub peel : Term → Term
 peel (input j) = input j
 peel (lit n) = lit n
 peel (low t) = let u = peel t in cond (tiny u) u (low u)
-peel (node wide op a b) = drop-test wide op (peel a) (peel b)
+peel (node wide op a b) = drop-insert wide op (peel a) (peel b)
 
 -- Both sides answer with the register `out` of their last environment.
 abbrev pub answer : ℕ → Tree → Regs → Option ℕ
@@ -172,6 +178,90 @@ drop-value regs wide ne t (node w p a b) = widen-value regs wide ne t (node w p 
 drop-value regs wide lt t u = widen-value regs wide lt t u
 drop-value regs wide le t u = widen-value regs wide le t u
 
+abbrev inserted : Term → Term
+inserted t = node true and (node true or (node true bic (input 0) (lit 255)) t) (lit 255)
+
+pub insert-byte : (a v : ℕ) → a < 2 ^ 64 → v ≤ 1 → value (λ _. a) (inserted (lit v)) ≡ v
+insert-byte a zero h l = check-sound 1 (inserted (lit 0)) (lit 0) refl (λ _. a) (λ _. h)
+insert-byte a (suc zero) h l = check-sound 1 (inserted (lit 1)) (lit 1) refl (λ _. a) (λ _. h)
+insert-byte a (suc (suc n)) h l = absurd omega
+
+pub insert-case : (regs : Regs) (a t : Term) (m n : ℕ) (b : Bool) →
+    (tiny t && (eqb m 255 && eqb n 255)) ≡ b →
+    let whole = node true and (node true or (node true bic a (lit m)) t) (lit n) in
+    value regs (cond b t whole) ≡ value regs whole
+insert-case regs a t m n false h = refl
+insert-case regs a t m n true h =
+    let parts = both (tiny t) (eqb m 255 && eqb n 255) h in
+    let bytes = both (eqb m 255) (eqb n 255) parts.1 in
+    let first : m ≡ 255 = grind in
+    let second : n ≡ 255 = grind in
+    let x = value regs a % 2 ^ 64 in
+    let twice : x % 2 ^ 64 ≡ x = omega in
+    let result = insert-byte x (value regs t) omega (tiny-bound regs t parts.0) in
+    let core : value regs (node true and (node true or (node true bic a (lit 255)) t) (lit 255))
+        ≡ value regs t = rw (← twice) result in
+    rw (first, second) (sym core)
+
+pub insert-value : (regs : Regs) (wide : Bool) (op : Op) (t u : Term) →
+    value regs (drop-insert wide op t u) ≡ value regs (node wide op t u)
+insert-value regs false op t u = drop-value regs false op t u
+insert-value regs true or t u = drop-value regs true or t u
+insert-value regs true xor t u = drop-value regs true xor t u
+insert-value regs true bic t u = drop-value regs true bic t u
+insert-value regs true orn t u = drop-value regs true orn t u
+insert-value regs true add t u = drop-value regs true add t u
+insert-value regs true sub t u = drop-value regs true sub t u
+insert-value regs true mul t u = drop-value regs true mul t u
+insert-value regs true shl t u = drop-value regs true shl t u
+insert-value regs true shr t u = drop-value regs true shr t u
+insert-value regs true eq t u = drop-value regs true eq t u
+insert-value regs true ne t u = drop-value regs true ne t u
+insert-value regs true lt t u = drop-value regs true lt t u
+insert-value regs true le t u = drop-value regs true le t u
+insert-value regs true and (input j) u = drop-value regs true and (input j) u
+insert-value regs true and (lit m) u = drop-value regs true and (lit m) u
+insert-value regs true and (low t) u = drop-value regs true and (low t) u
+insert-value regs true and (node false p x t) u = drop-value regs true and (node false p x t) u
+insert-value regs true and (node true and x t) u = drop-value regs true and (node true and x t) u
+insert-value regs true and (node true xor x t) u = drop-value regs true and (node true xor x t) u
+insert-value regs true and (node true bic x t) u = drop-value regs true and (node true bic x t) u
+insert-value regs true and (node true orn x t) u = drop-value regs true and (node true orn x t) u
+insert-value regs true and (node true add x t) u = drop-value regs true and (node true add x t) u
+insert-value regs true and (node true sub x t) u = drop-value regs true and (node true sub x t) u
+insert-value regs true and (node true mul x t) u = drop-value regs true and (node true mul x t) u
+insert-value regs true and (node true shl x t) u = drop-value regs true and (node true shl x t) u
+insert-value regs true and (node true shr x t) u = drop-value regs true and (node true shr x t) u
+insert-value regs true and (node true eq x t) u = drop-value regs true and (node true eq x t) u
+insert-value regs true and (node true ne x t) u = drop-value regs true and (node true ne x t) u
+insert-value regs true and (node true lt x t) u = drop-value regs true and (node true lt x t) u
+insert-value regs true and (node true le x t) u = drop-value regs true and (node true le x t) u
+insert-value regs true and (node true or (input j) t) u = drop-value regs true and (node true or (input j) t) u
+insert-value regs true and (node true or (lit m) t) u = drop-value regs true and (node true or (lit m) t) u
+insert-value regs true and (node true or (low x) t) u = drop-value regs true and (node true or (low x) t) u
+insert-value regs true and (node true or (node false p x y) t) u = drop-value regs true and (node true or (node false p x y) t) u
+insert-value regs true and (node true or (node true and x y) t) u = drop-value regs true and (node true or (node true and x y) t) u
+insert-value regs true and (node true or (node true or x y) t) u = drop-value regs true and (node true or (node true or x y) t) u
+insert-value regs true and (node true or (node true xor x y) t) u = drop-value regs true and (node true or (node true xor x y) t) u
+insert-value regs true and (node true or (node true orn x y) t) u = drop-value regs true and (node true or (node true orn x y) t) u
+insert-value regs true and (node true or (node true add x y) t) u = drop-value regs true and (node true or (node true add x y) t) u
+insert-value regs true and (node true or (node true sub x y) t) u = drop-value regs true and (node true or (node true sub x y) t) u
+insert-value regs true and (node true or (node true mul x y) t) u = drop-value regs true and (node true or (node true mul x y) t) u
+insert-value regs true and (node true or (node true shl x y) t) u = drop-value regs true and (node true or (node true shl x y) t) u
+insert-value regs true and (node true or (node true shr x y) t) u = drop-value regs true and (node true or (node true shr x y) t) u
+insert-value regs true and (node true or (node true eq x y) t) u = drop-value regs true and (node true or (node true eq x y) t) u
+insert-value regs true and (node true or (node true ne x y) t) u = drop-value regs true and (node true or (node true ne x y) t) u
+insert-value regs true and (node true or (node true lt x y) t) u = drop-value regs true and (node true or (node true lt x y) t) u
+insert-value regs true and (node true or (node true le x y) t) u = drop-value regs true and (node true or (node true le x y) t) u
+insert-value regs true and (node true or (node true bic x (input j)) t) u = drop-value regs true and (node true or (node true bic x (input j)) t) u
+insert-value regs true and (node true or (node true bic x (low z)) t) u = drop-value regs true and (node true or (node true bic x (low z)) t) u
+insert-value regs true and (node true or (node true bic x (node w p y z)) t) u = drop-value regs true and (node true or (node true bic x (node w p y z)) t) u
+insert-value regs true and (node true or (node true bic a (lit m)) t) (input j) = drop-value regs true and (node true or (node true bic a (lit m)) t) (input j)
+insert-value regs true and (node true or (node true bic a (lit m)) t) (low u) = drop-value regs true and (node true or (node true bic a (lit m)) t) (low u)
+insert-value regs true and (node true or (node true bic a (lit m)) t) (node w p u v) = drop-value regs true and (node true or (node true bic a (lit m)) t) (node w p u v)
+insert-value regs true and (node true or (node true bic a (lit m)) t) (lit n) =
+    insert-case regs a t m n (tiny t && (eqb m 255 && eqb n 255)) refl
+
 pub peel-low : (regs : Regs) (t : Term) (b : Bool) → tiny t ≡ b →
     value regs (cond b t (low t)) ≡ value regs t % 2 ^ 32
 peel-low regs t true h = sym (short false (value regs t) (tiny-bound regs t h))
@@ -183,7 +273,7 @@ peel-value regs (lit n) = refl
 peel-value regs (low t) =
     peel-low regs (peel t) (tiny (peel t)) refl ∙ ap (λ v. v % 2 ^ 32) (peel-value regs t)
 peel-value regs (node wide op a b) =
-    drop-value regs wide op (peel a) (peel b) ∙ rw (peel-value regs a, peel-value regs b) refl
+    insert-value regs wide op (peel a) (peel b) ∙ rw (peel-value regs a, peel-value regs b) refl
 
 pub peeled : (n : ℕ) (t u : Term) → check n (peel t) (peel u) ≡ true → Same t u
 peeled n t u h regs ok =

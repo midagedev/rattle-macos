@@ -2,23 +2,12 @@
 -- The guarded frame around a certified body, for any local area size.
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use leb
-from std.Bool use Bool, true, false
-from std.List use List
-from std.Option use some
-from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
-from RattleLanguage.Syntax use Ty, Generics
-from RattleDenotation.Context use Context
-from RattleDenotation.Denotation use run_function
-from RattleTrees.Tree use pure
-from A64Absorb use val
-from A64Absorb.Adapter use Regs, put, control, saved, restore
+from std.Bool use Bool
+from std.Path use ◌≡◌, refl, ◌∙◌
+from A64Absorb.Adapter use Regs, put
 from A64Absorb.Entry use cmp-test
 from A64Flags use ge, signed-ge
-from A64Steps use execute, resume, target26, dest19, at, first
-from DarwinMemory use Bytes, pair_words
-from A64Straight.Term use Assign, run, size
-from A64Straight.Mir use Step, Safe, int-type
-from A64Straight.Certify use Certified, arguments, leaf
+from A64Straight.Arguments use arguments
 
 abbrev pub area : ℕ → ℕ
 area sub = sub / 1024 % 4096

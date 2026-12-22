@@ -1,34 +1,33 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- Structured integer MIR with comparisons, conditionals and returns.
 -- `eval` runs it on numbers, and `runs` relates that to run_body.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌^◌, ◌<◌
+from Prim.Native.Nat use ℕ, ◌%◌, ◌^◌, ◌<◌
 from native.Bool use eqb, ltb
 from native.List use get_elem?
 from native.Nat use mod-eq_of_lt
 from std.Bool use Bool, cond, true, false, not, ◌&&◌
-from std.List use List, [], ◌∷◌
+from std.List use List
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst
-from RattleLanguage.Syntax use
-    Ty, BinaryOp, Body, Statement, skip, assign, return, copy, binary, ◌⨾◌
+from RattleLanguage.Syntax use Ty, BinaryOp, Body, Statement, skip, assign, return, copy, binary, ◌⨾◌
 from RattleLanguage.Value use Value, bool
 from RattleLanguage.Operators use binary_value, binary_mode
 from RattleDenotation.Context use Context
 from RattleDenotation.Operations use Op as World, Call
 from RattleDenotation.Expressions use Locals, read, update
-from RattleDenotation.Denotation use
-    Flow, run_body, run_statement, returning, normally, finish_with, and_then
+from RattleDenotation.Denotation use Flow, run_body, run_statement, returning, normally, finish_with,
+    and_then
 from RattleTrees.Node use ◌⊕◌
 from RattleTrees.Tree use Tree, pure, ◌>>=◌
 from RattleTrees.Proofs.Tree use pure-bind
 from A64Absorb use val
 from A64Straight.Agree use both
-from A64Straight.Term use
-    Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, node, Term, Regs, size, alu, alu-bound, value, put
-from A64Straight.Mir use
-    Arg, local, constant, Step, move, compute, Fits, int-type, lane, meaning, operand-of, operate,
-    operator, same-lane, statement, strict-op, supported, read-arg, term-of, typed, subst-lt
+from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, eq, ne, lt, le, node, Term,
+    Regs, size, alu, alu-bound, value, put
+from A64Straight.Mir use Arg, local, constant, Step, move, compute, Fits, int-type, lane, meaning,
+    operand-of, operate, operator, same-lane, statement, strict-op, supported, read-arg, term-of, typed,
+    subst-lt
 
 pub data Code : Type 0 where
   done : Code

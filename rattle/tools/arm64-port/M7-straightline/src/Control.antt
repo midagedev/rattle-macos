@@ -9,8 +9,7 @@ from std.Bool use Bool, cond, true, false
 from std.List use List
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, ap, sym, ◌∙◌, fun_ext
-from A64Straight.Term use
-    Assign, Regs, Term, run, run-symbolic, subst, symbolic, value, value-subst
+from A64Straight.Term use Assign, Regs, Term, run, run-symbolic, subst, symbolic, value, value-subst
 
 pub data Action : Type 0 where
   act : List Assign → Action

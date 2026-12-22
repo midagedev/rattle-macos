@@ -1,18 +1,17 @@
 -- SPDX-License-Identifier: Apache-2.0
--- A validator for straight-line ARM64 integer code. An instruction is an
--- assignment of a term to a register. Symbolic execution is substitution,
--- and two terms agree if they match structurally or bit by bit.
+-- A validator for ARM64 integer leaves. Symbolic execution turns the code
+-- into a decision tree of terms, the MIR gives another tree, and the two
+-- agree if their terms match structurally or bit by bit.
 pub mod Term
 pub mod Agree
 pub mod Decode
-pub mod Validate
-pub mod Mir
-pub mod Certify
-pub mod Frame
 pub mod Control
-pub mod Source
-pub mod Match
-pub mod Plan
 pub mod Actions
-pub mod Whole
 pub mod Slots
+pub mod Mir
+pub mod Source
+pub mod Plan
+pub mod Match
+pub mod Arguments
+pub mod Frame
+pub mod Whole

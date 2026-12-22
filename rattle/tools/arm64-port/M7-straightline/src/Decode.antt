@@ -7,10 +7,11 @@ from std.Bool use Bool, cond, true, false, not, ◌&&◌, ◌||◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl
-from A64Straight.Term use
-    Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, Term, input, lit, low, node, Assign, size
+from A64Straight.Term use Op, and, or, xor, bic, orn, add, sub, mul, shl, shr, Term, input, lit, low, node,
+    Assign, size
 
 -- Field 31 reads zero in register forms.
+
 abbrev pub source : ℕ → Term
 source r = cond (eqb r 31) (lit 0) (input r)
 

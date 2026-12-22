@@ -1,7 +1,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌, bit_and, bit_or, bit_xor
 from native.Bool use eqb, ltb
-from native.Bits use bit_not, bit_not-lt-two-pow, bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow, two-pow-pos
+from native.Bits use bit_not, bit_not-lt-two-pow, bit_and-le_left, bit_or-lt-two-pow, bit_xor-lt-two-pow,
+    two-pow-pos
 from native.Nat use mod-lt, div-le_self
 from std.Bool use Bool, cond, true, false, ◌&&◌
 from std.List use List, [], ◌∷◌
@@ -94,20 +95,6 @@ run-symbolic (s ∷ rest) regs env j =
         (sym (value-subst regs env s.term)) ∙
     ap (λ r. run rest r j) (sym (put-value regs env s.target t)) ∙
     run-symbolic rest regs (put env s.target t) j
-
--- Registers at or above the bound are untouched.
-abbrev pub below : ℕ → List Assign → Bool
-below n [] = true
-below n (s ∷ rest) = ltb s.target n && below n rest
-
-pub preserved : (n : ℕ) (code : List Assign) (regs : Regs) (j : ℕ) →
-    below n code ≡ true → ltb j n ≡ false → run code regs j ≡ regs j
-preserved n [] regs j ok high = refl
-preserved n (s ∷ rest) regs j ok high =
-    let first : ltb s.target n ≡ true = grind in
-    let more : below n rest ≡ true = grind in
-    let other : eqb j s.target ≡ false = grind in
-    preserved n rest (put regs s.target (value regs s.term)) j more high ∙ rw other refl
 
 abbrev pub literals : Term → Bool
 literals (input j) = true

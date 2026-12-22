@@ -1,39 +1,37 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- One theorem for leaves with branches, comparisons and early returns,
 -- including the stack guard and the frame around them.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
-from native.Bool use eqb, ltb, leb
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
 from native.List use get_elem?, length
-from native.Nat use mod-eq_of_lt
-from std.Bool use Bool, cond, true, false, ◌&&◌, ◌||◌
+from std.Bool use Bool, cond, true, false, ◌&&◌
 from std.List use List, [], ◌∷◌, ◌++◌
 from std.Logic use inl, inr
 from std.Option use Option, none, some
-from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, subst
-from RattleLanguage.Syntax use Ty, Function, Generics, u64
-from RattleLanguage.Value use Value
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
+from RattleLanguage.Syntax use Ty, Function, Generics
 from RattleDenotation.Context use Context
 from RattleDenotation.Denotation use run_function
 from RattleTrees.Tree use pure
 from A64Absorb use val, pure-function
-from A64Absorb.Adapter use put as write, control, saved, restore
+from A64Absorb.Adapter use control, saved, restore
 from A64Absorb.Entry use cmp-test
 from A64Steps use execute as step-word, resume, at as cpu, first, dest19, target26
 from DarwinMemory use Bytes, Valid, pair_words, store, store_valid, before, after as after-store
 from A64Straight.Agree use both
 from A64Straight.Actions use actions
-from A64Straight.Certify use parameters, arguments, argument-types, argument-at, arrive, arrived
-from A64Straight.Control use
-    Action, act, jump, branch, leave, halt, Tree, stuck, at, choose, execute, explore, explore-sound, follow, one
-from A64Straight.Slots use
-    Machine, load-same, operate, operates, owned, scratch, tame, tame-at, view, view-small
-from A64Straight.Frame use area, Framed, Entry, entered, entered-bound, arguments-entered, decision, candidate
+from A64Straight.Arguments use parameters, arguments, argument-types, argument-at, arrive, arrived
+from A64Straight.Control use Action, act, jump, branch, leave, halt, Tree, stuck, at, choose, execute,
+    explore, explore-sound, follow, one
+from A64Straight.Slots use Machine, load-same, operate, operates, owned, scratch, tame, tame-at, view,
+    view-small
+from A64Straight.Frame use area, Framed, Entry, entered, entered-bound, arguments-entered, decision,
+    candidate
 from A64Straight.Match use answer, matches, matches-sound
 from A64Straight.Mir use int-type, typed
 from A64Straight.Plan use plan, plan-sound, settle
-from A64Straight.Source use
-    Code, body, eval, scan, Safe, Typed, Kinds, Kind, number, unset, State, ended, Cells, Cell, Result, runs,
-    Outcome
+from A64Straight.Source use Code, body, eval, scan, Safe, Typed, Kinds, number, unset, State, ended, Cells,
+    Cell, Result, runs, Outcome
 from A64Straight.Term use Assign, Regs, input, literals, modulo, run, size, value
 
 abbrev pub leaf : Bool → ℕ → Generics → List Ty → Code → Function

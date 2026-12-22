@@ -1,0 +1,49 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- The first integer arguments, as Rattle values and as symbolic terms.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌^◌, ◌<◌
+from native.List use get_elem?
+from native.Nat use mod-eq_of_lt
+from std.Bool use Bool, cond, true, false
+from std.List use List, [], ◌∷◌
+from std.Option use some
+from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, fun_ext
+from RattleLanguage.Syntax use Ty
+from RattleLanguage.Value use Value
+from RattleDenotation.Context use Context, have_types
+from A64Absorb use val
+from A64Straight.Mir use int-type, typed
+from A64Straight.Term use Regs, Term, input, low, modulo, size, value
+
+abbrev pub parameters : Bool → ℕ → List Ty
+parameters wide zero = []
+parameters wide (suc n) = Ty.int (int-type wide) ∷ parameters wide n
+
+-- The first n argument registers, truncated to the type.
+abbrev pub arguments : Bool → Regs → ℕ → ℕ → List Value
+arguments wide regs k zero = []
+arguments wide regs k (suc n) =
+    val (int-type wide) (regs k % 2 ^ size wide) ∷ arguments wide regs (k + 1) n
+
+pub argument-types : (wide : Bool) (c : Context) (regs : Regs) (k n : ℕ) →
+    have_types c (arguments wide regs k n) (parameters wide n) ≡ true
+argument-types wide c regs k zero = refl
+argument-types wide c regs k (suc n) =
+    rw (typed wide c (regs k % 2 ^ size wide) (modulo wide (regs k)),
+        argument-types wide c regs (k + 1) n) refl
+
+pub argument-at : (wide : Bool) (regs : Regs) (n k j : ℕ) → j < n →
+    get_elem? (arguments wide regs k n) j ≡ some (val (int-type wide) (regs (k + j) % 2 ^ size wide))
+argument-at wide regs zero k j h = absurd omega
+argument-at wide regs (suc n) k zero h =
+    ap (λ i. some (val (int-type wide) (regs i % 2 ^ size wide))) omega
+argument-at wide regs (suc n) k (suc j) h =
+    argument-at wide regs n (k + 1) j omega ∙
+    ap (λ i. some (val (int-type wide) (regs i % 2 ^ size wide))) omega
+
+abbrev pub arrive : Bool → ℕ → Term
+arrive wide j = cond wide (input j) (low (input j))
+
+pub arrived : (wide : Bool) (regs : Regs) → ((j : ℕ) → regs j < 2 ^ 64) →
+    ◌≡◌ {A = Regs} (λ j. value regs (arrive wide j)) (λ j. regs j % 2 ^ size wide)
+arrived true regs ok = fun_ext λ j. sym (mod-eq_of_lt (ok j))
+arrived false regs ok = refl

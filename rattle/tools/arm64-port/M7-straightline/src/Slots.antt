@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: Apache-2.0
 -- The same actions on registers and bytes of memory. Pseudo register
 -- 63 + i is the 8-byte slot at X29 - 8 * i, for i up to the frame's size.
-from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, ltb
 from native.List use get_elem?
 from native.Nat use pow-suc
@@ -10,9 +10,8 @@ from std.List use List, [], ◌∷◌
 from std.Logic use ◌⊎◌, inl, inr
 from std.Option use Option, none, some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym, fun_ext, subst
-from DarwinMemory use
-    Bytes, Valid, load, store, load_before, load_after, roundtrip, store_valid, before, after
-from A64Straight.Agree use both, either
+from DarwinMemory use Bytes, Valid, load, store, load_before, load_after, roundtrip, before, after
+from A64Straight.Agree use both
 from A64Straight.Control use Action, act, jump, branch, leave, halt, choose, execute, one
 from A64Straight.Term use Assign, Regs, bounded, literals, put, run, value
 

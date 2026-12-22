@@ -4,13 +4,12 @@ from Prim.Native.Nat use ℕ
 from native.Bool use eqb
 from std.Bool use Bool, cond, true, false
 from std.Logic use inl, inr
-from std.Option use Option, none, some
+from std.Option use Option, some
 from std.Path use ◌≡◌, refl, ap, ◌∙◌, sym
 from A64Straight.Term use Term, Regs, put, put-value, subst, value, value-subst
-from A64Straight.Control use Tree, leaf, fork, stuck, at
+from A64Straight.Control use Tree, leaf, fork, at
 from A64Straight.Mir use meaning, term-of
-from A64Straight.Source use
-    Code, done, step, compare, branch, ret, compared, eval, onward, thereafter, Outcome
+from A64Straight.Source use Code, done, step, compare, branch, ret, compared, eval, thereafter, Outcome
 from A64Straight.Match use answer
 
 abbrev pub Env : Type 0
