@@ -5,7 +5,8 @@
 
 ghost { from Rattle.link.specs.Internal.Measure use IsMeasured, definitions_in };
 ghost {
-  from Rattle.link.specs.Link use CanLayOut, IsPlaceable, IsWellFormed, definitions_of, suits
+  from Rattle.link.specs.Link use
+    CanLayOut, IsPage, IsPlaceable, IsWellFormed, definitions_of, suits
 };
 ghost { from RattleLemmas.Lists use flat_map };
 ghost { from RattleLemmas.Results use IsOk, OnErr, OnOk };
@@ -37,6 +38,7 @@ impl<'a> Measure<'a> {
             OnOk result.1 (definitions_in result.0.items ≡ definitions_of objects.now)
         }
         ensures err { OnErr result.1 (¬ CanLayOut (definitions_of objects.now)) }
+        ensures page { result.0.sizes.page ≡ 4096 }
     {
         let batches = contents::batches(objects);
         let mut measure = Measure {
@@ -48,7 +50,14 @@ impl<'a> Measure<'a> {
     }
 
     /// Like `of`, with pages of `page` bytes.
-    pub fn of_paged(objects: &'a [Object], page: u64) -> (Self, Result<(), Error>) {
+    pub fn of_paged(objects: &'a [Object], page: u64) -> (Self, Result<(), Error>)
+        requires { IsPage page }
+        ensures measured { IsMeasured result.0 }
+        ensures ok {
+            OnOk result.1 (definitions_in result.0.items ≡ definitions_of objects.now)
+        }
+        ensures page { result.0.sizes.page ≡ page }
+    {
         let batches = contents::batches(objects);
         let mut measure = Measure {
             sizes: Sizes::paged(page),
@@ -61,6 +70,7 @@ impl<'a> Measure<'a> {
     fn add_batches(&mut self, batches: &[&'a [Definition]]) -> Result<(), Error>
         requires { IsMeasured self.old }
         ensures measured { IsMeasured self.new }
+        ensures page { self.new.sizes.page ≡ self.old.sizes.page }
         ensures ok {
             OnOk result (
               definitions_in self.new.items
@@ -68,7 +78,8 @@ impl<'a> Measure<'a> {
         }
         ensures err {
             OnErr result (
-              ¬ CanLayOut
+              self.old.sizes.page ≡ 4096
+              → ¬ CanLayOut
                 (definitions_in self.old.items ++ flat_map (λ batch. batch.now) batches.now))
         }
     {
@@ -81,13 +92,16 @@ impl<'a> Measure<'a> {
     fn add_all(&mut self, definitions: &'a [Definition]) -> Result<(), Error>
         requires { IsMeasured self.old }
         ensures measured { IsMeasured self.new }
+        ensures page { self.new.sizes.page ≡ self.old.sizes.page }
         ensures ok {
             OnOk result (
               definitions_in self.new.items
               ≡ definitions_in self.old.items ++ definitions.now)
         }
         ensures err {
-            OnErr result (¬ CanLayOut (definitions_in self.old.items ++ definitions.now))
+            OnErr result (
+              self.old.sizes.page ≡ 4096
+              → ¬ CanLayOut (definitions_in self.old.items ++ definitions.now))
         }
     {
         for definition in definitions {
@@ -100,13 +114,16 @@ impl<'a> Measure<'a> {
     fn add(&mut self, definition: &'a Definition) -> Result<(), Error>
         requires { IsMeasured self.old }
         ensures measured { IsMeasured self.new }
+        ensures page { self.new.sizes.page ≡ self.old.sizes.page }
         ensures ok {
             OnOk result (
               definitions_in self.new.items
               ≡ definitions_in self.old.items ++ definition.now ∷ [])
         }
         ensures err {
-            OnErr result (¬ CanLayOut (definitions_in self.old.items ++ definition.now ∷ []))
+            OnErr result (
+              self.old.sizes.page ≡ 4096
+              → ¬ CanLayOut (definitions_in self.old.items ++ definition.now ∷ []))
         }
     {
         check_placeable(definition)?;

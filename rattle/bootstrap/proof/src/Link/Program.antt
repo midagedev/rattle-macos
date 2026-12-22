@@ -99,8 +99,10 @@ mod _ (hints : Hints) where
       thread_locals = hints.sizes.locals;
       align = 4096;
       widest = fallback;
+      page = 4096;
       aligns = ((omega, refl), omega, omega);
       fits = omega only is_small;
+      pages = (inl refl, omega, omega);
     }
 
     same_section : (section : Section)
@@ -227,12 +229,12 @@ mod _ (hints : Hints) (runtime : Unit {0} → List Definition)
     pub is_static_pie : IsStaticPie bytes
     is_static_pie =
         headers_are_static_pie {sizes = the_sizes} sections
-          (record { size = it.has_length; has_entry = has_entry }) has_parts.0 has_parts.1
+          (record { is_for_linux = refl; size = it.has_length; has_entry = has_entry }) has_parts.0 has_parts.1
 
     maps_body : All (λ n. n < 256) bytes → WhenLoaded bytes (MapsBody the_sizes entry it.body)
     maps_body are_bytes =
         headers_map_body {sizes = the_sizes} sections
-          (record { size = it.has_length; has_entry = has_entry }) has_parts.0 has_parts.1
+          (record { is_for_linux = refl; size = it.has_length; has_entry = has_entry }) has_parts.0 has_parts.1
           (All_split (λ n. n < 256) _ it.body (subst (All λ n. n < 256) it.is_file are_bytes)).1
 
   mod _ {process : ProcessImage} (maps : MapsBody the_sizes entry it.body process) where

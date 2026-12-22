@@ -22,7 +22,7 @@ from native.Bool use eqb, ltb
 from native.List use get_or, length
 from std.Bool use Bool, cond, false, not, true, ◌&&◌, ◌||◌
 from std.List use List, [], map, ◌++◌, ◌∷◌
-from std.Logic use ◌≢◌
+from std.Logic use ◌≢◌, ◌⊎◌
 from std.Path use ◌≡◌
 
 abbrev pub definitions_of : List Object → List Definition
@@ -45,6 +45,14 @@ image_size objects = sum_by (λ it. footprint it.contents) (definitions_of objec
 -- What the largest image leaves for the items, beside the headers and padding.
 abbrev pub max_footprint : ℕ
 max_footprint = MAX_IMAGE_BYTES - 8 * 4096
+
+-- Linux's page on x86-64, or arm64 macOS's.
+abbrev pub IsPage : ℕ → Type 0
+IsPage page = (page ≡ 4096) ⊎ (page ≡ 16384)
+
+-- The same in pages of this size, which only an executable for Linux has to have as above.
+abbrev pub footprint_in_pages : (page : ℕ) → ℕ
+footprint_in_pages page = MAX_IMAGE_BYTES - 8 * page
 
 abbrev pub is_code : Contents → Bool
 is_code (Kind.Code _) = true

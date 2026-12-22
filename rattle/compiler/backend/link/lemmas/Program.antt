@@ -24,8 +24,8 @@ from Rattle.link.specs.Lemmas.Contents use contents_have_item, contents_size
 from Rattle.link.specs.Lemmas.Lists use zeros-index
 from Rattle.link.specs.Lemmas.References use AllTargets-weaken, has_near-item
 from Rattle.link.specs.Lemmas.Sections use
-    first_local-aligned, first_local-near, inside_or_apart, is_cache-section, is_code-section,
-    is_thread_local-section, rights_in-own, same_section-iff, start_of-first
+    are_linux_pages, first_local-aligned, first_local-near, in_pages-whole, inside_or_apart, is_cache-section, is_code-section,
+    is_thread_local-section, rights_in-own, same_section-iff, start_of-first, starts_a_page
 from Rattle.link.specs.Link use
     CanLink, Defines, MayUse, all_relocations, declared_symbols, definitions_of, is_cache, is_code,
     is_from_runtime, locals_footprint, name_size, slot_size
@@ -93,7 +93,7 @@ mod _ {layout : Layout} (objects : List Object)
       → CanLink objects
   can_link has_start references reaches names_fit = record {
     names_fit = names_fit;
-    reaches = λ near. omega only (reaches near, is_layout.sizes_of.in_total);
+    reaches = λ near. omega only (reaches near, is_layout.is_for_linux, is_layout.sizes_of.in_total);
     can_lay_out = is_layout.can_lay_out;
     has_start = (find-iff is_layout (Runtime Start)).0 has_start;
     has_imports = λ k d inside j e within.
@@ -132,7 +132,7 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
 
   length-padded : {section : Section} {contents : Bytes}
       → IsContentsOf layout section (definitions_of objects) contents
-      → let size = size_in layout.sizes section in length (padded contents size) ≡ in_pages size
+      → let size = size_in layout.sizes section in length (padded contents size) ≡ in_pages 4096 size
   length-padded is_contents =
       rw (length-append, length-replicate, contents_size is_layout is_contents) omega
 
@@ -151,7 +151,8 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
           × (4096 + length (a ++ b) ≡ start_of layout.sizes Text)
           × (4096 + length ((a ++ b) ++ c) ≡ start_of layout.sizes Data)
           × (4096 + length body ≡ start_of layout.sizes Bss) =
-        omega only (length-padded is_pointers, length-padded is_rodata, length-padded is_text,
+        omega only (is_layout.is_for_linux, are_linux_pages layout.sizes is_layout.is_for_linux,
+          length-padded is_pointers, length-padded is_rodata, length-padded is_text,
           length-padded is_variables, length-append a b, length-append (a ++ b) c,
           length-append ((a ++ b) ++ c) d) in
       let has_abc = HasAt-left ((a ++ b) ++ c) d (HasAt-self body) in
@@ -160,7 +161,7 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
         contents = pointers;
         is_contents = is_pointers;
         is_in_order = λ _. refl;
-        has = HasAt-left pointers _ (HasAt-left a b has_ab);
+        has = rw is_layout.is_for_linux (HasAt-left pointers _ (HasAt-left a b has_ab));
       },
         record {
           contents = rodata;
@@ -190,6 +191,7 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
         (address_in layout (Runtime Start))
         (body_of layout.sizes pointers rodata text variables)
   can_write = record {
+    is_for_linux = is_layout.is_for_linux;
     size = body_has_sections.4;
     has_entry = item_is_below_end is_layout (Runtime Start) λ never. never;
   }
@@ -222,7 +224,9 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
       let it = get_or (definitions_of objects) k d in
       let start = address_in layout (symbol_of it) in
       let is_at = item_address is_layout k d inside in
-      let is_after = start_of-first layout.sizes (section_of it.contents) in
+      let is_after : (4096 ≤ start_of layout.sizes (section_of it.contents))
+          × (layout.sizes.page ≡ 4096) =
+        omega only (is_layout.is_for_linux, start_of-first layout.sizes (section_of it.contents)) in
       elim (in_body_or_zeros start it.contents) [
         | inl in_body ↦
             let has : HasAt body (start - 4096) (initial_bytes (address_in layout) it) =
@@ -269,18 +273,22 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
     base = maps.base;
     offset = address_in layout;
     has_bounds = record {
-      is_aligned = (maps.is_aligned.0, omega, omega);
-      has_locals = omega;
+      is_aligned =
+          let start = starts_a_page layout.sizes ThreadLocals in
+          let pages = are_linux_pages layout.sizes is_layout.is_for_linux in
+          (maps.is_aligned.0, omega (start, pages), omega (start, pages));
+      has_locals = omega (is_layout.is_for_linux, starts_a_page layout.sizes ThreadLocals,
+          are_linux_pages layout.sizes is_layout.is_for_linux);
       has_first_local =
           let align = layout.sizes.widest.align in
-          let (is_alignment, is_large, _, _, _) = layout.sizes.widest.fits in
+          let (is_alignment, is_large, _, _) = layout.sizes.widest.fits in
           (is_alignment.0, is_pages align is_alignment is_large,
             aligned-add maps.base _ align
               (aligned_for_less maps.base align _ is_alignment layout.sizes.aligns.0
                 layout.sizes.aligns.1 maps.is_aligned.1)
               (first_local-aligned layout.sizes),
-            omega, first_local-near layout.sizes);
-      first = (refl, omega);
+            omega, first_local-near layout.sizes is_layout.is_for_linux);
+      first = (refl, omega only is_layout.is_for_linux);
       last = λ symbol _. address_in-last is_layout symbol;
       is_above_null = maps.is_above_null;
       in_user_space = maps.in_user_space;
@@ -292,7 +300,11 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
         record {
           has_bytes = rw (← rights_in-own it.contents) (
               maps.has_part (section_of it.contents) (address_in layout (symbol_of it)) _
-                in_section.0 (omega only (size, in_section)) same);
+                in_section.0
+                (omega only (size, in_section,
+                  in_pages-whole layout.sizes.page
+                    (size_in layout.sizes (section_of it.contents)) layout.sizes.pages.0))
+                same);
           has_size = size;
           is_aligned = item_is_aligned is_layout k d inside;
           starts_a_slot = item_starts_a_slot is_layout k d inside;
@@ -326,13 +338,18 @@ mod _ {layout : Layout} {pointers rodata text variables : Bytes} (objects : List
               (λ (it : Definition).
                 cond (is_thread_local-section it.contents i) (slot_size it.contents) 0)
               (definitions_of objects) in
-        omega only (same, is_layout.sizes_of.each ThreadLocals);
-    is_small = omega only layout.sizes.fits;
+        omega only (same, is_layout.sizes_of.each ThreadLocals,
+          are_linux_pages layout.sizes is_layout.is_for_linux);
+    is_small = omega only (layout.sizes.fits, is_layout.is_for_linux);
     has_pointers =
         let size = contents_size is_layout is_pointers in
         let in_body = body_has_sections.0 in
         let has = rw (in_body.is_contents.bytes, ← is_pointers.bytes) at in_body.has in
         rw (← is_pointers.bytes)
-          (maps.has_part Pointers 4096 pointers omega (omega only size) has.byte, omega only size);
+          (maps.has_part Pointers layout.sizes.page pointers omega
+              (omega only (size, is_layout.is_for_linux,
+                are_linux_pages layout.sizes is_layout.is_for_linux))
+              has.byte,
+            omega only (size, is_layout.is_for_linux));
     starts = maps.starts;
   }

@@ -44,8 +44,11 @@ impl<'a> Layout<'a> {
       from Rattle.link.specs.Internal.Layout use
         HasAddress, IsAt, IsLayoutOf, IsSiteOf, Owns, Provides, address_in, find
     };
-    ghost { from Rattle.link.specs.Internal.Measure use IsMeasured, definitions_in };
-    ghost { from Rattle.link.specs.Link use CanLayOut, definitions_of };
+    ghost {
+      from Rattle.link.specs.Internal.Measure use IsMeasureOf, IsMeasured, definitions_in
+    };
+    ghost { from Rattle.link.specs.Internal.Table use Finds };
+    ghost { from Rattle.link.specs.Link use CanLayOut, IsPage, definitions_of };
 
     #[partial]
     pub fn new_in(objects: &'a [Object], pool: &Pool) -> Result<Self, Error>
@@ -61,10 +64,18 @@ impl<'a> Layout<'a> {
         })
     }
 
-    /// Like `new_in`, but with pages of `page` bytes, a power of two from `section::PAGE_BYTES` up,
-    /// such as `section::MACOS_PAGE_BYTES`.
+    /// Like `new_in`, but with pages of `page` bytes, `section::PAGE_BYTES` or
+    /// `section::MACOS_PAGE_BYTES`.
     #[partial]
-    pub fn new_paged(objects: &'a [Object], page: u64, pool: &Pool) -> Result<Self, Error> {
+    pub fn new_paged(objects: &'a [Object], page: u64, pool: &Pool) -> Result<Self, Error>
+        requires { IsPage page }
+        ensures {
+            IfOk result
+              λ it. (it.sizes.page ≡ page) × IsMeasureOf it.sizes it.items
+                  × (definitions_in it.items ≡ definitions_of objects.now)
+                  × Finds it.sizes (λ _. ⊤) (find it) (definitions_of objects.now)
+        }
+    {
         let (measure, outcome) = Measure::of_paged(objects, page);
         if let Err(refused) = outcome {
             Table::alone(measure.items.as_slice(), &measure.sizes)?;
@@ -84,6 +95,7 @@ impl<'a> Layout<'a> {
         ensures ok {
             IfOk result
               λ it. IsMeasured it × (definitions_in it.items ≡ definitions_of objects.now)
+                  × (it.sizes.page ≡ 4096)
         }
         ensures err { OnErr result (¬ CanLayOut (definitions_of objects.now)) }
     {

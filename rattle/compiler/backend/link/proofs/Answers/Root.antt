@@ -26,7 +26,8 @@ link-returns-then-is_small-clause-succeeds known =
     rw
       (stays_small known.args.objects.now (
         omega only
-          (known.is_small.ensures.value.0 known.if-is_small.is, laid_out.ok.sizes_of.in_total)))
+          (known.is_small.ensures.value.0 known.if-is_small.is, laid_out.ok.is_for_linux,
+              laid_out.ok.sizes_of.in_total)))
       known.write.ensures.succeeds
 
 pub link-returns-then-is_small-clause-size : goal.link-returns-then-is_small-clause-size-goal
@@ -35,7 +36,8 @@ link-returns-then-is_small-clause-size known =
     rw
       (stays_small known.args.objects.now (
         omega only
-          (known.is_small.ensures.value.0 known.if-is_small.is, laid_out.ok.sizes_of.in_total)))
+          (known.is_small.ensures.value.0 known.if-is_small.is, laid_out.ok.is_for_linux,
+              laid_out.ok.sizes_of.in_total)))
       known.write.ensures.size
 
 pub link-returns-then-is_small-clause-loads : goal.link-returns-then-is_small-clause-loads-goal
@@ -44,7 +46,8 @@ link-returns-then-is_small-clause-loads known =
     rw
       (stays_small known.args.objects.now (
         omega only
-          (known.is_small.ensures.value.0 known.if-is_small.is, laid_out.ok.sizes_of.in_total)))
+          (known.is_small.ensures.value.0 known.if-is_small.is, laid_out.ok.is_for_linux,
+              laid_out.ok.sizes_of.in_total)))
       known.write.ensures.loads
 
 pub link-returns-in_err-new_in-clause-succeeds :
@@ -54,7 +57,8 @@ link-returns-in_err-new_in-clause-succeeds known =
     rw
       (gets_stubs known.args.objects.now (
           grind_qf only
-            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.sizes_of.in_total)),
+            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.is_for_linux,
+              laid_out.ok.sizes_of.in_total)),
         ← known.added-larger.ensures.value, ← known.deref-2.ensures.value)
       (λ ok. absurd (grind_qf only ok),
         λ can. absurd ((rw known.in_err-new_in.is at known.new_in.ensures).err can.can_lay_out))
@@ -65,7 +69,8 @@ link-returns-clause-succeeds known =
     rw
       (gets_stubs known.args.objects.now (
           grind_qf only
-            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.sizes_of.in_total)),
+            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.is_for_linux,
+              laid_out.ok.sizes_of.in_total)),
         ← known.added-larger.ensures.value, ← known.deref.ensures.value)
       known.write-2.ensures.succeeds
 
@@ -75,7 +80,8 @@ link-returns-clause-size known =
     rw
       (gets_stubs known.args.objects.now (
           grind_qf only
-            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.sizes_of.in_total)),
+            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.is_for_linux,
+              laid_out.ok.sizes_of.in_total)),
         ← known.added-larger.ensures.value, ← known.deref.ensures.value)
       known.write-2.ensures.size
 
@@ -85,7 +91,8 @@ link-returns-clause-loads known =
     rw
       (gets_stubs known.args.objects.now (
           grind_qf only
-            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.sizes_of.in_total)),
+            (known.is_small.ensures.value.1, known.if-is_small.is, laid_out.ok.is_for_linux,
+              laid_out.ok.sizes_of.in_total)),
         ← known.added-larger.ensures.value, ← known.deref.ensures.value)
       known.write-2.ensures.loads
 
