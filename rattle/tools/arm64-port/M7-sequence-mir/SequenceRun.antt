@@ -1,0 +1,222 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from RattleDenotation.Denotation use Flow, and_then, finish_with, returning, normally, exiting, after_block,
+    run_body, run_statement, run_function, or_fault, returned_value
+from RattleDenotation.Context use Context
+from RattleDenotation.Expressions use update, Locals
+from RattleDenotation.Operations use Op, Call, call as invoke, Invocation
+from RattleLanguage.Syntax use Function, Ty, u8, Body, call, copy, return, block, skip, exit, assign,
+    function, constant, binary, ne, operand, cond, ◌⨾◌, local_types
+from RattleLanguage.Types use scalar
+from RattleLanguage.Value use Value, int, bool, Callee
+from RattleIntegers.Integer use pos
+from RattleTrees.Tree use Tree, node, trigger, pure, ◌>>=◌
+from RattleTrees.Proofs.Tree use pure-bind, node-bind, trigger-bind, bind_assoc
+from RattleTrees.Node use op, ◌⊕◌
+from native.List use get_elem?
+from std.Logic use inr
+from std.Bool use false, xor, cond as choose
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌, ◌∙◌, ap, refl, sym, subst
+from Validate.SequenceMir use Test, args-of, value-of, All, Meaning, tests, success
+from Validate.SequenceProof use Group, either, single, flatten, clauses
+from Validate.SequenceTree use entry-function, sequence, check-result, failure, actuals, result-ty
+
+abbrev pub Effects : Type 0
+Effects = Tree (Op ⊕ Call) Value
+
+abbrev pub K : Type 0
+K = Flow → Effects
+
+abbrev pub request : Test → Invocation
+request t = invoke (record { id = t.id; generic_args = [] }) (args-of t) (scalar (result-ty t))
+
+pub data Runs (decode : List ℕ → Function) : List Test → Effects → Value → Type 0 where
+    done : (v : Value) → Runs decode [] (pure v) v
+    step : (t : Test) (ts : List Test) (f : Value → Effects) (v : Value) →
+        Meaning decode t → Runs decode ts (f (value-of t)) v →
+        Runs decode (t ∷ ts) (node (op (inr (request t)) f)) v
+
+abbrev pub changed : Test → ℕ → ℕ → Locals → Locals
+changed t dst flag loc = update (update loc dst (value-of t)) flag (bool false)
+
+-- Explicit conversion obligations for each concrete site, quantified over
+-- arbitrary environments and incoming locals.
+abbrev pub Good : List Ty → Test → ℕ → ℕ → Type 0
+Good ts t dst flag = (ctx : Context) (loc : Locals) →
+    let out = update loc dst (value-of t) in
+    let final = changed t dst flag loc in
+    let store = finish_with ctx ts loc dst in
+    (run_statement ctx ts (call dst (function t.id []) (actuals t)) loc ≡
+        (pure (record { id = t.id; generic_args = [] }) >>= λ c.
+         pure (args-of t) >>= λ vs. pure (scalar (result-ty t)) >>= λ ty.
+         trigger (inr (invoke c vs ty)) >>= store)) ×
+    (store (value-of t) ≡ pure (normally out)) ×
+    (run_statement ctx ts (assign flag (binary ne (result-ty t) (copy dst)
+        (constant (result-ty t) t.expected))) out ≡
+        (pure (bool false) >>= finish_with ctx ts out flag)) ×
+    (finish_with ctx ts out flag (bool false) ≡ pure (normally final)) ×
+    ((a b : Body) → run_statement ctx ts (cond (copy flag) a b) final ≡
+        (pure false >>= λ holds. choose holds (run_body ctx ts a final) (run_body ctx ts b final)))
+
+abbrev pub Slots : List Ty → ℕ → List Group → Type 0
+Slots ts i [] = Unit {0}
+Slots ts i (single t ∷ gs) = Good ts t (i + 1) i × Slots ts (i + 2) gs
+Slots ts i (either t u ∷ gs) =
+    Good ts t (i + 2) i × (Good ts u (i + 3) (i + 1) × Slots ts (i + 4) gs)
+
+pub slots : Slots (local_types entry-function) 1 clauses
+unfolding xor
+slots = SLOT_PROOFS
+
+mod _ (ctx : Context) (ts : List Ty) where
+  abbrev pub exec : Body → Locals → K → Effects
+  exec b loc k = run_body ctx ts b loc >>= k
+
+  pub one : (decode : List ℕ → Function) (t : Test) (rest : List Test) (dst flag : ℕ)
+      (a b tail : Body) (loc : Locals) (k : K) (v : Value) →
+      Good ts t dst flag → Meaning decode t →
+      Runs decode rest ((run_body ctx ts b (changed t dst flag loc) >>=
+          and_then (run_body ctx ts tail)) >>= k) v →
+      Runs decode (t ∷ rest) (exec (check-result t dst flag a b tail) loc k) v
+  one decode t rest dst flag a b tail loc k v good leaf resume =
+      let g = good ctx loc in
+      let store = finish_with ctx ts loc dst in
+      let ref : Callee = record { id = t.id; generic_args = [] } in
+      let ty = scalar (result-ty t) in
+      let first = call dst (function t.id []) (actuals t) in
+      let cmp = assign flag (binary ne (result-ty t) (copy dst) (constant (result-ty t) t.expected)) in
+      let branch = cond (copy flag) a b in
+      let after = and_then (run_body ctx ts (cmp ⨾ branch ⨾ tail)) in
+      let jump = and_then (run_body ctx ts (branch ⨾ tail)) in
+      let next = and_then (run_body ctx ts tail) in
+      let out = update loc dst (value-of t) in
+      let final = changed t dst flag loc in
+      let issue : run_statement ctx ts first loc ≡ node (op (inr (request t)) store) =
+          g.0 ∙ pure-bind ref (λ c. pure (args-of t) >>= λ vs. pure ty >>= λ r.
+              trigger (inr (invoke c vs r)) >>= store)
+          ∙ pure-bind (args-of t) (λ vs. pure ty >>= λ r. trigger (inr (invoke ref vs r)) >>= store)
+          ∙ pure-bind ty (λ r. trigger (inr (invoke ref (args-of t) r)) >>= store)
+          ∙ trigger-bind (inr (request t)) store in
+      let f : Value → Effects = λ x. (store x >>= after) >>= k in
+      let opened : exec (check-result t dst flag a b tail) loc k ≡ node (op (inr (request t)) f) =
+          ap (λ n. n >>= k) (ap (λ n. n >>= after) issue ∙ node-bind (op (inr (request t)) store) after)
+          ∙ node-bind (op (inr (request t)) λ x. store x >>= after) k in
+      let saved : run_statement ctx ts cmp out ≡ pure (normally final) =
+          g.2 ∙ pure-bind (bool false) (finish_with ctx ts out flag) ∙ g.3 in
+      let jumped : run_statement ctx ts branch final ≡ run_body ctx ts b final =
+          g.4 a b ∙ pure-bind false (λ holds. choose holds (run_body ctx ts a final) (run_body ctx ts b final)) in
+      let resumed : f (value-of t) ≡ ((run_body ctx ts b final >>= next) >>= k) =
+          ap (λ n. n >>= k) (ap (λ n. n >>= after) g.1 ∙ pure-bind (normally out) after
+          ∙ ap (λ n. n >>= jump) saved ∙ pure-bind (normally final) jump
+          ∙ ap (λ n. n >>= next) jumped) in
+      subst (λ x. Runs decode (t ∷ rest) x v) (sym opened)
+          (step t rest f v leaf (subst (λ x. Runs decode rest x v) (sym resumed) resume))
+
+
+  abbrev pub unwind : Body → K → K
+  unwind tail k flow = (pure (after_block flow) >>= and_then (run_body ctx ts tail)) >>= k
+
+  pub peel : (b tail : Body) (loc : Locals) (k : K) →
+      exec (block b ⨾ tail) loc k ≡ exec b loc (unwind tail k)
+  peel b tail loc k =
+      let r = run_body ctx ts b loc in
+      let next = and_then (run_body ctx ts tail) in
+      ap (λ n. n >>= k) (bind_assoc r (λ f. pure (after_block f)) next)
+      ∙ bind_assoc r (λ f. pure (after_block f) >>= next) k
+
+  pub pop : (tail : Body) (loc : Locals) (k : K) →
+      unwind tail k (exiting 0 loc) ≡ exec tail loc k
+  pop tail loc k =
+      ap (λ n. n >>= k) (pure-bind (normally loc) (and_then (run_body ctx ts tail)))
+
+  pub leave : (n : ℕ) (loc : Locals) (tail : Body) (k : K) →
+      ((run_body ctx ts (exit n ⨾ skip) loc >>= and_then (run_body ctx ts tail)) >>= k)
+          ≡ k (exiting n loc)
+  leave n loc tail k =
+      let ex = exiting n loc in
+      let next = and_then (run_body ctx ts tail) in
+      ap (λ x. x >>= k) (ap (λ x. x >>= next) (pure-bind ex (and_then (run_body ctx ts skip)))
+          ∙ pure-bind ex next) ∙ pure-bind ex k
+
+  pub pair : (decode : List ℕ → Function) (t u : Test) (rest : List Test) (i : ℕ)
+      (tail : Body) (loc : Locals) (k : K) (v : Value) →
+      Good ts t (i + 2) i → Good ts u (i + 3) (i + 1) →
+      Meaning decode t → Meaning decode u →
+      ((l : Locals) → Runs decode rest (exec tail l k) v) →
+      let left = check-result t (i + 2) i skip (exit 0 ⨾ skip) (exit 1 ⨾ skip) in
+      let right = check-result u (i + 3) (i + 1) skip (exit 1 ⨾ skip) skip in
+      Runs decode (t ∷ u ∷ rest)
+          (exec (block (block (block (block left ⨾ right) ⨾ failure t) ⨾ skip) ⨾ tail) loc k) v
+  pair decode t u rest i tail loc k v gt gu ft fu resume =
+      let left = check-result t (i + 2) i skip (exit 0 ⨾ skip) (exit 1 ⨾ skip) in
+      let right = check-result u (i + 3) (i + 1) skip (exit 1 ⨾ skip) skip in
+      let inner = block left ⨾ right in
+      let mid = block inner ⨾ failure t in
+      let outer = block mid ⨾ skip in
+      let k1 = unwind tail k in
+      let k2 = unwind skip k1 in
+      let k3 = unwind (failure t) k2 in
+      let k4 = unwind right k3 in
+      let p = changed t (i + 2) i loc in
+      let q = changed u (i + 3) (i + 1) p in
+      let next = and_then (run_body ctx ts (failure t)) in
+      let take-right = leave 0 p (exit 1 ⨾ skip) k4 ∙ pop right p k3 in
+      let finish = leave 1 q skip k3
+          ∙ ap (λ n. n >>= k2) (pure-bind (exiting 0 q) next)
+          ∙ pure-bind (exiting 0 q) k2 ∙ pop skip q k1
+          ∙ pure-bind (normally q) k1
+          ∙ ap (λ n. n >>= k) (pure-bind (normally q) (and_then (run_body ctx ts tail))) in
+      let second = one decode u rest (i + 3) (i + 1) skip (exit 1 ⨾ skip) skip p k3 v gu fu
+          (subst (λ x. Runs decode rest x v) (sym finish) (resume q)) in
+      let first = one decode t (u ∷ rest) (i + 2) i skip (exit 0 ⨾ skip) (exit 1 ⨾ skip) loc k4 v gt ft
+          (subst (λ x. Runs decode (u ∷ rest) x v) (sym take-right) second) in
+      let unwrap = peel outer tail loc k ∙ peel mid skip loc k1 ∙ peel inner (failure t) loc k2
+          ∙ peel left right loc k3 in
+      subst (λ x. Runs decode (t ∷ u ∷ rest) x v) (sym unwrap) first
+
+
+abbrev pub finish : Context → K
+finish ctx flow = or_fault (returned_value ctx (Ty.int u8) flow)
+
+abbrev pub result : Value
+result = int u8 (pos success)
+
+abbrev pub types : List Ty
+types = local_types entry-function
+
+pub returns : (ctx : Context) (i : ℕ) (loc : Locals) →
+    exec ctx types (sequence i [] success) loc (finish ctx) ≡ pure result
+returns ctx i loc =
+    let last = and_then (run_body ctx types (return (copy 0) ⨾ skip)) in
+    let out = update loc 0 result in
+    let end = and_then (run_body ctx types skip) in
+    ap (λ n. n >>= finish ctx)
+        (ap (λ n. n >>= last) (pure-bind result (finish_with ctx types loc 0))
+        ∙ pure-bind (normally out) last ∙ pure-bind (returning result) end)
+    ∙ pure-bind (returning result) (finish ctx)
+
+pub walk : (decode : List ℕ → Function) (ctx : Context) (gs : List Group) (i : ℕ) (loc : Locals) →
+    Slots types i gs → All (Meaning decode) (flatten gs) →
+    Runs decode (flatten gs) (exec ctx types (sequence i gs success) loc (finish ctx)) result
+walk decode ctx [] i loc _ _ =
+    subst (λ x. Runs decode [] x result) (sym (returns ctx i loc)) (done result)
+walk decode ctx (single t ∷ gs) i loc good leaf =
+    let tail = sequence (i + 2) gs success in
+    let out = changed t (i + 1) i loc in
+    let resumed = ap (λ n. n >>= finish ctx)
+          (pure-bind (normally out) (and_then (run_body ctx types tail))) in
+    one ctx types decode t (flatten gs) (i + 1) i (failure t) skip tail loc (finish ctx) result good.0 leaf.0
+        (subst (λ x. Runs decode (flatten gs) x result) (sym resumed)
+            (walk decode ctx gs (i + 2) out good.1 leaf.1))
+walk decode ctx (either t u ∷ gs) i loc good leaf =
+    pair ctx types decode t u (flatten gs) i (sequence (i + 4) gs success) loc (finish ctx) result
+        good.0 good.1.0 leaf.0 leaf.1.0
+        (λ out. walk decode ctx gs (i + 4) out good.1.1 leaf.1.1)
+
+pub execute : (decode : List ℕ → Function) (ctx : Context) → All (Meaning decode) tests →
+    Runs decode tests (run_function ctx entry-function []) result
+execute decode ctx leaf =
+    let loc : Locals = get_elem? [] in
+    let start = pure-bind loc (λ l. exec ctx types entry-function.body l (finish ctx)) in
+    subst (λ x. Runs decode tests x result) (sym start) (walk decode ctx clauses 1 loc slots leaf)

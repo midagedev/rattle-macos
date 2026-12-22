@@ -1,0 +1,32 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Rattle.mir.specs.VSequenceTree use entry-function
+from Rattle.mir.specs.VSequenceProof use entry-pos, exact-entry, clauses, encoding
+from Rattle.mir.specs.VSequenceMir use success
+from Rattle.mir.specs.VDirectory use body
+from Rattle.mir.specs.Probe use decoded
+from Rattle.mir.specs.Bodies use body_of
+from Rattle.mir.specs.Internal.Nesting use nested
+from Rattle.mir.specs.Internal.Grammar use
+    binary_op, entry, function, function_ref, generics, int_ty, mode, operand, rvalue, statement, ty
+from Rattle.mir.specs.Internal.Parser use
+    byte, counted_bytes, four_bytes, items, list, one_of, pair, raw, return,
+    take_bytes, u32, u64, ◌>>=◌
+from std.Path use refl, ◌≡◌, ap, ◌∙◌, sym, subst
+from Rattle.mir.specs.VSequenceRun use execute, Runs, result
+from Rattle.mir.specs.VSequenceMir use All, Meaning, tests
+from RattleDenotation.Denotation use run_function
+from RattleDenotation.Context use Context
+from std.List use []
+
+pub parsed : decoded (encoding clauses success) ≡ entry-function
+unfolding function generics entry pair statement function_ref rvalue binary_op mode operand ty int_ty one_of byte return ◌>>=◌ u32 u64 take_bytes list items raw counted_bytes four_bytes body_of nested
+parsed = refl
+
+pub entry-decoded : decoded (body entry-pos) ≡ entry-function
+entry-decoded = ap decoded exact-entry ∙ parsed
+
+pub execute-entry : (ctx : Context) → All (Meaning decoded) tests →
+    Runs decoded tests (run_function ctx (decoded (body entry-pos)) []) result
+execute-entry ctx leaf =
+    subst (λ f. Runs decoded tests (run_function ctx f []) result) (sym entry-decoded)
+        (execute decoded ctx leaf)

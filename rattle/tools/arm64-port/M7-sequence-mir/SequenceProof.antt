@@ -1,0 +1,146 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌, ◌<◌
+from native.List use length
+from native.Bool use eqb, ltb
+from std.Bool use Bool, true, false, cond, ◌&&◌
+from std.List use List, [], ◌∷◌, ◌++◌
+from std.Path use ◌≡◌, refl
+from Rattle.base.specs.Item use child_id
+from RattleLemmas.Widths use w64, w32
+from RattleLemmas.Digits use read_le, to_le_bytes
+from Validate.Directory use Groups, complete, member, named, body, slice, payload
+from Validate.SequenceMir use Test, All, tests, success, TEST_NAMES
+
+-- A Group captures one return-on-error clause. The paired lowering uses
+-- four nested blocks with exits 0/1. One statement at top level replaces
+-- six statements in the two-call case.
+pub data Group : Type 0 where
+    single : Test → Group
+    either : Test → Test → Group
+
+abbrev pub flatten : List Group → List Test
+flatten [] = []
+flatten (single t ∷ rest) = t ∷ flatten rest
+flatten (either t u ∷ rest) = t ∷ u ∷ flatten rest
+
+abbrev pub statements : List Group → ℕ
+statements [] = 2
+statements (single t ∷ rest) = 3 + statements rest
+statements (either t u ∷ rest) = 1 + statements rest
+
+abbrev pub result-tag : Test → List ℕ
+result-tag t = cond t.boolean [ 1 ] [ 6, t.lane ]
+
+abbrev pub locals : List Group → List ℕ
+locals [] = [ 5, 5, 2, 6, 2, 0, 4, 5, 5 ]
+locals (single t ∷ rest) = [ 1 ] ++ result-tag t ++ locals rest
+locals (either t u ∷ rest) = [ 1, 1 ] ++ result-tag t ++ result-tag u ++ locals rest
+
+abbrev pub packet : ℕ → List ℕ → List ℕ
+packet n bytes = [ n + 1 ] ++ to_le_bytes w32 (length bytes) ++ bytes
+
+abbrev pub operands : ℕ → List ℕ → List ℕ
+operands k [] = []
+operands k (x ∷ xs) = [ 1, 6, k ] ++ to_le_bytes w64 x ++ operands k xs
+
+abbrev pub invoke : Test → ℕ → ℕ → List ℕ
+invoke t dst flag =
+    let ty = result-tag t in
+    [ 4, dst, 0 ] ++ to_le_bytes w64 t.id ++ [ 0 ] ++
+    packet (length t.args) (operands t.lane t.args) ++
+    [ 0, flag, 2, 22 ] ++ ty ++ [ 0, dst, 1 ] ++ ty ++
+    to_le_bytes w64 t.expected ++ [ 8, 0, flag ]
+
+abbrev pub fail : Test → List ℕ
+fail t = [ 13, 1, 6, 0 ] ++ to_le_bytes w64 t.error
+
+abbrev pub block : ℕ → List ℕ → List ℕ
+block n bytes = [ 10 ] ++ packet n bytes
+
+abbrev pub fragment : ℕ → Group → List ℕ
+fragment i (single t) =
+    invoke t (i + 1) i ++ packet 1 (fail t) ++ [ 0 ]
+fragment i (either t u) =
+    let left = invoke t (i + 2) i ++ [ 0 ] ++ packet 1 [ 12, 0 ] ++ [ 12, 1 ] in
+    let right = invoke u (i + 3) (i + 1) ++ [ 0 ] ++ packet 1 [ 12, 1 ] in
+    block 1 (block 2 (block 4 (block 4 left ++ right) ++ fail t))
+
+abbrev pub code : ℕ → List Group → ℕ → List ℕ
+code i [] ok = [ 0, 0, 0, 1, 6, 0 ] ++ to_le_bytes w64 ok ++ [ 13, 0, 0 ]
+code i (single t ∷ rest) ok = fragment i (single t) ++ code (i + 2) rest ok
+code i (either t u ∷ rest) ok = fragment i (either t u) ++ code (i + 4) rest ok
+
+abbrev pub encoding : List Group → ℕ → List ℕ
+encoding gs ok =
+    [ 0, 0, 0, 6, 0 ] ++ packet (9 + 2 * length (flatten gs)) ([ 6, 0 ] ++ locals gs) ++
+    [ 0 ] ++ packet (statements gs) (code 1 gs ok)
+
+abbrev pub arguments-fit : ℕ → List ℕ → Bool
+arguments-fit n [ x ] = ltb x n
+arguments-fit n [ x, y ] = ltb x n && ltb y n
+arguments-fit n _ = false
+
+abbrev pub valid : Test → Bool
+valid t =
+    let limit = 2 ^ (8 * 2 ^ t.lane) in
+    ltb t.lane 4 && arguments-fit limit t.args &&
+    ltb t.expected (cond t.boolean 2 limit) && ltb t.error 256 && ltb t.id (2 ^ 64)
+
+abbrev pub group-ok : List Group → Bool
+group-ok [] = true
+group-ok (single t ∷ rest) = group-ok rest
+group-ok (either t u ∷ rest) = eqb t.error u.error && group-ok rest
+
+abbrev pub key : ℕ → ℕ
+key i = read_le w64 (slice i 8) 0
+
+abbrev pub Bound : Groups → Test → Type 0
+Bound gs t = (member t.pos gs ≡ true) × (named t.pos t.name ≡ true) ×
+    (key t.pos ≡ t.id) × (valid t ≡ true)
+
+-- Concrete proposed witness. Every group boundary, argument, local, call,
+-- branch and result in the body below is checked by conversion.
+WITNESS
+
+pub entry-index : complete index ≡ true
+entry-index = refl
+
+pub entry-site :
+    (member entry-pos index ≡ true) × (named entry-pos entry-name ≡ true) ×
+    (key 4 ≡ key entry-pos) × (payload entry-pos ≡ entry-start)
+unfolding child_id
+entry-site = (refl, refl, refl, refl)
+
+pub grouped :
+    (flatten clauses ≡ tests) × (group-ok clauses ≡ true) ×
+    (statements clauses < 254) × (9 + 2 * length tests < 254) × (success < 256)
+grouped = (refl, refl, omega, omega, omega)
+
+pub exact-entry : body entry-pos ≡ encoding clauses success
+exact-entry = refl
+
+pub bound-calls : All (Bound index) tests
+unfolding child_id
+bound-calls = BOUND_CALLS
+
+-- Absolute positions of the call opcodes in the original verdict.
+abbrev pub sites : ℕ → ℕ → List Group → List ℕ
+sites n i [] = []
+sites n i (single t ∷ gs) =
+    n ∷ sites (n + length (fragment i (single t))) (i + 2) gs
+sites n i (either t u ∷ gs) =
+    (n + 24) ∷ (n + 24 + length (invoke t (i + 2) i) + 10) ∷
+    sites (n + length (fragment i (either t u))) (i + 4) gs
+
+abbrev pub matches : List ℕ → List Test → Bool
+matches [] [] = true
+matches (n ∷ ns) (t ∷ ts) = eqb (key (n + 3)) t.id && matches ns ts
+matches _ _ = false
+
+abbrev pub offsets : List ℕ
+offsets = OFFSETS
+
+pub references :
+    (sites (entry-start + 18 + length (locals clauses)) 1 clauses ≡ offsets) ×
+    (matches offsets tests ≡ true)
+references = (refl, refl)

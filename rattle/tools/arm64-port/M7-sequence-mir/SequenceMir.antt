@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌*◌, ◌^◌, ◌<◌
+from native.Bool use eqb
+from std.Bool use Bool, true, false, cond
+from std.List use List, [], ◌∷◌, ◌++◌, map
+from std.Path use ◌≡◌, refl
+from RattleLanguage.Syntax use Function, IntTy, u8, u16, u32, u64
+from RattleLanguage.Value use Value, int, bool
+from RattleIntegers.Integer use pos as positive
+from RattleDenotation.Context use Context
+from RattleDenotation.Denotation use run_function
+from RattleTrees.Tree use pure
+from Validate.Directory use body, named, member, slice, payload
+from RattleLemmas.Digits use read_le, to_le_bytes
+from RattleLemmas.Widths use w64, w32
+
+pub record Test : Type 0 where
+    pub pos : ℕ
+    pub id : ℕ
+    pub pc : ℕ
+    pub name : List (List ℕ)
+    pub lane : ℕ
+    pub boolean : Bool
+    pub args : List ℕ
+    pub expected : ℕ
+    pub error : ℕ
+
+abbrev pub All : (Test → Type 0) → List Test → Type 0
+All p [] = Unit {0}
+All p (t ∷ ts) = p t × All p ts
+
+abbrev pub int-type : ℕ → IntTy
+int-type zero = u8
+int-type (suc zero) = u16
+int-type (suc (suc zero)) = u32
+int-type (suc (suc (suc n))) = u64
+
+abbrev pub args-of : Test → List Value
+args-of t = map (λ n. int (int-type t.lane) (positive n)) t.args
+
+abbrev pub value-of : Test → Value
+value-of t = cond t.boolean (bool (eqb t.expected 1)) (int (int-type t.lane) (positive t.expected))
+
+abbrev pub Meaning : (List ℕ → Function) → Test → Type 0
+Meaning decode t = (ctx : Context) →
+    run_function ctx (decode (body t.pos)) (args-of t) ≡ pure (value-of t)

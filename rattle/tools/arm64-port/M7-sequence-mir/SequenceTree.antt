@@ -1,0 +1,46 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌
+from std.Bool use cond as choose
+from std.List use List, [], ◌∷◌, map
+from RattleLanguage.Syntax use Function, Ty, u8, u32, Operand, Body, call, copy, return,
+    block, skip, exit, assign, function, constant, binary, ne, operand, cond, ◌⨾◌
+from Validate.SequenceMir use Test, int-type, success
+from Validate.SequenceProof use Group, single, either, clauses
+
+abbrev pub result-ty : Test → Ty
+result-ty t = choose t.boolean Ty.bool (Ty.int (int-type t.lane))
+
+abbrev pub vars : List Group → List Ty
+vars [] = [ Ty.non_null, Ty.non_null, Ty.usize, Ty.int u32, Ty.unit, Ty.raw_pointer, Ty.non_null, Ty.non_null ]
+vars (single t ∷ gs) = Ty.bool ∷ result-ty t ∷ vars gs
+vars (either t u ∷ gs) = Ty.bool ∷ Ty.bool ∷ result-ty t ∷ result-ty u ∷ vars gs
+
+abbrev pub actuals : Test → List Operand
+actuals t = map (constant (Ty.int (int-type t.lane))) t.args
+
+abbrev pub check-result : Test → ℕ → ℕ → Body → Body → Body → Body
+check-result t dst flag on-error on-match k =
+    call dst (function t.id []) (actuals t) ⨾
+    assign flag (binary ne (result-ty t) (copy dst) (constant (result-ty t) t.expected)) ⨾
+    cond (copy flag) on-error on-match ⨾ k
+
+abbrev pub failure : Test → Body
+failure t = return (constant (Ty.int u8) t.error) ⨾ skip
+
+abbrev pub sequence : ℕ → List Group → ℕ → Body
+sequence i [] ok = assign 0 (operand (constant (Ty.int u8) ok)) ⨾ return (copy 0) ⨾ skip
+sequence i (single t ∷ gs) ok =
+    check-result t (i + 1) i (failure t) skip (sequence (i + 2) gs ok)
+sequence i (either t u ∷ gs) ok =
+    let left = check-result t (i + 2) i skip (exit 0 ⨾ skip) (exit 1 ⨾ skip) in
+    let right = check-result u (i + 3) (i + 1) skip (exit 1 ⨾ skip) skip in
+    block (block (block (block left ⨾ right) ⨾ failure t) ⨾ skip) ⨾ sequence (i + 4) gs ok
+
+abbrev pub entry-function : Function
+entry-function = record {
+    generics = record { parameter_count = 0; terms = [] };
+    parameters = [];
+    result = Ty.int u8;
+    variables = Ty.int u8 ∷ vars clauses;
+    body = sequence 1 clauses success
+}
