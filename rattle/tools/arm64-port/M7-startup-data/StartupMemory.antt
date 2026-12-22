@@ -1,0 +1,101 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- A conditional loader and two little-endian stores. No C execution is
+-- inferred from the helper's name, and post-helper RAM is a fresh input.
+from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb, ltb
+from std.Bool use true, false, cond
+from std.Path use ◌≡◌, refl, ◌∙◌, sym
+from Validate.Machine use wide, vm, vm-size
+from Validate.Startup use Bank, Fits, ready, setup
+from Validate.StartupData use start, stop, rw-segment, settings, settings-size, bounds,
+    bounds-size, Writable, layout
+from DarwinMemory use Bytes, load, store, before, roundtrip, load_before, load_after
+
+-- A full 16 KiB-page mapping assumption is stronger than Startup.Fits.
+-- The loader places the file prefix first and zeroes the remaining VM tail.
+-- 'pre' already contains all other mappings, including the file-backed bytes.
+abbrev pub PageFit : ℕ → Type 0
+PageFit z = Fits z × (z % 16384 ≡ 0) × (stop + z ≤ 2 ^ 64)
+
+abbrev pub tail-start : ℕ → ℕ
+tail-start z = start + z + wide (rw-segment + 48)
+
+abbrev pub initial : ℕ → Bytes → Bytes
+initial z pre i = cond (ltb i (tail-start z)) (pre i) (cond (ltb i (stop + z)) 0 (pre i))
+
+pub clear : (z i : ℕ) (pre : Bytes) → tail-start z ≤ i → i < stop + z → initial z pre i ≡ 0
+clear z i pre lo hi =
+    let inside : ltb i (tail-start z) ≡ false = grind (lo) in
+    let below : ltb i (stop + z) ≡ true = grind (hi) in
+    rw (inside, below) refl
+
+pub zero-load : (n z i : ℕ) (pre : Bytes) → tail-start z ≤ i → i + n ≤ stop + z →
+    load n (initial z pre) i ≡ 0
+unfolding load
+zero-load zero z i pre lo hi = refl
+zero-load (suc n) z i pre lo hi =
+    rw (clear z i pre lo omega, zero-load n z (i + 1) pre omega omega) refl
+
+abbrev pub Zeroed : ℕ → Bytes → ℕ → ℕ → Type 0
+Zeroed z pre at size = (offset n : ℕ) → offset + n ≤ size →
+    load n (initial z pre) (at + z + offset) ≡ 0
+
+pub zeroed : (z : ℕ) (pre : Bytes) (at size : ℕ) → Writable z at size → Zeroed z pre at size
+unfolding load
+zeroed z pre at size ok off zero inside = refl
+zeroed z pre at size ok off (suc n) inside =
+    let first = ok.3 off omega in
+    let last = ok.3 (off + n) omega in
+    zero-load (suc n) z (at + z + off) pre first.1 (omega (last.2))
+
+pub mapped : (z : ℕ) (pre : Bytes) → PageFit z →
+    Zeroed z pre settings settings-size × Zeroed z pre bounds bounds-size ×
+    ((i : ℕ) → i < vm + z + vm-size → initial z pre i ≡ pre i)
+mapped z pre fit =
+    let checked = layout z fit.0 in
+    (zeroed z pre settings settings-size checked.configuration,
+     zeroed z pre bounds bounds-size checked.inputs,
+     λ i low. let text : ltb i (tail-start z) ≡ true = grind (checked.separate, low) in rw text refl)
+
+-- rattle_darwin_start updates settings[2] and bounds[0..5]. The wrapper
+-- owns only the first two slots. Startup.resumed's abstract settings bank
+-- cannot be used to read the thread size or any later slot.
+abbrev pub stores : ℕ → Bytes → Bytes
+stores z m =
+    let a = settings + z in
+    store 8 (store 8 m a (a + 128)) (a + 8) 268435456
+
+pub unchanged : (z : ℕ) (m : Bytes) (n i : ℕ) → settings + z + 16 ≤ i →
+    load n (stores z m) i ≡ load n m i
+unchanged z m n i lo =
+    let a = settings + z in
+    load_after n 8 (store 8 m a (a + 128)) (a + 8) 268435456 i omega ∙
+    load_after n 8 m a (a + 128) i omega
+
+pub outside : (z : ℕ) (m : Bytes) (i : ℕ) → i < settings + z → stores z m i ≡ m i
+outside z m i lo =
+    let a = settings + z in
+    before 8 (store 8 m a (a + 128)) (a + 8) 268435456 i omega ∙
+    before 8 m a (a + 128) i lo
+
+pub prepared : (z : ℕ) (r c : Bank) (top limit : ℕ) (m : Bytes) →
+    PageFit z → eqb top 0 ≡ false →
+    let s = ready z r c top limit in
+    let a = settings + z in
+    let out = stores z m in
+    (s.regs 23 ≡ a) × (load 8 out a ≡ s.settings 0) ×
+    (load 8 out (a + 8) ≡ s.settings 8) ×
+    (load 8 out (a + 16) ≡ load 8 m (a + 16)) ×
+    ((off : ℕ) → off + 8 ≤ bounds-size →
+        load 8 out (bounds + z + off) ≡ load 8 m (bounds + z + off))
+prepared z r c top limit m fit ok =
+    let p = setup z r c top limit fit.0.0 ok in
+    let a = settings + z in
+    let first = store 8 m a (a + 128) in
+    let ordered = (layout z fit.0).apart in
+    (p.10,
+     load_before 8 8 first (a + 8) 268435456 a omega ∙
+        roundtrip 8 m a (a + 128) (omega (fit.2)) ∙ sym p.11,
+     roundtrip 8 first (a + 8) 268435456 omega ∙ sym p.12,
+     unchanged z m 8 (a + 16) omega,
+     λ off room. unchanged z m 8 (bounds + z + off) (omega ordered))

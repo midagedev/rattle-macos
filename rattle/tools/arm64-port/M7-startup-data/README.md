@@ -1,7 +1,8 @@
 # Writable startup data on ARM64 macOS
 
 Stage [StartupData.antt](StartupData.antt) as `Validate.StartupData` after
-[Startup](../M7-startup/Startup.antt). No generated addresses are needed.
+[Startup](../M7-startup/Startup.antt). Then stage [StartupMemory.antt](StartupMemory.antt) as
+`Validate.StartupMemory`. No generated addresses are needed.
 Given a retained portable validator project with an entry certificate and
 absolute mounts, run
 
@@ -11,8 +12,9 @@ ANTT=/path/to/antt python3 -B check.py /path/to/portable --negative
 ```
 
 The negative suite imports the same proof, instantiates a 16 KiB slide and
-requires eleven named false claims to fail in one kernel invocation. They
-exercise protection, section flags, placement, extent and argument checks.
+requires fourteen named false claims to fail in one kernel invocation. They
+exercise protection, section flags, placement, extent, argument, zero-fill
+and byte-write checks.
 The tests copy the project into a temporary folder and leave its image intact.
 
 ## What is checked
@@ -48,3 +50,25 @@ covers the accessed ranges, not every later TLS or link-edit byte at
 arbitrary mathematical slides. The proof does not verify zero initialization
 by the OS, the helper's behavior, global symbol ownership, dyld fixups or
 the placement of the two runtime stacks.
+
+## Conditional memory model
+
+`PageFit z` adds a 16 KiB-aligned slide and the 64-bit upper bound for the
+whole DATA segment. For `mapped z pre fit`, `pre` contains the file-backed
+prefix and other mappings. The loader model replaces the remainder of
+DATA, from the end of the file-backed prefix to the end of the virtual
+segment, with zero bytes. Every in-range load in the two objects then
+returns zero and each text byte retains its value. This result applies
+before any helper or loader fixup writes. Applying it at the C boundary
+requires that no earlier writes modified those bytes.
+
+The helper writes six bounds words and sets the thread stack size at
+settings offset 16. `prepared z r c top limit m fit ok` assumes a successful
+return with nonzero `top`. It takes any byte memory `m` **after** that call.
+The model applies the wrapper's two 64-bit little-endian stores and proves
+their values agree with `ready.settings` at offsets 0 and 8. The thread size
+at offset 16 retains the helper's value, as does every bounds word.
+The abstract settings bank in `Startup.resumed` starts with zeros. Its cells
+beyond the two modeled stores do not describe the concrete helper output.
+The result models the wrapper writes explicitly and assumes no intervening
+writes. It does not establish that the helper executed those C assignments.
