@@ -74,7 +74,7 @@
 74	m1.1	PASS	9.2	0	0	same	0.37	tests/language/hidden/families:families	-
 75	m1.1	PASS	11.4	0	0	same	0.38	tests/language/forms:forms	-
 76	m1.1	PASS	25.4	7	7	same	0.21	tests/language/linked/unused:unused	-
-77	m1.1	BUILD-TIMEOUT	1800.7	-	-	-	-	compiler/backend/abi/tables/tests/deep:deep	no build in 1800s; /Volumes/StorSSD/rattle/scratch/variant-b/ladder-m1b/shard-1/0077-compiler_backend_abi_tables_tests_deep_deep/build.log
+77	m1.1	BUILD-TIMEOUT	1800.7	-	-	-	-	compiler/backend/abi/tables/tests/deep:deep	no build in 1800s; scratch/variant-b/ladder-m1b/shard-1/0077-compiler_backend_abi_tables_tests_deep_deep/build.log
 78	m1.1	PASS	40.4	3	3	same	0.36	tests/prover/diamond/top:top	-
 79	m1.1	PASS	9.2	0	0	same	0.30	tests/dialect/function_names:function_names	-
 80	m1.1	FAIL	9.4	133	0	same	0.33	compiler/lower/tests/programs/tables:tables	status 133, wanted 0
@@ -129,10 +129,10 @@
 129	m1.1	PASS	13.1	132	132	same	0.35	tests/dialect/panics:signed_subtract	-
 130	m1.1	PASS	9.4	132	132	same	0.40	tests/dialect/panics:subtract	-
 131	m1.1	PASS	12.2	132	132	same	0.42	tests/dialect/panics:word_shift	-
-132	m1.1	BUILD-TIMEOUT	1800.7	-	-	-	-	compiler/backend/abi/tables/tests/too_deep:too_deep	no build in 1800s; /Volumes/StorSSD/rattle/scratch/variant-b/ladder-m1b/shard-0/0132-compiler_backend_abi_tables_tests_too_deep_too_deep/build.log
+132	m1.1	BUILD-TIMEOUT	1800.7	-	-	-	-	compiler/backend/abi/tables/tests/too_deep:too_deep	no build in 1800s; scratch/variant-b/ladder-m1b/shard-0/0132-compiler_backend_abi_tables_tests_too_deep_too_deep/build.log
 133	m1.1	PASS	9.7	132	132	same	0.42	tests/dialect/panics:generic	-
 134	m1.1	PASS	11.4	132	132	same	0.37	tests/dialect/panics:index_by_path	-
-135	m1.1	BUILD-TIMEOUT	1800.8	-	-	-	-	compiler/backend/abi/tables/tests/too_nested:too_nested	no build in 1800s; /Volumes/StorSSD/rattle/scratch/variant-b/ladder-m1b/shard-3/0135-compiler_backend_abi_tables_tests_too_nested_too_nested/build.log
+135	m1.1	BUILD-TIMEOUT	1800.8	-	-	-	-	compiler/backend/abi/tables/tests/too_nested:too_nested	no build in 1800s; scratch/variant-b/ladder-m1b/shard-3/0135-compiler_backend_abi_tables_tests_too_nested_too_nested/build.log
 136	m1.1	PASS	9.7	132	132	same	0.38	tests/dialect/panics:index_mut_by_path	-
 137	m1.1	BUILD-FAIL	1197.8	-	-	-	-	tests/config:tables_overflow	exit 1: error: build.sh failed
 138	m1.1	PASS	12.8	132	132	same	0.37	tests/dialect/panics:from_macro	-
