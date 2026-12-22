@@ -56,7 +56,11 @@ complete verdict directory given a matching decoder and initial memory placement
 The [native MIR check](../M7-validate/#native-mir-check) uses the generated
 decoder, [matches the retained proof units](../M7-replay/) and constructs
 an initial placement for the decoded statics in an explicit target model.
-Darwin's actual loading and process startup remain outside the proof.
+The [combined proof](../M7-validate/Final.antt) checks the loaded image and
+the startup helper together on the supported profile. It tracks the
+[named imports and data pointers](../M7-bound-world/) before and after
+the [register saves](../M7-startup-saves/), input copies and settings writes.
+The loader, external services and the actual mapping of memory remain assumptions.
 The [text slide proof](../M7-validate-leaf/FetchSlide.antt) checks both
 function bodies and the trap on the ARM64 side.
 
@@ -65,6 +69,9 @@ function bodies and the trap on the ARM64 side.
 * [Replay the verdict](../M7-verdict-replay/) in an empty output cache. The
   two-call example, the single addition and the two-argument subtraction
   each reproduced the original MIR and 71 byte-identical proof modules.
+  The six-library example reproduced 76 modules. The
+  [object placement proof](../M7-rto-many/) follows seven objects into
+  that image and connects each selected function to its loaded words.
   [Dependency checks](../M7-verdict-link/) reject a stale program proof
   even if the entry has the same name. The checked logic and individual
   crate proofs remain inputs to this replay.

@@ -64,10 +64,11 @@ small `rust:glue.rs` crate that wraps it; `tests/rattle-mac/zlib/` does that for
 ## Validate selected functions in the signed executable
 
 In a source checkout, `--validate-entry` proves the program and validates
-a direct call from its MIR entry to a supported byte function. Use
+a direct call or two dependent calls to a supported byte function. Use
 `--validate-leaf mylib::medium` to check named functions independently.
 Repeat that flag for more functions. Add `--validate-typed` to use the
-compiler's MIR parser and check the verdict against the retained proof files.
+compiler's MIR parser, reproduce the verdict with a fresh output cache
+and repeat the link with freshly compiled Darwin objects.
 On its own, `--validate-typed` selects the entry call. Use `--validate-crate mylib`
 to require typed checks for every function of that library in the verdict.
 All four options imply `--prove` and require the baseline backend. AnTT checks the signed

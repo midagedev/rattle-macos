@@ -11,7 +11,10 @@ Pass `--typed` to run the same test as the Darwin CI workflow on macOS
 15 and 26. This combines `--validate-entry` and `--validate-crate mylib`
 in one build, verifies the [validation report](../M7-validate/) against the
 published file and verdict, then repeats the link with freshly compiled
-Darwin objects. Negative controls include a modified runtime instruction
+Darwin objects. Typed validation also [reruns the verdict](../M7-verdict-replay/)
+in an empty output cache and checks the [selected function bindings](../M7-verdict-link/).
+The report check requires the two IDs, the claimed byte, the fresh verdict
+and the compiled proof modules for this profile. Negative controls include a modified runtime instruction
 with a new ad hoc signature. The modified file is never executed.
 
 The [fixture](../M4.3/crates/) calls `mylib::next(41)` from `app::main`.

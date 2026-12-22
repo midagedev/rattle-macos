@@ -7,7 +7,7 @@ checkout. A failed check stops publication of the executable.
 
 | Build option | Supported code | What it checks |
 | --- | --- | --- |
-| `--validate-typed` | Any supported request below, with entry as the default | The compiler's MIR parser, retained proof units, a fresh link and, for entry calls, possible program outcomes |
+| `--validate-typed` | Any supported request below, with entry as the default | Native MIR decoding, fresh verdict and link, and the unique successful return for supported entry calls |
 | `--validate-crate NAME` | A library whose entire function list in the verdict is supported and linked | Typed validation of every member in every matching MIR layer |
 | `--validate-entry` | One call with one or two `u8` literals, or two calls to the same unary leaf | The entry ID, call sites, argument flow, stack checks, return addresses and exit byte |
 | `--validate-leaf NAME` | Strict unsigned addition or subtraction with a constant or two parameters | All safe inputs, register result, frame and stack check |
@@ -86,6 +86,13 @@ corresponding function or declaration in the retained proof units.
 It checks the layer, original order, ID, name and body, including
 dependencies. This does not imply machine-code coverage of every record.
 
+The validator then [runs the verdict again](../M7-verdict-replay/) with
+an empty output cache. The MIR, compiled `Program` and all generated
+quotation modules must match byte for byte. It pins the compiler, checked
+logic and retained crate proofs across this step. It reuses those inputs.
+For entry calls it also checks the [dependency chain](../M7-verdict-link/)
+from the program proof to the two selected functions and their contracts.
+
 The [framing proof](../M7-parse-all/) checks every function and declaration
 with the compiler's parser. Appending an arbitrary suffix must leave the
 parsed value unchanged and the suffix unread. The checker also verifies
@@ -100,6 +107,11 @@ For an entry call the validator checks the [initial placement of the
 statics](../M7-resolve/NativeLoad.antt) and reconstructs the program with
 [Rattle's `program_of`](../M7-resolve/NativeBundle.antt). It constructs
 a possible return and stack exhaustion in Rattle's thread model.
+The [unique-return proof](../M7-unique-return/) quantifies over every finite
+successful execution, including scheduler pauses. Two function lookups
+suffice to establish the result byte and the empty event trace. This part
+also works with extra statics and an arbitrary table of external calls.
+It makes no termination claim.
 The `signed-exit` theorem relates the modeled return to the status byte
 in W0 after the startup wrapper has consumed the Rattle result in X6.
 
@@ -111,6 +123,17 @@ the callee or overflow trap resolves in the signed file.
 replay, the modeled initial memory, the stack frames and the exit byte
 for a valid load address. Both the object proof and the executable
 comparison use the files from the current build.
+
+When `entry.startup_stubs` is true, [Final.antt](Final.antt) combines
+[text layout and pointer rebasing](../M7-rto-layout/), the
+[27 calls through named stubs](../M7-startup-stubs/), the
+[helper's saved registers](../M7-startup-saves/) and its
+[input and settings writes](../M7-startup-live/). The proof reads
+the descriptor and import pointers back from the same memory after
+those writes. The resulting status agrees with every successful return
+of the selected MIR functions. This requires a supported layout, valid
+input and stack ranges, and the stated effects of external services.
+Inspect the report before relying on an optional startup profile.
 
 As a separate consistency check, the validator [rebuilds the Darwin
 objects](relink.py) with Clang and repeats the link with the original
@@ -233,8 +256,12 @@ the report against all 78 expected names and the executable, verifies
 the code signature and runs the program. With `--typed` it requests
 all six libraries by crate and checks 8, 18, 8, 12, 24 and 8 functions
 respectively. The tested build contained 367 function records and 50
-declarations in 20 retained units. Only the 78 library functions have
-execution proofs in this test.
+declarations in 20 retained units. The replay reproduced 76 generated
+modules and checked all 79 application and library contract bindings.
+The [object proof](../M7-rto-many/) covers the prefix of seven objects,
+including `matrix::main`. It matches each selected row to the executable
+words fetched after a slide. Only the 78 library functions have execution
+proofs in this test.
 
 ```sh
 python3 -B "$example/matrix.py" --typed --work "$work/matrix"
@@ -299,8 +326,9 @@ python3 -B "$example/matrix.py" --typed --work "$work/matrix"
    [thread model](../M7-resolve/). Its return value equals the ARM64
    result. It also constructs the model's stack-exhaustion alternative.
    The typed mode supplies the decoder and placement. These are `MayEnd`
-   witnesses. They do not prove that every execution
-   terminates or that Darwin allocates the required stack.
+   witnesses. The separate uniqueness theorem constrains every successful
+   return. Neither establishes that every execution terminates or that
+   Darwin allocates the required stack.
 
 7. [Startup](../M7-startup/) follows `LC_MAIN`, the call to the Darwin
    helper and the handoff to Rattle. [Startup data](../M7-startup-data/)
@@ -340,8 +368,9 @@ and no system-call implementations. A placement in that model says
 nothing about the physical placement chosen by Darwin.
 
 The ARM64 model uses logical stack cells, an entry-relative PC, a stack
-limit in X27 and file addresses before relocation. Only the direct entry
-check also covers a uniform slide of `__TEXT`. Execution assumes
+limit in X27 and file addresses before relocation. The direct entry
+check and the supported multi-object profile also cover instruction
+fetches after a uniform slide of `__TEXT`. Execution assumes
 a valid ABI entry state, aligned and writable stack memory, SP below
 2^63, correct hardware semantics and a loader that preserves the checked
 text. Standalone leaf checks assume safe arithmetic. The entry check verifies

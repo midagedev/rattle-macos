@@ -133,10 +133,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   [retained proof files](rattle/tools/arm64-port/M7-replay/), checks
   [branch relocations](rattle/tools/arm64-port/M7-rto-call/) and reproduces the signed file.
   A [fresh verdict replay](rattle/tools/arm64-port/M7-verdict-replay/) reproduced
-  the exact MIR and all 71 generated proof modules in each of three example builds.
-  For supported calls, the [startup wrapper](rattle/tools/arm64-port/M7-startup/)
-  returns the same byte as a [possible execution](rattle/tools/arm64-port/M7-resolve/)
-  in Rattle’s model, assuming valid stack mappings and Darwin calls.
+  the exact MIR and all 76 generated proof modules in the six-library build.
+  For supported direct calls, the validator exhibits a return and proves that
+  [every successful MIR run](rattle/tools/arm64-port/M7-unique-return/) returns
+  the same byte without emitting events. The [startup proof](rattle/tools/arm64-port/M7-validate/Final.antt)
+  connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
+  Stack exhaustion remains possible.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the

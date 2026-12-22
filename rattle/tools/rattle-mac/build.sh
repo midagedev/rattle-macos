@@ -44,9 +44,9 @@
 #   --prove                prove the Rattle crates with the proof driver (RATTLE_PROVE, default this tree's
 #                          tools/prove/rattle-prove; RATTLE_PROVE_ARGS adds words, e.g. "--threads 4"), and build OUT
 #                          from what it proved; it refuses --axiom and another --library, and exits 5 if a proof fails
-#   --validate-typed       also run the compiler's MIR parser (defaults to --validate-entry if no scope is given)
+#   --validate-typed       decode MIR, replay the verdict and relink (defaults to --validate-entry)
 #   --validate-crate NAME check every surviving function of a library with --validate-typed (repeatable)
-#   --validate-entry       also check a direct u8 call from the MIR entry through both ARM64 returns
+#   --validate-entry       check one direct u8 call or two dependent calls from the MIR entry
 #   --validate-leaf NAME   also check one linked ARM64 leaf against the verdict with AnTT (repeatable)
 #                          implies --prove, baseline only. See M7-validate for the supported subset.
 #   --o3, -O3              imply --prove; compile the verdict's exact MIR with the experimental LLVM
