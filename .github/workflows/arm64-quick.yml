@@ -18,6 +18,7 @@ on:
       - 'rattle/tools/rattle-mac/**'
       - 'rattle/tests/rattle-mac/quick-c/**'
       - 'rattle/tests/rattle-mac/ready*'
+      - 'rattle/tests/rattle-mac/retry*'
       - 'rattle/tests/rattle-mac/development/callbacks.py'
       - 'rattle/tests/rattle-mac/development/check.py'
       - 'rattle/compiler/cli/rattle/src/build/executable.rt'
@@ -97,6 +98,10 @@ jobs:
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
           /opt/homebrew/bin/bash rattle/tests/rattle-mac/ready-slot.sh "$RUNNER_TEMP/ready-slot"
+      - name: Check that each retry loop starts with an acquire
+        run: |
+          export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
+          /opt/homebrew/bin/bash rattle/tests/rattle-mac/retry-loop.sh "$RUNNER_TEMP/retry-loop"
       - name: Compare clean, incremental and watch builds with a C callback
         run: |
           export RATTLE_BIN="$RUNNER_TEMP/clean/dist/rattle-aarch64-macos"
