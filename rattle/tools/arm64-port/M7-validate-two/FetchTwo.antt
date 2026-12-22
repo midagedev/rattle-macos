@@ -1,0 +1,71 @@
+-- SPDX-License-Identifier: Apache-2.0
+-- Optional module for the Validate image reader. Both calls move by
+-- the same slide, including the two different LR values in memory.
+from Prim.Native.Nat use ℕ, ◌+◌, ◌%◌, ◌^◌, ◌≤◌
+from std.Bool use Bool
+from std.Option use some
+from std.List use List
+from std.Path use ◌≡◌, ◌∙◌
+from Validate.Machine use checked, mapped, address, text-size, vm, vm-size
+from Validate.Bridge use fetch, read-word
+from Validate.FetchSlide use Span, span, shifted, shiftedFetch, sameWord, sameFetch, trapHit
+from ValidateLeaf use AcceptedOp, TrapAt, slideTrap
+from ValidateTwo use AcceptedCaller, slideCaller, CallReturns, validateCall, CallMemory, validateMemory,
+    CallerTraps, validateCallerTrap, ChildTraps, validateChildTrap
+
+pub record AtSlide (arg pc dst : ℕ) (caller : List ℕ) (sub : Bool) (c : ℕ)
+        (leaf : List ℕ) (trap ins : ℕ) : Type 0 where
+    pub entry : AcceptedCaller arg pc dst caller
+    pub outerSite : TrapAt caller pc trap ins
+    pub innerSite : TrapAt leaf dst trap ins
+    pub returns : CallReturns arg pc dst caller sub c leaf
+    pub memory : CallMemory arg pc dst caller sub c leaf
+    pub outerFailure : CallerTraps caller pc trap ins
+    pub innerFailure : ChildTraps arg pc dst caller leaf trap ins
+
+pub record Rebased (arg pc dst : ℕ) (sub : Bool) (c trap z : ℕ) : Type 0 where
+    pub mainRX : Span pc 19 z
+    pub leafRX : Span dst 17 z
+    pub trapRX : shifted z (trap + z) ≡ some 0xd4200000
+    pub call : AtSlide arg (pc + z) (dst + z) (shiftedFetch z (pc + z) 19) sub c
+        (shiftedFetch z (dst + z) 17) (trap + z) (read-word (shifted z (trap + z)))
+
+abbrev pub MappedCall : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → Type 0
+MappedCall arg pc dst sub c trap =
+    (z : ℕ) → z % 4 ≡ 0 → vm + vm-size + z ≤ 2 ^ 64 → Rebased arg pc dst sub c trap z
+
+pub mappedCall : (arg pc dst : ℕ) (sub : Bool) (c trap : ℕ) →
+    AcceptedCaller arg pc dst (fetch pc 19) → AcceptedOp sub c (fetch dst 17) →
+    TrapAt (fetch pc 19) pc trap (read-word (checked trap)) →
+    TrapAt (fetch dst 17) dst trap (read-word (checked trap)) →
+    address ≤ pc → pc + 76 ≤ address + text-size → pc % 4 ≡ 0 →
+    address ≤ dst → dst + 68 ≤ address + text-size → dst % 4 ≡ 0 →
+    address ≤ trap → trap + 4 ≤ address + text-size →
+    MappedCall arg pc dst sub c trap
+mappedCall arg pc dst sub c trap ok child site childSite mainLo mainHi mainAligned childLo childHi
+        childAligned trapLo trapHi z even fits =
+    let inside : address + text-size + z ≤ 2 ^ 64 = omega (mapped.3) in
+    let caller = fetch pc 19 in
+    let leaf = fetch dst 17 in
+    let p = pc + z in
+    let d = dst + z in
+    let t = trap + z in
+    let ins = read-word (checked trap) in
+    let main = slideCaller arg pc dst caller ok z omega omega in
+    let first = slideTrap caller pc trap ins z site omega in
+    let second = slideTrap leaf dst trap ins z childSite omega in
+    let moved : AtSlide arg p d caller sub c leaf t ins = record {
+        entry = main;
+        outerSite = first;
+        innerSite = second;
+        returns = validateCall arg p d caller sub c leaf main child;
+        memory = validateMemory arg p d caller sub c leaf main child;
+        outerFailure = validateCallerTrap arg p d caller main t ins first;
+        innerFailure = validateChildTrap arg p d caller sub c leaf main child t ins second
+    } in
+    record {
+        mainRX = span pc 19 z mainLo mainHi mainAligned even fits;
+        leafRX = span dst 17 z childLo childHi childAligned even fits;
+        trapRX = sameWord trap z even ∙ trapHit (checked trap) site.1;
+        call = rw (sameFetch pc 19 z even, sameFetch dst 17 z even, sameWord trap z even) moved
+    }
