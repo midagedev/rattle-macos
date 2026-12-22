@@ -43,7 +43,11 @@ def verify(project, negative):
         cases = (HERE / "LaunchCases.antt").read_text()
         if not negative:
             cases = cases.split("-- Negative controls")[0]
-        text = stage(src, lib.read_text(), top)
+        text = lib.read_text()
+        if "pub mod StartupHelper" not in text.splitlines():
+            text = stage(src, text, top)
+        elif not all(token in text for token in ("pub through-helper :", "pub through-error :")):
+            raise ValueError("incomplete helper composition in the retained library")
         cases = cases.replace("RETURN_BYTE", str(top["result"])).replace("WRONG_BYTE", str(top["result"] ^ 1))
         lib.write_text(text + "\n" + cases)
         expected = set(re.findall(r"^pub (bad-[a-z-]+) :", cases, re.M))
