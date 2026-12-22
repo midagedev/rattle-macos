@@ -1,0 +1,154 @@
+-- SPDX-License-Identifier: Apache-2.0
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
+from native.Bool use eqb
+from std.Bool use Bool, cond, true, false
+from std.List use List
+from std.Path use refl, sym, ap, ◌≡◌, ◌∙◌
+from DarwinMemory use Valid, store, load
+from ValidateLeaf use Store, cpu, saved, write, same, TrapAt, event, dispatch
+from ValidateLeaf.Pair use PairCpu, pair
+from ValidateLeaf.Compare use result
+from ValidateLeaf.Select use AcceptedSelect, tag, choose, runSelect, fuel, finalSelect, frameSelect, validateSelect, validateTrapSelect
+from ValidateLeaf.CallerPair use AcceptedCaller, enter, entered, sent, resume, both
+from ValidateLeaf.Bytes use initial, Snapshot, start, save64, store64
+
+-- The caller, including its MOVZ pair and both sides of BL, is unchanged.
+abbrev pub runCall : ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Bool → Store → PairCpu
+runCall pc dst caller leaf k s f l x y r t g m =
+    let child = enter pc dst caller k (pair (cpu 0 s f l x r g m) y t) in
+    cond (eqb child.base.pc 0) (resume pc caller k (runSelect (fuel 8) leaf k child)) child
+
+abbrev pub childMap : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+childMap a b pc greatest s f l m =
+    finalSelect 8 greatest (s - 96) (s - 16) (pc + 40) a b (saved s f l m)
+
+abbrev pub callerMap : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+callerMap a b pc greatest s f l m =
+    write (childMap a b pc greatest s f l m) (s - 40) (choose greatest a b)
+
+abbrev pub CallReturns : ℕ → ℕ → ℕ → ℕ → List ℕ → Bool → List ℕ → Type 0
+CallReturns a b pc dst caller greatest leaf =
+    (s k f l x y r t : ℕ) → (g : Bool) → (m : Store) →
+    s < 2 ^ 63 → k + 224 ≤ s →
+    runCall pc dst caller leaf k s f l x y r t g m ≡
+    pair (cpu l s f l a (choose greatest a b) true (callerMap a b pc greatest s f l m)) b (result (tag greatest) a b)
+
+pub restored : (s f l v : ℕ) (m child : Store) → 224 ≤ s →
+    ((i : ℕ) → s - 96 ≤ i → child i ≡ saved s f l m i) →
+    let end = write child (s - 40) v in
+    (end (s - 16) ≡ f) × (end (s - 16 + 8) ≡ l)
+restored s f l v m child room keeps =
+    (grind (keeps (s - 16) omega), grind (keeps (s - 16 + 8) omega))
+
+pub validateCall : (a b pc dst : ℕ) (caller : List ℕ) (greatest : Bool) (leaf : List ℕ) →
+    AcceptedCaller a b pc dst caller → AcceptedSelect 8 greatest leaf →
+    CallReturns a b pc dst caller greatest leaf
+validateCall a b pc dst caller greatest leaf ok cert s k f l x y r t g m low room =
+    let left : a < 256 = grind (ok.0) in
+    let right : b < 256 = grind (ok.1) in
+    let first : a % 256 ≡ a = omega in
+    let second : b % 256 ≡ b = omega in
+    let v = choose greatest a b in
+    let arm = result (tag greatest) a b in
+    let exact : v % 256 ≡ v = grind in
+    let u = s - 16 in
+    let mem = childMap a b pc greatest s f l m in
+    let returned = pair (cpu (pc + 40) (s - 96) u (pc + 40) a v true mem) b arm in
+    let child : runSelect (fuel 8) leaf k (sent pc 0 s f l a b t m) ≡ returned =
+        validateSelect 8 greatest leaf cert (s - 96) k u (pc + 40) a b (s - 96) t true
+            (saved s f l m) omega omega omega omega ∙ rw (first, second) refl in
+    let link : eqb (pc + 40) (pc + 40) ≡ true = grind in
+    let slot : u + 488 - 512 ≡ s - 40 = omega in
+    let frame = restored s f l v m mem omega (λ i above.
+        sym (ap (λ q. q.base.mem i) child) ∙
+        frameSelect 8 greatest leaf cert (s - 96) k u (pc + 40) a b (s - 96) t true
+            (saved s f l m) omega omega omega omega i above) in
+    let stack : u + 16 ≡ s = omega in
+    ap (λ q. cond (eqb q.base.pc 0) (resume pc caller k (runSelect (fuel 8) leaf k q)) q)
+       (entered a b pc dst caller ok s k f l x y r t g m low omega) ∙
+    ap (resume pc caller k) child ∙ ap (λ ws. resume pc ws k returned) ok.3 ∙
+    rw (link, exact, slot, same mem (s - 40) v, frame.0, frame.1, stack) refl
+
+abbrev pub ChildTraps : ℕ → ℕ → ℕ → ℕ → List ℕ → List ℕ → ℕ → ℕ → Type 0
+ChildTraps a b pc dst caller leaf target ins =
+    (s k f l x y r t : ℕ) → (g : Bool) → (m : Store) →
+    224 ≤ s → s < 2 ^ 63 → k + 96 ≤ s → s < k + 224 →
+    let child = enter pc dst caller k (pair (cpu 0 s f l x r g m) y t) in
+    let u = s - 96 - 16 in
+    let frames = saved (s - 96) (s - 16) (pc + 40) (saved s f l m) in
+    let stopped = cpu 20 u u (pc + 40) a (u - 112) false frames in
+    dispatch leaf dst target ins (runSelect 5 leaf k child).base ≡ event true target stopped
+
+pub validateChildTrap : (a b pc dst : ℕ) (caller : List ℕ) (greatest : Bool) (leaf : List ℕ) →
+    AcceptedCaller a b pc dst caller → AcceptedSelect 8 greatest leaf →
+    (target ins : ℕ) → TrapAt leaf dst target ins → ChildTraps a b pc dst caller leaf target ins
+validateChildTrap a b pc dst caller greatest leaf ok cert target ins site s k f l x y r t g m room low top short =
+    ap (λ q. dispatch leaf dst target ins (runSelect 5 leaf k q).base)
+       (entered a b pc dst caller ok s k f l x y r t g m low top) ∙
+    (validateTrapSelect 8 greatest leaf cert dst target ins site (s - 96) k (s - 16) (pc + 40) a b
+        (s - 96) t true (saved s f l m) omega omega omega omega).1
+
+-- The additional spill is the branch decision. Reloading either operand
+-- after this write must still see the literal supplied by the caller.
+abbrev pub decision : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+decision a b pc greatest s f l raw =
+    store 8 (both a b pc s f l raw) (s - 160) (result (tag greatest) a b)
+
+abbrev pub inner : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+inner a b pc greatest s f l raw =
+    store 8 (decision a b pc greatest s f l raw) (s - 152) (choose greatest a b)
+
+abbrev pub outer : ℕ → ℕ → ℕ → Bool → ℕ → ℕ → ℕ → Store → Store
+outer a b pc greatest s f l raw =
+    store 8 (inner a b pc greatest s f l raw) (s - 40) (choose greatest a b)
+
+abbrev pub CallMemory : ℕ → ℕ → ℕ → ℕ → List ℕ → Bool → List ℕ → Type 0
+CallMemory a b pc dst caller greatest leaf =
+    (s k f l x y r t : ℕ) (g : Bool) (raw : Store) →
+    s < 2 ^ 63 → k + 224 ≤ s → s % 16 ≡ 0 → f < 2 ^ 64 → l < 2 ^ 64 → Valid raw →
+    let test = decision a b pc greatest s f l raw in
+    let child = inner a b pc greatest s f l raw in
+    let returned = outer a b pc greatest s f l raw in
+    let out = runCall pc dst caller leaf k s f l x y r t g (initial raw) in
+    Snapshot raw (s - 160) s returned out.base.mem ×
+    (load 8 (both a b pc s f l raw) (s - 136) ≡ a) ×
+    (load 8 (both a b pc s f l raw) (s - 144) ≡ b) ×
+    (load 8 test (s - 160) ≡ out.temp) ×
+    (load 8 test (s - 136) ≡ a) × (load 8 test (s - 144) ≡ b) ×
+    (load 8 child (s - 152) ≡ choose greatest a b) ×
+    (load 8 child (s - 112) ≡ s - 16) × (load 8 child (s - 104) ≡ pc + 40) ×
+    (load 8 returned (s - 40) ≡ out.base.acc) ×
+    (load 8 returned (s - 16) ≡ f) × (load 8 returned (s - 8) ≡ l) ×
+    ((s - 16) % 16 ≡ 0) × ((s - 96) % 16 ≡ 0) ×
+    ((s - 112) % 16 ≡ 0) × ((s - 224) % 16 ≡ 0) × (out.base.sp % 16 ≡ 0)
+
+pub validateMemory : (a b pc dst : ℕ) (caller : List ℕ) (greatest : Bool) (leaf : List ℕ) →
+    AcceptedCaller a b pc dst caller → AcceptedSelect 8 greatest leaf → CallMemory a b pc dst caller greatest leaf
+validateMemory a b pc dst caller greatest leaf ok cert s k f l x y r t g raw low room aligned fp lr valid =
+    let small : a < 256 = grind (ok.0) in
+    let fit : b < 256 = grind (ok.1) in
+    let space : pc + 64 ≤ 2 ^ 64 = grind (ok.2) in
+    let value = choose greatest a b in
+    let bit = result (tag greatest) a b in
+    let parent = save64 (start raw (s - 160) s valid) s f l omega omega aligned fp lr in
+    let frames = save64 parent (s - 96) (s - 16) (pc + 40) omega omega omega omega omega in
+    let left = store64 frames (s - 136) a omega omega omega omega in
+    let right = store64 left (s - 144) b omega omega omega omega in
+    let guard = store64 right (s - 160) bit omega omega omega grind in
+    let returned = store64 guard (s - 152) value omega omega omega grind in
+    let last = store64 returned (s - 40) value omega omega omega grind in
+    let atA : s - 96 - 40 ≡ s - 136 = omega in
+    let atB : s - 96 - 48 ≡ s - 144 = omega in
+    let atR : s - 96 - 56 ≡ s - 152 = omega in
+    let atG : s - 96 - 64 ≡ s - 160 = omega in
+    let normA : a % 256 ≡ a = omega in
+    let normB : b % 256 ≡ b = omega in
+    let memory : Snapshot raw (s - 160) s (outer a b pc greatest s f l raw)
+            (callerMap a b pc greatest s f l (initial raw)) = rw (atA, atB, atR, atG, normA, normB) last in
+    rw (validateCall a b pc dst caller greatest leaf ok cert s k f l x y r t g (initial raw) low room)
+        (memory, right.reads (s - 136) omega ∙ grind only (room), right.reads (s - 144) omega ∙ grind only (room),
+         guard.reads (s - 160) omega ∙ grind only (room), guard.reads (s - 136) omega ∙ grind only (room),
+         guard.reads (s - 144) omega ∙ grind only (room), returned.reads (s - 152) omega ∙ grind only (room),
+         returned.reads (s - 112) omega ∙ grind only (room), returned.reads (s - 104) omega ∙ grind only (room),
+         last.reads (s - 40) omega ∙ grind only (room), last.reads (s - 16) omega ∙ grind only (room),
+         last.reads (s - 8) omega ∙ grind only (room), omega, omega, omega, omega, aligned)

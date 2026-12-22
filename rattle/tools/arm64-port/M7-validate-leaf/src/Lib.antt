@@ -8,6 +8,7 @@ pub mod Slide
 pub mod Logical
 pub mod Compare
 pub mod Select
+pub mod CallerSelect
 from Prim.Native.Nat use ℕ, zero, suc, ◌+◌, ◌-◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≤◌
 from native.Bool use eqb, ltb
 from native.List use get_or

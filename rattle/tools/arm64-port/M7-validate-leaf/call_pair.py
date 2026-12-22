@@ -63,7 +63,7 @@ pub {name}-result : (runCall {pc} {dst} {name}-caller {name}-leaf
 """
 
 
-def native(pc, dst, target, caller, leaf, arg, c, result):
+def native(pc, dst, target, caller, leaf, arg, c, result, *, frame=208, temp=None):
     """Replay the checked bodies with a register recorder in place of BRK."""
     asm = [".text", ".globl _probe", "_probe:", "stp x29,x30,[sp,#-48]!",
            "stp x19,x20,[sp,#16]", "str x27,[sp,#32]", "mov x19,sp",
@@ -102,18 +102,19 @@ def native(pc, dst, target, caller, leaf, arg, c, result):
         word = ctypes.c_uint64
         run.argtypes = [ctypes.POINTER(word), word]
         run.restype = None
-        for room in [0, 95, 96, 207, 208, 209, 4096]:
+        x17 = c if temp is None else temp
+        for room in [0, 95, 96, frame-1, frame, frame+1, 4096]:
             row = (word * 12)()
             run(row, room)
             outer = room < 96
-            inner = 96 <= room < 208
+            inner = 96 <= room < frame
             failed = outer or inner
             depth = 16 if outer else 112 if inner else 0
             expected = [291, 564] if outer else [arg, c]
-            expected += [837 if failed else c, int(failed), int(not failed), depth, depth]
+            expected += [837 if failed else x17, int(failed), int(not failed), depth, depth]
             seen = row[:2]+row[3:8]
             link_ok = row[8] == 40 if inner else row[9] == 0
-            result_ok = row[10] == (96 if outer else 208) if failed else row[2] == result
+            result_ok = row[10] == (96 if outer else frame) if failed else row[2] == result
             if seen != expected or not link_ok or not result_ok or row[11] != room:
                 raise ValueError((room, row[:], expected))
     print("Native replay passed both guards and return at seven stack limits")
