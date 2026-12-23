@@ -65,7 +65,7 @@ $RATTLE_SRC/tools/release/install.sh --tag <release tag> [--sha256 <sha256 from 
 ```
 
 Releases are pre-releases for now, and GitHub's "latest" never is one, so give `--tag`
-(`gh release list -R punnerud/rattle-macos` lists them). `--from DIR` installs from a folder that already holds
+(`gh release list -R punnerud/rattle-mpe` lists them). `--from DIR` installs from a folder that already holds
 the assets: a downloaded release or `tools/release/build-native.sh`'s `dist/`. That is how it ran here:
 
 ```text
