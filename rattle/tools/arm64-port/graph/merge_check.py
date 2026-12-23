@@ -194,6 +194,7 @@ class Crates:
         for path, (_, oid) in git.files(tree).items():
             if path.startswith("rattle/") and path.endswith("/BUILD.bazel"):
                 text = re.sub(r"#.*", "", git.text(oid))
+                text = re.sub(r"\w*visibility = \[[^\]]*\]|\bload\([^)]*\)", "", text)  # who may use it, which isn't what it uses
                 at = path[:-len("/BUILD.bazel")]
                 self.deps[at] = {"rattle/" + d.split(":")[0].rstrip("/") for d in re.findall(r'"//([^"]*)"', text)} - {at, "rattle/"}
                 self.name[at] = (re.findall(r'\brattle_(?:library|binary)\(\s*name = "([^"]+)"', text) or [os.path.basename(at)])[0]
@@ -470,7 +471,7 @@ def promises_of(c, side):
     elif kind == "macro":
         add("macro (%s)" % word, names=[it.name])
     elif kind == "mod":
-        add("module (%s)" % word, names=[it.name], added=added)
+        add("module (%s)" % word, names=[it.name], added=added, proofs=c.path.endswith(".antt"))
     elif kind == "ghost":
         words = [w for w in it.head if plain(w)]
         if it.owner:
@@ -798,8 +799,13 @@ class Reads:
 
     def home(self, p):
         """The file that a changed item's name is from, if it is no type's member."""
-        it = p.change.item
-        return p.change.path if it.owner is None and it.kind in ("fn", "type", "const", "trait", "antt") else None
+        it, path = p.change.item, p.change.path
+        if it.kind == "mod" and it.owner is None:
+            if not path.endswith(".antt"):
+                return path
+            up, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
+            return "/".join(x for x in (up, "" if stem == "Lib" else stem, it.name + ".antt") if x)
+        return path if it.owner is None and it.kind in ("fn", "type", "const", "trait", "antt") else None
 
     def why(self, it, path, crate, p, old_path=None):
         """(level, reason) if the item reads the promise: "named", or "unknown" if it only may."""
