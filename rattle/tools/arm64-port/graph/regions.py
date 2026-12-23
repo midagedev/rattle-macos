@@ -250,7 +250,7 @@ OPEN, CLOSE = {"(": ")", "[": "]", "{": "}"}, {")", "]", "}"}
 def tokens_of(src):
     """[(text, start, end)] without comments and spaces."""
     if "/*" not in src:
-        return [(m.group(0), m.start(), m.end()) for m in TOKEN.finditer(src) if m.lastgroup != "skip"]
+        return [(sys.intern(m.group(0)), m.start(), m.end()) for m in TOKEN.finditer(src) if m.lastgroup != "skip"]
     out, i, n = [], 0, len(src)
     while i < n:
         m = TOKEN.match(src, i)
@@ -265,7 +265,7 @@ def tokens_of(src):
                     i += 1
             continue
         if m.group("skip") is None:
-            out.append((m.group(0), i, m.end()))
+            out.append((sys.intern(m.group(0)), i, m.end()))
         i = m.end()
     return out
 

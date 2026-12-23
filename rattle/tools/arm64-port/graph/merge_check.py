@@ -42,7 +42,8 @@ LIBRARY = "core,os,access,heap,global,alloc,std"
 # Methods that find an impl of a trait by the type that they give, so a new impl can make them ambiguous
 FINDERS = {"From": ("into",), "TryFrom": ("try_into",), "FromStr": ("parse",), "FromIterator": ("collect",),
            "Sum": ("sum",), "Product": ("product",), "Into": ("into",), "Borrow": ("get", "borrow")}
-MOST_NAMES, MOST_FILES = 300, 800
+MOST_NAMES, MOST_FILES = 100, 3000
+MOST_ROWS = 50  # unknown items listed for a crate, which has to be checked whole then
 
 
 @functools.lru_cache(maxsize=1 << 20)
@@ -221,11 +222,16 @@ class Crates:
         return self.below_[crate]
 
     def reaches(self, reader, writer, reader_path="", writer_path=""):
-        """Whether code of one can see the other. Every crate sees core, with no line for it. A file in no crate is
-        a program or a script's input, which only files near it can use."""
+        """Whether code of one can see the other. Every crate sees core, with no line for it. AnTT in no crate
+        is a library that any proof may import. Other files in no crate are Rust, for Rust in the same top folder and
+        in rattle/, or a program that only files near it can use. Nothing outside rattle/ reads code in there."""
+        if writer is None and writer_path.endswith(".antt"):
+            return not reader_path.endswith(".rs")
+        if writer is None and writer_path.endswith(".rs") and not writer_path.startswith("rattle/"):
+            return reader_path.endswith(".rs") and (reader_path.startswith("rattle/") or reader_path.split("/")[0] == writer_path.split("/")[0])
         if writer is None:
             return reader is None and reader_path.split("/")[:3] == writer_path.split("/")[:3]
-        return reader is None or writer == "rattle/library/core" or writer in self.below(reader)
+        return reader is None and (not reader_path or reader_path.startswith("rattle/")) or writer == "rattle/library/core" or writer in self.below(reader)
 
     def order(self, crate):
         out = []
@@ -262,6 +268,7 @@ class Promise:
         self.change, self.what, self.names, self.owner, self.hidden = change, what, set(names) - {None, "_"}, owner, set(hidden) - {None}
         self.scope, self.added, self.pair, self.wild, self.proofs, self.crate_only = scope, added, pair, wild, proofs, crate_only
         self.spread_ = self.keys = None
+        self.calls = {}  # {(crate, file if in no crate): why}: macro calls there may write anything from it
 
 
 class Change:
@@ -506,6 +513,8 @@ WORDS = {}
 def words_of(it):
     """{word: [indexes]} of an item's tokens, with the words inside AnTT names."""
     if id(it) not in WORDS:
+        if len(WORDS) > 60000:
+            WORDS.clear()
         where = {}
         for i, x in enumerate(it.tokens):
             where.setdefault(x, []).append(i)
@@ -543,7 +552,8 @@ class Reads:
     def __init__(self, git, tree, crates, more):
         self.git, self.tree, self.crates = git, tree, crates
         self.more = more  # {path: [oid]}: both sides' versions of the files that git couldn't merge
-        self.grepped, self.index_, self.proved, self.lookups, self.near, self.sets = {}, None, None, {}, {}, {}
+        self.grepped, self.index_, self.proved, self.lookups, self.near, self.sets, self.links, self.passing, self.stems, self.stepped = {}, None, None, {}, {}, {}, {}, {}, {}, {}
+        self.brings, self.import_words = {}, {}
 
     def files_with(self, names, antt=True):
         names = sorted(n for n in names if n)
@@ -586,16 +596,11 @@ class Reads:
         for oid in self.more.get(path) or [files[path][1]] if path in self.more or files[path][0] != "120000" else ():
             key = (oid, os.path.splitext(path)[1])
             if key not in self.git.by_word:
-                by = self.git.by_word[key] = {}
-                for it in self.git.items(path, oid):
-                    for w in {w for x in set(it.tokens) for w in (x, *pieces(x))} | {it.owner}:
-                        by.setdefault(w, []).append(it)
-            by = self.git.by_word[key]
-            for n in names if len(names) < len(by) else [w for w in by if w in names]:
-                for it in by.get(n, ()):
-                    if id(it) not in seen:
-                        seen.add(id(it))
-                        yield it
+                self.git.by_word[key] = [(it, frozenset({w for x in set(it.tokens) for w in (x, *pieces(x))} | {it.owner})) for it in self.git.items(path, oid)]
+            for it, words in self.git.by_word[key]:
+                if id(it) not in seen and not names.isdisjoint(words):
+                    seen.add(id(it))
+                    yield it
 
     def in_scope(self, it, path, name, origin):
         """Whether this item can mean by `name` what the file `origin` calls so, outside of any type. Without an
@@ -606,7 +611,7 @@ class Reads:
         from_antt, to_antt = origin.endswith(".antt"), path.endswith(".antt")
         near = self.imports(path)
         if not from_antt and not to_antt:
-            if it.kind in ("macro", "call", "use") or "use" in t or (self.crates.of(origin) or "").startswith("rattle/library/"):
+            if it.kind in ("macro", "use") or "use" in t or (self.crates.of(origin) or "").startswith("rattle/library/"):
                 return True
             if any(i == -1 or i >= 2 and t[i - 1] == t[i - 2] == ":" for i in where):
                 return True
@@ -615,11 +620,73 @@ class Reads:
             home = self.crates.of(origin)
             if home is None or home == self.crates.of(path) or self.has_word(path, self.crates.name[home]):
                 return True
+        if from_antt:
+            if path.endswith(".rs") or not to_antt and it.kind != "ghost" and not GHOST & set(it.tokens):
+                return False
+            if self.linked(origin) is not None and path not in self.linked(origin):
+                return False
         need = parts(name)
+        if from_antt and self.linked(origin) is not None:
+            named, ways = self.brought(path, name, origin)
+            return named or any("." in x and need[-1] in x and not ways.isdisjoint(re.findall(r"\w+", x)) for x in t) or any(
+                i >= 2 and t[i - 1] == "." and t[i - 2] in ways for i in where)
         for x in near:
-            if x.kind in ("import", "ghost") and (x.glob or "*" in x.head and "use" in x.head or all(w in words_of(x) for w in need)):
+            if x.kind in ("import", "ghost") and (x.glob or "*" in x.head and "use" in x.head or all(w in self.words_in_import(x) for w in need)):
                 return True
         return any("." in x and need[-1] in x for x in t) or any(i >= 1 and t[i - 1] == "." for i in where if i >= 0)
+
+    def brought(self, path, name, origin):
+        """Whether an import of the file brings this name from that AnTT file, or from one that passes it on, and
+        the words that may stand before a dot for these."""
+        key = (path, name, origin)
+        if key not in self.brings:
+            named, ways, need = False, set(self.stems[origin]), parts(name)
+            for x in self.imports(path):
+                words = self.words_in_import(x)
+                if x.kind not in ("import", "ghost") or ways.isdisjoint(words):
+                    continue
+                named = named or x.glob or "*" in x.head and "use" in x.head or all(w in words for w in need)
+                ways |= {x.name} if x.name else set()
+                ways |= {x.tokens[i + 1] for i, w in enumerate(x.tokens[:-1]) if w == "as"}
+            self.brings[key] = named, ways
+        return self.brings[key]
+
+    def words_in_import(self, x):
+        if id(x) not in self.import_words:
+            self.import_words[id(x)] = frozenset(w for t in x.tokens for w in (t, *pieces(t)))
+        return self.import_words[id(x)]
+
+    def linked(self, origin):
+        """The files that may reach a name of this one, or None for all. Each has the module's name in it, or
+        that of a module that passes the name on. A library's root is named by the library, so we can't tell."""
+        if origin not in self.links:
+            seen, todo, out, stems = {origin}, [origin], {origin}, set()
+            while todo and out is not None:
+                at = todo.pop()
+                stem = os.path.splitext(os.path.basename(at))[0]
+                if stem == "Lib" or len(out) > MOST_FILES:
+                    out = None
+                    break
+                stems.add(max(re.findall(r"\w+", stem), key=len, default=stem))
+                for path in self.files_with({stem}, antt=True):
+                    if not path.endswith(".rs"):
+                        out.add(path)
+                        if path.endswith(".antt") and path not in seen and set(re.findall(r"\w+", stem)) <= self.passed_on(path):
+                            seen.add(path)
+                            todo.append(path)
+            self.links[origin], self.stems[origin] = out, stems
+        return self.links[origin]
+
+    def passed_on(self, path):
+        """The words of the lines with which an AnTT file passes on names that it doesn't make."""
+        oid = self.git.files(self.tree)[path][1]
+        if oid not in self.passing:
+            lines = re.findall(r"^[ \t]*pub[ \t]+(?:from\b.*|(?:use|open|mod)\b.*(?:\bas\b|\*).*)", self.git.text(oid), re.M)
+            self.passing[oid] = set(re.findall(r"\w+", " ".join(lines)))
+        return self.passing[oid]
+
+    def source(self, path):
+        return "\n".join(self.git.text(oid) for oid in self.more.get(path) or [self.git.files(self.tree)[path][1]])
 
     def imports(self, path):
         if path not in self.near:
@@ -653,61 +720,81 @@ class Reads:
             for n in p.names:
                 values.setdefault(n, set()).add((p.owner, home if n == p.change.item.name and not p.owner else None))
         found = {n: set(v) for n, v in types.items()}
-        fresh, rounds, wild = {**values, **types}, 0, None
-        fresh = {n: set(values.get(n, ())) | set(types.get(n, ())) for n in fresh}
+        fresh = [(True, n, o) for n, v in types.items() for o in v] + [(False, n, o) for n, v in values.items() for o in v]
+        seen, rounds, wild, may = set(fresh), 0, None, {}
         while fresh and not wild:
             rounds += 1
-            paths = [x for x in self.files_with(fresh, antt=p.proofs) if self.crates.reaches(self.crates.of(x), p.change.crate, x, p.change.path)]
-            if len(found) > MOST_NAMES or len(paths) > MOST_FILES or rounds > 12:
-                wild = "too much may use it to name each"
-                break
-            now, fresh = fresh, {}
-            for path in paths:
-                for it in self.naming(path, now):
-                    if it is p.change.item:
+            now, fresh = fresh, []
+            for is_type, n, o in now:
+                steps, calls = self.steps(is_type, n, o, p.proofs)
+                if len(found) > MOST_NAMES or steps is None or rounds > 12:
+                    wild = "too much may use it to name each"
+                    break
+                for path, it, to_type, name, to, goes_on in steps:
+                    if path not in may:
+                        may[path] = self.crates.reaches(self.crates.of(path), p.change.crate, path, p.change.path)
+                    if not may[path] or it is p.change.item:
                         continue
-                    hit = {n for n in now if n in types and any(self.sees(it, path, n, *o) for o in now[n] & types[n])}
-                    if not hit and it.owner in now and it.owner in types and "Self" in it.head:
-                        hit = {it.owner}
-                    soft = {n for n in now if n in values and any(self.sees(it, path, n, *o) for o in now[n] & values[n])}
-                    if not hit and not soft:
-                        continue
-                    give, here = [], None if it.owner else path
-                    if it.kind == "macro" or it.kind == "use" and it.names and it.name != it.names[-1]:
-                        give.append((it.name, None, None if it.kind == "macro" else path))
-                    elif it.kind == "const":
-                        give.append((it.name, None, here))
-                    elif it.kind == "call" and (hit or soft):
-                        wild = "%s has a macro that writes items from it" % path
-                    elif it.kind == "antt" and p.proofs:
-                        sig, is_open = signature(it)
-                        if is_open or any(key_of(n) in sig or n in sig for n in hit | soft):
-                            give.append((it.name, None, path))
-                    elif it.kind == "ghost" and p.proofs and it.owner:
-                        give.append((it.owner, None, None))
-                    elif hit and it.kind == "fn" and (hit & set(it.head) or "Self" in it.head):
-                        o = (it.owner, here)
-                        if o not in values.setdefault(it.name, set()):
-                            values[it.name].add(o)
-                            fresh.setdefault(it.name, set()).add(o)
-                        found.setdefault(it.name, set()).add(o)
-                    elif hit and it.kind in ("type", "trait"):
-                        give.append((it.name, None, here))
-                        if it.owner:
-                            give.append((it.owner, None, None))
-                        for m in members(it):
-                            if hit & set(m):
-                                for n in member_names(it, {m}):
-                                    found.setdefault(n, set()).add((None, None))
-                    into = types if hit else values
-                    for n, *o in give:
-                        o = tuple(o)
-                        if n and o not in into.setdefault(n, set()):
-                            into[n].add(o)
-                            found.setdefault(n, set()).add(o)
-                            fresh.setdefault(n, set()).add(o)
+                    found.setdefault(name, set()).add(to)
+                    if goes_on and (to_type, name, to) not in seen:
+                        seen.add((to_type, name, to))
+                        fresh.append((to_type, name, to))
+                for path, reason in calls:
+                    c = self.crates.of(path)
+                    if self.crates.reaches(c, p.change.crate, path, p.change.path):
+                        p.calls.setdefault((c, None if c else path), reason)
         p.spread_ = (found, wild)
         return p.spread_
+
+    def steps(self, is_type, n, o, proofs):
+        """What passes on one name, the same for each promise: [(file, item, whether as a type, name, (owner, file),
+        whether to go on from there)] and [(file, why) of macro calls], or None if too many files have the word."""
+        key = (is_type, n, o, proofs)
+        if key in self.stepped:
+            return self.stepped[key]
+        out, calls = [], []
+        self.stepped[key] = out, calls
+        paths = self.files_with({n}, antt=proofs)
+        if o[1] and o[1].endswith(".antt") and self.linked(o[1]) is not None:
+            paths = [x for x in paths if x in self.linked(o[1])]
+        if len(paths) > MOST_FILES:
+            self.stepped[key] = None, calls
+            return self.stepped[key]
+        dot = re.compile(r"\.\s*[^\s.]*" + re.escape(parts(n)[-1]))
+        for path in paths:
+            if o[0] is None and o[1] and o[1].endswith(".antt") and path != o[1] and self.linked(o[1]) is not None:
+                if path.endswith(".rs") or not self.brought(path, n, o[1])[0] and not dot.search(self.source(path)):
+                    continue
+            for it in self.naming(path, {n}):
+                if not self.sees(it, path, n, *o) and not (is_type and it.owner == n and "Self" in it.head):
+                    continue
+                here = None if it.owner else path
+
+                def give(name, *to):
+                    if name:
+                        out.append((path, it, is_type, name, to, True))
+                if it.kind == "macro" or it.kind == "use" and it.names and it.name != it.names[-1]:
+                    give(it.name, None, None if it.kind == "macro" else path)
+                elif it.kind == "const":
+                    give(it.name, None, here)
+                elif it.kind == "call":
+                    calls.append((path, "%s has a macro that writes items from it" % path))
+                elif it.kind == "antt" and proofs:
+                    sig, is_open = signature(it)
+                    if is_open or key_of(n) in sig or n in sig:
+                        give(it.name, None, path)
+                elif it.kind == "ghost" and proofs and it.owner:
+                    give(it.owner, None, None)
+                elif is_type and it.kind == "fn" and (n in it.head or "Self" in it.head):
+                    out.append((path, it, False, it.name, (it.owner, here), True))
+                elif is_type and it.kind in ("type", "trait"):
+                    give(it.name, None, here)
+                    give(it.owner, None, None)
+                    for m in members(it):
+                        if n in m:
+                            for x in member_names(it, {m}):
+                                out.append((path, it, True, x, (None, None), False))
+        return self.stepped[key]
 
     def home(self, p):
         """The file that a changed item's name is from, if it is no type's member."""
@@ -720,7 +807,7 @@ class Reads:
         paths = {path, old_path or path}
         if p.scope and p.scope not in paths:
             up = os.path.splitext(p.scope)[0] + "/"
-            if not (path.startswith(up) and any(x.glob and "super" in x.names for x in self.imports(path))):
+            if not (path.startswith(up) and (path.endswith(".antt") or any(x.glob and "super" in x.names for x in self.imports(path)))):
                 return None
         if not self.crates.reaches(crate, c.crate, path, c.path) or p.crate_only and crate != c.crate:
             return None
@@ -752,6 +839,9 @@ class Reads:
                     return ("named", "names %s" % n) if n in p.hidden else ("unknown", "may use %s through %s" % ("/".join(sorted(p.hidden or p.names)), n))
             if wild:
                 return "unknown", wild
+            for (c, only), reason in p.calls.items():
+                if path == only or c and crate and self.crates.reaches(crate, c, path):
+                    return "unknown", reason
         return None
 
     def items_at(self, path):
@@ -769,7 +859,7 @@ class Reads:
             for p in side.promises:
                 found, wild = self.spread(p) if p.names or p.hidden else ({}, None)
                 names = p.names | p.hidden | set(found) | ({p.pair[0]} if p.pair else set())
-                if p.wild or wild:
+                if p.wild or wild or p.calls:
                     rest.append(p)
                 else:
                     for n in names:
@@ -798,10 +888,26 @@ class Result:
     def __init__(self, a, b):
         self.a, self.b = a, b
         self.collisions, self.equal, self.disputed, self.again, self.notes, self.checked = [], [], [], [], [], []
-        self.tree = None
+        self.tree, self.rows, self.whole = None, {}, set()
+
+    def put(self, row):
+        """Adds an item to check again. Of a crate that has to be checked whole, for all that is needed, the first
+        ones are enough."""
+        crate, needs = row["crate"], tuple(sorted(row["needs"]))
+        if crate and row["level"] == "unknown":
+            n = self.rows[crate, needs] = self.rows.get((crate, needs), 0) + 1
+            if n > MOST_ROWS:
+                self.whole.add(crate)
+                return
+        if crate and row["level"] == "named" and any(set(needs) <= set(k[1]) and n > MOST_ROWS for k, n in self.rows.items() if k[0] == crate):
+            return
+        self.again.append(row)
+
+    def is_done(self, crate):
+        return self.rows.get((crate, ("proofs", "types")), 0) > MOST_ROWS
 
     def add(self, level, reader, place, crate, promise, side, reason, needs, full=None):
-        self.again.append({"level": level, "who": reader, "item": place, "full": full or place, "crate": crate, "reason": reason, "promise": promise.what,
+        self.put({"level": level, "who": reader, "item": place, "full": full or place, "crate": crate, "reason": reason, "promise": promise.what,
                            "of": promise.change.place, "by": side.label, "needs": needs})
 
     def status(self):
@@ -946,22 +1052,42 @@ def standing(r, find):
         for n in names:
             keys.setdefault(key_of(n), []).append(n)
         return names, wild, keys
-    (na, wa, ka), (nb, wb, kb) = reach(r.a), reach(r.b)
-    if not na or not nb:
+    if not all(s.promises or s.changes for s in (r.a, r.b)):
+        return
+    few = min(r.a, r.b, key=lambda s: len(s.promises))
+    first = reach(few)
+    if not first[0] and not first[1]:
+        return
+    rest = reach(r.b if few is r.a else r.a)
+    (na, wa, ka), (nb, wb, kb) = (first, rest) if few is r.a else (rest, first)
+    if not (na or wa) or not (nb or wb):
         return
     fa, fb = set(find.files_with(na)), set(find.files_with(nb))
+    pa, pb = (set(find.files_with([n for n, ps in names.items() if any(not p.what.startswith("body, which") for p in ps)])) for names in (na, nb))
     # What can't be named: each crate that sees it and reads a promise of the other side, once
     told = set()
-    for wild, other, side in ((wa, fb, r.a), (wb, fa, r.b)):
+    for other, side in ((pb, r.a), (pa, r.b)):
+        crates = {find.crates.of(path) for path in other} - {None}
+        for p in side.promises:
+            for (c, _), reason in p.calls.items():
+                for crate in crates - told if c else ():
+                    if find.crates.reaches(crate, c):
+                        told.add(crate)
+                        r.put({"level": "unknown", "who": "neither branch", "item": "%s: any item" % crate, "full": "%s: any" % crate, "crate": crate,
+                                        "standing": True, "reason": reason, "promise": p.what, "of": p.change.place, "by": side.label,
+                                        "needs": needs(p, None, find, crate)})
+    for wild, other, side in ((wa, pb, r.a), (wb, pa, r.b)):
         for p in {(p.change.crate, p.crate_only): p for p in wild}.values():
             for crate in {find.crates.of(path) for path in other}:
                 if crate not in told and find.crates.reaches(crate, p.change.crate, p.change.path, p.change.path) and not (p.crate_only and crate != p.change.crate):
                     told.add(crate)
-                    r.again.append({"level": "unknown", "who": "neither branch", "item": "%s: any item" % crate, "full": "%s: any" % crate, "crate": crate,
+                    r.put({"level": "unknown", "who": "neither branch", "item": "%s: any item" % crate, "full": "%s: any" % crate, "crate": crate,
                                     "standing": True, "reason": p.wild or find.spread(p)[1], "promise": p.what, "of": p.change.place, "by": side.label,
                                     "needs": needs(p, None, find, crate)})
     for path in sorted(fa & fb):
         crate = find.crates.of(path)
+        if r.is_done(crate):
+            continue
         old = r.a.old_name.get(path) or r.b.old_name.get(path) or path
         antt = path.endswith(".antt")
         for it in find.naming(path, na):
@@ -993,7 +1119,7 @@ def standing(r, find):
             (w1, p1), (w2, p2) = got
             level = "named" if w1[0] == w2[0] == "named" else "unknown"
             place = "%s: %s" % (path, short(it.key))
-            r.again.append({"level": level, "who": "neither branch", "item": place, "full": "%s: %s" % (path, it.key), "crate": crate, "standing": True,
+            r.put({"level": level, "who": "neither branch", "item": place, "full": "%s: %s" % (path, it.key), "crate": crate, "standing": True,
                             "reason": "%s; and %s" % (w1[1], w2[1]), "promise": "%s, %s" % (p1.what, p2.what),
                             "of": p1.change.place + " | " + p2.change.place, "by": "both",
                             "needs": sorted(set(needs(p1, None, find, crate, antt)) | set(needs(p2, None, find, crate, antt)))})
@@ -1301,7 +1427,7 @@ def settle(git, r, compiler, targets):
             r.equal.append({"item": row["item"], "by": "MIR (%s)" % ", ".join(targets), "crate": row["crate"]})
             if any(r.crates.of(p) == row["crate"] for p in git.files(r.tree) if p.endswith(".antt")):
                 r.notes.append("%s: the merged tree has %s's text; a proof may name its variables" % (row["item"], r.a.label))
-                r.again.append({"level": "named", "who": r.b.label, "item": row["item"], "full": "%s: %s" % (new, key), "crate": row["crate"], "reason": "has the other side's text now",
+                r.put({"level": "named", "who": r.b.label, "item": row["item"], "full": "%s: %s" % (new, key), "crate": row["crate"], "reason": "has the other side's text now",
                                 "promise": "text of a function", "of": row["item"], "by": r.a.label, "needs": ["proofs"]})
         else:
             row["why"] = verdict
@@ -1475,6 +1601,8 @@ def report(r, most):
                 title, x["item"], x["who"], x["reason"], x["promise"], x["of"], x["by"], ", ".join(x["needs"])))
         if len(rows) > most:
             print("   %-11s ... and %d more, in %s" % (title, len(rows) - most, ", ".join(sorted({x["crate"] or "?" for x in rows[most:]})[:12])))
+    if r.whole:
+        print("   unknown     and more in %s, which are to be checked whole" % ", ".join(sorted(r.whole)[:most]) + (" and %d more" % (len(r.whole) - most) if len(r.whole) > most else ""))
     for c in r.checked:
         print("   checked     %s, %s, %s: %s" % (c["crate"], c["kind"], c["target"], c["result"]))
         for l in c.get("message", "").split("\n")[:6] if c["result"] == "cannot" else ():
@@ -1487,8 +1615,17 @@ def report(r, most):
 def as_json(r):
     code, words = outcome(r)
     return {"a": r.a.label, "b": r.b.label, "exit": code, "result": words, "git_conflicts": r.git_conflicts, "collisions": [
-        {k: v for k, v in c.items() if k != "key"} for c in r.collisions + r.disputed], "same": r.equal, "again": r.again,
+        {k: v for k, v in c.items() if k != "key"} for c in r.collisions + r.disputed], "same": r.equal, "again": r.again, "whole": sorted(r.whole),
         "checked": r.checked, "notes": r.notes, "tree": r.tree}
+
+
+def nearest_base(git, x, y):
+    """The tree of the merge base with the fewest files changed since, and how many bases there are. Any of them is
+    right for "both changed it", as both sides have all of them, but one that is far back makes more look changed."""
+    found = git.line("merge-base", "--all", x, y).split()
+    if len(found) > 1:
+        found.sort(key=lambda b: sum(len(git.line("diff", "--name-only", b, s).split("\n")) for s in (x, y)))
+    return git.tree(found[0]), len(found)
 
 
 def main(argv=None):
@@ -1536,10 +1673,10 @@ def main(argv=None):
             return report(r, args.most)
 
         def fork(x, y):
-            found = git.line("merge-base", "--all", x, y).split()
-            if len(found) > 1:
-                print("note: %s and %s have %d merge bases; we take the first, so more may look changed" % (x, y, len(found)))
-            return git.tree(found[0])
+            tree, count = nearest_base(git, x, y)
+            if count > 1:
+                print("note: %s and %s have %d merge bases; we take the nearest, so more may look changed" % (x, y, count))
+            return tree
         results, codes = [], []
         if args.pairs:
             for i, x in enumerate(args.branch):
