@@ -532,13 +532,28 @@ def _antt_items(src, out):
         declared.add(name)
         last = name
         spans.append(["mod" if "mod" in w[:k] else "antt", name, list(w), m.start(), m.end()])
-    for kind, name, w, a, b in spans:
+    for kind, name, w, a, b in [x for s in spans for x in _imported(*s)]:
         key = "%s %s" % (kind, name if name else " ".join(w))
         it = Item(key=key, name=name, kind=kind, head=tuple(w), start=a, end=b)
         if kind == "import":
             it.names = tuple(x for x in w if x not in ("from", "use", "pub", "as"))
             it.glob = "*" in w
         out.append(it)
+
+
+def _imported(kind, name, w, a, b):
+    """`from M use x, y` as one item for each name."""
+    at = w.index("use") + 1 if kind == "import" and "from" in w[:2] and "use" in w else 0
+    if not at or "," not in w or "*" in w:
+        return [(kind, name, w, a, b)]
+    out, one = [], []
+    for x in w[at:] + [","]:
+        if x != ",":
+            one.append(x)
+        elif one:
+            out.append((kind, name, w[:at] + one, a, b))
+            one = []
+    return out
 
 
 def split_items(path, src):

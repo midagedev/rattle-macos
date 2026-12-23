@@ -277,6 +277,8 @@ CASES = {
     "a sealed body, from a module inside": (edit("proofs/Small.antt", ("sealed n = n", "sealed n = n + n")), edit("proofs/Small/Inner.antt", ("inner n = n", "inner n = sealed n")), NAMED, True),
     "AnTT name passed on by another module": (edit("proofs/Small.antt", ("half n = n", "half n = n + n")), edit("rattle/apart/proofs/Far.antt", ("far n = n", "far n = half n")), NAMED, True),
     "AnTT name passed on, twin: another module's": (edit("proofs/Small.antt", ("half n = n", "half n = n + n")), edit("rattle/apart/proofs/Own.antt", ("own n = n", "own n = half n")), CLEAN, True),
+    "AnTT import list, both add": (edit("proofs/Passing.antt", ("from Small use half\n", "from Small use half, sealed\n")), edit("proofs/Passing.antt", ("from Small use half\n", "from Small use half, whole\n")), CLEAN, False),
+    "AnTT import list, one adds and one takes away": (edit("proofs/Passing.antt", ("from Small use half\n", "from Small use half, sealed\n")), edit("proofs/Passing.antt", ("from Small use half\n", "from Small use whole\n")), CLEAN, False),
     "AnTT module deleted": (edit("proofs/Small.antt", ("pub mod Inner\n\n", "")), edit("rattle/apart/proofs/Far.antt", ("from Passing use half\n", "from Passing use half\nfrom Small.Inner use inner\n")), NAMED, True),
     "AnTT module deleted, twin: another of that name": (edit("proofs/Small.antt", ("pub mod Inner\n\n", "")), edit(LOW, ("pub fn last(a: u32) -> u32 {\n    a", "pub fn last(a: u32) -> u32 {\n    struct Inner;\n    a")), CLEAN, True),
     "body and its proof": (edit(LOW, ("p.x.wrapping_mul(p.y)", "p.y.wrapping_mul(p.x)")), edit(PROOF, ("area-given = trivial", "area-given = by_hand")), MAYBE, True),

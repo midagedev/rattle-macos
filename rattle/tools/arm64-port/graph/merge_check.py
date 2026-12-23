@@ -1209,7 +1209,15 @@ def weave(git, base, path, fa, fb, keep_a):
             out[id(i)] = before
         return out
     la, lb = lead(ia, ta), lead(ib, tb)
-    edits = []
+    edits, lists = [], {}
+
+    def module(it):
+        """What `from M use` lines have in common, or None for another item."""
+        return it.head[:it.head.index("use") + 1] if it.kind == "import" and "from" in it.head[:2] and "use" in it.head and not it.glob else None
+    lines = {}
+    for i in ia:
+        if module(i):
+            lines.setdefault(module(i), []).append(i)
     order = [i.key for i in ib]
     for key in {**o, **b}:
         x, y, z = o.get(key, []), a.get(key, []), b.get(key, [])
@@ -1218,6 +1226,14 @@ def weave(git, base, path, fa, fb, keep_a):
         if len(y) > 1 or len(z) > 1:
             return None
         kind = (z or y)[0].kind
+        m = module((z or y)[0])
+        if m in lines and not (y and z):  # a name more or less in a list that A has
+            lists.setdefault(m, [list(lines[m]), []])
+            if y:
+                lists[m][0] = [i for i in lists[m][0] if i.key != key]
+            else:
+                lists[m][1].append(z[0])
+            continue
         if y and z:
             if kind in ("impl", "trait", "mod", "use"):
                 return None
@@ -1253,6 +1269,11 @@ def weave(git, base, path, fa, fb, keep_a):
                     at = la[id(ia[0])] if ia else len(ta)
                 text = text if text.startswith("\n") else "\n" + text
             edits.append((at, at, text))
+    for m, (kept, new) in lists.items():
+        spans = sorted({(i.start, i.end) for i in lines[m]})
+        for k, (start, end) in enumerate(spans):
+            names = [" ".join(i.head[len(m):]) for i in kept if i.start == start] + ([" ".join(i.head[len(m):]) for i in new] if k == 0 else [])
+            edits.append((start, end, "%s %s\n" % (" ".join(m), ", ".join(names)) if names else ""))
     edits.sort(key=lambda e: (e[0], e[1]))
     out, at = [], 0
     for s, e, text in edits:
