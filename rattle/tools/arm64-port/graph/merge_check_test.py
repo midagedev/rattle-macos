@@ -192,6 +192,9 @@ FOUND, CLEAN = {"COLLISION"}, {"MERGES"}
 NAMED, MAYBE = {"CHECK AGAIN"}, {"CHECK AGAIN", "UNKNOWN, CHECK THE WHOLE CRATE"}
 CASES = {
     "contract": (CONTRACT, free("low::bounded(a & 63)"), NAMED, True),
+    "contract after signature": (
+        edit(LOW, ("pub fn last(a: u32) -> u32 {", "pub fn last(b: u32) -> u32\n    ensures { result ≡ b }\n{"), ("ensures { result ≡ b }\n{\n    a", "ensures { result ≡ b }\n{\n    b")),
+        edit("rattle/top/src/lib.rt", ("low::last(a))", "low::last(a) ^ 1)")), NAMED, True),
     "contract, twin": (CONTRACT, free("low::other(a & 63)"), CLEAN, True),
     "contract, called through a macro": (both(CONTRACT, put("rattle/low/src/x.txt", "")),
                                          both(edit("rattle/low/src/macros.rt", ("$e ^ $e };\n}", "$e ^ $e };\n}\nmacro_rules! checked {\n    ($e:expr) => { $crate::bounded($e) };\n}")),
@@ -255,6 +258,9 @@ CASES = {
                                           edit(LOW, ("pub fn last(a: u32) -> u32 {\n    a", "pub fn last<T: From<u32>>(a: u32) -> T {\n    T::from(a)")), NAMED, True),
     "neither changed it, and one side can't be named": (add(LOW, "pub use more::*;"), edit("rattle/apart/src/lib.rt", ("apart(a: u32) -> u32 {", "apart(a: u32) -> u32\n    ensures { result ≡ a }\n{")), MAYBE, True),
     "neither changed it, twin: one side is a body": (add(LOW, "pub use more::*;"), edit("rattle/apart/src/lib.rt", ("{ a }", "{ a ^ 1 }")), CLEAN, True),
+    "neither changed it: contract after signature": (
+        edit(LOW, ("pub fn last(a: u32) -> u32 {", "pub fn last(b: u32) -> u32\n    ensures { result ≡ b }\n{"), ("ensures { result ≡ b }\n{\n    a", "ensures { result ≡ b }\n{\n    b")),
+        edit("rattle/apart/src/lib.rt", ("apart(a: u32) -> u32 { a }", "apart(b: u32) -> u32 { b }")), NAMED, True),
     "neither changed it, twin": (edit(LOW, ("pub fn quick(a: u32) -> u32 {", "pub fn quick<T: Copy>(_t: T, a: u32) -> u32 {")), edit(LOW, ("pub fn last(a: u32) -> u32 {", "pub fn last(a: u32) -> u32\n    ensures { result ≡ a }\n{")), CLEAN, True),
     "renamed file": (both(move(MORE, "rattle/low/src/extra.rt"), edit(LOW, ("pub mod more;", "pub mod extra;")), edit(HIGH, ("low::more::*", "low::extra::*"))), free("low::more::plain(a)"), NAMED, True),
     "renamed file, twin: changed inside": (both(move(MORE, "rattle/low/src/extra.rt"), edit(LOW, ("pub mod more;", "pub mod extra;")), edit(HIGH, ("low::more::*", "low::extra::*"))), edit(MORE, ("plain(a: u32) -> u32 {\n    a", "plain(a: u32) -> u32 {\n    a ^ 1")), CLEAN, True),
@@ -338,6 +344,8 @@ def main():
             ok = said in want
             if want == {"MIR"}:
                 ok = any(e["by"].startswith("MIR") for e in r.equal) and said != "COLLISION" if compiler else disputed
+            if "contract" in name and r.again and not any("proofs" in x["needs"] for x in r.again):
+                ok, said = False, said + ", but it says nothing of contracts"
             if silent is not None and silent != (not r.git_conflicts):
                 ok, said = False, said + ", but git %s" % ("conflicts" if r.git_conflicts else "merges it")
             truth = ""
@@ -345,7 +353,7 @@ def main():
                 got = []
                 for tree in (*sides, r.tree):
                     crates = mc.Crates(g, tree)
-                    got.append(all(compiler.mir(tree, crates, "rattle/" + c, "aarch64-macos")[0] == "ok" for c in ("low", "high")))
+                    got.append(all(compiler.mir(tree, crates, "rattle/" + c, "aarch64-macos")[0] == "ok" for c in ("low", "apart", "high", "top")))
                 truth = "; compiler: A %s, B %s, merged %s" % tuple("ok" if x else "refused" for x in got)
                 if got == [True, True, False]:
                     broke += 1

@@ -589,9 +589,9 @@ class Reads:
         for oid in self.more.get(path) or [files[path][1]]:
             yield from self.git.items(path, oid)
 
-    def naming(self, path, names):
+    def naming(self, path, names, keys=None):
         """The items of a file that have one of these words."""
-        names = {key_of(n) for n in names}
+        names = keys or {key_of(n) for n in names}
         files, seen = self.git.files(self.tree), set()
         for oid in self.more.get(path) or [files[path][1]] if path in self.more or files[path][0] != "120000" else ():
             key = (oid, os.path.splitext(path)[1])
@@ -1004,17 +1004,22 @@ def merge(git, base, a_tree, a_label, b_tree, b_label):
             if not c.new:
                 continue
             path = s.files[c.path][0]
-            hits, full = {}, "%s: %s" % (path, c.key)
+            hits, tried, full = {}, 0, "%s: %s" % (path, c.key)
             for it in c.new:
                 for p in find.candidates(it, path, w):
                     if p.change.item.kind in ("use", "import") and it.kind in ("use", "import") and not p.wild and p.change.path != c.path:
                         continue  # an import doesn't read a private import of another file
+                    if len(hits) and tried > MOST_ROWS * 4:
+                        break  # it has to be checked again, whatever the others say
+                    tried += 1
                     got = find.why(it, path, c.crate, p, c.path)
                     if got and (got[0], p.what) not in hits:
                         hits[(got[0], p.what)] = (got, p)
             named = [h for h in hits.values() if h[0][0] == "named"]
+            # The row that we show may be of a signature, when a contract changed as well
+            all_needs = ["proofs", "types"] if tried > MOST_ROWS * 4 else sorted({n for _, p in hits.values() for n in needs(p, c, find)})
             for (level, reason), p in named or list(hits.values())[:1]:
-                r.add(level, s.label, c.place, c.crate, p, w, reason, needs(p, c, find), full)
+                r.add(level, s.label, c.place, c.crate, p, w, reason, all_needs, full)
             # A proof is about a function's body, too.
             if c.path.endswith(".antt") and not named:
                 link = next((f for f in proved if f.crate == c.crate and any(names_it(it, f.item.name) for it in c.new)), None)
@@ -1066,7 +1071,7 @@ def standing(r, find):
     fa, fb = set(find.files_with(na)), set(find.files_with(nb))
     pa, pb = (set(find.files_with([n for n, ps in names.items() if any(not p.what.startswith("body, which") for p in ps)])) for names in (na, nb))
     # What can't be named: each crate that sees it and reads a promise of the other side, once
-    told = set()
+    told, both = set(), set(ka)
     for other, side in ((pb, r.a), (pa, r.b)):
         crates = {find.crates.of(path) for path in other} - {None}
         for p in side.promises:
@@ -1091,15 +1096,17 @@ def standing(r, find):
             continue
         old = r.a.old_name.get(path) or r.b.old_name.get(path) or path
         antt = path.endswith(".antt")
-        for it in find.naming(path, na):
+        for it in find.naming(path, na, both):
             if (old, it.key) in r.a.changes or (old, it.key) in r.b.changes or it.kind in ("use", "import", "mod"):
                 continue
             words = words_of(it)
-            got = []
+            got, cut = [], False
             for names, keys in ((na, ka), (nb, kb)):
                 best = None
                 seen = set()
-                for n in [n for w in words for n in keys.get(w, ())]:
+                near = [n for w in words for n in keys.get(w, ())]
+                cut = cut or any(p.what == "contract" for n in near for p in names[n])
+                for n in near:
                     for p in names[n]:
                         if id(p) in seen or p.what.startswith("body, which") and not antt:
                             continue
@@ -1113,6 +1120,7 @@ def standing(r, find):
                         if best and (best[0][0] == "named" or len(seen) > MOST_ROWS):
                             break  # "unknown" asks for no less than "named"
                     if best and (best[0][0] == "named" or len(seen) > MOST_ROWS):
+                        cut = cut or len(seen) > MOST_ROWS
                         break
                 got.append(best)
                 if not best:
@@ -1127,7 +1135,7 @@ def standing(r, find):
             r.put({"level": level, "who": "neither branch", "item": place, "full": "%s: %s" % (path, it.key), "crate": crate, "standing": True,
                             "reason": "%s; and %s" % (w1[1], w2[1]), "promise": "%s, %s" % (p1.what, p2.what),
                             "of": p1.change.place + " | " + p2.change.place, "by": "both",
-                            "needs": sorted(set(needs(p1, None, find, crate, antt)) | set(needs(p2, None, find, crate, antt)))})
+                            "needs": ["proofs", "types"] if cut else sorted(set(needs(p1, None, find, crate, antt)) | set(needs(p2, None, find, crate, antt)))})
 
 
 def needs(p, c, find, crate=None, antt=False):
