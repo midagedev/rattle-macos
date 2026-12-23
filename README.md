@@ -192,7 +192,7 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     specifications now describe the ARM64 relocations, page sizes and reach. The linker's x86 theorem is accepted in full,
     and so are those of the baseline code generator, the runtime and programs that call C. The object format had no open goals in a trial
     run of its theorem. [What writes Mach-O files](rattle/compiler/backend/macho/README.md) is a crate of its own,
-    and **nothing in it is proved yet**. The proved ARM64 baseline still uses older versions of these files.
+    and **nothing in it is proved yet**. The command line's theorem is accepted too, but relies on that crate's promise never to panic. The proved ARM64 baseline still uses older versions of these files.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
     and list the assumptions about external code and the OS.
