@@ -26,6 +26,11 @@ can't do something yet, a crate may be Rust instead: the Rattle code calls it th
 3. **This source tree** (for `library/`, the runtime's C half and `selfbuild.py`), and Xcode's command
    line tools (`xcode-select --install`: clang, cc, codesign).
 
+What it builds runs on macOS 13.0 and later. Set `MACOSX_DEPLOYMENT_TARGET` for a later one.
+Rust crates need a Rust whose standard library is built for that macOS. Homebrew's is built for the macOS that it is
+installed on, and rustup's for 11.0, so build.sh takes rustup's stable one if Homebrew's is too new. With only
+Homebrew's, the program needs the newer macOS, and build.sh says so.
+
 ## A crates file
 
 One crate per line, dependencies first: `NAME ROOT [DEPENDENCY...]`. Paths are relative to the file, and
@@ -171,6 +176,7 @@ not given to the driver.
   `extern "C"` and of constants with the baseline.
 - `RATTLE_BIN=... tests/rattle-mac/verdict-target.sh` checks that a verdict for aarch64-macos needs `--mir`.
 - `tests/rattle-mac/unproved-o3.sh WORK` checks the unproved LLVM route with a program that calls C.
+- `RATTLE_BIN=... tests/rattle-mac/min-macos.sh WORK` checks the oldest macOS in the header of each kind of output, and that macOS 13.0 has the calls.
 - `tests/rattle-mac/redundant.sh WORK` tests [`library/redundant`](../../library/redundant/README.md), and that quick
   and LLVM `-O3` don't merge its runs.
 - `tests/rattle-mac/prove-llvm.sh WORK` checks the proved LLVM route with a two-crate program and a large

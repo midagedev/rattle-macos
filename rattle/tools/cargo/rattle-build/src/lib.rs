@@ -289,7 +289,7 @@ impl Build {
         let out = absolute(&out)?;
         let work = absolute(&work)?;
 
-        for var in ["RATTLE_BIN", "RATTLE_SRC", "RATTLE_STORE", "RATTLE_PROVE", "RATTLE_PROVE_SOURCE", "RATTLE_PROVE_CACHE",
+        for var in ["MACOSX_DEPLOYMENT_TARGET", "RATTLE_BIN", "RATTLE_SRC", "RATTLE_STORE", "RATTLE_PROVE", "RATTLE_PROVE_SOURCE", "RATTLE_PROVE_CACHE",
             "RATTLE_PROVE_THREADS", "RATTLE_PROVE_KEY_CACHE", "RATTLE_BUILD_SLOT"]
         {
             println!("cargo:rerun-if-env-changed={var}");
@@ -488,11 +488,15 @@ impl Build {
         // 4. The runtime's C half, and the archive.
         let darwin = self.tree.join("compiler/backend/runtime/darwin");
         let mut members = vec![rattle_o];
+        // The program's header says what cargo asks rustc for. The C half needs 13.0, so its objects never say less.
+        let asked = env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_default();
+        let major = asked.split('.').next().and_then(|n| n.parse::<u32>().ok()).unwrap_or(0);
+        let oldest = format!("-mmacosx-version-min={}", if major < 13 { "13.0" } else { &asked });
         for part in ["shim", "threads"] {
             let o = self.work.join(format!("{part}.o"));
             self.run(
                 &format!("clang-{part}"),
-                Command::new("clang").args(["-arch", "arm64", "-Wall", "-Werror", "-O2", "-c"]).arg(darwin.join(format!("{part}.c"))).arg("-o").arg(&o),
+                Command::new("clang").args(["-arch", "arm64", "-Wall", "-Werror", "-Werror=unguarded-availability-new", "-O2", &oldest, "-c"]).arg(darwin.join(format!("{part}.c"))).arg("-o").arg(&o),
             )?;
             members.push(o);
         }
