@@ -147,10 +147,11 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   connects that byte to the Mac exit status under explicit loader, stack and Darwin assumptions.
   Stack exhaustion remains possible.
   A [proved ARM64 baseline](rattle/compiler/backend/arm64/README.md), adapted from
-  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover our own
-  baseline generator, for every function that it accepts, with ARM64's own rules for the order of memory. **They don't
-  cover what the compiler writes yet**: the last step, from the generator's instructions to ARM64 words, is
-  roscopeco's encoder and not ours. The work now is to let the compiler use the proved encoder, as an option at first.
+  [roscopeco/rattle](https://github.com/roscopeco/rattle), now sits beside the compiler. Its theorems cover what our
+  baseline generator's specification asks for: such code does on ARM64 what its MIR says, with ARM64's own rules for the
+  order of memory. **They don't cover what the compiler writes yet**, for two reasons. That the generator's functions
+  meet their specification is proved for x86 but not for ARM64. And the last step, to ARM64 words, is
+  roscopeco's encoder and not ours. Both have to be settled before the compiler can offer a proved ARM64 baseline.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
@@ -161,12 +162,12 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
     preserves values, observable effects and traps when lowered to ARM64.
-    `arm64_implements` proves it for [our own baseline generator](rattle/compiler/backend/arm64/README.md#what-is-proved),
-    with an example program that meets every premise. The proof uses roscopeco's encoder. The encoder that our
-    compiler uses isn't covered, and neither are Quick and O3.
+    `arm64_implements` proves it for the code that [our baseline generator's specification](rattle/compiler/backend/arm64/README.md#what-is-proved)
+    asks for, with an example program that meets every premise. Still open for ARM64: that the generator's own functions write
+    such code. The proof uses roscopeco's encoder. The encoder that our compiler uses isn't covered, and neither are Quick and O3.
   - [ ] **M7.3 — Registers and calls.** Prove register allocation, spills, stack alignment,
     argument passing, register preservation and return behavior.
-    The theorem for our baseline generator includes calls, the stack and its fixed registers, with the call sequence of
+    The theorem for our baseline generator's specification includes calls, the stack and its fixed registers, with the call sequence of
     roscopeco's encoder. Our compiler writes calls another way, which isn't covered. Nor is O3's register allocation.
     [Two linked calls](rattle/tools/arm64-port/M7-arguments/) exercise integer
     and mixed arguments across registers and the stack.
