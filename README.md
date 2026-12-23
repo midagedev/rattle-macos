@@ -155,10 +155,13 @@ Work in this order. Add a baseline comparison for each new Quick operation.
   All eight areas have partial results. The general proof remains open.
   See the [proofs, remaining work and test commands](rattle/tools/arm64-port/M7/README.md).
   - [ ] **M7.1 — Instructions.** Define the semantics of every ARM64 instruction the
-    backend emits and prove that its encoding implements those semantics.
-    [One theorem](rattle/tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
-    integer, float, vector, memory and call forms keep the original's processor contract.
-    Locked operations and fences are still missing, and the compiler emits other words for some forms.
+    backend emits and prove that its encoding implements those semantics. It's done when all three are:
+    - [ ] **Baseline generator.** [One theorem](rattle/tools/arm64-port/M7-follows/README.md) shows that ARM64 words for the
+      integer, float, vector, memory and call forms keep the original's processor contract. Their encoder is roscopeco's.
+      The compiler's own encoder isn't covered, and writes other words for some forms.
+    - [ ] **Quick.** Its own encoder isn't proved for ARM64 yet.
+    - [ ] **O3.** Its own forms aren't proved for ARM64 yet.
+
     [Encoder inventory](rattle/tools/arm64-port/M7-inventory/) and [instruction proofs](rattle/tools/arm64-port/M7-steps/README.md)
   - [ ] **M7.2 — MIR lowering.** Prove that each MIR operation and control-flow edge
     preserves values, observable effects and traps when lowered to ARM64.
