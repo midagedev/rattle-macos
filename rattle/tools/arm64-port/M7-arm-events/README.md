@@ -37,7 +37,7 @@ negative run must reject exactly the named theorems.
   same epilogue. The object checks include both calls to `_spawn`, the
   first attempt and the retry after releasing retained memory.
 * The writer loads 42 at offset 24 of the publishing closure. The
-  reader enters the loop at offset 116 of `std::thread::join_task`.
+  reader enters the loop at offset 112 of `std::thread::join_task`.
   `producer` tracks the MOVZ and MOV operands through both stores.
   `frame_fields` checks the slot offsets and the successful start branch.
   `ready` and `frame` project the register and slot updates, allowing

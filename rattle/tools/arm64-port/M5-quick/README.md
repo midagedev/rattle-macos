@@ -43,6 +43,8 @@ a shifted add with a reserved temporary.
 Integer comparisons and zero tests enable conditional moves, byte results and
 branches. Binding a label invalidates the remembered comparison. A forward
 reference owns one binding token per target. Back edges reuse the bound label.
+A conditional branch is one instruction. If its target is 1 MiB away or more,
+the function falls back to baseline.
 The tests check generated instructions as well as results, including a backward
 conditional branch, signed overflow boundaries and adjacent memory guards.
 Each generated program has a 30-second execution limit in check.sh.

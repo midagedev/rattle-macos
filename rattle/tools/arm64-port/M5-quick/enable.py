@@ -16,7 +16,7 @@ for old, new in [
     ("        aim(&mut self.labels, label, here);", """        self.target_word(label, true, ALWAYS);
         aim(&mut self.labels, label, here);"""),
     ("pub struct Encoder {", "pub struct Encoder {\n    native: assembler::Assembler,\n    declined: bool,\n    pub(crate) reason: &'static str,\n    returned: bool,\n    floating: bool,\n    framed: bool,\n    compared: bool,\n    open: usize,\n    targets: Vec<Option<Target>>,"),
-    ("            bytes: Vec::new(),", """            native: assembler::Assembler::new(),
+    ("            bytes: Vec::new(),", """            native: assembler::Assembler::new_compact(),
             declined: false,
             reason: "code exceeds assembler limits",
             returned: false,

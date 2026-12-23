@@ -57,23 +57,23 @@ def extract(obj, linked=None):
     st, publish = body("atomic::publish", 0, 3)
     ld, observe = body("atomic::observe", 0, 5)
     w, writer = body("atomic::main::closure-3::FnOnce::call_once", 24, 5, (4, st))
-    r, reader = body("std::thread::join_task", 116, 12, (1, ld))
+    r, reader = body("std::thread::join_task", 112, 11, (1, ld))
     # Extend the same slices back to their respective function entries.
     wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 11, (10, st))
-    rp, reader_full = body("std::thread::join_task", 0, 41, (30, ld))
-    if wp + 24 != w or rp + 116 != r:
+    rp, reader_full = body("std::thread::join_task", 0, 39, (29, ld))
+    if wp + 24 != w or rp + 112 != r:
         raise ValueError("inconsistent entry")
-    first, second = writer_full[:6], reader_full[:29]
+    first, second = writer_full[:6], reader_full[:28]
     start = rp + 80 + 4 * (second[20] % (1 << 26))
     if (start, "std::thread::try_start") not in entries:
         raise ValueError("unexpected thread entry point")
-    main, caller = body("atomic::main", 0x1f8, 17, (16, rp))
+    main, caller = body("atomic::main", 0x1d4, 17, (16, rp))
     thunk_pc, thunk = body("atomic::main::closure-3::FnOnce::call_once.thunk", 0, 3)
     _, prologue = body("std::thread::try_start", 0, 18, at=start)
-    _, copy = body("std::thread::try_start", 0xf4, 11, at=start)
+    _, copy = body("std::thread::try_start", 0xe8, 11, at=start)
     spawn, = (a for a, name in entries if name == "_spawn")
-    s1, first_path = body("std::thread::try_start", 0x128, 17, at=start)
-    s2, retry_path = body("std::thread::try_start", 0x178, 17, at=start)
+    s1, first_path = body("std::thread::try_start", 0x11c, 16, at=start)
+    s2, retry_path = body("std::thread::try_start", 0x168, 16, at=start)
     _, keep = body("_spawn", 0x24, 2)
     request_pc, request = body("_spawn", 0xd0, 8)
     callback, entry = body("_spawn", 0x174, 10)
@@ -104,7 +104,7 @@ writer_call = (refl, omega, refl)
 pub reader_call : Calls {r+4} {reader[1]} {ld}
 reader_call = (refl, omega, refl)
 
-pub entries : Entry {first[3]} {second[3]} {second[20]} {second[27]} {first} {second}
+pub entries : Entry {first[3]} {second[3]} {second[20]} {second[26]} {first} {second}
 entries = (refl, refl)
 
 pub start_call : Calls {rp+80} {second[20]} {start}
@@ -259,10 +259,10 @@ def main():
             ("setup_steps image 9 mid", "setup_steps image 9 cpu", "join_tasks"),
             ("imm quick.payload_literal ≡ 42", "imm quick.payload_literal ≡ 41", "decode"),
             ("base quick.get_data ≡ 8", "base quick.get_data ≡ 0", "decode"),
-            ("0x54000081 % 32 ≡ 1", "0x54000081 % 32 ≡ 0", "branches"),
+            ("0x54000061 % 32 ≡ 1", "0x54000061 % 32 ≡ 0", "branches"),
             ("reads g quick 5 ≡ 42", "reads g quick 5 ≡ 43", "delivery"),
             ("cond (writes word arg old) 2 1", "cond (writes word arg old) 2 2", "cas_read_only"),
-            ("(next_pc miss ≡ 0)", "(next_pc miss ≡ 32)", "loop"),
+            ("(next_pc miss ≡ 0)", "(next_pc miss ≡ 28)", "loop"),
             ("sample (retry n regs link) link 0", "setreg (retry n regs link) 20 0", "retained"),
             ("g.slot (6 + i) < g.slot 4", "g.slot 4 < g.slot (6 + i)", "earlier"),
             ("0xAA0603F4 20 ≡ 42", "0xAA0603F4 20 ≡ 43", "completed"),
@@ -313,7 +313,7 @@ def main():
                 (str(0xAD3C7C1E), str(0xAD3D7C1E), "retained_program"),
                 ("out.pc ≡ cpu.x 30", "out.pc ≡ cpu.x 29", "fetched_move"),
                 (f"writer_call : Calls {pc}", f"writer_call : Calls {int(pc)+4}", "writer_call"),
-                (str(0x54000081), str(0x54000080), "emitted"),
+                (str(0x54000061), str(0x54000060), "emitted"),
                 (str(0xC8DFFD06), str(0xF9400106), "emitted"),
                 (str(0xAA0203F4), str(0xAA0303F4), "entries"),
                 (str(0xF90003E3), str(0xF90007E3), "entries"),
