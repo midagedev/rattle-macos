@@ -8,7 +8,8 @@ its proofs, and optionally machine code for some systems. A small runner starts 
 A user can point at something in the running program and ask for a change. An agent makes it, the change is proved,
 and it goes in while the program runs. The user can then share *the change*, and others can combine it with changes of their own.
 
-The file is an [MPEDB](https://github.com/punnerud/mpedb) database, so the same technology also stores the program's data.
+The file is an [MPEDB](https://github.com/punnerud/mpedb) database, so the same technology also stores the program's data. Users can sync that data
+with each other and merge it, even if they run different versions of the program.
 
 ## Goals
 
@@ -17,6 +18,7 @@ The file is an [MPEDB](https://github.com/punnerud/mpedb) database, so the same 
 - **Changes are what people share.** A change is small, says what it touches, and can be combined with others.
 - **Only what a change affects is done again,** from the source text down to machine code.
 - **Undo.** Every change can be taken out again, and the data follows.
+- **Shared data.** Several users can work on the same data, also offline, and bring their copies together later. No edit is lost in silence.
 
 It isn't a sandbox by itself, and it isn't a way to hide source code.
 
@@ -35,6 +37,7 @@ Everything is stored once, under the hash of its content. A version of the progr
 | `change` | hash of the change | See [below](#a-change) |
 | `version` | hash of the version | The items of a version, the version before it, and the changes between them |
 | `lens` | two versions | How the state moves from one to the other, and back |
+| `sync` | another copy, unit of data | The state of the unit that both copies had last, and who shares it |
 
 The source is optional. Without it, a program can still be run and moved to another system, but its users can't change it.
 
@@ -104,6 +107,63 @@ A new version of the program is one more change: the user's own changes are move
 
 An action that can't be undone, such as a payment or a sent message, is never done by the version that is only being tried.
 
+## Sharing data
+
+Sharing code and sharing data are two separate choices. A user can take in somebody's change and share no data, or work on the same data
+with somebody who has an unchanged program.
+
+A *unit* is the smallest thing that is synced as a whole, such as an order or a paragraph. The program says what its units are, as it does
+for a hot swap. Each copy remembers, for each unit, the state that both had last. A sync then compares three states, not two:
+
+| Since the last sync | What happens |
+|---|---|
+| only one side changed the unit | The other side gets it |
+| both made the same edit | Nothing |
+| both changed it, and its type has a merge rule | The rule combines them |
+| both changed it, without a rule | A conflict. Both values are kept, and a person decides, or an agent proposes |
+| one deleted what the other changed | A conflict |
+
+**Merge rules belong to the program.** Some data has a natural one: two additions to a counter are both kept, and two sets of labels are
+united. Others have none: two different delivery addresses can't be combined by a machine. A rule is a Rattle function with a contract, so it can be
+proved that the order doesn't matter, that syncing the same thing twice changes nothing, and that the result keeps the program's own promises.
+
+**Two valid copies can give an invalid whole.** Two users who are offline can each sell the last item. No merge can repair that afterwards. For such data, one
+copy must own the unit, or the edit waits until the others can answer. The program declares which of its data is like that.
+
+### Users with different versions
+
+One user has added a field, and another hasn't. The lens between their versions is used at each sync:
+
+1. A unit goes forward through the lens on its way to the newer version, and back on its way to the older one.
+2. What the older version has no place for is kept beside the unit, as the lens's *residual*. It isn't lost when the older version edits the unit.
+3. If a lens can't carry an edit back, the sync says so for that unit and leaves it alone.
+
+This is why users can combine changes to the program and still work together: the one who hasn't taken a change in keeps their version.
+
+### Who gets what
+
+- Nothing is synced unless the user has chosen the data and the receiver. A shared change to the code never turns syncing on.
+- Units can be shared one by one, such as one list and not the others.
+- Each edit is signed by its author. A copy that syncs with strangers checks both the signature and the contracts of what it receives.
+- A person who has received data has it. Withdrawing access stops new data, and can't erase what was already copied. Deletions are synced as deletions.
+- An action in the outside world, such as a payment, is synced as a record of what was done, and never done again by the receiver.
+
+### What MPEDB has for this
+
+| Need | In MPEDB |
+|---|---|
+| Two-way sync between two shapes of the same data, with conflicts named | Built: [rRETL maps](https://github.com/punnerud/mpedb/blob/main/PYSPELL-RRETL.md), with a dry run that lists what would move |
+| Sync with an existing SQLite or PostgreSQL database | Built: [the mirror](https://github.com/punnerud/mpedb/blob/main/design/DESIGN-MIRROR.md) |
+| Several editors of one database, where each learns if an edit landed | Built: [collaborative editing](https://github.com/punnerud/mpedb/blob/main/design/DESIGN-COLLAB.md), first one wins |
+| Several machines that all write, and merge later | [Designed](https://github.com/punnerud/mpedb/blob/main/design/DESIGN-DISTRIBUTED.md), not built |
+| Transport between users, encryption, and who may read what | To be designed |
+
+MPEDB's design for several machines lets the last writer win unless a column says otherwise. RMPE wouldn't use that default, since an edit would then be
+lost in silence: without a rule it's a conflict.
+
+Today both sides of an rRETL map are in the same database, and its conflicts are stopped or skipped, not merged. The merge rules and the
+sync between users' own files are therefore new work.
+
 ## Why MPEDB
 
 - **Several processes at once.** The old version, the new one and the agent's tool can read the same file while one writes.
@@ -124,6 +184,7 @@ plans to prove some of its kernels.
   works on a package must not follow orders in them.
 - **Machine code from others is only used if its signer is trusted.** Otherwise the runner makes it from MIR.
 - **Proofs from others are checked, not believed.** Making them again is always possible. Checking a stored proof with a small proved kernel would be faster; that is being measured.
+- **Received data is checked at the border.** It goes through the unit's contracts before the program sees it, as any input from outside does.
 - **Rights are split.** The program itself can write data, but not code or versions. Only the runner writes those, after the user's answer.
 - **macOS** needs a signature or a permission for machine code made on the computer. **iOS** doesn't allow it, so a package for iOS must have all its code in advance.
 
@@ -139,7 +200,8 @@ plans to prove some of its kernels.
 | Several agents that change one running program | Tried with the example; a shared trial version is being tested |
 | Rebuilding single functions | Measured and planned, not built |
 | macOS and Linux from one compiler | Planned, right after M7 |
-| The format, the runner, export and import of changes | **Not built** |
+| Two-way sync with named conflicts, inside one MPEDB database | In MPEDB |
+| The format, the runner, export and import of changes, merge rules, and sync between users' files | **Not built** |
 
 ## Stages
 
@@ -148,7 +210,8 @@ plans to prove some of its kernels.
 3. **A runner.** It starts a package, compiles what is missing, and keeps it in the data file.
 4. **Changes.** Export, import, the check and the combination, first between two users of the same example.
 5. **Live.** Changes are taken in and undone while the program runs, with its data in MPEDB.
-6. **Windows,** and packages inside ordinary executables.
+6. **Shared data.** Two users sync chosen units, first with the same version, then with different ones, with proved merge rules.
+7. **Windows,** and packages inside ordinary executables.
 
 Each stage is useful by itself. Stage 2 has to show the size of a package and the time to a first start, compared with an ordinary program, before stage 3 begins.
 
@@ -157,6 +220,8 @@ Each stage is useful by itself. Stage 2 has to show the size of a package and th
 - Can one form of MIR serve all targets, with a proof that it means the same on each?
 - How much larger is a package with source, MIR and proofs than a program? Are the full proofs in it, or only their statements and hashes?
 - How long may an old change live? After many versions its base is far away, and the reads that it recorded may be gone.
+- How do two copies meet: directly, through a file they both can reach, or through a server that can't read the data?
+- How long is the last common state kept, for a copy that has been away for a year?
 - How does a user find changes that others have made, and what shows that they are worth using?
 - How are licences kept when changes from many authors are combined?
 - MIR's format follows the compiler's version. Is an old package compiled by an old compiler, or rebuilt from its source?
