@@ -19,6 +19,7 @@ with each other and merge it, even if they run different versions of the program
 - **Only what a change affects is done again,** from the source text down to machine code.
 - **Undo.** Every change can be taken out again, and the data follows.
 - **Shared data.** Several users can work on the same data, also offline, and bring their copies together later. No edit is lost in silence.
+- **Room for existing code,** later: programs in other languages can be brought in and moved a piece at a time.
 
 It isn't a sandbox by itself, and it isn't a way to hide source code.
 
@@ -164,6 +165,39 @@ lost in silence: without a rule it's a conflict.
 Today both sides of an rRETL map are in the same database, and its conflicts are stopped or skipped, not merged. The merge rules and the
 sync between users' own files are therefore new work.
 
+## Code in other languages
+
+**This is a plan.** RMPE starts with Rattle, but most of the world's code is written in something else. The aim is that a program in Python,
+Java, Kotlin, Go, C or C++ can be brought in as it is, get stronger types, share data with other programs, and be moved a piece at a time where that pays.
+
+**One tree in the middle.** Each language gets an adapter between its own syntax tree and a shared core tree. No translator goes straight
+from one language to another, so a new language needs one adapter and not one for each of the others. Where languages differ, the core tree has
+separate operations: Java's integers wrap, Python's grow, and overflow of a signed number in C is undefined. What an adapter can't read becomes a named
+*unknown*. It is never guessed.
+
+A program doesn't have to be translated to gain from this. Each step is useful alone:
+
+| Step | The code | What it gives |
+|---|---|---|
+| 1. Types | Stays in its language | Rattle-style types such as `0 <= i < len(xs)`, proved where possible. Only what an edit affects is checked again. |
+| 2. Shared data | Stays in its language | Programs in different languages work on the same MPEDB database, and rRETL maps between their forms of the data. |
+| 3. One function at a time | Moves to Rattle | Old and new run side by side on the same input and are compared before the new one takes over. |
+| 4. Combine or split | Mixed | Two programs become one, or one becomes several, along borders whose contracts are checked. Databases are merged by [the rules above](#sharing-data). |
+
+So a system can be migrated while it stays in use, and stop at any step.
+
+**What a result means.** A type that is proved on the core tree holds for the real program only if the adapter gives the language's meaning correctly.
+For most languages there is no formal definition to prove that against, so it is tested against the language's own implementation, and stated as an
+assumption in every result. A function moved to Rattle has Rattle's proof of its contract. That it does the same as the old one is a separate claim, which is proved or
+only tested, and the package says which.
+
+**What is hard:** text, objects, exceptions, reflection, threads, and above all the libraries that a program uses. A whole program needs all of them, while a
+single function often needs none. From Rattle to another language is also harder than the other way if the result should look like code that a person wrote.
+
+**Fast edits** of a running program exist for Rattle only. For Python or Java they need a way to swap a function in that language's own runtime, or that the function has moved to Rattle.
+
+**First trial:** one small, real Python program with its data in MPEDB, types on its functions, and one function moved to Rattle while the rest runs as before. Then the same in Java.
+
 ## Why MPEDB
 
 - **Several processes at once.** The old version, the new one and the agent's tool can read the same file while one writes.
@@ -201,6 +235,8 @@ plans to prove some of its kernels.
 | Rebuilding single functions | Measured and planned, not built |
 | macOS and Linux from one compiler | Planned, right after M7 |
 | Two-way sync with named conflicts, inside one MPEDB database | In MPEDB |
+| Adapters from other languages to a shared core tree | Early experiments with small functions, not published |
+| Whole programs from other languages, or translation from one to another | **Not built** |
 | The format, the runner, export and import of changes, merge rules, and sync between users' files | **Not built** |
 
 ## Stages
@@ -212,6 +248,7 @@ plans to prove some of its kernels.
 5. **Live.** Changes are taken in and undone while the program runs, with its data in MPEDB.
 6. **Shared data.** Two users sync chosen units, first with the same version, then with different ones, with proved merge rules.
 7. **Windows,** and packages inside ordinary executables.
+8. **Other languages,** starting with the trial [above](#code-in-other-languages). Types and shared data don't depend on the package format, so that part can start earlier.
 
 Each stage is useful by itself. Stage 2 has to show the size of a package and the time to a first start, compared with an ordinary program, before stage 3 begins.
 
@@ -223,6 +260,7 @@ Each stage is useful by itself. Stage 2 has to show the size of a package and th
 - How do two copies meet: directly, through a file they both can reach, or through a server that can't read the data?
 - How long is the last common state kept, for a copy that has been away for a year?
 - How does a user find changes that others have made, and what shows that they are worth using?
+- How much of a real library can an adapter read, and what is the least that has to be stated by hand about the rest?
 - How are licences kept when changes from many authors are combined?
 - MIR's format follows the compiler's version. Is an old package compiled by an old compiler, or rebuilt from its source?
 - Which parts of MPEDB have to be proved before a program's proof can say something about its stored data?
