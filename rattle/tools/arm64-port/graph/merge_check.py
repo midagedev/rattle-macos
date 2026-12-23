@@ -713,13 +713,13 @@ class Reads:
         each signature, field, alias and constant that names it. The file is where a name of no type is from."""
         if p.spread_ is not None:
             return p.spread_
-        home = self.home(p)
+        home, imported = self.home(p), p.change.item.kind == "import"
         types, values = {}, {}
         for n in p.hidden:
             types.setdefault(n, set()).add((None, home if n == p.change.item.name else None))
         if not p.scope and not p.added:
             for n in p.names:
-                values.setdefault(n, set()).add((p.owner, home if n == p.change.item.name and not p.owner else None))
+                values.setdefault(n, set()).add((p.owner, home if (n == p.change.item.name or imported) and not p.owner else None))
         found = {n: set(v) for n, v in types.items()}
         fresh = [(True, n, o) for n, v in types.items() for o in v] + [(False, n, o) for n, v in values.items() for o in v]
         seen, rounds, wild, may = set(fresh), 0, None, {}
@@ -805,7 +805,7 @@ class Reads:
                 return path
             up, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
             return "/".join(x for x in (up, "" if stem == "Lib" else stem, it.name + ".antt") if x)
-        return path if it.owner is None and it.kind in ("fn", "type", "const", "trait", "antt") else None
+        return path if it.owner is None and it.kind in ("fn", "type", "const", "trait", "antt", "import") else None
 
     def why(self, it, path, crate, p, old_path=None):
         """(level, reason) if the item reads the promise: "named", or "unknown" if it only may."""
@@ -830,7 +830,7 @@ class Reads:
             home = path  # a renamed file is still the same one
         aliases = {n for n, v in (p.spread_ or ({}, None))[0].items() if any(o is None for o, _ in v)} if p.owner else ()
         for n in sorted(p.names):
-            if self.sees(it, path, n, p.owner, home if n == c.item.name else None, aliases):
+            if self.sees(it, path, n, p.owner, home if n == c.item.name or c.item.kind == "import" else None, aliases):
                 return "named", "names %s" % n
         if p.wild:
             return "unknown", p.wild

@@ -588,8 +588,28 @@ Where git reports a conflict but no item collides, the file is put together by i
 but an item would be lost or doubled, that is found too. The result is used only if it has exactly the items
 that both sides ask for. Of comments that both changed, the first side's stay.
 
+Two branches with several merge bases are compared with those merged, as git does. A crate that has to be checked
+whole is named with a few of its items, not all. Following names stops at 100, and then the answer is unknown for each
+crate that sees the changed one. So branches that are far apart often get "check nearly everything".
+
 It can still miss: a reader whose link isn't in the text, such as a name that a macro makes from pieces; effects on
-time and memory; files that a program reads while it runs; anything only a test would show.
+time and memory; files that a program reads while it runs; anything only a test would show. C, Python and shell files are only text to it.
+
+### How it was tested
+
+- **Pairs made for it** (`merge_check_test.py`): for each case above, a pair that has to be found and a near twin that
+  must not be, in both orders. With `$RATTLE`, the compiler also checks A, B and the merged tree. When only the merged
+  tree is refused, the tool may not have said "merges".
+- **The 32 merges in the history of `main`** when it was written: git had conflicts in 2, and it found collisions in the
+  same 2. Of the rest, 13 merge, and 17 ask for checks: 9 of them for at most 6 crates, 8 for about 400 to 550. We
+  compared each result with the merge commit, item by item. All that people changed by hand was in those two, and in
+  places that the tool had named.
+- **The 21 pairs of seven live branches**: git had conflicts in 11, and it found collisions in the same 11. In 7 of
+  these it also found items that git merges without a word. In six, both branches add a field `link` to the record
+  `Chip`, in different places and with different values, and git's text has the field twice.
+
+The first version of the tool missed some of these, and each miss is a test now: AnTT libraries outside any crate, a
+deletion when there are two merge bases, and a contract that changed together with a signature.
 
 ## A periodic full run stays necessary
 
