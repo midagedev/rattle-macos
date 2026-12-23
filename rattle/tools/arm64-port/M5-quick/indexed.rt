@@ -47,15 +47,55 @@ impl Assembler {
 
 impl Assembler {
     pub fn quick_compare(&mut self, left: Register, right: Option<Register>, value: u64, width: u8) {
-        let size = if width == 8 { Size::X } else { Size::W };
-        let rm = match right {
-            Some(reg) => encode::number(reg),
-            None => {
-                encode::materialize(&mut self.bytes, encode::TEMP, value);
-                encode::TEMP
+        let left = encode::number(left);
+        match right {
+            Some(reg) => {
+                let size = if width == 8 { Size::X } else { Size::W };
+                self.quick_cmp_regs(size, left, encode::number(reg), width);
             }
+            None => self.quick_cmp_value(left, value, width),
+        }
+    }
+
+    // SUBS of a constant n and ADDS of -n leave the same NZCV, unless n is 0,
+    // where C differs, or the least number, which has no negative (V differs).
+    // left may be x16, so only x17 is free before left is read.
+    fn quick_cmp_value(&mut self, left: u32, value: u64, width: u8) {
+        let zero = arm64_encode::ZR;
+        if width == 1 || width == 2 {
+            // The field and the constant at the top of 32 bits, as in quick_cmp_regs.
+            let shift = 32 - 8 * width as u32;
+            let top = value << shift & 0xFFFF_FFFF;
+            if top == 0 || top == 0x8000_0000 {
+                let rm = if top == 0 {
+                    zero
+                } else {
+                    encode::materialize(&mut self.bytes, encode::OPERAND, top);
+                    encode::OPERAND
+                };
+                self.put(data::lsl_imm(Size::W, encode::TEMP, left, shift));
+                self.put(data::arith_reg(Size::W, Arith::Subs, zero, encode::TEMP, rm, Shift::Lsl, 0));
+            } else {
+                // One MOVZ, since the low half is 0.
+                encode::materialize(&mut self.bytes, encode::OPERAND, 0x1_0000_0000 - top);
+                self.put(data::arith_reg(Size::W, Arith::Adds, zero, encode::OPERAND, left, Shift::Lsl, shift));
+            }
+            self.flags = Flags::SubLike;
+            return;
+        }
+        let (size, n) = if width == 8 {
+            (Size::X, value.cast_signed())
+        } else {
+            (Size::W, ((value & 0xFFFF_FFFF) as u32).cast_signed() as i64)
         };
-        self.quick_cmp_regs(size, encode::number(left), rm, width);
+        if let Some(field) = imm::arith(n.unsigned_abs()) {
+            let op = if n < 0 { Arith::Adds } else { Arith::Subs };
+            self.put(data::arith_imm(size, op, zero, left, field));
+        } else {
+            encode::materialize(&mut self.bytes, encode::OPERAND, value);
+            self.put(data::arith_reg(size, Arith::Subs, zero, left, encode::OPERAND, Shift::Lsl, 0));
+        }
+        self.flags = Flags::SubLike;
     }
 
     pub fn quick_cmp_slot(&mut self, left: Option<Register>, address: crate::instruction::Address,
@@ -66,8 +106,7 @@ impl Assembler {
         if let Some(reg) = left {
             self.quick_cmp_regs(size, encode::number(reg), encode::TEMP, width);
         } else {
-            encode::materialize(&mut self.bytes, encode::OPERAND, value);
-            self.quick_cmp_regs(size, encode::TEMP, encode::OPERAND, width);
+            self.quick_cmp_value(encode::TEMP, value, width);
         }
     }
 

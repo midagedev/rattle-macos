@@ -194,8 +194,8 @@ Entry wo ro start oom writer reader =
                   0x910003FD, 0xD10103FF, 0xF9001FF3, 0xF9001BF4,
                   0xF90003E3, 0xAA0203F4, 0xF9400023, 0xF9400422, 0xF9400824,
                   0xF9400C21, 0xF9000BE3, 0xF9000FE2, 0xF90013E4, 0xF90017E1,
-                  0x910043E1, start, 0xF90007E2, 0xAA0603F3, 0xD2800050,
-                  0x53081C31, 0x6B10623F, 0x54000080, 0xD503201F, oom, 0x14000001 ])
+                  0x910043E1, start, 0xF90007E2, 0xAA0603F3, 0xD2BFC011,
+                  0x2B01623F, 0x54000080, 0xD503201F, oom, 0x14000001 ])
 
 abbrev pub Regs : Type 0
 Regs = ℕ → ℕ
@@ -221,7 +221,7 @@ pub frame_fields :
     × (off 0xF90003E3 ≡ 0) × (off 0xF94003E8 ≡ 0)
     × (off 0xF90007E2 ≡ 8) × (off 0xF9000BE3 ≡ 16)
     × (off 0xF9000FE2 ≡ 24) × (off 0xF90013E4 ≡ 32)
-    × (off 0xF90017E1 ≡ 40) × (104 + 4 * (0x54000080 / 32 % 524288) ≡ 120)
+    × (off 0xF90017E1 ≡ 40) × (100 + 4 * (0x54000080 / 32 % 524288) ≡ 116)
 frame_fields = (refl, refl, refl, refl, refl, refl, refl, refl, refl, refl)
 
 -- Volatile registers and unrelated slots may change across try_start.

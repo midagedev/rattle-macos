@@ -18,7 +18,7 @@ For an ARM64 Quick archive run
     ./regression.sh /absolute/path/to/dist/rattle-aarch64-macos
 
 The regression command runs check.sh and both standard-library comparisons.
-It fails on any reported fallback. Use check.sh alone for the nine core
+It fails on any reported fallback. Use check.sh alone for the core
 programs. Apple clang assembles the extra packed operations once when
 building the compiler. Tests also require Python 3, otool and AnTT.
 
@@ -93,6 +93,10 @@ condition codes for register and immediate comparisons. Quick can widen
 these inputs before comparing them. The 17-crate object also contains
 direct narrow byte comparisons. Direct halfword lowering still needs a
 fixture that bypasses widening.
+
+A constant that CMP or CMN can hold needs no register. The others go
+through x17. compare.rt compares registers with constants around each
+limit, with junk above the operands, against two registers.
 
 ## Wide integer operations
 

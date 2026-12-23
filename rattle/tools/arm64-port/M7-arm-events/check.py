@@ -57,17 +57,17 @@ def extract(obj, linked=None):
     st, publish = body("atomic::publish", 0, 3)
     ld, observe = body("atomic::observe", 0, 7)
     w, writer = body("atomic::main::closure-3::FnOnce::call_once", 24, 5, (4, st))
-    r, reader = body("std::thread::join_task", 120, 14, (1, ld))
+    r, reader = body("std::thread::join_task", 116, 14, (1, ld))
     # Extend the same slices back to their respective function entries.
     wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 11, (10, st))
-    rp, reader_full = body("std::thread::join_task", 0, 44, (31, ld))
-    if wp + 24 != w or rp + 120 != r:
+    rp, reader_full = body("std::thread::join_task", 0, 43, (30, ld))
+    if wp + 24 != w or rp + 116 != r:
         raise ValueError("inconsistent entry")
-    first, second = writer_full[:6], reader_full[:30]
+    first, second = writer_full[:6], reader_full[:29]
     start = rp + 80 + 4 * (second[20] % (1 << 26))
     if (start, "std::thread::try_start") not in entries:
         raise ValueError("unexpected thread entry point")
-    main, caller = body("atomic::main", 0x238, 19, (18, rp))
+    main, caller = body("atomic::main", 0x224, 19, (18, rp))
     thunk_pc, thunk = body("atomic::main::closure-3::FnOnce::call_once.thunk", 0, 3)
     _, prologue = body("std::thread::try_start", 0, 18, at=start)
     _, copy = body("std::thread::try_start", 0xfc, 11, at=start)
@@ -104,7 +104,7 @@ writer_call = (refl, omega, refl)
 pub reader_call : Calls {r+4} {reader[1]} {ld}
 reader_call = (refl, omega, refl)
 
-pub entries : Entry {first[3]} {second[3]} {second[20]} {second[28]} {first} {second}
+pub entries : Entry {first[3]} {second[3]} {second[20]} {second[27]} {first} {second}
 entries = (refl, refl)
 
 pub start_call : Calls {rp+80} {second[20]} {start}
