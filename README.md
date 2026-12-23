@@ -194,7 +194,6 @@ Work in this order. Add a baseline comparison for each new Quick operation.
     run of its theorem. [What writes Mach-O files](rattle/compiler/backend/macho/README.md) is a crate of its own,
     and **nothing in it is proved yet**. The command line's theorem is accepted too, but relies on that crate's promise never to panic. The proved ARM64 baseline still uses older versions of these files.
     The x86 theorems of `resolve` and of `adapters`, the code between C and Rattle, are accepted again after the port broke them.
-    The command line has gained a check since its theorem was accepted, so that has to be run again.
     A run of every crate's x86 theorem is under way; those not named here may not have been run.
   - [ ] **M7.6 — Darwin and FFI.** Specify the [Darwin calls](rattle/tools/arm64-port/M7-darwin/README.md),
     error paths and foreign-call contracts. Prove the wrappers against those contracts
