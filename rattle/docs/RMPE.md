@@ -82,7 +82,7 @@ It never holds a user's data. The tool that exports a change must check that, be
 
 ### Combining changes
 
-The check is the one in [PARALLEL-AGENTS.md](PARALLEL-AGENTS.md) and `merge_check.py`: it compares what each change writes with what the others write and read.
+The check is [`merge_check.py`](../tools/arm64-port/graph/README.md). It compares what each change writes with what the others write and read.
 
 | Two changes | What happens |
 |---|---|
