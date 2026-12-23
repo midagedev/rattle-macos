@@ -559,7 +559,8 @@ for another feature isn't seen.
   says nothing of contracts. The compiler has no step for one function, so this is for the crate.
 - `theorem --trial --only NAME` (`--prove`): the functions named have proofs, given the contracts of the rest. It's a
   trial, not a theorem. It runs only for crates that `compiler/backend/arm64/prove.py` knows, for x86-64 as there. An
-  AnTT file, or a reader that we only may have found, needs the whole crate.
+  AnTT file, or a reader that we only may have found, needs the whole crate. A refused proof counts as a collision,
+  though we don't try each side alone, as we do for types. It unpacks the merged tree, which takes a while.
 - With neither, a changed contract gives "contract not checked", never "merges".
 
 `$RATTLE` may be a wrapper that keeps proofs in a store, so that only what the merge changed is proved.
@@ -607,6 +608,10 @@ time and memory; files that a program reads while it runs; anything only a test 
 - **The 21 pairs of seven live branches**: git had conflicts in 11, and it found collisions in the same 11. In 7 of
   these it also found items that git merges without a word. In six, both branches add a field `link` to the record
   `Chip`, in different places and with different values, and git's text has the field twice.
+- **The checks, on real code**: `--check` on one past merge, which passes for its 5 crates. `--prove` on two pairs made in
+  `compiler/limits`: one side changes the contract of `max_type_depth`, and the other lets `is_same` rely on it. git
+  merges both. Where the contract got weaker, the proof of `is_same` is refused, so it's a collision. Where it says
+  the same in another way, the trial passes.
 
 The first version of the tool missed some of these, and each miss is a test now: AnTT libraries outside any crate, a
 deletion when there are two merge bases, and a contract that changed together with a signature.

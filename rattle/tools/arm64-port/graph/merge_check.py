@@ -190,13 +190,14 @@ class Crates:
     """Each folder with a BUILD.bazel is a crate, or several that we take as one."""
 
     def __init__(self, git, tree):
-        self.name, self.deps, self.below_, self.attributes = {}, {}, {}, {}
+        self.name, self.deps, self.builds, self.below_, self.attributes = {}, {}, {}, {}, {}
         for path, (_, oid) in git.files(tree).items():
             if path.startswith("rattle/") and path.endswith("/BUILD.bazel"):
                 text = re.sub(r"#.*", "", git.text(oid))
                 text = re.sub(r"\w*visibility = \[[^\]]*\]|\bload\([^)]*\)", "", text)  # who may use it, which isn't what it uses
                 at = path[:-len("/BUILD.bazel")]
-                self.deps[at] = {"rattle/" + d.split(":")[0].rstrip("/") for d in re.findall(r'"//([^"]*)"', text)} - {at, "rattle/"}
+                named = lambda t: {"rattle/" + d.split(":")[0].rstrip("/") for d in re.findall(r'"//([^"]*)"', t)} - {at, "rattle/"}
+                self.deps[at], self.builds[at] = named(text), named(" ".join(re.findall(r"\bdeps = \[[^\]]*\]", text)))  # a build needs only these
                 self.name[at] = (re.findall(r'\brattle_(?:library|binary)\(\s*name = "([^"]+)"', text) or [os.path.basename(at)])[0]
                 self.attributes[at] = set(re.findall(r"^ {4}(\w+) = ", text, re.M))
         self.near = {}
@@ -235,12 +236,13 @@ class Crates:
         return reader is None and (not reader_path or reader_path.startswith("rattle/")) or writer == "rattle/library/core" or writer in self.below(reader)
 
     def order(self, crate):
-        out = []
+        out, open_ = [], set()
 
         def visit(c):
-            if c in out:
+            if c in out or c in open_:  # a crate's tests may use one above it
                 return
-            for d in sorted(self.deps.get(c, ())) + (["rattle/library/core"] if c != "rattle/library/core" else []):
+            open_.add(c)
+            for d in sorted(self.builds.get(c, ())) + (["rattle/library/core"] if c != "rattle/library/core" else []):
                 if d in self.deps and d != c:
                     visit(d)
             if c not in out:
@@ -1085,7 +1087,7 @@ def standing(r, find):
                 for crate in crates - told if c else ():
                     if find.crates.reaches(crate, c):
                         told.add(crate)
-                        r.put({"level": "unknown", "who": "neither branch", "item": "%s: any item" % crate, "full": "%s: any" % crate, "crate": crate,
+                        r.put({"level": "unknown", "who": "neither branch", "item": "%s: any item" % (crate or "files in no crate"), "full": "%s: any" % crate, "crate": crate,
                                         "standing": True, "reason": reason, "promise": p.what, "of": p.change.place, "by": side.label,
                                         "needs": needs(p, None, find, crate)})
     for wild, other, side in ((wa, pb, r.a), (wb, pa, r.b)):
@@ -1093,7 +1095,7 @@ def standing(r, find):
             for crate in {find.crates.of(path) for path in other}:
                 if crate not in told and find.crates.reaches(crate, p.change.crate, p.change.path, p.change.path) and not (p.crate_only and crate != p.change.crate):
                     told.add(crate)
-                    r.put({"level": "unknown", "who": "neither branch", "item": "%s: any item" % crate, "full": "%s: any" % crate, "crate": crate,
+                    r.put({"level": "unknown", "who": "neither branch", "item": "%s: any item" % (crate or "files in no crate"), "full": "%s: any" % crate, "crate": crate,
                                     "standing": True, "reason": p.wild or find.spread(p)[1], "promise": p.what, "of": p.change.place, "by": side.label,
                                     "needs": needs(p, None, find, crate)})
     for path in sorted(fa & fb):
@@ -1414,7 +1416,7 @@ class Compiler:
             words = ["--library-crates", LIBRARY, "--target", target, "--crate-name", crates.name[c]]
             about = [words[:], sorted((p, *v) for p, v in sources.items())]
             for d in order:
-                if d in made and (d in crates.deps[c] or d == "rattle/library/core"):
+                if d in made and (d in crates.builds[c] or d == "rattle/library/core"):
                     words += ["--interface", made[d][0], "--codegen-interface", made[d][1]]
                     about.append([crates.name[d], made[d][2]])
             words.append(os.path.join(at, root))
@@ -1532,7 +1534,7 @@ for crate, folder, names in jobs:
     words = [*proof.words(crate), "--contracts", proof.out + "/" + crate + ".contracts", *proof.antt(crate, "proofs", ""), "--untracked", "--trial"]
     ran = []
     for exact, wide in names or [("", "")]:
-        for name in dict.fromkeys((exact, wide)):
+        for name in dict.fromkeys([n.replace("::", "-") for n in (exact, wide) if n] + [""]):
             only = ["--only", name, "--no-callees"] if name else []
             code, said = proof.step(crate, "theorem", [*words, *only, proof.source(crate)], crate + ".trial")
             if code and "no function's name starts with" in said: continue
@@ -1544,7 +1546,8 @@ for crate, folder, names in jobs:
 
 
 def proof_names(place):
-    """What `--only` calls a function, first exactly and then by its module. ("", "") is the whole crate."""
+    """What `--only` calls a function, with `-` for `::`, first exactly and then by its module. If neither is the start
+    of a name, it's the whole crate, as is ("", "")."""
     path, key = place.split(": ", 1)
     if not path.endswith(CODE) or "/src/" not in path or not key.split(" / ")[-1].startswith("fn "):
         return "", ""
@@ -1556,7 +1559,7 @@ def proof_names(place):
     trait, owner = regions._subject(parts[0].split(" ")) if parts[0].startswith("impl ") else (None, None)
     if owner is None or len(parts) > 2:
         return module, module
-    return module + ("impl-%s-for-%s" % (trait, owner) if trait else "impl-%s" % owner), module
+    return module + ("impl-%s-for-%s" % (trait, owner) if trait else "impl-%s" % owner) + "::" + parts[1][3:], module
 
 
 def check_proofs(git, r, args, work):
@@ -1569,13 +1572,17 @@ def check_proofs(git, r, args, work):
             names.add(proof_names(x["full"]) if x["level"] == "named" else ("", ""))
     if not jobs:
         return
-    at, out = os.path.join(work, "proof-tree"), os.path.join(work, "proof-out")
-    for d in (at, out):
-        shutil.rmtree(d, ignore_errors=True)
-        os.makedirs(d)
-    write_tree(git, r.tree, at)
+    at, out = os.path.join(work, "proof-" + r.tree[:16]), os.path.join(work, "proof-out")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out, exist_ok=True)
+    if not os.path.exists(at + ".whole"):
+        shutil.rmtree(at, ignore_errors=True)
+        os.makedirs(at, exist_ok=True)
+        write_tree(git, r.tree, at)
+        open(at + ".whole", "w").close()
     script = os.path.join(at, "rattle/compiler/backend/arm64/prove.py")
     if not os.path.exists(script):
+        r.checked.append({"crate": ", ".join(sorted(jobs)), "kind": "contracts", "target": "-", "result": "cannot", "message": "the merged tree has no compiler/backend/arm64/prove.py"})
         return
     todo = [(c[len("rattle/"):], [] if ("", "") in n else sorted(n)) for c, n in sorted(jobs.items())]
     p = subprocess.run(["nice", "-n", "10", sys.executable, "-c", PROVER, script, out, json.dumps(todo)], cwd=at, capture_output=True, text=True,
@@ -1608,8 +1615,8 @@ def outcome(r):
         rows = [c for c in r.checked if c["kind"].startswith(kind)]
         return {c["crate"] for c in rows if c["result"] == "ok"} - {c["crate"] for c in rows if c["result"] != "ok"}
     done, tried = passed("types"), passed("contracts")
-    open_types = sorted({x["crate"] or "?" for x in r.again if "types" in x["needs"]} - done)
-    wanted = {x["crate"] or "?" for x in r.again if "proofs" in x["needs"]}
+    open_types = sorted({x["crate"] or "files in no crate" for x in r.again if "types" in x["needs"]} - done)
+    wanted = {x["crate"] or "files in no crate" for x in r.again if "proofs" in x["needs"]}
     proofs = sorted(wanted - tried)
     if open_types:
         known = "UNKNOWN" if any(x["level"] == "unknown" and "types" in x["needs"] for x in r.again) else "CHECK AGAIN"
@@ -1640,7 +1647,7 @@ def report(r, most):
             print("   %-11s %s [%s]\n               %s; %s of %s, by %s; needs: %s" % (
                 title, x["item"], x["who"], x["reason"], x["promise"], x["of"], x["by"], ", ".join(x["needs"])))
         if len(rows) > most:
-            print("   %-11s ... and %d more, in %s" % (title, len(rows) - most, ", ".join(sorted({x["crate"] or "?" for x in rows[most:]})[:12])))
+            print("   %-11s ... and %d more, in %s" % (title, len(rows) - most, ", ".join(sorted({x["crate"] or "files in no crate" for x in rows[most:]})[:12])))
     if r.whole:
         print("   unknown     and more in %s, which are to be checked whole" % ", ".join(sorted(r.whole)[:most]) + (" and %d more" % (len(r.whole) - most) if len(r.whole) > most else ""))
     for c in r.checked:
