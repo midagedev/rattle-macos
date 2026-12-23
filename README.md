@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="rattle/docs/assets/rattle-macos.webp" width="390" alt="Rattle macOS ARM64">
+  <img src="rattle/docs/assets/rattle-mpe.webp" width="390" alt="Rattle MPE">
 </p>
 
 # Rattle MPE
