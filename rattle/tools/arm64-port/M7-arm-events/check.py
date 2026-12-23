@@ -55,25 +55,25 @@ def extract(obj, linked=None):
         return candidates[0]
 
     st, publish = body("atomic::publish", 0, 3)
-    ld, observe = body("atomic::observe", 0, 7)
+    ld, observe = body("atomic::observe", 0, 5)
     w, writer = body("atomic::main::closure-3::FnOnce::call_once", 24, 5, (4, st))
-    r, reader = body("std::thread::join_task", 116, 14, (1, ld))
+    r, reader = body("std::thread::join_task", 116, 12, (1, ld))
     # Extend the same slices back to their respective function entries.
     wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 11, (10, st))
-    rp, reader_full = body("std::thread::join_task", 0, 43, (30, ld))
+    rp, reader_full = body("std::thread::join_task", 0, 41, (30, ld))
     if wp + 24 != w or rp + 116 != r:
         raise ValueError("inconsistent entry")
     first, second = writer_full[:6], reader_full[:29]
     start = rp + 80 + 4 * (second[20] % (1 << 26))
     if (start, "std::thread::try_start") not in entries:
         raise ValueError("unexpected thread entry point")
-    main, caller = body("atomic::main", 0x224, 19, (18, rp))
+    main, caller = body("atomic::main", 0x1f8, 17, (16, rp))
     thunk_pc, thunk = body("atomic::main::closure-3::FnOnce::call_once.thunk", 0, 3)
     _, prologue = body("std::thread::try_start", 0, 18, at=start)
-    _, copy = body("std::thread::try_start", 0xfc, 11, at=start)
+    _, copy = body("std::thread::try_start", 0xf4, 11, at=start)
     spawn, = (a for a, name in entries if name == "_spawn")
-    s1, first_path = body("std::thread::try_start", 0x130, 17, at=start)
-    s2, retry_path = body("std::thread::try_start", 0x180, 17, at=start)
+    s1, first_path = body("std::thread::try_start", 0x128, 17, at=start)
+    s2, retry_path = body("std::thread::try_start", 0x178, 17, at=start)
     _, keep = body("_spawn", 0x24, 2)
     request_pc, request = body("_spawn", 0xd0, 8)
     callback, entry = body("_spawn", 0x174, 10)
@@ -86,7 +86,7 @@ def extract(obj, linked=None):
         raise ValueError("expected unique BR26 relocation to _pthread_create")
     branch, = struct.unpack_from("<I", code, call)
     _, add = body("atomic::add", 0, 3)
-    _, attempt = body("atomic::attempt", 0, 7)
+    _, attempt = body("atomic::attempt", 0, 6)
     verified = dispatch(raw, start, thunk_pc, body, linked)
     return (keep, request, entry, invoke), verified + f"""
 pub runtime : Bootstrap {request_pc+20} {callback} {keep} {request} {entry} {invoke}
@@ -110,10 +110,10 @@ entries = (refl, refl)
 pub start_call : Calls {rp+80} {second[20]} {start}
 start_call = (refl, omega, refl)
 
-pub main_call : Calls {main+72} {caller[18]} {rp}
+pub main_call : Calls {main+64} {caller[16]} {rp}
 main_call = (refl, omega, refl)
 
-pub captured : Capture {caller[18]} {caller} {thunk} × ({thunk_pc+8} + 8 ≡ {wp})
+pub captured : Capture {caller[16]} {caller} {thunk} × ({thunk_pc+8} + 8 ≡ {wp})
 captured = ((refl, refl), refl)
 
 pub started : Start {prologue[3]} {prologue} {copy}

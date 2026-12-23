@@ -98,6 +98,12 @@ A constant that CMP or CMN can hold needs no register. The others go
 through x17. compare.rt compares registers with constants around each
 limit, with junk above the operands, against two registers.
 
+## 32-bit results
+
+A 32-bit operation on registers uses W registers, which clears the high
+half without an extension. narrow.rt checks each one with junk in the high
+halves. Operations with a memory operand and 32-bit addresses still extend.
+
 ## Wide integer operations
 
 wide.rt compares the low and high halves of unsigned register products,

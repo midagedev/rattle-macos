@@ -8,7 +8,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/m5.XXXXXXXX")
 echo "Output $work"
 runtime=$root/compiler/backend/runtime/darwin
 "${ANTT:-$root/build/cargo-mac/release/antt}" check -j 1 --no-cache src
-for test in wide vectors scalar-test table counts words calls memory constant compare; do
+for test in wide vectors scalar-test table counts words calls memory constant compare narrow; do
     for mode in baseline quick; do
         out="$work/$test-$mode"
         set --
@@ -122,6 +122,18 @@ for name, pattern in (
     body, = re.findall(rf"^app::{name}:\n((?:[0-9a-f]+[ \t]+[^\n]+\n)+)", assembly, re.M)
     if "stp\tx29" in body or not re.search(pattern, body):
         raise SystemExit(f"missing Quick comparison with a constant in {name}")
+PY
+# A 32-bit operation writes a W register, which clears the high half by itself.
+python3 - "$work/narrow-quick.o" <<'PY'
+import re
+import subprocess
+import sys
+assembly = subprocess.check_output(["otool", "-tv", sys.argv[1]], text=True)
+for name, op in (("add", "add"), ("sub", "sub"), ("and", "and"), ("or", "orr"), ("xor", "eor"),
+                 ("mul", "mul"), ("more", "add"), ("less", "sub"), ("mask", "and"), ("low", "mov"), ("flip", "mvn")):
+    body, = re.findall(rf"^app::{name}:\n((?:[0-9a-f]+[ \t]+[^\n]+\n)+)", assembly, re.M)
+    if "stp\tx29" in body or not re.search(rf"\s{op}\s+w\d+, ", body) or "ubfx" in body or "tst" in body:
+        raise SystemExit(f"unexpected 32-bit operation in {name}")
 PY
 python3 -B check-frames.py "$work"
 python3 - "$work/scalar-test-quick.o" <<'PY'

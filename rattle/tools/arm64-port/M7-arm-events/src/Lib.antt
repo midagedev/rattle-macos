@@ -65,9 +65,8 @@ Layout c call_st call_ld writer st reader ld =
     × (st ≡ [ 0xAA0103E6, c.put_flag, 0xD65F03C0 ])
     × (reader ≡ [ 0xAA1403E0, call_ld, 0xAA0603E3, 0xEA03007F, 0x54000081,
                   0xD503201F, 0xD5033FDF, 0x17FFFFF9, 0xF94003E8,
-                  0xCA0600C6, 0xEA0600DF, 0xD3407CC6, c.get_data, 0xAA0603F4 ])
-    × (ld ≡ [ 0xCA0600C6, 0xEA0600DF, 0xD3407CC6, c.get_flag,
-              0xAA0603E0, 0xAA0003E6, 0xD65F03C0 ])
+                  0x52800006, c.get_data, 0xAA0603F4 ])
+    × (ld ≡ [ 0x52800006, c.get_flag, 0xAA0603E0, 0xAA0003E6, 0xD65F03C0 ])
 
 -- The only shared events in the terminating iteration are the flag
 -- and payload accesses. X0 carries each store address. Polling restores
@@ -182,7 +181,7 @@ cas_read_only pointer arg old miss =
 abbrev pub Prelude : List ℕ → List ℕ → Type 0
 Prelude add attempt =
     (add ≡ [ 0xD2800026, atomic, 0x2A1003E6 ])
-    × (attempt ≡ [ 0xAA0103E1, 0xD3401C21, 0xAA0103E6, 0x9E670077,
+    × (attempt ≡ [ 0x53001C21, 0xAA0103E6, 0x9E670077,
                    0xD2800223, 0xAA0603F0, bits ])
 
 -- Successful frame setup, with the untaken overflow and OOM paths
@@ -352,7 +351,7 @@ Capture call caller thunk =
     (caller ≡ [ 0xD2800010, 0xF9000BF0, 0xD2800010, 0xF9000FF0,
         0x910043E8, 0xF90013E8, 0x910063E8, 0xF90017E8,
         0xD2800010, 0xF9001BF0, 0xD2800010, 0xF9001FF0,
-        0xCA000000, 0xEA00001F, 0xD3407C00, 0x910083E1, 0x910063E2, 0x910043E3, call ])
+        0x52800000, 0x910083E1, 0x910063E2, 0x910043E3, call ])
     × (thunk ≡ [ 0xF9400401, 0xF9400000, 0x14000002 ])
 
 abbrev pub Start : ℕ → List ℕ → List ℕ → Type 0
