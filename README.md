@@ -6,6 +6,7 @@
 
 **Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
 with Apple Silicon (M1 and newer). macOS and Linux from the same compiler are planned next, and Windows later.
+A longer-term plan is [RMPE](rattle/docs/RMPE.md): programs that their users can change, with changes that can be shared and combined.
 
 Rattle is a Rust-like language that lets you state what a function should do and prove that it does it.
 On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
