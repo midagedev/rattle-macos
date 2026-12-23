@@ -314,6 +314,37 @@ impl Assembler {
 }
 
 impl Assembler {
+    // ORR and EOR without the TST that gives them x86's flags. arithmetic()
+    // forgets the comparison, so Quick never reads those.
+    pub fn quick_logic(&mut self, exclusive: bool, dst: Register, src: crate::instruction::Source) {
+        let r = encode::number(dst);
+        let op = if exclusive { data::Logic::Eor } else { data::Logic::Orr };
+        self.flags = Flags::Unknown;
+        let m = match src {
+            crate::instruction::Source::Reg(reg) => encode::number(reg),
+            crate::instruction::Source::Mem(at) => {
+                encode::access(&mut self.bytes, Access::Load, encode::bytes_of(Width::Bits64), encode::OPERAND, at);
+                encode::OPERAND
+            }
+            crate::instruction::Source::Imm(n) => {
+                let word = (n as i64).cast_unsigned();
+                if let Some(mask) = imm::bitmask(word, Size::X) {
+                    self.put(data::logic_imm(Size::X, op, r, r, mask));
+                    return;
+                }
+                if exclusive && n == -1 {
+                    self.put(data::logic_reg(Size::X, data::Logic::Orr, true, r, arm64_encode::ZR, r, Shift::Lsl, 0));
+                    return;
+                }
+                encode::materialize(&mut self.bytes, encode::OPERAND, word);
+                encode::OPERAND
+            }
+        };
+        self.put(data::logic_reg(Size::X, op, false, r, r, m, Shift::Lsl, 0));
+    }
+}
+
+impl Assembler {
     pub fn quick_table(&mut self) {
         // ADR, ADD and BR are followed by one unconditional B per entry.
         let base = encode::number(Register::R11);

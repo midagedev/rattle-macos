@@ -173,7 +173,11 @@ impl Encoder {
             _ => None,
         };
         if let Some(rd) = leaf_register(to) && let Some(k) = kind {
-            self.native.emit(Instruction::Alu(k, rd, src));
+            if op == OR || op == XOR {
+                self.native.quick_logic(op == XOR, rd, src);
+            } else {
+                self.native.emit(Instruction::Alu(k, rd, src));
+            }
             self.narrow(rd, width);
         } else {
             self.decline("unsupported arithmetic operands");
