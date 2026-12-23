@@ -74,7 +74,8 @@ saved registers, disjoint save slots, the frame bound and the incoming
 argument equation. It does not prove that the compiler implements the model.
 
 The archive reserves x29 for the frame pointer. A framed function checks its
-full depth against x27 before writing the stack. The saved x29/x30 pair sits
+full depth against x27 before writing the stack. The branch for too little
+room goes to a B to _overflow after the last return. The saved x29/x30 pair sits
 above the aligned local area, including any saves of x19, x20 and x21.
 The incoming stack argument at index i is at new SP + total size + 8*i.
 Outgoing stack arguments start at the current SP. Both direct calls and

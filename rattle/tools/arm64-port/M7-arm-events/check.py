@@ -56,24 +56,35 @@ def extract(obj, linked=None):
 
     st, publish = body("atomic::publish", 0, 3)
     ld, observe = body("atomic::observe", 0, 5)
-    w, writer = body("atomic::main::closure-3::FnOnce::call_once", 24, 5, (4, st))
-    r, reader = body("std::thread::join_task", 112, 11, (1, ld))
+    w, writer = body("atomic::main::closure-3::FnOnce::call_once", 20, 5, (4, st))
+    r, reader = body("std::thread::join_task", 108, 11, (1, ld))
     # Extend the same slices back to their respective function entries.
-    wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 11, (10, st))
-    rp, reader_full = body("std::thread::join_task", 0, 39, (29, ld))
-    if wp + 24 != w or rp + 112 != r:
+    wp, writer_full = body("atomic::main::closure-3::FnOnce::call_once", 0, 10, (9, st))
+    rp, reader_full = body("std::thread::join_task", 0, 38, (28, ld))
+    if wp + 20 != w or rp + 108 != r:
         raise ValueError("inconsistent entry")
-    first, second = writer_full[:6], reader_full[:28]
-    start = rp + 80 + 4 * (second[20] % (1 << 26))
+    first, second = writer_full[:5], reader_full[:27]
+    start = rp + 76 + 4 * (second[19] % (1 << 26))
     if (start, "std::thread::try_start") not in entries:
         raise ValueError("unexpected thread entry point")
-    main, caller = body("atomic::main", 0x1d4, 17, (16, rp))
+
+    # The short frame branch must reach the function's own B to _overflow.
+    overflow, = (a for a, name in entries if name == "_overflow")
+
+    def below(pc, word):
+        disp = word >> 5 & 0x7ffff
+        jump, = struct.unpack_from("<I", code, pc + 4 * disp)
+        if jump >> 26 != 5 or pc + 4 * disp + 4 * ((jump & 0x3ffffff ^ 0x2000000) - 0x2000000) != overflow:
+            raise ValueError("review the stack limit branch")
+        return disp
+
+    main, caller = body("atomic::main", 0x1d0, 17, (16, rp))
     thunk_pc, thunk = body("atomic::main::closure-3::FnOnce::call_once.thunk", 0, 3)
-    _, prologue = body("std::thread::try_start", 0, 18, at=start)
-    _, copy = body("std::thread::try_start", 0xe8, 11, at=start)
+    _, prologue = body("std::thread::try_start", 0, 17, at=start)
+    _, copy = body("std::thread::try_start", 0xe4, 11, at=start)
     spawn, = (a for a, name in entries if name == "_spawn")
-    s1, first_path = body("std::thread::try_start", 0x11c, 16, at=start)
-    s2, retry_path = body("std::thread::try_start", 0x168, 16, at=start)
+    s1, first_path = body("std::thread::try_start", 0x118, 16, at=start)
+    s2, retry_path = body("std::thread::try_start", 0x164, 16, at=start)
     _, keep = body("_spawn", 0x24, 2)
     request_pc, request = body("_spawn", 0xd0, 8)
     callback, entry = body("_spawn", 0x174, 10)
@@ -104,10 +115,10 @@ writer_call = (refl, omega, refl)
 pub reader_call : Calls {r+4} {reader[1]} {ld}
 reader_call = (refl, omega, refl)
 
-pub entries : Entry {first[3]} {second[3]} {second[20]} {second[26]} {first} {second}
+pub entries : Entry {below(wp + 8, first[2])} {below(rp + 8, second[2])} {second[19]} {second[25]} {first} {second}
 entries = (refl, refl)
 
-pub start_call : Calls {rp+80} {second[20]} {start}
+pub start_call : Calls {rp+76} {second[19]} {start}
 start_call = (refl, omega, refl)
 
 pub main_call : Calls {main+64} {caller[16]} {rp}
@@ -116,7 +127,7 @@ main_call = (refl, omega, refl)
 pub captured : Capture {caller[16]} {caller} {thunk} × ({thunk_pc+8} + 8 ≡ {wp})
 captured = ((refl, refl), refl)
 
-pub started : Start {prologue[3]} {prologue} {copy}
+pub started : Start {below(start + 8, prologue[2])} {prologue} {copy}
 started = (refl, refl)
 
 pub direct : Spawn {first_path[3]} {first_path} × Calls {s1+12} {first_path[3]} {spawn}
@@ -316,6 +327,7 @@ def main():
                 (str(0x54000061), str(0x54000060), "emitted"),
                 (str(0xC8DFFD06), str(0xF9400106), "emitted"),
                 (str(0xAA0203F4), str(0xAA0303F4), "entries"),
+                (str(0x5400078B), str(0x5400078A), "entries"),
                 (str(0xF90003E3), str(0xF90007E3), "entries"),
                 (str(0xF9001BF4) + ", " + str(0xF90003E0),
                  str(0xF90017F4) + ", " + str(0xF90003E0), "started"),
