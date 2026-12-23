@@ -888,7 +888,7 @@ class Result:
     def __init__(self, a, b):
         self.a, self.b = a, b
         self.collisions, self.equal, self.disputed, self.again, self.notes, self.checked = [], [], [], [], [], []
-        self.tree, self.rows, self.whole = None, {}, set()
+        self.tree, self.rows, self.whole, self.known = None, {}, set(), {}
 
     def put(self, row):
         """Adds an item to check again. Of a crate that has to be checked whole, for all that is needed, the first
@@ -898,13 +898,14 @@ class Result:
             n = self.rows[crate, needs] = self.rows.get((crate, needs), 0) + 1
             if n > MOST_ROWS:
                 self.whole.add(crate)
+                self.known.setdefault(crate, set()).update(needs)
                 return
-        if crate and row["level"] == "named" and any(set(needs) <= set(k[1]) and n > MOST_ROWS for k, n in self.rows.items() if k[0] == crate):
+        if crate and row["level"] == "named" and set(needs) <= self.known.get(crate, set()):
             return
         self.again.append(row)
 
     def is_done(self, crate):
-        return self.rows.get((crate, ("proofs", "types")), 0) > MOST_ROWS
+        return len(self.known.get(crate, ())) == 2
 
     def add(self, level, reader, place, crate, promise, side, reason, needs, full=None):
         self.put({"level": level, "who": reader, "item": place, "full": full or place, "crate": crate, "reason": reason, "promise": promise.what,
@@ -1109,9 +1110,13 @@ def standing(r, find):
                             w = find.why(it, path, crate, p)
                         if w and (best is None or best[0][0] == "unknown" and w[0] == "named"):
                             best = (w, p)
-                    if best and best[0][0] == "named":
+                        if best and (best[0][0] == "named" or len(seen) > MOST_ROWS):
+                            break  # "unknown" asks for no less than "named"
+                    if best and (best[0][0] == "named" or len(seen) > MOST_ROWS):
                         break
                 got.append(best)
+                if not best:
+                    break
             if not all(got):
                 continue
             if all(p.what.startswith("body, which") or p.added and not p.hidden for _, p in got):
