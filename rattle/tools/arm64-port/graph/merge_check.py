@@ -1638,13 +1638,18 @@ def as_json(r):
         "checked": r.checked, "notes": r.notes, "tree": r.tree}
 
 
-def nearest_base(git, x, y):
-    """The tree of the merge base with the fewest files changed since, and how many bases there are. Any of them is
-    right for "both changed it", as both sides have all of them, but one that is far back makes more look changed."""
+def fork_tree(git, x, y):
+    """The tree to compare two branches with, and how many merge bases they have. As git does, several bases are
+    merged first. One of them alone won't do: what it lacks would look new, and a deletion of it would be lost.
+    Where the bases collide, git's marks stay in the file, so both sides differ from it there and have to agree."""
     found = git.line("merge-base", "--all", x, y).split()
-    if len(found) > 1:
-        found.sort(key=lambda b: sum(len(git.line("diff", "--name-only", b, s).split("\n")) for s in (x, y)))
-    return git.tree(found[0]), len(found)
+    if not found:
+        raise SystemExit("error: %s and %s have no commit in common" % (x, y))
+    tree, above = git.tree(found[0]), found[0]
+    for b in found[1:]:
+        base = git.tree(git.line("merge-base", above, b))
+        tree = git.run("merge-tree", "--write-tree", "--no-messages", "--merge-base=" + base, tree, git.tree(b), ok=(0, 1))[1].decode().split("\n")[0].strip()
+    return tree, len(found)
 
 
 def main(argv=None):
@@ -1692,9 +1697,9 @@ def main(argv=None):
             return report(r, args.most)
 
         def fork(x, y):
-            tree, count = nearest_base(git, x, y)
+            tree, count = fork_tree(git, x, y)
             if count > 1:
-                print("note: %s and %s have %d merge bases; we take the nearest, so more may look changed" % (x, y, count))
+                print("note: %s and %s have %d merge bases, which we merge first" % (x, y, count))
             return tree
         results, codes = [], []
         if args.pairs:

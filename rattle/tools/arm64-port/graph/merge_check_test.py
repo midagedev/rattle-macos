@@ -292,7 +292,35 @@ def git(repo, *args, data=None):
     return subprocess.run(["git", "-C", repo, *names, *args], capture_output=True, text=True, check=True, env=env, input=data).stdout.strip()
 
 
-def commit(repo, files, parent=None):
+def crossed(repo, base, root, wanted):
+    """Two branches that merged each other, so that they have two merge bases. One then deletes a function that only
+    one of the bases has. It has to stay deleted."""
+    name = "two merge bases"
+    if wanted and not any(w in name for w in wanted):
+        return 0
+    x, y, both_ = dict(base), dict(base), dict(base)
+    add(LOW, "pub fn fresh() -> u32 {\n    7\n}")(x)
+    edit(HIGH, ("area(&origin())", "area(&origin()) ^ 1"))(y)
+    add(LOW, "pub fn fresh() -> u32 {\n    7\n}")(both_)
+    edit(HIGH, ("area(&origin())", "area(&origin()) ^ 1"))(both_)
+    x1, y1 = commit(repo, x, root), commit(repo, y, root)
+    a, b = dict(both_), dict(both_)
+    edit(MORE, ("plain(a: u32) -> u32 {\n    a", "plain(a: u32) -> u32 {\n    a ^ 1"))(a)
+    edit(LOW, ("pub fn fresh() -> u32 {\n    7\n}", ""))(b)
+    a1, b1 = commit(repo, a, commit(repo, both_, x1, y1)), commit(repo, b, commit(repo, both_, y1, x1))
+    g = mc.Git(repo, os.path.join(os.path.dirname(repo), "out"))
+    bad = 0
+    for one, two in ((a1, b1), (b1, a1)):
+        tree, count = mc.fork_tree(g, one, two)
+        r = mc.merge(g, tree, g.tree(one), "A", g.tree(two), "B")
+        kept = "fn fresh" in g.text(g.files(r.tree)[LOW][1])
+        ok = count == 2 and not kept and r.status() == "MERGES"
+        bad += not ok
+        print("%s %-42s %s, %d bases, the deleted function is %s" % ("ok  " if ok else "BAD ", name, r.status(), count, "back" if kept else "gone"))
+    return bad
+
+
+def commit(repo, files, *parents):
     for name in os.listdir(repo):
         if name != ".git":
             shutil.rmtree(os.path.join(repo, name)) if os.path.isdir(os.path.join(repo, name)) else os.remove(os.path.join(repo, name))
@@ -301,7 +329,7 @@ def commit(repo, files, parent=None):
         with open(os.path.join(repo, path), "w") as f:
             f.write(text)
     git(repo, "add", "-A")
-    return git(repo, "commit-tree", git(repo, "write-tree"), *(["-p", parent] if parent else []), "-m", "x")
+    return git(repo, "commit-tree", git(repo, "write-tree"), *(x for p in parents for x in ("-p", p)), "-m", "x")
 
 
 def library(repo):
@@ -365,6 +393,7 @@ def main():
             print("%s %-42s %s%s" % ("ok  " if ok else "BAD ", name + " (%s)" % "AB BA".split()[one], said, truth), flush=True)
             if not ok:
                 mc.report(r, 5)
+    bad += crossed(repo, base, root, wanted)
     print("%d wrong; %s" % (bad, "%d merges that only the merged tree fails, %d of them missed" % (broke, missed) if compiler else "no compiler, so no MIR and no second opinion"))
     if not keep:
         shutil.rmtree(work, ignore_errors=True)
