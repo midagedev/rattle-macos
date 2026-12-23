@@ -240,6 +240,11 @@ work
 [exit 0]
 ```
 
+**Without `--prove`, nobody checks what the language asks you to prove.** Rattle's operators have conditions
+(see [the table](../../docs/GUIDE.md)), and they aren't checked at run time either. The one that surprises a Rust programmer
+is `as`: the number must fit. So `v as i32` with `v: u32 = 0xffffffe4` is invalid in Rattle, though it gives -28 in Rust.
+A proof refuses it, but an unproved build compiles it, and the program goes on with a wrong number.
+
 **A proved build is not the same program as an unproved one.** The proved `std` is compiled with
 `--feature std/linux-calls`, as it was proved: it makes Linux's system calls, which the runtime's shim carries
 out with libSystem. Without `--prove`, `build.sh` compiles `std`'s libSystem layer, which calls libSystem

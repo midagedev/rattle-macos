@@ -2,9 +2,10 @@
   <img src="rattle/docs/assets/rattle-macos.webp" width="390" alt="Rattle macOS ARM64">
 </p>
 
-# Rattle for macOS
+# Rattle MPE
 
-This is the **macOS port of [Anthropic’s Rattle](https://github.com/anthropics/rattle)** for Apple Silicon (M1 and newer).
+**Rattle MPE is an independent project that builds on [Anthropic’s Rattle](https://github.com/anthropics/rattle)**. It runs natively on macOS
+with Apple Silicon (M1 and newer). macOS and Linux from the same compiler are planned next, and Windows later.
 
 Rattle is a Rust-like language that lets you state what a function should do and prove that it does it.
 On a Mac, you can build a program, check its proofs and run it natively. The [full compiler rebuilds itself byte for byte](rattle/tools/release/CHECK-FIXPOINT.md#local-result),
@@ -371,3 +372,7 @@ See [Rattle's related work](rattle/RELATED_WORK.md), [AnTT's sources](antt/docs/
 Copyright 2026 Anthropic PBC
 
 The code is under the [Apache License 2.0](LICENSE), except where a folder's `NOTICE` or license file says otherwise. [`NOTICE`](NOTICE) lists the notices for the work of others.
+
+## The name
+
+MPE stands for Morten Punnerud-Engelstad, who started this project and maintains it.
